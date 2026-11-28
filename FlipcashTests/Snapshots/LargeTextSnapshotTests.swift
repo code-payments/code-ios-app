@@ -1,0 +1,302 @@
+//
+//  LargeTextSnapshotTests.swift
+//  FlipcashTests
+//
+//  Copyright © 2026 Code Inc. All rights reserved.
+//
+
+import Testing
+import UIKit
+import SwiftUI
+import SnapshotTesting
+@testable import FlipcashCore
+@testable import Flipcash
+@testable import FlipcashUI
+
+/// The redesign's controls and main screens, each recorded at the default text size, xxxLarge and AX5.
+///
+/// Opt-in: the suite runs only when `FLIPCASH_SNAPSHOTS` is set (`TEST_RUNNER_FLIPCASH_SNAPSHOTS=1`
+/// through xcodebuild), because baselines are recorded on CI's Xcode and runtime and another SDK
+/// can draw them a pixel apart. Baselines live in `FlipcashSnapshots/LargeText`, outside this
+/// synchronized group so they don't ship in the test bundle.
+@MainActor
+@Suite(
+    "Large-text snapshots",
+    .serialized,
+    .enabled(if: LargeTextSnapshot.isRequested, "Set TEST_RUNNER_FLIPCASH_SNAPSHOTS=1 to compare against FlipcashSnapshots/LargeText")
+)
+struct LargeTextSnapshotTests {
+
+    @Test("Capsule buttons", arguments: SnapshotTextSize.allCases)
+    func buttons(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            VStack(spacing: 16) {
+                Button("Add Money") {}.buttonStyle(.filled)
+                Button("Not Now") {}.buttonStyle(.subtle)
+                Button("Learn More") {}.buttonStyle(.textLink)
+            }
+            .padding(20),
+            named: "buttons", size: size
+        )
+    }
+
+    @Test("List rows", arguments: SnapshotTextSize.allCases)
+    func listRows(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            VStack(spacing: 0) {
+                ListRow("Access Key", action: {}) {
+                    ListRowIcon(Image.icon(.key1))
+                } trailing: {
+                    ListRowChevron()
+                }
+                ListRow("Trusted Websites", subtitle: "3 websites can request payments", action: {}) {
+                    ListRowIcon(Image.icon(.globe))
+                } trailing: {
+                    ListRowChevron()
+                }
+                ListRow("Delete Account", tone: .destructive, showsDivider: false, action: {}) {
+                    ListRowIcon(Image.icon(.trashCan))
+                } trailing: {
+                    EmptyView()
+                }
+            }
+            .padding(.horizontal, 20),
+            named: "list-rows", size: size
+        )
+    }
+
+    /// The tray's sheet surface comes from its presentation, so only the content and action bar draw here.
+    @Test("Tray content and actions", arguments: SnapshotTextSize.allCases)
+    func tray(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            Tray(
+                title: "Remove this group?",
+                message: "You'll stop seeing its messages. Anyone in the group can add you back.",
+                icon: .central(.trashCan),
+                style: .error,
+                actions: [
+                    TrayAction("Cancel", role: .secondary) {},
+                    TrayAction("Remove", role: .destructive) {},
+                ]
+            ),
+            named: "tray", size: size
+        )
+    }
+
+    @Test("Swipe to send", arguments: SnapshotTextSize.allCases)
+    func swipe(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            SwipeControl(text: "Swipe to Send", action: {})
+                .padding(20),
+            named: "swipe", size: size
+        )
+    }
+
+    @Test("Empty state", arguments: SnapshotTextSize.allCases)
+    func emptyState(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            EmptyStateMessage("No groups yet", message: "Groups you join or start show up here.")
+                .padding(20),
+            named: "empty-state", size: size
+        )
+    }
+
+    /// The Group Money shell, so its tab bar draws with each tab.
+    @Test("Shell tabs", arguments: [HomeTab.chat, .wallet], SnapshotTextSize.allCases)
+    func shell(_ tab: HomeTab, _ size: SnapshotTextSize) throws {
+        let sessionContainer = try SessionContainer.makeTest(
+            holdings: [SessionContainer.Holding(mint: .usdf, quarks: 100_000_000)]
+        )
+        sessionContainer.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1, currency: .usd)])
+        LargeTextSnapshot.assert(
+            HomeTabView()
+                .environment(SnapshotBetaFlags() as BetaFlags)
+                .injectingEnvironment(from: sessionContainer)
+                .injectingEnvironment(from: Container.mock),
+            named: tab == .chat ? "shell-groups" : "shell-money", size: size, frame: .device,
+            afterMount: { sessionContainer.appRouter.showTab(tab) }
+        )
+    }
+
+    @Test("Settings screen", arguments: SnapshotTextSize.allCases)
+    func settings(_ size: SnapshotTextSize) throws {
+        let sessionContainer = try SessionContainer.makeTest(holdings: [])
+        LargeTextSnapshot.assert(
+            NavigationStack {
+                DestinationView(destination: .settings)
+            }
+            .environment(SnapshotBetaFlags() as BetaFlags)
+            .injectingEnvironment(from: sessionContainer)
+            .injectingEnvironment(from: Container.mock),
+            named: "settings", size: size, frame: .device
+        )
+    }
+
+    @Test("Buy amount screen", arguments: SnapshotTextSize.allCases)
+    func buyAmount(_ size: SnapshotTextSize) async throws {
+        let sessionContainer = try SessionContainer.makeTest(
+            holdings: [SessionContainer.Holding(mint: .usdf, quarks: 30_000_000)],
+            limits: Limits(
+                sinceDate: .now,
+                fetchDate: .now,
+                sendLimits: [.usd: SendLimit(
+                    nextTransaction: FiatAmount(value: 1000, currency: .usd),
+                    maxPerTransaction: FiatAmount(value: 1000, currency: .usd),
+                    maxPerDay: FiatAmount(value: 1000, currency: .usd)
+                )]
+            )
+        )
+        sessionContainer.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1, currency: .usd)])
+        await sessionContainer.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "USD", rate: 1)])
+
+        LargeTextSnapshot.assert(
+            NavigationStack {
+                DestinationView(destination: .buyCurrency(.jeffy))
+            }
+            .environment(SnapshotBetaFlags() as BetaFlags)
+            .injectingEnvironment(from: sessionContainer)
+            .injectingEnvironment(from: Container.mock),
+            named: "buy-amount", size: size, frame: .device
+        )
+    }
+}
+
+/// Beta flags with the Group Money redesign on and nothing else beyond shipped options.
+///
+/// `BetaFlags` reads what the app last stored on this simulator, and a signed-in UI test run
+/// leaves its account's flags and developer unlock behind, so a screen drawn with the real
+/// flags changes with whatever ran before it.
+private final class SnapshotBetaFlags: BetaFlags {
+    override func hasEnabled(_ option: Option) -> Bool {
+        option.availability == .shipped || option == .groupMoneyUI
+    }
+    override func showsGroupMoneyUI(isStaff: Bool) -> Bool { true }
+    override var hasVisibleOptions: Bool { true }
+    override var canSwitchAccounts: Bool { false }
+    override var canViewAccountInfo: Bool { false }
+}
+
+/// A text size a snapshot is recorded at.
+enum SnapshotTextSize: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case standard = "default"
+    case xxxLarge
+    case ax5
+
+    /// The UIKit trait value for this size.
+    var contentSizeCategory: UIContentSizeCategory {
+        switch self {
+        case .standard: .large
+        case .xxxLarge: .extraExtraExtraLarge
+        case .ax5:      .accessibilityExtraExtraExtraLarge
+        }
+    }
+
+    /// The SwiftUI environment value for this size.
+    var dynamicTypeSize: DynamicTypeSize {
+        switch self {
+        case .standard: .large
+        case .xxxLarge: .xxxLarge
+        case .ax5:      .accessibility5
+        }
+    }
+
+    var testDescription: String { rawValue }
+}
+
+/// Renders a view in a window at a given text size and compares it with its baseline.
+@MainActor
+enum LargeTextSnapshot {
+
+    /// The area a view is rendered into.
+    enum Frame {
+        /// The view's own height at the device width, for a single control.
+        case fitting
+        /// A full iPhone 17 Pro screen with its safe area, for a screen.
+        case device
+    }
+
+    /// Whether this run compares snapshots; see ``LargeTextSnapshotTests``.
+    nonisolated static var isRequested: Bool {
+        ProcessInfo.processInfo.environment["FLIPCASH_SNAPSHOTS"] != nil
+    }
+
+    private static let width: CGFloat = 402
+    private static let deviceHeight: CGFloat = 874
+    private static let deviceSafeArea = UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0)
+
+    private static let directory = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent() // Snapshots
+        .deletingLastPathComponent() // FlipcashTests
+        .deletingLastPathComponent() // repository root
+        .appendingPathComponent("FlipcashSnapshots/LargeText")
+        .path
+
+    /// Records an issue when `view` at `size` doesn't match `FlipcashSnapshots/LargeText/<name>.<size>.png`.
+    static func assert<V: View>(
+        _ view: V,
+        named name: String,
+        size: SnapshotTextSize,
+        frame: Frame = .fitting,
+        afterMount: () -> Void = {},
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        let image = render(view, size: size, frame: frame, afterMount: afterMount)
+        let failure = verifySnapshot(
+            of: image,
+            as: .image(precision: 0.995, perceptualPrecision: 0.98),
+            named: size.rawValue,
+            snapshotDirectory: directory,
+            testName: name
+        )
+        if let failure {
+            Issue.record(Comment(rawValue: failure), sourceLocation: sourceLocation)
+        }
+    }
+
+    private static func render<V: View>(_ view: V, size: SnapshotTextSize, frame: Frame, afterMount: () -> Void) -> UIImage {
+        // The trait reaches UIKit-drawn text such as navigation titles; the environment reaches
+        // SwiftUI directly. Reduce Motion stops the swipe shimmer, so a capture doesn't depend on
+        // when it's taken.
+        let root = view
+            .environment(\.dynamicTypeSize, size.dynamicTypeSize)
+            .environment(\._accessibilityReduceMotion, true)
+        let host = UIHostingController(rootView: root)
+        host.view.backgroundColor = UIColor(Color.backgroundMain)
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map(UIWindow.init(windowScene:)) ?? UIWindow()
+        window.overrideUserInterfaceStyle = .dark
+        window.traitOverrides.preferredContentSizeCategory = size.contentSizeCategory
+        window.frame = CGRect(x: 0, y: 0, width: width, height: deviceHeight)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        afterMount()
+
+        // The device's own insets differ between simulators, so they're replaced with fixed ones.
+        let inset = window.safeAreaInsets
+        let target = frame == .device ? deviceSafeArea : .zero
+        host.additionalSafeAreaInsets = UIEdgeInsets(
+            top: target.top - inset.top,
+            left: target.left - inset.left,
+            bottom: target.bottom - inset.bottom,
+            right: target.right - inset.right
+        )
+
+        if frame == .fitting {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            let fitted = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+            window.frame.size.height = min(ceil(fitted.height), deviceHeight)
+        }
+        host.view.frame = window.bounds
+        RunLoop.main.run(until: Date().addingTimeInterval(frame == .device ? 1.0 : 0.5))
+        host.view.layoutIfNeeded()
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let image = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        }
+        window.isHidden = true
+        return image
+    }
+}

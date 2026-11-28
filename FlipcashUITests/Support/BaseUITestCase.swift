@@ -27,6 +27,9 @@ class BaseUITestCase: XCTestCase {
     /// Beta-flag option rawValues to enable for the test via `--beta-flags`.
     var enabledBetaFlags: [String] { [] }
 
+    /// Launch arguments appended after the defaults, such as a text size.
+    var additionalLaunchArguments: [String] { [] }
+
     override func setUp() async throws {
         try await super.setUp()
         continueAfterFailure = false
@@ -36,6 +39,7 @@ class BaseUITestCase: XCTestCase {
         if !enabledBetaFlags.isEmpty {
             app.launchArguments.append("--beta-flags=\(enabledBetaFlags.joined(separator: ","))")
         }
+        app.launchArguments += additionalLaunchArguments
 
         // The previous test's app instance can still be running here. The reset
         // API only promises that a running app "might" be terminated during the
