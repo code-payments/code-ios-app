@@ -136,6 +136,12 @@ public struct AppFont: Hashable, Sendable {
         .system(size: pointSize(at: dynamicTypeSize), weight: weight)
     }
 
+    /// This token at exactly its default size at every text size, for text sized to a fixed
+    /// canvas, such as an avatar's monogram or a card's name.
+    public var fixedFont: Font {
+        .system(size: size, weight: weight)
+    }
+
     /// The app's three steps on SF: the bold weights land on Semibold.
     private static func appWeight(_ weight: Font.Weight) -> Font.Weight {
         switch weight {

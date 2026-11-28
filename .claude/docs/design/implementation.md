@@ -122,7 +122,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 27. `Image.system(_:)` with a `SystemSymbol` case or `Image.asset(_:)` with an `Asset` case, never `Image(systemName: "...")` with a string and never an emoji in a `Text`. `UI/Theme/Image+Symbols.swift:13-19`.
 28. `Screens/Settings/SettingsMyAccountScreen.swift:18-22`; `Screens/Main/Home/WalletScreen.swift:592-594`.
 29. `Screens/Main/Home/WalletScreen.swift:649-662`.
-30. `.app*` tokens (`AppFont`) through `.font(_:)`; `.font(.system(` on a `Text` and `.default(size:)` with a literal are the failures. `Theme/AppFonts.swift:12-37`; `Theme/FontBook.swift:105-172`.
+30. `.app*` tokens (`AppFont`) through `.font(_:)`; `.font(.system(` on a `Text` and `.default(size:)` with a literal are the failures. `Theme/AppFonts.swift:12-37`; `Theme/FontBook.swift:105-178`.
 31. `Screens/Main/Home/WalletScreen.swift:496-558`.
 
 ### Specifics: the code
@@ -175,9 +175,9 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 
 ### Needs a device: where to look
 
-- Dynamic Type: `.font(_:)` with an `AppFont` reads `dynamicTypeSize` from the environment, so a SwiftUI token follows a text size change live and holds under a `.dynamicTypeSize` clamp. It scales on the body text style's curve and is exactly its House Standard size at the default text size. `Theme/FontBook.swift:105-172`.
-- UIKit: a label set from a token scales live once `adjustsFontForContentSizeCategory` is on. Hand-built text (`UIFont.default(size:)`, attributed strings, measured rows) takes the size of the traits it is built under, so its owner rebuilds it on `UITraitPreferredContentSizeCategory`; the chat transcript reloads every row (`ChatViewController.swift:472`). `Theme/FontBook.swift:195-213`.
-- Fixed at every text size: the tab bar titles drawn into the tab image (`TabBarItemStyle.swift:121`, `HomeTabView.swift:192`), the bar button appearance set at launch (`AppDelegate.swift:356`), and any `default(fixedSize:)` or `fixedUIFont` caller.
+- Dynamic Type: `.font(_:)` with an `AppFont` reads `dynamicTypeSize` from the environment, so a SwiftUI token follows a text size change live and holds under a `.dynamicTypeSize` clamp. It scales on the body text style's curve and is exactly its House Standard size at the default text size. `Theme/FontBook.swift:105-178`.
+- UIKit: a label set from a token scales live once `adjustsFontForContentSizeCategory` is on. Hand-built text (`UIFont.default(size:)`, attributed strings, measured rows) takes the size of the traits it is built under, so its owner rebuilds it on `UITraitPreferredContentSizeCategory`; the chat transcript reloads every row (`ChatViewController.swift:472`). `Theme/FontBook.swift:201-219`.
+- Fixed at every text size: the tab bar titles drawn into the tab image (`TabBarItemStyle.swift:121`, `HomeTabView.swift:192`), the bar button appearance set at launch (`AppDelegate.swift:356`), text sized to a fixed canvas (the avatar monogram, `ContactAvatarView.swift:67`; the tip and group card names, `TipcardView.swift:81`, `GroupCardScreen.swift:164`), and any `default(fixedSize:)`, `fixedFont` or `fixedUIFont` caller.
 - Longest names: `SettingsRow`, the `TokenCardView` header, a chat bubble; the `Spacer(minLength:)` holds.
 - iOS 18 without glass: the `.ultraThinMaterial` open-card chrome, a `.clear` `PartialSheet`, the wallet's legacy pill clearance. `Screens/Main/Home/HomeTabView.swift:261`.
 - iOS 26: grouped glass sits in one `GlassContainer`.
