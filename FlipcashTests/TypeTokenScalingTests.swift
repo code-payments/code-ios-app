@@ -60,6 +60,15 @@ struct TypeTokenScalingTests {
         #expect(hosted.measure() == Self.referenceSize(.medium, at: .large))
     }
 
+    @Test("A fixed token stays at its default size, for text sized to a fixed canvas")
+    func swiftUIFixedTokenIgnoresContentSize() {
+        let hosted = HostedView(Text(Self.sample).font(AppFont.appTextMedium.fixedFont))
+        defer { hosted.tearDown() }
+
+        hosted.setContentSize(.accessibilityExtraExtraExtraLarge)
+        #expect(hosted.measure() == Self.referenceSize(.medium, at: .large))
+    }
+
     // MARK: - UIKit
 
     @Test("A UIKit token is SF at its House Standard size at the default text size", arguments: TypeTokenCase.uiKit)

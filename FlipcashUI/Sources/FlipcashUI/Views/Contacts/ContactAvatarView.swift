@@ -62,8 +62,9 @@ public struct ContactAvatarView: View {
                         case .initials(let text):
                             Text(text)
                                 // Scales with the avatar, preserving the default (44pt) avatar's
-                                // 16pt monogram proportions at any size.
-                                .font(.default(size: size * 16 / 44, weight: .bold))
+                                // 16pt monogram proportions at any size. Fixed at every text
+                                // size, since the circle doesn't grow with it.
+                                .font(AppFont.default(size: size * 16 / 44, weight: .bold).fixedFont)
                                 .foregroundStyle(initialsColor)
                         case .placeholder:
                             PeopleSilhouette(size: size)
