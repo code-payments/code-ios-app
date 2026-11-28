@@ -132,7 +132,8 @@ public class ChatColumnCell: UICollectionViewCell {
         contentView.addSubview(authorAvatar)
 
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
-        timeLabel.font = .default(size: 12, weight: .medium)
+        timeLabel.font = AppFont.default(size: 12, weight: .medium).uiFont
+        timeLabel.adjustsFontForContentSizeCategory = true
         timeLabel.textColor = Self.revealedTimeColor
         timeLabel.textAlignment = .right
         timeLabel.isAccessibilityElement = false

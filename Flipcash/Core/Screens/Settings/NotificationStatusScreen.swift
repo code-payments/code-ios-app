@@ -364,7 +364,7 @@ private struct StatusMark: View {
 
         var width: CGFloat { self == .small ? 16 : 26 }
         var height: CGFloat { self == .small ? 24 : 40 }
-        var glyph: Font { self == .small ? .appTextCaption : .appTextMedium }
+        var glyph: AppFont { self == .small ? .appTextCaption : .appTextMedium }
     }
 
     let status: NotificationStatus.Status

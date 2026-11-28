@@ -467,6 +467,29 @@ public final class ChatViewController: UICollectionViewController {
         }
         collectionView.addGestureRecognizer(timestampReveal.recognizer)
 
+        // Rows build their text, and ChatLayout measures them, at the text size they were
+        // configured at, so a new text size refills and remeasures every row. The row at the
+        // bottom edge stays put, so the reader keeps their place as the rows around it resize.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            let anchor = self.chatLayout.getContentOffsetSnapshot(from: .bottom)
+            // The handler runs before the new size reaches the collection view, and the restore
+            // below lays rows out on the spot, so without this they fill at the old size.
+            self.collectionView.updateTraitsIfNeeded()
+            guard let anchor else {
+                self.collectionView.reloadData()
+                return
+            }
+            let claim = self.positionClaim
+            self.collectionView.reloadData()
+            self.chatLayout.restoreContentOffset(with: anchor)
+            // The first restore positions by the estimate; once the rows self-size at the new text
+            // size, re-anchor so the row lands where it was.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.positionClaim == claim else { return }
+                self.chatLayout.restoreContentOffset(with: anchor)
+            }
+        }
+
         collectionView.reloadData()
     }
 
@@ -727,6 +750,16 @@ public final class ChatViewController: UICollectionViewController {
     }
 
     public override func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        // Row fonts resolve against the current trait environment, so every row takes the text
+        // size the transcript is shown at, overrides included.
+        var cell = UICollectionViewCell()
+        collectionView.traitCollection.performAsCurrent {
+            cell = dequeueConfiguredCell(at: indexPath)
+        }
+        return cell
+    }
+
+    private func dequeueConfiguredCell(at indexPath: IndexPath) -> UICollectionViewCell {
         let item = items[indexPath.item]
         logLiveCellMismatch(at: indexPath, expected: item.cellReuseIdentifier)
         // Dequeue by the item's `cellReuseIdentifier` — the same value folded into the diff
@@ -792,6 +825,12 @@ public final class ChatViewController: UICollectionViewController {
     /// Fills a message cell. Split out of `cellForItemAt` because an avatar landing re-runs it for
     /// the rows already on screen, which must render identically to a fresh dequeue.
     private func configure(_ cell: UICollectionViewCell, with message: ChatMessage) {
+        collectionView.traitCollection.performAsCurrent {
+            fill(cell, with: message)
+        }
+    }
+
+    private func fill(_ cell: UICollectionViewCell, with message: ChatMessage) {
         let width = collectionView.bounds.width > 0 ? collectionView.bounds.width : UIScreen.main.bounds.width
         // An attributed incoming row gives its leading gutter to the avatar, so the same fraction of
         // a narrower row — otherwise the widest bubbles in a group run past where they do in a DM.

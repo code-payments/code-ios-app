@@ -94,13 +94,16 @@ final class LinkWebCardView: UIView {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         panel.addSubview(imageView)
 
-        hostLabel.font = .default(size: 12, weight: .medium)
+        hostLabel.font = AppFont.default(size: 12, weight: .medium).uiFont
+        hostLabel.adjustsFontForContentSizeCategory = true
         hostLabel.textColor = Self.hostColor
         hostLabel.numberOfLines = 1
-        titleLabel.font = .default(size: 15, weight: .bold)
+        titleLabel.font = AppFont.default(size: 15, weight: .bold).uiFont
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = UIColor(Color.textMain)
         titleLabel.numberOfLines = 2
-        descriptionLabel.font = .default(size: 13, weight: .regular)
+        descriptionLabel.font = AppFont.default(size: 13, weight: .regular).uiFont
+        descriptionLabel.adjustsFontForContentSizeCategory = true
         descriptionLabel.textColor = Self.descriptionColor
         descriptionLabel.numberOfLines = 2
 

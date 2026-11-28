@@ -221,7 +221,7 @@ nonisolated struct CollectionPaySheetSides: Shape {
 struct CollectionPaymentInfoLine: View {
 
     let text: String
-    var font: Font = .appTextCaption
+    var font: AppFont = .appTextCaption
     var color: Color = .textSecondary
     let action: () -> Void
 

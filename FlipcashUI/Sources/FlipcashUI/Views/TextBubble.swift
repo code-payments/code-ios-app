@@ -11,14 +11,14 @@ import SwiftUI
 public struct TextBubble: View {
     
     public let style: Style
-    public let font: Font
+    public let font: AppFont
     public let text: String
     public let paddingVertical: CGFloat?
     public let paddingHorizontal: CGFloat?
     
     // MARK: - Init -
     
-    public init(style: Style, font: Font = .appTextSmall, text: String, paddingVertical: CGFloat? = nil, paddingHorizontal: CGFloat? = nil) {
+    public init(style: Style, font: AppFont = .appTextSmall, text: String, paddingVertical: CGFloat? = nil, paddingHorizontal: CGFloat? = nil) {
         self.style = style
         self.font = font
         self.text = text

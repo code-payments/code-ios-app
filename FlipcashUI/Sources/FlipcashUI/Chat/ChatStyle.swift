@@ -39,8 +39,8 @@ enum ChatStyle {
     /// The widest a bubble may grow, as a share of the transcript's width.
     static let maxWidthFraction = ChatPhotoBubbleLayout.widthFraction
 
-    /// The message body font.
-    static let bodyFont: UIFont = .default(size: bodySize, weight: bodyWeight)
+    /// The message body font for the current trait environment.
+    static var bodyFont: UIFont { .default(size: bodySize, weight: bodyWeight) }
 
     /// Paragraph attributes that hold `font` to the body's line height, with the extra leading
     /// split above and below the glyphs rather than all of it landing on top.

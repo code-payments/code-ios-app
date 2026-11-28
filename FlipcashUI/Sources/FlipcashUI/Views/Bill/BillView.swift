@@ -341,11 +341,11 @@ private nonisolated struct BillClipShape: Shape {
 
 private extension GeometryProxy {
     
-    var valueFont: Font {
+    var valueFont: AppFont {
         .default(size: ceil(size.width * 0.12), weight: .bold)
     }
     
-    var mintFont: Font {
+    var mintFont: AppFont {
         .default(size: ceil(size.width * 0.024), weight: .regular)
     }
     

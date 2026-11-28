@@ -29,12 +29,12 @@ public struct PaymentRequestCard: View {
                 .foregroundStyle(Color.textSecondary)
 
             Text(content?.title ?? "Request title")
-                .font(isCollection ? Font.appTextSmall : Font.appTextLarge)
+                .font(isCollection ? AppFont.appTextSmall : AppFont.appTextLarge)
                 .foregroundStyle(isCollection ? Color.textSecondary : Color.textMain)
                 .lineLimit(2)
 
             Text(content?.progressLine ?? "$0 paid, $0 requested")
-                .font(isCollection ? Font.appTextLarge : Font.appTextSmall)
+                .font(isCollection ? AppFont.appTextLarge : AppFont.appTextSmall)
                 .foregroundStyle(isCollection ? Color.textMain : Color.textSecondary)
 
             if let content {

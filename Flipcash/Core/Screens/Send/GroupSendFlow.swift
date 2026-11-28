@@ -229,6 +229,7 @@ struct SelectPeopleList: View {
 private struct GroupSendConfirmSheet: View {
 
     @Environment(AppRouter.self) private var router
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let viewModel: GroupSendViewModel
 
@@ -249,18 +250,18 @@ private struct GroupSendConfirmSheet: View {
         }
     }
 
-    /// Half of ``Font/appDisplayLarge``'s size, as "each" sits on the chat's cash card.
-    private static let eachFont: Font = .default(size: UIFont.appDisplayLarge.pointSize / 2, weight: .medium)
+    /// Half of ``AppFont/appDisplayLarge``'s size, as "each" sits on the chat's cash card.
+    private static let eachFont = AppFont.default(size: AppFont.appDisplayLarge.size / 2, weight: .medium)
 
     /// The amount, followed by a smaller "each" for a group. One `Text`, so the runs share a
     /// baseline and shrink together, and "each" never wraps.
     private var amountLine: Text {
         var line = AttributedString(viewModel.eachAmountLabel ?? "")
-        line.swiftUI.font = Font.appDisplayLarge
+        line.swiftUI.font = AppFont.appDisplayLarge.font(at: dynamicTypeSize)
         line.swiftUI.foregroundColor = Color.textMain
         if viewModel.isSplitAcrossSelection {
             var each = AttributedString(" each")
-            each.swiftUI.font = Self.eachFont
+            each.swiftUI.font = Self.eachFont.font(at: dynamicTypeSize)
             each.swiftUI.foregroundColor = Color.textSecondary
             line.append(each)
         }

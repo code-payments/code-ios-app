@@ -55,7 +55,7 @@ extension Bubble {
             }
         }
         
-        var font: Font {
+        var font: AppFont {
             switch self {
             case .regular:    return .appTextHeading
             case .large:      return .appTextSmall

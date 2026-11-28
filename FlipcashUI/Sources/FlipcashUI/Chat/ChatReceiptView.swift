@@ -318,9 +318,10 @@ private final class ChatReceiptFace: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
 
-        status.font = .default(size: Self.fontSize, weight: .bold)
-        time.font = .default(size: Self.fontSize, weight: .medium)
+        status.font = AppFont.default(size: Self.fontSize, weight: .bold).uiFont
+        time.font = AppFont.default(size: Self.fontSize, weight: .medium).uiFont
         for label in [status, time] {
+            label.adjustsFontForContentSizeCategory = true
             label.textColor = textColor
             label.numberOfLines = 1
         }

@@ -28,7 +28,7 @@ final class SendBackRowView: UIControl {
     private static let actionFill = UIColor(Color.textMain)
     private static let actionText = UIColor(Color.backgroundMain)
     /// The card's caption style, so "Sent Back" reads as one of the card's lines.
-    private static let footerFont = UIFont.appTextHeading
+    private static var footerFont: UIFont { .appTextHeading }
     private static let footerColor = ChatCashCardCell.secondaryColor
     /// The footer's top edge: the app's list-row divider (`Row`'s `vSeparator`), one pixel thick.
     private static let dividerColor = UIColor(Color.rowSeparator)
@@ -45,6 +45,7 @@ final class SendBackRowView: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
         label.textAlignment = .center
+        label.adjustsFontForContentSizeCategory = true
         label.translatesAutoresizingMaskIntoConstraints = false
         spinner.color = Self.actionText
         spinner.hidesWhenStopped = true

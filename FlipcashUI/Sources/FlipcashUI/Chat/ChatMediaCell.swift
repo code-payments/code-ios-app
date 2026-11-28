@@ -158,7 +158,8 @@ public final class ChatMediaCell: ChatColumnCell {
         imageBubble.isAccessibilityElement = true
         imageBubble.accessibilityLabel = "Photo"
         unavailableLabel.text = ChatMediaStrings.undecryptable
-        unavailableLabel.font = .default(size: 14, weight: .medium)
+        unavailableLabel.font = AppFont.default(size: 14, weight: .medium).uiFont
+        unavailableLabel.adjustsFontForContentSizeCategory = true
         unavailableLabel.textColor = UIColor(Color.textMain)
         // Laid over the photo's BlurHash, so it keeps the dark ink whatever the appearance.
         unavailableLabel.overrideUserInterfaceStyle = .dark
@@ -198,7 +199,8 @@ public final class ChatMediaCell: ChatColumnCell {
             card.translatesAutoresizingMaskIntoConstraints = false
             card.transform = CGAffineTransform(rotationAngle: position == 0 ? -Self.stackFanAngle : Self.stackFanAngle)
         }
-        stackCountLabel.font = .default(size: 13, weight: .semibold)
+        stackCountLabel.font = AppFont.default(size: 13, weight: .semibold).uiFont
+        stackCountLabel.adjustsFontForContentSizeCategory = true
         stackCountLabel.textColor = .white
         stackCountLabel.translatesAutoresizingMaskIntoConstraints = false
         stackCountPill.contentView.addSubview(stackCountLabel)

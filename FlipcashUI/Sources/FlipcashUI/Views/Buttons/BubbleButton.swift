@@ -11,11 +11,11 @@ import SwiftUI
 /// A small white capsule holding one short label, with the house press.
 public struct BubbleButton: View {
     
-    public let font: Font
+    public let font: AppFont
     public let text: String
     public let action: VoidAction
     
-    public init(font: Font = .appTextMedium, text: String, action: @escaping VoidAction) {
+    public init(font: AppFont = .appTextMedium, text: String, action: @escaping VoidAction) {
         self.font = font
         self.text = text
         self.action = action

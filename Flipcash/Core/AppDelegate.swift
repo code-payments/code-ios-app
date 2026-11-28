@@ -352,7 +352,8 @@ private extension AppDelegate {
         ]
 
         let buttonAttributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.appBarButton,
+            // Set once at launch; bar buttons keep their size and rely on the large content viewer.
+            .font: AppFont.appBarButton.fixedUIFont,
             .foregroundColor: UIColor(.textMain),
         ]
 
