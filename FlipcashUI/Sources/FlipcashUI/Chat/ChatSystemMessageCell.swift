@@ -21,8 +21,8 @@ public final class ChatSystemMessageCell: UICollectionViewCell {
     private static let verticalPadding: CGFloat = 6
     private static let textMaxWidth: CGFloat = 250
     private static let textColor = UIColor(Color.textSecondary)
-    private static let font = UIFont.appTextCaption
-    private static let linkFont = UIFont.default(size: 12, weight: .bold)
+    private static var font: UIFont { AppFont.appTextCaption.uiFont(compatibleWith: .current) }
+    private static var linkFont: UIFont { .default(size: 12, weight: .bold) }
 
     private let label = UILabel()
     private var userLink: SystemNoticeUserLink?
@@ -58,16 +58,19 @@ public final class ChatSystemMessageCell: UICollectionViewCell {
     /// Shows `text` unmodified, centred and wrapped at 250 points. `userLink`'s name is drawn bold,
     /// and a tap on it calls `onUserTap`; a nil `onUserTap` leaves it inert.
     public func configure(text: String, userLink: SystemNoticeUserLink? = nil, onUserTap: ((UserID) -> Void)? = nil) {
+        let font = Self.font
+        // 18pt at the default text size, and the font's own line height once the text outgrows it.
+        let lineHeight = max(Self.lineHeight, font.lineHeight)
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = Self.lineHeight
-        style.maximumLineHeight = Self.lineHeight
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
         style.alignment = .center
         let attributed = NSMutableAttributedString(string: text, attributes: [
-            .font: Self.font,
+            .font: font,
             .foregroundColor: Self.textColor,
             .paragraphStyle: style,
-            // Fixed line boxes sit the glyphs on the bottom; this centres them in the 18pt box.
-            .baselineOffset: (Self.lineHeight - Self.font.lineHeight) / 2,
+            // Fixed line boxes sit the glyphs on the bottom; this centres them in the line box.
+            .baselineOffset: (lineHeight - font.lineHeight) / 2,
         ])
         let link = userLink.flatMap { NSMaxRange($0.range) <= attributed.length ? $0 : nil }
         if let link {

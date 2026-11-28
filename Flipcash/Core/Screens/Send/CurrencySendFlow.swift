@@ -241,7 +241,6 @@ private struct CurrencySelectRecipientScreen: View {
                 "",
                 text: $query,
                 prompt: Text("Search")
-                    .font(.appTextBody)
                     .foregroundStyle(Color.sendSearchPrompt)
             )
             .font(.appTextBody)

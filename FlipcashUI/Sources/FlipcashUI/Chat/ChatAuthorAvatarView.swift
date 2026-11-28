@@ -51,7 +51,7 @@ final class ChatAuthorAvatarView: UIView {
 
         // Scales the 44pt avatar's 16pt monogram down to this size, the way `ContactAvatarView` does.
         // White in both appearances, because the gradient under it stays dark.
-        monogram.font = .default(size: Self.size * 16 / 44, weight: .bold)
+        monogram.font = .default(fixedSize: Self.size * 16 / 44, weight: .bold)
         monogram.textColor = .white
         monogram.textAlignment = .center
         monogram.translatesAutoresizingMaskIntoConstraints = false

@@ -73,7 +73,8 @@ public final class ChatInviteCardCell: UICollectionViewCell {
         // The sender line is laid out as the transcript lays out an incoming group message: the
         // name 4pt above the bubble, the face in the leading gutter beside the bubble's top.
         senderName.translatesAutoresizingMaskIntoConstraints = false
-        senderName.font = .default(size: 12, weight: .medium)
+        senderName.font = AppFont.default(size: 12, weight: .medium).uiFont
+        senderName.adjustsFontForContentSizeCategory = true
         senderName.textColor = UIColor(Color.textMain.opacity(0.5))
         senderName.text = Self.senderName
         fadeHost.addSubview(senderName)

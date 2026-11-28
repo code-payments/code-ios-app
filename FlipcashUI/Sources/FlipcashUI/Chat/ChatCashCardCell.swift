@@ -22,11 +22,11 @@ public final class ChatCashCardCell: ChatColumnCell {
 
     public static let reuseIdentifier = "ChatCashCardCell"
 
-    private static let amountFont = UIFont.default(size: ChatStyle.cardAmountSize, weight: .semibold)
+    private static var amountFont: UIFont { .default(size: ChatStyle.cardAmountSize, weight: .semibold) }
     // Medium weight at half the amount's size, in the caption's colour, on the amount's line.
-    private static let eachFont = UIFont.default(size: amountFont.pointSize / 2, weight: .medium)
+    private static var eachFont: UIFont { .default(size: ChatStyle.cardAmountSize / 2, weight: .medium) }
     // The "~" before the smallest of uneven parts: the amount's weight at 70% of its size.
-    private static let approximateFont = UIFont.default(size: (amountFont.pointSize * 0.7).rounded(), weight: .semibold)
+    private static var approximateFont: UIFont { .default(size: (ChatStyle.cardAmountSize * 0.7).rounded(), weight: .semibold) }
     /// The card's secondary lines; the Send Back footer uses it too.
     static let secondaryColor = ChatStyle.secondaryText
 
@@ -85,7 +85,8 @@ public final class ChatCashCardCell: ChatColumnCell {
 
         card.translatesAutoresizingMaskIntoConstraints = false
 
-        captionLabel.font = .default(size: ChatStyle.cardLabelSize, weight: .regular)
+        captionLabel.font = AppFont.default(size: ChatStyle.cardLabelSize, weight: .regular).uiFont
+        captionLabel.adjustsFontForContentSizeCategory = true
         captionLabel.textColor = Self.secondaryColor
 
         amountLabel.font = Self.amountFont
@@ -95,18 +96,21 @@ public final class ChatCashCardCell: ChatColumnCell {
         amountLabel.minimumScaleFactor = 0.5
         amountLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        totalLabel.font = .default(size: ChatStyle.cardLabelSize, weight: .regular)
+        totalLabel.font = AppFont.default(size: ChatStyle.cardLabelSize, weight: .regular).uiFont
+        totalLabel.adjustsFontForContentSizeCategory = true
         totalLabel.textColor = Self.secondaryColor
 
         configureCircle(coinIcon, diameter: ChatStyle.cardBadgeSize)
-        tokenLabel.font = .default(size: ChatStyle.cardLabelSize, weight: .semibold)
+        tokenLabel.font = AppFont.default(size: ChatStyle.cardLabelSize, weight: .semibold).uiFont
+        tokenLabel.adjustsFontForContentSizeCategory = true
         tokenLabel.textColor = ChatStyle.secondaryText
         tokenRow.addArrangedSubview(coinIcon)
         tokenRow.addArrangedSubview(tokenLabel)
         tokenRow.spacing = 6
         tokenRow.alignment = .center
 
-        counterpartLabel.font = .default(size: ChatStyle.cardLabelSize, weight: .regular)
+        counterpartLabel.font = AppFont.default(size: ChatStyle.cardLabelSize, weight: .regular).uiFont
+        counterpartLabel.adjustsFontForContentSizeCategory = true
         counterpartLabel.textColor = Self.secondaryColor
         counterpartLabel.lineBreakMode = .byTruncatingMiddle
         counterpartLabel.translatesAutoresizingMaskIntoConstraints = false

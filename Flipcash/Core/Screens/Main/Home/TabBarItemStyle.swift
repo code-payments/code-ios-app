@@ -117,5 +117,6 @@ enum TabBarItemStyle {
         .withRenderingMode(.alwaysOriginal)
     }
 
-    private static let titleFont = UIFont.default(size: titleSize, weight: .semibold)
+    // Drawn into the fixed-size tab image, so it keeps its size at every text size.
+    private static let titleFont = UIFont.default(fixedSize: titleSize, weight: .semibold)
 }

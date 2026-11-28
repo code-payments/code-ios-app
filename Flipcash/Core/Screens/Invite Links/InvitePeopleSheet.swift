@@ -201,7 +201,7 @@ struct InviteLinkCard: View {
     private static let pillFill = Color.white.opacity(0.06)
     /// The caption and Approve New Members subtitle. Figma has Inter Regular 13 at white 60%;
     /// Medium at 68% matches its weight in the app face.
-    private static let secondaryFont = Font.default(size: 13, weight: .medium)
+    private static let secondaryFont = AppFont.default(size: 13, weight: .medium)
     private static let secondaryText = Color.white.opacity(0.68)
 
     var body: some View {

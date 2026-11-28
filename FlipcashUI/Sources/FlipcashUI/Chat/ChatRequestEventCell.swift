@@ -22,8 +22,8 @@ public final class ChatRequestEventCell: UICollectionViewCell {
     private static let verticalPadding: CGFloat = 6
     static let textMaxWidth: CGFloat = 250
     private static let textColor = UIColor(Color.textSecondary)
-    private static let font = UIFont.appTextCaption
-    private static let emphasisFont = UIFont.default(size: 12, weight: .bold)
+    private static var font: UIFont { AppFont.appTextCaption.uiFont(compatibleWith: .current) }
+    private static var emphasisFont: UIFont { .default(size: 12, weight: .bold) }
 
     static let ringDiameter: CGFloat = 14
     private static let ringGap: CGFloat = 4

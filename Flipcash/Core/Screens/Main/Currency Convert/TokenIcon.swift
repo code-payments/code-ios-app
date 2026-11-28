@@ -36,7 +36,7 @@ struct TokenIconWithName: View {
     let monogramID: String
     let name: String
     var iconSize: CGFloat = 24
-    var font: Font = .appTextMedium
+    var font: AppFont = .appTextMedium
 
     var body: some View {
         HStack(spacing: 8) {

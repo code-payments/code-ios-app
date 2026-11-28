@@ -93,7 +93,8 @@ final class MessageMenuView: UIView {
                 height: Self.headerHeight
             ))
             label.text = header
-            label.font = .default(size: 13, weight: .regular)
+            // The menu is laid out on fixed row heights, so its header keeps its size.
+            label.font = .default(fixedSize: 13, weight: .regular)
             label.textColor = Self.headerColor
             label.autoresizingMask = [.flexibleWidth]
             label.isAccessibilityElement = true

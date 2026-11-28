@@ -439,7 +439,7 @@ struct GroupMoneyShellSpecTests {
         let title = try #require(Self.barElement(labelled: "Groups", in: bar)).accessibilityFrame
         #expect(title.maxX < bar.bounds.midX, "title \(title) in bar \(bar.bounds)")
         // Set in the large title token, not the bar's own title size.
-        #expect(title.height >= UIFont.appTitleLarge.lineHeight - 1, "title \(title)")
+        #expect(title.height >= AppFont.appTitleLarge.uiFont(compatibleWith: bar.traitCollection).lineHeight - 1, "title \(title)")
         #expect(Self.barElement(labelled: "New group", in: bar) != nil)
     }
 

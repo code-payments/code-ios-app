@@ -115,17 +115,20 @@ final class ChatQuotePanelView: UIView {
         addSubview(rule)
 
         authorLabel.font = .appTextHeading
+        authorLabel.adjustsFontForContentSizeCategory = true
         authorLabel.numberOfLines = 1
         authorLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(authorLabel)
 
-        snippetLabel.font = .default(size: 12, weight: .medium)
+        snippetLabel.font = AppFont.default(size: 12, weight: .medium).uiFont
+        snippetLabel.adjustsFontForContentSizeCategory = true
         // Two, matching the composer's strip: one line truncated most quoted sentences mid-clause,
         // which left the reply pointing at something the reader still had to go and open.
         snippetLabel.numberOfLines = 2
         snippetLabel.lineBreakMode = .byTruncatingTail
 
-        tokenLabel.font = .default(size: 12, weight: .medium)
+        tokenLabel.font = AppFont.default(size: 12, weight: .medium).uiFont
+        tokenLabel.adjustsFontForContentSizeCategory = true
         tokenLabel.textColor = Self.tokenColor(onSent: false)
         tokenLabel.numberOfLines = 1
 

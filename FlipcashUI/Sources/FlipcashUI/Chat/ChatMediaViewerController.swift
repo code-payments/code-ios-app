@@ -304,7 +304,8 @@ public final class ChatMediaViewerController: UIViewController, UIScrollViewDele
             view.insertSubview(scrim, aboveSubview: pager)
         }
 
-        pageCounter.font = .default(size: 15, weight: .semibold)
+        pageCounter.font = AppFont.default(size: 15, weight: .semibold).uiFont
+        pageCounter.adjustsFontForContentSizeCategory = true
         pageCounter.textColor = .white
         pageCounter.translatesAutoresizingMaskIntoConstraints = false
         pageCounterPill.contentView.addSubview(pageCounter)

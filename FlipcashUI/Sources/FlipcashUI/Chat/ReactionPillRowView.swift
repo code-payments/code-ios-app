@@ -669,7 +669,8 @@ private final class ReactionAddButton: UIControl {
     convenience init(title: String, accessibilityLabel: String) {
         let label = UILabel()
         label.text = title
-        label.font = .default(size: ChatStyle.pillCountSize, weight: .semibold)
+        label.font = AppFont.default(size: ChatStyle.pillCountSize, weight: .semibold).uiFont
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = ChatStyle.secondaryText
         label.textAlignment = .center
         self.init(icon: nil, label: label, accessibilityLabel: accessibilityLabel)

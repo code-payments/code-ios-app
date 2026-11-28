@@ -19,7 +19,7 @@ enum EditedMarker {
 
     /// The receipt line's type and color, so the two pieces of bubble metadata read as one family
     /// rather than drifting apart. WhatsApp sets its marker at the timestamp's size, not the body's.
-    static let font: UIFont = .default(size: 11, weight: .medium)
+    static var font: UIFont { AppFont.default(size: 11, weight: .medium).uiFont }
     static let color: UIColor = ChatReceiptView.defaultColor
 
     /// Inset from the bubble's trailing edge — the body's own inset, so the marker lines up with
@@ -42,6 +42,7 @@ enum EditedMarker {
         let label = UILabel()
         label.text = text
         label.font = font
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = color
         // A bubble's body carries the marker in its reservation run, so VoiceOver reads it in place
         // and this label would only repeat it. A row that draws the marker on its own — with no

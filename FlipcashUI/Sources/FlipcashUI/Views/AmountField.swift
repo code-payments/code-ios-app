@@ -18,7 +18,7 @@ public struct AmountField: View {
     public let suffix: String?
     /// Type token for the amount digits. Defaults to `.appDisplayLarge`; the
     /// Convert/Get amount header overrides it with `.appDisplayExtraLarge`.
-    public let font: Font
+    public let font: AppFont
     /// Height of the amount line — must fit `font`.
     public let height: CGFloat
 
@@ -42,7 +42,7 @@ public struct AmountField: View {
         )
     }
     
-    public init(content: Binding<String>, defaultValue: DefaultValue, prefix: Prefix, formatter: NumberFormatter, suffix: String?, font: Font = .appDisplayLarge, height: CGFloat = 70) {
+    public init(content: Binding<String>, defaultValue: DefaultValue, prefix: Prefix, formatter: NumberFormatter, suffix: String?, font: AppFont = .appDisplayLarge, height: CGFloat = 70) {
         self._content = content
         self.defaultValue = defaultValue
         self.prefix = prefix
