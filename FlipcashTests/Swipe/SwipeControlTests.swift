@@ -36,3 +36,27 @@ struct SwipeControlTests {
         #expect(!SwipeControl.shouldCommit(percent: 0.5, velocity: 1000))
     }
 }
+
+@Suite("SwipeControl idle motion")
+struct SwipeIdleMotionTests {
+
+    @Test("With neither setting on, the effects run while the scene is active and pause otherwise")
+    func followsScenePhase() {
+        #expect(SwipeIdleMotion.resolve(reduceMotion: false, isLowPower: false, isSceneActive: true) == .running)
+        #expect(SwipeIdleMotion.resolve(reduceMotion: false, isLowPower: false, isSceneActive: false) == .paused)
+    }
+
+    @Test(
+        "Reduce Motion or Low Power Mode holds the effects still in any phase",
+        arguments: [(true, false), (false, true), (true, true)],
+        [true, false]
+    )
+    func settingsHoldStill(settings: (reduceMotion: Bool, isLowPower: Bool), isSceneActive: Bool) {
+        let motion = SwipeIdleMotion.resolve(
+            reduceMotion: settings.reduceMotion,
+            isLowPower: settings.isLowPower,
+            isSceneActive: isSceneActive
+        )
+        #expect(motion == .still)
+    }
+}
