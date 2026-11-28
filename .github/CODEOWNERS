@@ -1,0 +1,37 @@
+# Craft review: UI, motion and design-system paths route to @bmc08gt.
+# Paths not listed here have no code owner. When several lines match a file, the last one wins.
+
+# Design system: theme and color tokens, fonts, metrics, haptics, transitions,
+# the swipe lens shader, the UI asset catalog, and shared SwiftUI and UIKit views.
+# Package.swift is left out so dependency bumps don't need a craft review.
+/FlipcashUI/Sources/ @bmc08gt
+
+# App screens and views. Screens/ also holds the view models and stores that sit next to
+# each screen; CODEOWNERS can't exclude files, so the folder is owned whole.
+/Flipcash/Core/Screens/ @bmc08gt
+/Flipcash/Core/ContainerScreen.swift @bmc08gt
+/Flipcash/UI/ @bmc08gt
+/Flipcash/Views/ @bmc08gt
+
+# Sheet presentation and the edge swipe-back gesture. The rest of Navigation is routing.
+/Flipcash/Core/Navigation/AppRouter+NestedSheet.swift @bmc08gt
+/Flipcash/Core/Navigation/AppRouter+SheetPresentation.swift @bmc08gt
+/Flipcash/Core/Navigation/EdgeOnlySwipeBack.swift @bmc08gt
+/Flipcash/Core/Navigation/RootSheetHost.swift @bmc08gt
+
+# Extension views.
+/ShareExtension/ShareComposeBar.swift @bmc08gt
+/ShareExtension/ShareRootView.swift @bmc08gt
+/NotificationContent/NotificationTranscriptView.swift @bmc08gt
+
+# Asset catalogs and the app icon, wherever they live.
+*.xcassets/ @bmc08gt
+*.icon/ @bmc08gt
+
+# Design docs, and the settings file that registers the flipcash-design plugin.
+/.claude/docs/design/ @bmc08gt
+/.claude/settings.json @bmc08gt
+
+# The review gate itself.
+/.github/CODEOWNERS @bmc08gt
+/.github/pull_request_template.md @bmc08gt
