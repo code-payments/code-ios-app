@@ -42,6 +42,10 @@ xcrun simctl openurl <udid> "flipcash://login#e=$KEY"
 The account has balances (USDF + launchpad currencies) and a "Raul Riera" contact with an
 existing DM conversation. Small sends ($0.01) are the established probe amount.
 
+Other sessions sign in to the same account, so opening a conversation marks it read for them too.
+Open only conversations with no unread badge. During #1314's captures a group's unread count fell
+from 6 to 4 that way.
+
 ## Driving the UI
 
 Drive the simulator through loupe (`~/dev/loupe`, "Agent API" in its README), not the Claude
@@ -95,3 +99,7 @@ kill -INT %1; ffmpeg -loglevel error -i /tmp/v.mp4 -vf fps=30 /tmp/f_%03d.png
   Send Cash ($0.01) → back → the row must show "You sent $0.01 of <currency>" in-session.
 - **Cold-start parity:** `simctl terminate` + relaunch → hydrate from SQLite must show the
   same previews as the live session did.
+- **Live Dynamic Type:** with the app running, switch the text size large → AX5 → large and compare
+  each step with a cold launch at that size. After one switch, rows filled at the old size can look
+  like rows filled at the new one. In #1310 transcript rows stayed one size behind, and only the
+  second switch showed it.
