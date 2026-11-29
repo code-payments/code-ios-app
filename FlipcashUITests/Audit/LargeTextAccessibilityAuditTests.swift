@@ -44,7 +44,7 @@ class LargeTextAuditTestCase: BaseUITestCase {
     }
 }
 
-/// Screens that need no account, so they run on CI.
+/// Screens that need no account.
 final class LargeTextAuditSignedOutTests: LargeTextAuditTestCase {
 
     func testIntro() throws {
@@ -77,8 +77,8 @@ final class LargeTextAuditSignedOutTests: LargeTextAuditTestCase {
     }
 }
 
-/// The signed-in tabs and Settings. Skips without `FLIPCASH_UI_TEST_ACCESS_KEY`, which CI doesn't
-/// have. Navigation only: nothing here sends or changes the account.
+/// The signed-in tabs and Settings. Skips without `FLIPCASH_UI_TEST_ACCESS_KEY`. Navigation only:
+/// nothing here sends or changes the account.
 final class LargeTextAuditSignedInTests: LargeTextAuditTestCase {
 
     override var requiresAuthentication: Bool { true }
