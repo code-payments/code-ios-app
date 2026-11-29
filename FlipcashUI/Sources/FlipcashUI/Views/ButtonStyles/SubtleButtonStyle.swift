@@ -19,7 +19,6 @@ import SwiftUI
 /// ```
 public struct SubtleButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let isCompact: Bool
     private var backing: AnyShapeStyle?
@@ -30,28 +29,24 @@ public struct SubtleButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        let sizing = ControlSizing(
-            height: isCompact ? Metrics.buttonHeightThin : Metrics.buttonHeight,
-            font: .appTextMedium,
-            dynamicTypeSize: dynamicTypeSize
-        )
-        return configuration.label
+        configuration.label
             .font(.appTextMedium)
-            .controlLabel(sizing, minimumScaleFactor: 0.8)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .padding(.horizontal, Metrics.buttonPadding)
             .foregroundStyle(isEnabled ? Color.textMain : Color.textMain.opacity(0.2))
             .frame(maxWidth: .infinity)
-            .controlFrame(sizing)
+            .frame(height: isCompact ? Metrics.buttonHeightThin : Metrics.buttonHeight)
             .background {
                 ZStack {
                     if let backing {
-                        ControlCapsule(sizing).fill(backing)
+                        Capsule().fill(backing)
                     }
-                    ControlCapsule(sizing)
+                    Capsule()
                         .fill(Color.actionSecondary)
                 }
             }
-            .contentShape(ControlCapsule(sizing))
+            .contentShape(Capsule())
             .buttonPress(isPressed: configuration.isPressed)
     }
 

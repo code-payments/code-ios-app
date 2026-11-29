@@ -379,18 +379,15 @@ struct PublicGroupOutlineButtonStyle: ButtonStyle {
 struct PublicGroupCapsuleButtonStyle: ButtonStyle {
 
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func makeBody(configuration: Configuration) -> some View {
-        let sizing = ControlSizing(height: Self.height, font: .appTextMedium, dynamicTypeSize: dynamicTypeSize)
-        return configuration.label
+        configuration.label
             .font(.appTextMedium)
-            .publicGroupCapsuleLabel(sizing)
             .foregroundStyle(isEnabled ? Color.textAction : Color.textMain.opacity(0.2))
             .frame(maxWidth: .infinity)
-            .controlFrame(sizing)
-            .background(isEnabled ? Color.action : Color.action.opacity(0.1), in: ControlCapsule(sizing))
-            .contentShape(ControlCapsule(sizing))
+            .frame(height: Self.height)
+            .background(isEnabled ? Color.action : Color.action.opacity(0.1), in: Capsule())
+            .contentShape(Capsule())
             .modifier(PublicGroupButtonPress(isPressed: configuration.isPressed))
     }
 
@@ -406,46 +403,21 @@ struct PublicGroupCapsuleButtonStyle: ButtonStyle {
 struct PublicGroupClosingButtonStyle: ButtonStyle {
 
     @Environment(\.bleedPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func makeBody(configuration: Configuration) -> some View {
-        let sizing = ControlSizing(height: PublicGroupCapsuleButtonStyle.height, font: .appTextMedium, dynamicTypeSize: dynamicTypeSize)
-        return configuration.label
+        configuration.label
             .font(.appTextMedium)
-            .publicGroupCapsuleLabel(sizing)
             .foregroundStyle(labelStyle)
             .tint(labelStyle)
             .frame(maxWidth: .infinity)
-            .controlFrame(sizing)
-            .background(palette.controlTint, in: ControlCapsule(sizing))
-            .contentShape(ControlCapsule(sizing))
+            .frame(height: PublicGroupCapsuleButtonStyle.height)
+            .background(palette.controlTint, in: Capsule())
+            .contentShape(Capsule())
             .modifier(PublicGroupButtonPress(isPressed: configuration.isPressed))
     }
 
     private var labelStyle: AnyShapeStyle {
         PublicGroupLook.leaveLabelIsWhite ? AnyShapeStyle(palette.controlLabel) : palette.controlSecondaryStyle
-    }
-}
-
-/// Above the default text size, centers a full-width capsule's wrapped lines and keeps them clear
-/// of its round ends; at the default size the label is left as designed.
-private struct PublicGroupCapsuleLabel: ViewModifier {
-
-    @Environment(\.multilineTextAlignment) private var inheritedAlignment
-
-    let sizing: ControlSizing
-
-    func body(content: Content) -> some View {
-        content
-            .multilineTextAlignment(sizing.grows ? .center : inheritedAlignment)
-            .padding(.horizontal, sizing.grows ? Metrics.buttonPadding : 0)
-    }
-}
-
-private extension View {
-
-    func publicGroupCapsuleLabel(_ sizing: ControlSizing) -> some View {
-        modifier(PublicGroupCapsuleLabel(sizing: sizing))
     }
 }
 

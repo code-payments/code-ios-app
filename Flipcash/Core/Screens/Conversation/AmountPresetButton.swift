@@ -14,28 +14,25 @@ struct AmountPresetButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        let sizing = ControlSizing(height: Metrics.buttonHeight, font: .appTextXL, dynamicTypeSize: dynamicTypeSize)
         Button(action: action) {
             label()
                 .font(.appTextXL)
                 .tracking(-0.88)
                 // Four chips share the row, so a custom amount wider than a preset shrinks to fit
-                // rather than wrapping or clipping, at every text size; the chip grows instead.
+                // rather than wrapping or clipping.
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 // Keeps a shrunk custom amount clear of the capsule's round ends.
                 .padding(.horizontal, 8)
                 .foregroundStyle(isSelected ? Color.textAction : Color.textMain)
                 .frame(maxWidth: .infinity)
-                .controlFrame(sizing)
+                .frame(height: Metrics.buttonHeight)
                 .background(
                     isSelected ? Color.action : Color.fillControl,
-                    in: ControlCapsule(sizing)
+                    in: Capsule()
                 )
-                .contentShape(ControlCapsule(sizing))
+                .contentShape(Capsule())
         }
         .buttonStyle(.pressable)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

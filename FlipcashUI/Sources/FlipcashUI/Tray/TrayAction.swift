@@ -76,7 +76,6 @@ struct TrayActionBar: View {
     var movesForward = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         TrayActionLayout(spacing: TrayMetrics.actionGap) {
@@ -97,7 +96,8 @@ struct TrayActionBar: View {
         case .normal:
             ZStack {
                 Text(action.title)
-                    .controlLabel(TrayButtonStyle.sizing(dynamicTypeSize), minimumScaleFactor: 0.8)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .id(action.title)
                     .transition(titleTransition)
             }
@@ -105,7 +105,7 @@ struct TrayActionBar: View {
             ZStack {
                 // Keeps the title's width, so progress doesn't unstack a bar the title stacked.
                 Text(action.title)
-                    .controlLabel(TrayButtonStyle.sizing(dynamicTypeSize), minimumScaleFactor: 1)
+                    .lineLimit(1)
                     .hidden()
                     .accessibilityHidden(true)
                 ButtonStateLabel(action.title, state: action.state)
@@ -200,32 +200,19 @@ struct TrayButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let press = TrayMetrics.actionPress.resolved(reduceMotion: reduceMotion)
         let isPressed = configuration.isPressed
-        let sizing = Self.sizing(dynamicTypeSize)
         return configuration.label
             // SF Pro until type tokens are decided (Phase 2).
             .font(.system(size: TrayMetrics.scaled(TrayMetrics.actionSize, .callout, dynamicTypeSize), weight: .semibold))
             .foregroundStyle(foreground)
             .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity)
-            .controlFrame(sizing)
-            .background(fill, in: ControlCapsule(sizing))
-            .contentShape(ControlCapsule(sizing))
+            .frame(maxWidth: .infinity, minHeight: TrayMetrics.actionHeight)
+            .background(fill, in: Capsule())
+            .contentShape(Capsule())
             .animation(Metrics.buttonPressAnimation) { view in
                 view
                     .scaleEffect(press == .scale && isPressed ? TrayMetrics.actionPressScale : 1)
                     .opacity(press == .dim && isPressed ? TrayMetrics.actionPressDim : 1)
             }
-    }
-
-    /// How the capsule and its title grow at `dynamicTypeSize`.
-    static func sizing(_ dynamicTypeSize: DynamicTypeSize) -> ControlSizing {
-        let lineHeight = { (size: CGFloat) in UIFont.systemFont(ofSize: size, weight: .semibold).lineHeight }
-        return ControlSizing(
-            height: TrayMetrics.actionHeight,
-            defaultLineHeight: lineHeight(TrayMetrics.actionSize),
-            lineHeight: lineHeight(TrayMetrics.scaled(TrayMetrics.actionSize, .callout, dynamicTypeSize)),
-            dynamicTypeSize: dynamicTypeSize
-        )
     }
 
     private var foreground: Color {

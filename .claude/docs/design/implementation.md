@@ -114,7 +114,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 19. The fallback is `.ultraThinMaterial` in the same shape, `.thinMaterial` for a clear sheet. `UI/Views/Containers/GlassBackground.swift:16,44`; `UI/Views/Containers/PartialSheet.swift:55-66`.
 20. Partial-height sheets use `PartialSheet`, whose fill is `.backgroundSecondary`. `UI/Views/Containers/PartialSheet.swift:20`.
 21. The house press is `ButtonPress`: 0.95 on `Metrics.buttonPressAnimation`, 0.7 under Reduce Motion. `UI/Views/ButtonStyles/ButtonPress.swift:24-28`; `UI/Views/ButtonStyles/FilledButtonStyle.swift:68`; `UI/Views/ButtonStyles/SubtleButtonStyle.swift:50`.
-22. `Metrics.buttonHeight` (54) and `Metrics.buttonHeightThin` (44), through `ControlSizing`, so a text label keeps that height up to the default text size and grows the control above it. `UI/Views/ButtonStyles/FilledButtonStyle.swift:52`; `UI/Views/ButtonStyles/ControlSizing.swift`.
+22. `Metrics.buttonHeight` (54) and `Metrics.buttonHeightThin` (44). `UI/Views/ButtonStyles/FilledButtonStyle.swift:57`.
 23. `.frame(minHeight: 44)` and a `.contentShape(...)`. `Screens/Main/Home/WalletScreen.swift:342-345`.
 24. A headline in `.appTextLarge`, via `ContentUnavailableView` or `SearchResultsUnavailableView`; a `Spacer()`-only branch is the failure. `UI/Views/SearchResultsUnavailableView.swift:22-36`; `Screens/Settings/SettingsAdvancedBetaFeaturesScreen.swift:39-47`.
 25. Skeleton rows use `.redacted(reason: .placeholder)`. `Screens/Main/Currency Discovery/CurrencyDiscoverySkeletonRow.swift:47`; `Screens/Main/Home/WalletScreen.swift:146-149`.
@@ -155,7 +155,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 - `Color.backgroundMain` as the fill of a sheet, card, or tile: rule 20.
 - `.glassEffect(` or `glassBackground(` on a view whose only backdrop is `backgroundMain`: rule 18.
 - `if #available(iOS 26` around a glass call with no `else` branch: rule 19.
-- `.frame(height: 54)`, `.frame(height: 60)` or `.frame(height: 44)` on a button instead of `Metrics.buttonHeight` or `Metrics.buttonHeightThin`, or any `.frame(height:)` on a control with a text label instead of `.controlFrame(_:)`: rule 22.
+- `.frame(height: 54)`, `.frame(height: 60)` or `.frame(height: 44)` on a button instead of `Metrics.buttonHeight` or `Metrics.buttonHeightThin`: rule 22.
 - An icon-only `Button` with no `.frame(width: 44, height: 44)` and no `.contentShape(`: rule 23.
 - `if items.isEmpty { Spacer() }`, `EmptyView()`, or a bare `Text("No items")` as the empty branch: rule 24.
 - `ProgressView()` as the whole loading state of a list: rule 25.
