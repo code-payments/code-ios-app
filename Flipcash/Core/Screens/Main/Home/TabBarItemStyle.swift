@@ -61,6 +61,32 @@ enum TabBarItemStyle {
         )
     }
 
+    /// The image the bar's Large Content Viewer shows for `tab` in `layout` at accessibility text
+    /// sizes: the selected glyph over its title at the system viewer's sizes, as a template the
+    /// viewer tints.
+    static func largeContentImage(for tab: HomeTab, layout: HomeTabLayout = .standard) -> UIImage {
+        // The viewer takes its text from the item's title, which the bar leaves nil so its drawn
+        // titles can dim, and draws a supplied image at the image's own size, so both go in here.
+        let glyph = UIImage.icon(layout.icon(for: tab, isSelected: true)).withTintColor(.black)
+        let text = NSAttributedString(
+            string: layout.title(for: tab),
+            attributes: [.font: largeContentTitleFont, .foregroundColor: UIColor.black]
+        )
+        let textSize = CGSize(width: ceil(text.size().width), height: ceil(text.size().height))
+        let width = max(largeContentGlyphSize, textSize.width)
+        let canvas = CGSize(width: width, height: largeContentGlyphSize + largeContentTitleGap + textSize.height)
+        return UIGraphicsImageRenderer(size: canvas).image { _ in
+            glyph.draw(in: CGRect(
+                x: (width - largeContentGlyphSize) / 2,
+                y: 0,
+                width: largeContentGlyphSize,
+                height: largeContentGlyphSize
+            ))
+            text.draw(at: CGPoint(x: (width - textSize.width) / 2, y: largeContentGlyphSize + largeContentTitleGap))
+        }
+        .withRenderingMode(.alwaysTemplate)
+    }
+
     /// The bar's tint over its Liquid Glass: `backgroundMain` at ``backgroundOpacity`` as it resolves in
     /// `colorScheme`, so the bar can wear dark over the scanner while the app is light.
     static func background(for colorScheme: ColorScheme) -> Color {
@@ -119,4 +145,9 @@ enum TabBarItemStyle {
 
     // Drawn into the fixed-size tab image, so it keeps its size at every text size.
     private static let titleFont = UIFont.default(fixedSize: titleSize, weight: .semibold)
+
+    // Measured off the system tab bar's Large Content Viewer at AX5.
+    private static let largeContentGlyphSize: CGFloat = 50
+    private static let largeContentTitleGap: CGFloat = 6
+    private static let largeContentTitleFont = UIFont.default(fixedSize: 32, weight: .semibold)
 }
