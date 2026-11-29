@@ -157,7 +157,7 @@ public struct ChatMessageCellView: UIViewRepresentable {
                 ? width - ChatColumnCell.authorGutterWidth
                 : width
             let maxWidth = available * ChatViewController.maxBubbleWidthFraction
-            let cardWidth = ChatViewController.cashCardWidth(available: width)
+            let cardWidth = ChatViewController.cashCardWidth(available: width, traits: .current)
             switch cell {
             case let cell as ChatLinkMessageCell:
                 cell.linkCardSource = content.linkCardSource

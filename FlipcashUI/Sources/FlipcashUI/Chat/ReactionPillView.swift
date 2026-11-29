@@ -174,13 +174,14 @@ final class ReactionPillView: UIView {
 
     /// Sets the pill's size, paddings and type from `ChatStyle`.
     private func applyMetrics() {
-        let height = ChatStyle.pillHeight
+        let height = ChatStyle.scaledPillHeight
         stack.spacing = ChatStyle.pillInnerGap
         heightConstraint.constant = height
         layer.cornerRadius = height / 2
         stackLeading.constant = ChatStyle.pillLeadingPadding
         stackTrailing.constant = -ChatStyle.pillTrailingPadding
-        emojiLabel.font = .systemFont(ofSize: ChatStyle.pillEmojiSize)
+        // Grows with the count beside it, so the pill reads as one size.
+        emojiLabel.font = .default(size: ChatStyle.pillEmojiSize)
         countLabel.font = Self.countFont
         boostLabel.font = Self.countFont
     }
