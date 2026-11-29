@@ -270,17 +270,16 @@ struct PublicGroupPulseCard: View {
                 )
                 .overlay(alignment: .bottomTrailing) { hostMark }
 
-                // Past the default size the name drops under "Hosted by" and wraps, so neither breaks mid-word.
-                let isStacked = dynamicTypeSize > .large
-                let layout = isStacked
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                    : AnyLayout(HStackLayout(spacing: 4))
-                layout {
-                    Text("Hosted by")
-                        .foregroundStyle(palette.controlSecondaryStyle)
-                    Text(host.name)
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(isStacked ? nil : 1)
+                Group {
+                    if dynamicTypeSize > .large {
+                        // The name drops under "Hosted by" and wraps only when the line doesn't fit, so neither breaks mid-word.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) { hostLabel(host) }
+                            VStack(alignment: .leading, spacing: 0) { hostLabel(host) }
+                        }
+                    } else {
+                        HStack(spacing: 4) { hostLabel(host, nameLineLimit: 1) }
+                    }
                 }
                 .font(.appTextSmall)
 
@@ -298,6 +297,15 @@ struct PublicGroupPulseCard: View {
         .buttonStyle(PublicGroupDimButtonStyle())
         .accessibilityLabel("Hosted by \(host.name)")
         .task(id: host.userID) { await loadPortrait(host) }
+    }
+
+    @ViewBuilder
+    private func hostLabel(_ host: GroupPortrait, nameLineLimit: Int? = nil) -> some View {
+        Text("Hosted by")
+            .foregroundStyle(palette.controlSecondaryStyle)
+        Text(host.name)
+            .foregroundStyle(palette.primaryText)
+            .lineLimit(nameLineLimit)
     }
 
     private var hostMark: some View {
