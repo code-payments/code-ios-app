@@ -181,6 +181,7 @@ struct PublicGroupPulseCard: View {
     let onSeeAll: () -> Void
 
     @Environment(\.bleedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -269,12 +270,17 @@ struct PublicGroupPulseCard: View {
                 )
                 .overlay(alignment: .bottomTrailing) { hostMark }
 
-                HStack(spacing: 4) {
+                // Past the default size the name drops under "Hosted by" and wraps, so neither breaks mid-word.
+                let isStacked = dynamicTypeSize > .large
+                let layout = isStacked
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    : AnyLayout(HStackLayout(spacing: 4))
+                layout {
                     Text("Hosted by")
                         .foregroundStyle(palette.controlSecondaryStyle)
                     Text(host.name)
                         .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
+                        .lineLimit(isStacked ? nil : 1)
                 }
                 .font(.appTextSmall)
 

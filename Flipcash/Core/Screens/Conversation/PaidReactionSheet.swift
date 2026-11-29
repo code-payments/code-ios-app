@@ -151,7 +151,7 @@ private struct PaidReactionSheetContent: View {
     }
 
     private var presets: some View {
-        HStack(spacing: 8) {
+        AmountPresetRow {
             ForEach(ReactionBoostViewModel.presetCents, id: \.self) { cents in
                 AmountPresetButton(isSelected: customCents == nil && viewModel.selectedCents == cents) {
                     customCents = nil

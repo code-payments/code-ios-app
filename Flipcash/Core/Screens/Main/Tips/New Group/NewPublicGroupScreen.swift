@@ -281,7 +281,7 @@ struct NewPublicGroupScreen: View {
     }
 
     private var presets: some View {
-        HStack(spacing: 8) {
+        AmountPresetRow {
             ForEach(NewPublicGroupModel.presets, id: \.self) { amount in
                 AmountPresetButton(isSelected: model.minimumBalance == amount) {
                     model.select(minimumBalance: amount)
