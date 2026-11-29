@@ -12,6 +12,7 @@
 		4CE0B0122FD10012000BB012 /* SQLite in Frameworks */ = {isa = PBXBuildFile; productRef = 9AD1265D2DA98ADC0048141F /* SQLite */; };
 		4CE0B0132FD10013000BB013 /* BigDecimal in Frameworks */ = {isa = PBXBuildFile; productRef = 9A444EE62E8C414D002B1E39 /* BigDecimal */; };
 		4CE0B0142FD10014000BB014 /* Kingfisher in Frameworks */ = {isa = PBXBuildFile; productRef = 9A017D682EAC1DE200216925 /* Kingfisher */; };
+		4CE0B0152FD10015000BB015 /* SnapshotTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 4CE0B0162FD10016000BB016 /* SnapshotTesting */; };
 		47DDE1F353D72DB6C899D6E0 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EC0A077F6E7EE1EB0853134B /* Foundation.framework */; };
 		4CE0B0022FD10002000BB002 /* FlipcashCore in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 9ABDD1942D9D7B61006B6CDA /* FlipcashCore */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		4CE0B0032FD10003000BB003 /* FlipcashUI in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 9AC011172DA4320F0030298E /* FlipcashUI */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -239,6 +240,7 @@
 				4CE0B0122FD10012000BB012 /* SQLite in Frameworks */,
 				4CE0B0132FD10013000BB013 /* BigDecimal in Frameworks */,
 				4CE0B0142FD10014000BB014 /* Kingfisher in Frameworks */,
+				4CE0B0152FD10015000BB015 /* SnapshotTesting in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -495,6 +497,7 @@
 				9AD1265D2DA98ADC0048141F /* SQLite */,
 				9A444EE62E8C414D002B1E39 /* BigDecimal */,
 				9A017D682EAC1DE200216925 /* Kingfisher */,
+				4CE0B0162FD10016000BB016 /* SnapshotTesting */,
 			);
 			productName = FlipcashTests;
 			productReference = 9A516F892D9B12EA00AF478B /* FlipcashTests.xctest */;
@@ -602,6 +605,7 @@
 				10A6C0E8F8974C1887219D41 /* XCRemoteSwiftPackageReference "tweetnacl-swiftwrap" */,
 				9A444EE52E8C414D002B1E39 /* XCRemoteSwiftPackageReference "BigDecimal" */,
 				9A780F952EDF817D009BC4D9 /* XCLocalSwiftPackageReference "CodeScanner" */,
+				4CE0B0172FD10017000BB017 /* XCRemoteSwiftPackageReference "swift-snapshot-testing" */,
 			);
 			productRefGroup = 9AED1101258BE1310088D902 /* Products */;
 			projectDirPath = "";
@@ -2113,9 +2117,22 @@
 				minimumVersion = 4.2.5;
 			};
 		};
+		4CE0B0172FD10017000BB017 /* XCRemoteSwiftPackageReference "swift-snapshot-testing" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/pointfreeco/swift-snapshot-testing";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.19.7;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		4CE0B0162FD10016000BB016 /* SnapshotTesting */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4CE0B0172FD10017000BB017 /* XCRemoteSwiftPackageReference "swift-snapshot-testing" */;
+			productName = SnapshotTesting;
+		};
 		2B166ABF94584FEF9C368C81 /* TweetNacl */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 10A6C0E8F8974C1887219D41 /* XCRemoteSwiftPackageReference "tweetnacl-swiftwrap" */;
