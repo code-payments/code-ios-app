@@ -470,11 +470,11 @@ public final class ChatViewController: UICollectionViewController {
         // Rows build their text, and ChatLayout measures them, at the text size they were
         // configured at, so a new text size refills and remeasures every row. The row at the
         // bottom edge stays put, so the reader keeps their place as the rows around it resize.
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+        // Registered on the collection view, not the controller: rows fill under the collection
+        // view's traits, and the controller hears of a new size before the collection view has it.
+        collectionView.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { [weak self] (_: UICollectionView, _: UITraitCollection) in
+            guard let self else { return }
             let anchor = self.chatLayout.getContentOffsetSnapshot(from: .bottom)
-            // The handler runs before the new size reaches the collection view, and the restore
-            // below lays rows out on the spot, so without this they fill at the old size.
-            self.collectionView.updateTraitsIfNeeded()
             guard let anchor else {
                 self.collectionView.reloadData()
                 return
