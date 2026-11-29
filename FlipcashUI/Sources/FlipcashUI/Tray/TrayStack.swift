@@ -124,7 +124,8 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                         .font(.system(size: TrayMetrics.scaled(TrayMetrics.headerTitleSize, .headline, dynamicTypeSize), weight: TrayMetrics.titleWeight))
                         .tracking(TrayMetrics.titleTracking)
                         .foregroundStyle(Color.textMain)
-                        .lineLimit(1)
+                        // Wraps rather than truncating once the text grows past the default size.
+                        .lineLimit(dynamicTypeSize > .large ? nil : 1)
                         .frame(minHeight: TrayMetrics.closeSize, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         // The same title on the next step stays put; a new one crossfades in place.
