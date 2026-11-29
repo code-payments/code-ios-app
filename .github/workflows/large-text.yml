@@ -40,7 +40,8 @@ jobs:
           xcodebuild -version
 
       # The same key as "Flipcash build and tests" in vectors.yml, so this job reads
-      # the DerivedData seed main saves there. It never saves one of its own.
+      # the DerivedData seed main saves there. It never saves one of its own: its
+      # build holds the UI-test account key.
       - name: Cache key
         id: key
         run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
@@ -67,15 +68,30 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
 
+      # The signed-in audits log in with this key; base.xcconfig includes
+      # secrets.local.xcconfig after secrets.xcconfig's placeholder. A pull request
+      # from a fork gets no secrets, so no file is written and those audits skip.
+      - name: UI-test account key
+        env:
+          ACCESS_KEY: ${{ secrets.FLIPCASH_UI_TEST_ACCESS_KEY }}
+        run: |
+          if [ -n "$ACCESS_KEY" ]; then
+            printf 'FLIPCASH_UI_TEST_ACCESS_KEY = %s\n' "$ACCESS_KEY" > Configurations/secrets.local.xcconfig
+          fi
+
+      # A script phase's log lists every build setting as an export line, the key
+      # included. -quiet hides those logs when the build succeeds.
       - name: App build
         id: build
         run: |
+          set -o pipefail
           xcodebuild build-for-testing -scheme Flipcash \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -skipMacroValidation \
             -quiet \
-            COMPILER_INDEX_STORE_ENABLE=NO
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            2>&1 | sed -l -E '/^[[:space:]]*export /d'
 
       - name: Boot the simulator
         run: |
@@ -100,8 +116,11 @@ jobs:
             -only-testing:FlipcashTests/LargeTextSnapshotTests \
             -resultBundlePath "${{ runner.temp }}/LargeTextSnapshots.xcresult"
 
-      # Runs after a snapshot failure too. CI has no UI-test account key, so the
-      # signed-in audit skips itself and only the signed-out screens are audited.
+      # Runs after a snapshot failure too. This repository's logs and artifacts are
+      # public, and the signed-in audits run as a real account: XCTest's activity
+      # lines print the login URL with the key and the label of every element an
+      # audit flags, such as a chat preview. They're dropped from the output, leaving
+      # each failure's issue type, and the result bundle is never uploaded.
       - name: Accessibility audit at AX5
         id: audit
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -109,13 +128,40 @@ jobs:
         env:
           TEST_RUNNER_FLIPCASH_AUDIT: "1"
         run: |
+          set -o pipefail
           xcodebuild test-without-building -scheme Flipcash \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -only-testing:FlipcashUITests/LargeTextAuditSignedOutTests \
             -only-testing:FlipcashUITests/LargeTextAuditSignedInTests \
             -only-testing:FlipcashUITests/LargeTextAuditGroupMoneyTests \
-            -resultBundlePath "${{ runner.temp }}/LargeTextAudit.xcresult"
+            -resultBundlePath "${{ runner.temp }}/LargeTextAudit.xcresult" \
+            2>&1 | sed -l -E -e '/^[[:space:]]*t = /d' -e 's/login#e=[^[:space:]"]*/login#e=<redacted>/g'
+
+      # The flagged elements' screenshots and descriptions, from the signed-out
+      # screens only.
+      - name: Export audit attachments
+        if: failure()
+        run: |
+          set -o pipefail
+          BUNDLE="${{ runner.temp }}/LargeTextAudit.xcresult"
+          OUT="${{ runner.temp }}/audit-attachments"
+          [ -d "$BUNDLE" ] || exit 0
+          xcrun xcresulttool get test-results tests --path "$BUNDLE" \
+            | python3 -c 'import json, sys
+          def walk(node):
+              if node.get("nodeType") == "Test Case" and node["nodeIdentifier"].startswith("LargeTextAuditSignedOutTests/"):
+                  print(node["nodeIdentifier"])
+              for child in node.get("children", []):
+                  walk(child)
+          for root in json.load(sys.stdin)["testNodes"]:
+              walk(root)' \
+            | sort -u | while IFS= read -r id; do
+              dir="$OUT/${id%%(*}"
+              mkdir -p "$dir"
+              xcrun xcresulttool export attachments --path "$BUNDLE" --test-id "$id" \
+                --only-failures --output-path "$dir"
+            done
 
       - name: Failure images and result bundles
         if: failure()
@@ -125,6 +171,6 @@ jobs:
           path: |
             ${{ runner.temp }}/snapshot-failures
             ${{ runner.temp }}/LargeTextSnapshots.xcresult
-            ${{ runner.temp }}/LargeTextAudit.xcresult
+            ${{ runner.temp }}/audit-attachments
           if-no-files-found: ignore
           retention-days: 14
