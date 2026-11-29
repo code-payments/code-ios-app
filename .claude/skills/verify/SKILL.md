@@ -46,6 +46,12 @@ Other sessions sign in to the same account, so opening a conversation marks it r
 Open only conversations with no unread badge. During #1314's captures a group's unread count fell
 from 6 to 4 that way.
 
+If a check has to open an unread one, mark it unread again after leaving it: swipe the row right,
+or long-press it and pick Mark as Unread. Do this only when the row offers Unread. A row that still
+offers Read has messages left unread, and Read would send another receipt. The mark is stored on
+this simulator only and brings back the dot, not the count, so other sessions still see the
+conversation as read.
+
 ## Driving the UI
 
 Drive the simulator through loupe (`~/dev/loupe`, "Agent API" in its README), not the Claude
