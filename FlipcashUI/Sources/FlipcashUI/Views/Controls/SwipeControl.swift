@@ -34,7 +34,6 @@ public struct SwipeControl: View {
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var knobX: CGFloat = 0
     @State private var state: KnobState = .normal
@@ -52,17 +51,6 @@ public struct SwipeControl: View {
         self.completion = completion
     }
 
-    /// How the label fits between the thumb's resting place and the track's far end: one line
-    /// up to the default text size, wrapping onto more lines above it.
-    static func labelSizing(_ dynamicTypeSize: DynamicTypeSize) -> ControlSizing {
-        ControlSizing(height: SwipeMetrics.height - 2 * SwipeMetrics.thumbInset, font: .appTextMedium, dynamicTypeSize: dynamicTypeSize)
-    }
-
-    /// The track's sizing, whose corner radius keeps it a capsule around one line.
-    private static func trackSizing(_ dynamicTypeSize: DynamicTypeSize) -> ControlSizing {
-        ControlSizing(height: SwipeMetrics.height, font: .appTextMedium, dynamicTypeSize: dynamicTypeSize)
-    }
-
     // Built in stages: Xcode 26 times out type-checking the whole chain as one expression.
     public var body: some View {
         styledTrack
@@ -77,26 +65,16 @@ public struct SwipeControl: View {
     }
 
     private var styledTrack: some View {
-        let sizing = Self.labelSizing(dynamicTypeSize)
-        // A hidden copy of the label sets the track's height: the designed height for one line,
-        // and taller for the lines a larger text size wraps it onto.
-        return Text(text)
-            .font(.appTextMedium)
-            .controlLabel(sizing, minimumScaleFactor: SwipeMetrics.labelMinimumScale)
-            .padding(.horizontal, SwipeMetrics.thumbWidth)
-            .frame(maxWidth: .infinity)
-            .controlFrame(sizing)
-            .hidden()
-            .accessibilityHidden(true)
-            .overlay { track }
+        track
             .padding(SwipeMetrics.thumbInset)
+            .frame(height: SwipeMetrics.height)
             .background { trackBackground }
             .modifier(SwipeShake(phase: shakePhase, distance: SwipeMetrics.shakeDistance, count: SwipeMetrics.shakeCount))
             .opacity(trackOpacity)
     }
 
     private var trackBackground: some View {
-        ControlCapsule(Self.trackSizing(dynamicTypeSize))
+        Capsule()
             .fill(trackFill)
             .animation(.easeOut(duration: SwipeMetrics.failureTintFade), value: isFailed)
     }
@@ -119,8 +97,7 @@ public struct SwipeControl: View {
 
     private var track: some View {
         GeometryReader { geometry in
-            // The thumb keeps its designed size and centers on a track grown taller for wrapped lines.
-            let diameter = min(geometry.size.height, SwipeMetrics.height - 2 * SwipeMetrics.thumbInset)
+            let diameter = geometry.size.height
             // Never narrower than tall, so the resting thumb always covers the track's leading end.
             let thumbWidth = min(max(SwipeMetrics.thumbWidth, diameter), geometry.size.width)
             let maxX = geometry.size.width - thumbWidth
@@ -213,7 +190,6 @@ private struct SwipingTrack: View {
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @GestureState private var dragOffset: CGFloat? = nil
     @State private var isNudging = false
@@ -240,8 +216,10 @@ private struct SwipingTrack: View {
 
         ZStack(alignment: .leading) {
             Text(text)
-                .controlLabel(SwipeControl.labelSizing(dynamicTypeSize), minimumScaleFactor: SwipeMetrics.labelMinimumScale)
+                .lineLimit(1)
+                .minimumScaleFactor(SwipeMetrics.labelMinimumScale)
                 .font(.appTextMedium)
+                .dynamicTypeSize(...SwipeMetrics.labelLargestTypeSize)
                 .foregroundStyle(.textMain)
                 // Before the lens, so the band bends with the label.
                 .modifier(SwipeShimmer(
