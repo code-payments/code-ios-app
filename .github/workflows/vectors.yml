@@ -120,19 +120,9 @@ jobs:
     # - openPanel_sitsAbovePlus: its 90 s waitUntil never sees the open panel's
     #   pixels above the bar on Xcode 26.3 (3 of 3 tries, run 41674530406); it
     #   passes in about 2 s on Xcode 27.2.
-    # - GroupMoneyShellSpecTests 8.34-8.37, the four barSwitch_ cases (#1293): on
-    #   the iOS 26.2 runtime, .toolbar(removing: .title) at
-    #   TipConversationsScreen.swift:218-221 leaves the .navigationTitle("Groups")
-    #   label in the tree under an alpha-0 parent, so the tests count two Groups
-    #   titles. 8.36 also sees Money's title blend into Groups with no app fade
-    #   running (GroupMoneyShellSpecTests.swift:727). Run 44959435185.
     env:
       QUARANTINED: |
         FlipcashTests/AttachPanelPlacementTests/openPanel_sitsAbovePlus()
-        FlipcashTests/GroupMoneyShellSpecTests/barSwitch_fadesTitleAndSettlesOnOne(leftAligned:)
-        FlipcashTests/GroupMoneyShellSpecTests/barSwitch_backBeforeTheFadeEndsSettlesOnGroups(leftAligned:)
-        FlipcashTests/GroupMoneyShellSpecTests/barSwitch_intoPushedStackFadesNothingOnPop(leftAligned:)
-        FlipcashTests/GroupMoneyShellSpecTests/barSwitch_thenPushAndPopFadesNothing(leftAligned:)
     steps:
       - uses: actions/checkout@v4
 
