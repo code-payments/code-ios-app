@@ -240,7 +240,10 @@ enum LargeTextSnapshot {
         afterMount: () -> Void = {},
         sourceLocation: SourceLocation = #_sourceLocation
     ) {
-        let image = render(view, size: size, frame: frame, afterMount: afterMount)
+        let rendered = render(view, size: size, frame: frame, afterMount: afterMount)
+        // Compare the image as it's stored. On CI the in-memory tray render failed the perceptual
+        // check against its baseline while the PNG written from it matched the baseline.
+        let image = rendered.pngData().flatMap { UIImage(data: $0, scale: rendered.scale) } ?? rendered
         let failure = verifySnapshot(
             of: image,
             as: .image(precision: 0.995, perceptualPrecision: 0.98),
@@ -291,12 +294,29 @@ enum LargeTextSnapshot {
         RunLoop.main.run(until: Date().addingTimeInterval(frame == .device ? 1.0 : 0.5))
         host.view.layoutIfNeeded()
 
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        let image = UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
-            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        // A slower machine can still be mid-animation here (CI caught the tab bar's selection
+        // pill moving), so capture until two frames in a row match.
+        var image = capture(host.view)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            let next = capture(host.view)
+            if pixels(of: next) == pixels(of: image) { break }
+            image = next
         }
         window.isHidden = true
         return image
+    }
+
+    private static func capture(_ view: UIView) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        return UIGraphicsImageRenderer(size: view.bounds.size, format: format).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+    }
+
+    private static func pixels(of image: UIImage) -> Data? {
+        image.cgImage?.dataProvider?.data as Data?
     }
 }
