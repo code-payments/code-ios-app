@@ -23,6 +23,7 @@ import SwiftUI
 /// Use `.subtle` for the secondary action beside it.
 public struct FilledButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let textColor: Color
     private let textDisabledColor: Color
@@ -47,24 +48,28 @@ public struct FilledButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let sizing = ControlSizing(
+            height: isCompact ? Metrics.buttonHeightThin : Metrics.buttonHeight,
+            font: .appTextMedium,
+            dynamicTypeSize: dynamicTypeSize
+        )
+        return configuration.label
             .font(.appTextMedium)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .controlLabel(sizing, minimumScaleFactor: 0.8)
             .padding(.horizontal, Metrics.buttonPadding)
             .foregroundStyle(isEnabled ? textColor : textDisabledColor)
             .frame(maxWidth: .infinity)
-            .frame(height: isCompact ? Metrics.buttonHeightThin : Metrics.buttonHeight)
+            .controlFrame(sizing)
             .background {
                 ZStack {
                     if let backing {
-                        Capsule().fill(backing)
+                        ControlCapsule(sizing).fill(backing)
                     }
-                    Capsule()
+                    ControlCapsule(sizing)
                         .fill(isEnabled ? overlayColor : overlayDisabledColor)
                 }
             }
-            .contentShape(Capsule())
+            .contentShape(ControlCapsule(sizing))
             .buttonPress(isPressed: configuration.isPressed)
     }
 
