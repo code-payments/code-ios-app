@@ -60,6 +60,19 @@ xcrun simctl spawn <udid> log show --last 1h --style compact \
 the app; the test did not crash. `Scripts/prune-orphan-deriveddata` deletes the simulators of
 removed worktrees along with their DerivedData.
 
+### Comparing two builds
+
+A Debug `Flipcash.app` loads `FlipcashUI`, `FlipcashCore` and the other package frameworks from
+DerivedData's `Build/Products/Debug-iphonesimulator/PackageFrameworks`, not from its own
+`Frameworks/`. That `LC_RPATH` comes before `@executable_path/Frameworks`
+(`otool -l Flipcash.app/Flipcash | grep -A2 LC_RPATH`), so a copy of the app set aside before the
+next build runs the next build's package code. In the #1312 bench, both arms of an A/B run loaded
+the same `FlipcashUI` this way.
+
+For an A/B comparison, build each arm in its own DerivedData, or delete that rpath from every
+Mach-O in each copy (`install_name_tool -delete_rpath`) and re-sign it ad hoc (`codesign -f -s -`).
+On every run, check which image loaded: `vmmap <pid> | grep FlipcashUI`.
+
 ### Test plans
 
 - **`AllTargets`** (scheme default) — all three test targets, no sanitizers. `Scripts/test.sh`

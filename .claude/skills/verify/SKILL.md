@@ -88,6 +88,9 @@ kill -INT %1; ffmpeg -loglevel error -i /tmp/v.mp4 -vf fps=30 /tmp/f_%03d.png
 - Tap controls off-center (about 30 px from the edge of where they draw), not at the tree's
   `center`; a miss there means the hit area is too small.
 - Drive the heaviest path too (at a cap, the longest list, the tallest detent), not just one item.
+- When a change adds a look mode (Reduce Motion, Low Power, a debug override), drive the control
+  through every state in that mode (rest, touch, drag, disabled, sending, success) and step the
+  recording. In #1312 a still mode checked only at rest hid a ramp that stayed on under the thumb.
 
 ## Flows worth driving
 
