@@ -44,9 +44,9 @@ enum SwipeMetrics {
 
     /// How far the label may shrink to fit one line at large Dynamic Type sizes.
     static let labelMinimumScale: CGFloat = 0.7
-    /// The largest text size the label follows, so it stays on one line in the 64 pt track. One
+    /// The largest text size the label and the thumb's spinner follow, so both fit the 64 pt track. One
     /// step larger, "Swipe to Send Back" truncates on a 375 pt-wide screen even at `labelMinimumScale`.
-    static let labelLargestTypeSize: DynamicTypeSize = .xxxLarge
+    static let largestTypeSize: DynamicTypeSize = .xxxLarge
 
     // MARK: - Thumb
 

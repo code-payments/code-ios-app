@@ -66,6 +66,7 @@ public struct SwipeControl: View {
 
     private var styledTrack: some View {
         track
+            .dynamicTypeSize(...SwipeMetrics.largestTypeSize)
             .padding(SwipeMetrics.thumbInset)
             .frame(height: SwipeMetrics.height)
             .background { trackBackground }
@@ -219,7 +220,6 @@ private struct SwipingTrack: View {
                 .lineLimit(1)
                 .minimumScaleFactor(SwipeMetrics.labelMinimumScale)
                 .font(.appTextMedium)
-                .dynamicTypeSize(...SwipeMetrics.labelLargestTypeSize)
                 .foregroundStyle(.textMain)
                 // Before the lens, so the band bends with the label.
                 .modifier(SwipeShimmer(
