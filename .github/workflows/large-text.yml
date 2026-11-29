@@ -1,0 +1,130 @@
+name: Large text
+
+# Snapshots of the redesign's controls and main screens at the default text size,
+# xxxLarge and AX5 (FlipcashTests/Snapshots), and the system accessibility audit for
+# Dynamic Type and clipped text at AX5 (FlipcashUITests/Audit).
+#
+# Not a required check: a failure shows on the pull request without blocking the
+# merge. Make "Large-text snapshots and audit" required once its baselines have a
+# record of passing.
+#
+# Baselines live in FlipcashSnapshots/LargeText and are compared as recorded on this
+# runner's Xcode and simulator runtime. To re-record, download the
+# large-text-failures artifact and copy its LargeTextSnapshotTests/*.png over
+# FlipcashSnapshots/LargeText.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: large-text-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  large-text:
+    name: Large-text snapshots and audit
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest installed Xcode
+        run: |
+          set -euo pipefail
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$XCODE" ]; then
+            sudo xcode-select -s "$XCODE"
+          fi
+          xcodebuild -version
+
+      # The same key as "Flipcash build and tests" in vectors.yml, so this job reads
+      # the DerivedData seed main saves there. It never saves one of its own.
+      - name: Cache key
+        id: key
+        run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore app DerivedData
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: .derived/app
+          key: ${{ steps.key.outputs.dd }}-${{ github.sha }}
+          restore-keys: |
+            ${{ steps.key.outputs.dd }}-
+            app-dd-${{ runner.os }}-
+
+      # See the step of the same name in vectors.yml.
+      - name: Drop build products restored from other packages
+        if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
+        run: find .derived/app -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
+
+      - name: Pick a simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: App build
+        id: build
+        run: |
+          xcodebuild build-for-testing -scheme Flipcash \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
+            -skipMacroValidation \
+            -quiet \
+            COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Boot the simulator
+        run: |
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+
+      # Record mode "never": the test plan retries a failed case, and any other mode
+      # writes a new baseline on the first try that the retry then passes against.
+      # A mismatch writes the image this run drew to SNAPSHOT_ARTIFACTS instead.
+      - name: Large-text snapshots
+        id: snapshots
+        timeout-minutes: 15
+        env:
+          TEST_RUNNER_FLIPCASH_SNAPSHOTS: "1"
+          TEST_RUNNER_SNAPSHOT_TESTING_RECORD: never
+          TEST_RUNNER_SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
+        run: |
+          xcodebuild test-without-building -scheme Flipcash \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
+            -parallel-testing-enabled NO \
+            -only-testing:FlipcashTests/LargeTextSnapshotTests \
+            -resultBundlePath "${{ runner.temp }}/LargeTextSnapshots.xcresult"
+
+      # Runs after a snapshot failure too. CI has no UI-test account key, so the
+      # signed-in audit skips itself and only the signed-out screens are audited.
+      - name: Accessibility audit at AX5
+        id: audit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          TEST_RUNNER_FLIPCASH_AUDIT: "1"
+        run: |
+          xcodebuild test-without-building -scheme Flipcash \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
+            -only-testing:FlipcashUITests/LargeTextAuditSignedOutTests \
+            -only-testing:FlipcashUITests/LargeTextAuditSignedInTests \
+            -only-testing:FlipcashUITests/LargeTextAuditGroupMoneyTests \
+            -resultBundlePath "${{ runner.temp }}/LargeTextAudit.xcresult"
+
+      - name: Failure images and result bundles
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: large-text-failures
+          path: |
+            ${{ runner.temp }}/snapshot-failures
+            ${{ runner.temp }}/LargeTextSnapshots.xcresult
+            ${{ runner.temp }}/LargeTextAudit.xcresult
+          if-no-files-found: ignore
+          retention-days: 14
