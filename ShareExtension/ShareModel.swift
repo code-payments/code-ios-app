@@ -135,7 +135,7 @@ final class ShareModel {
 
         var conversations: [Conversation]?
         var joinedGroupIDs: Set<ConversationID> = []
-        let outcome = ExtensionStore.perform(owner: account.keyAccount.ownerPublicKey) { database in
+        let outcome = ExtensionStore.perform(owner: account.keyAccount.ownerPublicKey, units: [.chat]) { database in
             conversations = try database.getConversations()
             joinedGroupIDs = try database.getGroupMemberships()
         }
@@ -345,7 +345,7 @@ final class ShareModel {
     /// running app to re-read. Best effort: the app also catches up on sync, so a missing or busy store
     /// loses nothing.
     private func persist(_ message: ConversationMessage, in conversationID: ConversationID, account: UserAccount) {
-        let outcome = ExtensionStore.perform(owner: account.keyAccount.ownerPublicKey) { database in
+        let outcome = ExtensionStore.perform(owner: account.keyAccount.ownerPublicKey, units: [.chat]) { database in
             try database.persistMessages([message], cursor: 0, conversationID: conversationID)
         }
         switch outcome {
