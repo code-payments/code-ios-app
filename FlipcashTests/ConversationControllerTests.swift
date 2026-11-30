@@ -732,6 +732,30 @@ struct ConversationControllerTests {
         #expect(messages.first { $0.id == .unassigned }?.clientMessageID == pendingID)
     }
 
+    @Test("a later send stays below an earlier one whose echo confirms it first")
+    func echoOfEarlierSendKeepsLaterSendBelow() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        // History, so both sends anchor to id 3 rather than the tail.
+        let history = ConversationMessage(id: MessageID(value: 3), senderID: UUID(), content: .text("x"), date: .now, unreadSeq: 0)
+        mock.emit(.sent([history], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 3 } }
+        _ = await controller.send("a", to: ConversationID.test(1))
+        _ = await controller.send("b", to: ConversationID.test(1))
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("a"), date: .now, unreadSeq: 0, senderClientMessageID: mock.sentClientIDs[0])
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.map(\.content) == [.text("x"), .text("a"), .text("b")])
+        #expect(messages.last?.id == .unassigned)
+    }
+
     private func attachDrafts(to controller: ConversationController) throws -> ChatDraftStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
