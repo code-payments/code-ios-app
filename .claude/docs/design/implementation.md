@@ -254,7 +254,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 
 - Install the branch on the phone (`device-run.sh` in the design skill's `scripts/`).
 - First-frame jumps: Simulator, Debug, Slow Animations (Cmd+T), then the same surface at 1x on the phone.
-- Chat motion: launch with `--motion-sandbox` (`device-run.sh -- --motion-sandbox`, or `xcrun simctl launch` with the argument).
+- Chat motion: launch with `--motion-sandbox` (`device-run.sh -- --motion-sandbox`, or loupe's `launch` with `"args":["--motion-sandbox"]`, as in the `verify` skill).
 - Reduce Motion: Settings, Accessibility, Motion, Reduce Motion.
 
 ## States and copy lens
@@ -432,10 +432,11 @@ The lens triggers for this repo:
   one PR.
 - **Defect owner:** `Brandon`.
 - **See it:**
-  - `./Scripts/build.sh` for the simulator (filtered through xcsift), then install and launch with
-    `simctl` as the `verify` skill does, including its test-account login deeplink. If
+  - `./Scripts/build.sh` for the simulator (filtered through xcsift), then claim, install and
+    launch through loupe as the `verify` skill does, including its test-account login deeplink. If
     `FLIPCASH_UI_TEST_ACCESS_KEY` is absent, ask the user to sign in once on the simulator; app data
     survives reinstalls.
   - Reach each touched screen (loupe per `verify` where it is installed; otherwise the simulator
-    control tool; otherwise ask the user to tap through while you capture) and save
-    `xcrun simctl io <udid> screenshot <scratchpad>/walkthrough/<Screen>.png`.
+    control tool; otherwise ask the user to tap through while you capture) and save each through
+    loupe (`mcp__loupe__screenshot`, or `GET /api/screenshot?target=sim:<udid>` with
+    `-o <scratchpad>/walkthrough/<Screen>.png`).

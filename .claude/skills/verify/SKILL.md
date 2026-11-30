@@ -10,6 +10,29 @@ If the change adds or alters a transition (something appears, disappears, or mov
 screenshot is not enough: record it and step the frames (see "Checking motion").
 Report expected vs. observed, and if they differ, which step.
 
+## Claim the simulator
+
+Every device step goes through loupe (`~/dev/loupe`, `docs/agent-api.md`): HTTPS on `:18456`
+with a bearer token, and every call takes `?target=sim:<udid>`. Raw `xcrun simctl` for a verb
+loupe covers (install, launch, terminate, openurl, boot, a screenshot) skips the claim, so its
+lease can run out mid-run and another session can take the simulator; the simctl guard hook
+refuses those and names the route. Verbs loupe has no route for (`io recordVideo`, `spawn`,
+`privacy`) still go through `simctl`.
+
+```bash
+T=$(cat ~/Library/Caches/loupe/token)
+U="https://localhost:18456"; TGT="target=sim:<udid>"
+L() { curl -sk -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -H 'X-Loupe-Agent: claude' -H "X-Loupe-Session: $CLAUDE_CODE_SESSION_ID" "$@"; }
+
+L -X POST "$U/api/claims?$TGT"         # 409 claimedBy or handsOff: pick another simulator, or ask
+L -X POST "$U/api/devices/boot?$TGT"   # only if it is shut down; the install needs it booted
+```
+
+Every loupe call renews the claim's 10-minute lease, so post the claim again after anything long
+outside loupe, such as a cold build. The `mcp__loupe__*` tools send the same agent and session,
+so they act under this claim. Release it when done: `L -X DELETE "$U/api/claims?$TGT"`.
+
 ## Build + install + launch
 
 ```bash
@@ -22,9 +45,16 @@ xcodebuild -project Code.xcodeproj -scheme Flipcash \
 xcodebuild -project Code.xcodeproj -showBuildSettings -scheme Flipcash | grep -m1 BUILD_DIR
 # → $BUILD_DIR/Debug-iphonesimulator/Flipcash.app; confirm CFBundleIdentifier == com.flipcash.app.ios
 
-xcrun simctl install <udid> "<...>/Flipcash.app"
-xcrun simctl launch  <udid> com.flipcash.app.ios
+L -X POST "$U/api/claims?$TGT"   # renew after the build
+# Plain ditto adds ._* AppleDouble files, and the simulator rejects the install.
+ditto -c -k --norsrc --noextattr --noqtn --keepParent "<...>/Flipcash.app" "$TMPDIR/Flipcash.zip"
+L --data-binary @"$TMPDIR/Flipcash.zip" "$U/api/install?$TGT&launch=1"
 ```
+
+The answer's `package` must be `com.flipcash.app.ios` and `launch.ok` true; the HTTP status
+reports only the install. `mcp__loupe__install` and `mcp__loupe__uninstall` are Android-only.
+To launch an installed build again, use `mcp__loupe__launch` or
+`L "$U/api/input?$TGT" -d '{"action":"launch","package":"com.flipcash.app.ios"}'`.
 
 `xcodebuild test` leaves an incomplete `.app` (no Info.plist) — always run a `build` action first.
 
@@ -36,7 +66,7 @@ from a worktree read it out of the **main checkout's** `Configurations/` directo
 
 ```bash
 KEY=$(grep '^FLIPCASH_UI_TEST_ACCESS_KEY' <main-checkout>/Configurations/secrets.local.xcconfig | cut -d= -f2 | tr -d ' ')
-xcrun simctl openurl <udid> "flipcash://login#e=$KEY"
+L "$U/api/input?$TGT" -d "{\"action\":\"openURL\",\"url\":\"flipcash://login#e=$KEY\"}"   # or mcp__loupe__open_url
 ```
 
 The account has balances (USDF + launchpad currencies) and a "Raul Riera" contact with an
@@ -54,15 +84,10 @@ conversation as read.
 
 ## Driving the UI
 
-Drive the simulator through loupe (`~/dev/loupe`, "Agent API" in its README), not the Claude
-iOS Sim panel, XcodeBuildMCP, or `axe`. It serves HTTPS on `:18456` with a bearer token, and
-every call takes `?target=sim:<udid>`:
+Drive the simulator through loupe with the `L` helper from the claim step (or the
+`mcp__loupe__*` tools), not the Claude iOS Sim panel, XcodeBuildMCP, or `axe`:
 
 ```bash
-T=$(cat ~/Library/Caches/loupe/token)
-L() { curl -sk -H "Authorization: Bearer $T" -H 'Content-Type: application/json' "$@"; }
-U="https://localhost:18456"; TGT="target=sim:<udid>"
-
 L "$U/api/ui?interactive=1&$TGT"                     # accessibility tree; each node has `center`
 L "$U/api/input?$TGT" -d '{"action":"tap","x":603,"y":525}'
 L "$U/api/input?$TGT" -d '{"action":"text","text":"hello"}'
@@ -106,8 +131,9 @@ kill -INT %1; ffmpeg -loglevel error -i /tmp/v.mp4 -vf fps=30 /tmp/f_%03d.png
 
 - **Send list previews:** Send tab → row subtitles are `conversation.lastMessage`. In-chat
   Send Cash ($0.01) → back → the row must show "You sent $0.01 of <currency>" in-session.
-- **Cold-start parity:** `simctl terminate` + relaunch → hydrate from SQLite must show the
-  same previews as the live session did.
+- **Cold-start parity:** relaunch through loupe (`mcp__loupe__launch` with `relaunch`, or
+  `{"action":"launch","package":"com.flipcash.app.ios","relaunch":true}`) → hydrate from SQLite
+  must show the same previews as the live session did.
 - **Live Dynamic Type:** with the app running, switch the text size large → AX5 → large and compare
   each step with a cold launch at that size. After one switch, rows filled at the old size can look
   like rows filled at the new one. In #1310 transcript rows stayed one size behind, and only the
