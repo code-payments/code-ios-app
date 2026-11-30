@@ -74,20 +74,20 @@ final class ConversationController {
     /// blocklist so a blocked counterpart's chat drops from the feed and an
     /// unblocked one returns; re-run after each feed load and on any blocklist change.
     func reconcileHidden() {
-        // An emptied cache would un-hide every DM the server sent hidden, and the next write of
-        // each conversation would persist that into its kept row.
-        guard !awaitingBlocklist else { return }
+        // Until a rebuilt cache's first refresh lands, the list holds only blocks made since, so it
+        // can't clear a flag the server sent; un-hiding here would persist into the kept row.
+        let mayUnhide = !awaitingBlocklist
         let blocked = blockedUserIDs()
         for conversation in store.conversations {
             // `counterpart(excluding:)` picks an arbitrary member of a group, so one blocked member
             // would hide the whole chat from the feed — and this runs after every DM feed load, so a
             // group the feed never touched would vanish. Blocking is a DM relationship.
             guard conversation.type != .group else {
-                if conversation.isHidden { store.setHidden(false, in: conversation.id) }
+                if conversation.isHidden && mayUnhide { store.setHidden(false, in: conversation.id) }
                 continue
             }
             let hidden = conversation.counterpart(excluding: selfUserID)?.userID.map(blocked.contains) ?? false
-            if conversation.isHidden != hidden {
+            if conversation.isHidden != hidden && (hidden || mayUnhide) {
                 store.setHidden(hidden, in: conversation.id)
                 // Blocking someone drops the draft aimed at them along with their chat.
                 if hidden { chatDrafts?.remove(for: conversation.id) }
@@ -95,15 +95,15 @@ final class ConversationController {
         }
     }
 
-    /// Takes the hidden set from `blocklist` and reconciles on each of its changes, and once now
-    /// unless `blocklistRebuilt`, when no reconcile runs until the list first changes.
+    /// Takes the hidden set from `blocklist` and reconciles now and on each of its changes; with
+    /// `blocklistRebuilt`, reconciles only hide chats until the list's first successful refresh.
     func followBlocklist(_ blocklist: BlocklistController, blocklistRebuilt: Bool) {
         blockedUserIDs = { [weak blocklist] in
             Set((blocklist?.blockedUsers ?? []).map(\.userID))
         }
-        awaitingBlocklist = blocklistRebuilt
-        blocklist.onBlocklistChanged = { [weak self] in
-            self?.awaitingBlocklist = false
+        awaitingBlocklist = blocklistRebuilt && !blocklist.hasRefreshed
+        blocklist.onBlocklistChanged = { [weak self, weak blocklist] in
+            if blocklist?.hasRefreshed == true { self?.awaitingBlocklist = false }
             self?.reconcileHidden()
         }
         reconcileHidden()
@@ -534,8 +534,8 @@ final class ConversationController {
     /// ``PushController/clearDeliveredNotifications(for:)`` at session setup.
     @ObservationIgnored var clearDeliveredNotifications: (Set<ConversationID>) -> Void = { _ in }
 
-    /// Set while the blocklist cache was rebuilt empty and hasn't changed since, so hidden flags
-    /// stay as the server and the store left them.
+    /// Set while the blocklist cache was rebuilt empty and hasn't been refreshed since, so a
+    /// reconcile can hide chats but leaves every hidden flag the server and the store set.
     @ObservationIgnored private var awaitingBlocklist = false
 
     /// A conversation's participation rules weighed against the signed-in user — wired to

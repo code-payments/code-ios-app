@@ -81,6 +81,31 @@ struct StoreRebuiltUnitsTests {
         #expect(try database.getConversations().map(\.isHidden) == [true])
     }
 
+    @Test("12b: with blocklist rebuilt, a block before the refresh hides that DM and un-hides none")
+    func blocklistRebuiltBlockBeforeRefreshOnlyHides() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let others = [UUID(), UUID(), UUID()]
+        for (index, other) in others.enumerated() {
+            _ = try database.upsertConversation(dm(me: me, with: other, id: .test(UInt8(index + 1)), hidden: index < 2))
+        }
+        let (controller, blocklist, fake, _) = try await makeController(me: me, database: database)
+        controller.followBlocklist(blocklist, blocklistRebuilt: true)
+
+        try await blocklist.block(userID: others[2], displayName: "Third", avatarBlurhash: nil)
+
+        #expect(controller.conversations.allSatisfy { $0.isHidden })
+        // `setHidden` lands in the store on the conversation's next write; the two the server hid stay hidden.
+        let stored = try database.getConversations()
+        #expect(stored.count == 3)
+        #expect(stored.filter { $0.isHidden }.count == 2)
+
+        fake.page = []
+        await blocklist.refresh()
+        #expect(controller.conversations.allSatisfy { !$0.isHidden })
+    }
+
     @Test("12b: without a rebuild, the reconcile runs now against the cached blocklist")
     func keptBlocklistReconcilesNow() async throws {
         let (database, url) = try Database.makeTemp()
@@ -104,6 +129,17 @@ struct StoreRebuiltUnitsTests {
         database: Database
     ) async throws -> (ConversationController, BlocklistController, BlocklistControllerTests.FakeBlocklisting, MockConversations) {
         _ = try database.upsertConversation(hiddenDM(me: me, blocked: blocked))
+        let made = try await makeController(me: me, database: database)
+        try #require(made.0.conversations.map(\.isHidden) == [true])
+        return made
+    }
+
+    /// A controller hydrated from `database`, and a blocklist controller over the same store whose
+    /// cached list is empty, as after a `blocklist` rebuild.
+    private func makeController(
+        me: UserID,
+        database: Database
+    ) async throws -> (ConversationController, BlocklistController, BlocklistControllerTests.FakeBlocklisting, MockConversations) {
         let mock = MockConversations()
         let controller = ConversationController(
             fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
@@ -112,7 +148,6 @@ struct StoreRebuiltUnitsTests {
             owner: .generate()!, selfUserID: me
         )
         await controller.hydrateFromDatabase()
-        try #require(controller.conversations.map(\.isHidden) == [true])
 
         let fake = BlocklistControllerTests.FakeBlocklisting()
         return (controller, BlocklistController(fetching: fake, database: database), fake, mock)
@@ -120,13 +155,17 @@ struct StoreRebuiltUnitsTests {
 
     /// The DM with `blocked`, hidden as the server sends and the store keeps it.
     private func hiddenDM(me: UserID, blocked: UserID) -> Conversation {
+        dm(me: me, with: blocked, id: .test(1), hidden: true)
+    }
+
+    private func dm(me: UserID, with other: UserID, id: ConversationID, hidden: Bool) -> Conversation {
         Conversation(
-            id: .test(1),
+            id: id,
             members: [
                 ConversationMember(userID: me, displayName: "", readPointer: nil),
-                ConversationMember(userID: blocked, displayName: "", readPointer: nil),
+                ConversationMember(userID: other, displayName: "", readPointer: nil),
             ],
-            lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 100), type: .tipDm, isHidden: true
+            lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 100), type: .tipDm, isHidden: hidden
         )
     }
 }
