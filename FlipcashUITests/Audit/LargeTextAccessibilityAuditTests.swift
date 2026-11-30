@@ -9,11 +9,18 @@ import XCTest
 ///
 /// Opt-in: runs only when `FLIPCASH_AUDIT` is set (`TEST_RUNNER_FLIPCASH_AUDIT=1` through
 /// xcodebuild), so its open findings don't fail an `AllTargets` run. The "Large text" workflow sets it.
+///
+/// A finding listed in `LargeTextAuditBaseline.tsv` passes. A finding missing from it fails, and so
+/// does an entry that no finding matched, so the list shrinks as fixes land.
 @MainActor
 class LargeTextAuditTestCase: BaseUITestCase {
 
     /// The audit checks that catch text that doesn't scale and text cut off by a fixed frame.
     static let auditTypes: XCUIAccessibilityAuditType = [.dynamicType, .textClipped]
+
+    /// Whether a finding names an element without an identifier by its label. Off where the screen
+    /// shows account data: a finding's name reaches the public CI log.
+    class var namesElementsByLabel: Bool { false }
 
     override var additionalLaunchArguments: [String] {
         ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -25,14 +32,40 @@ class LargeTextAuditTestCase: BaseUITestCase {
             "Set TEST_RUNNER_FLIPCASH_AUDIT=1 to run the large-text accessibility audit"
         )
         try await super.setUp()
-        // Each audit issue records its own failure; carry on so every screen is audited.
+        // Each finding records its own failure; carry on so every screen is audited.
         continueAfterFailure = true
     }
 
-    /// Audits what's on screen now, grouped under `screen` in the result bundle.
+    /// Audits what's on screen now, grouped under `screen` in the result bundle, against the baseline.
     func audit(_ screen: String) throws {
+        var expected = try LargeTextAuditBaseline.load().keys(for: screen)
+        var findings: [LargeTextAuditFinding] = []
+
         try XCTContext.runActivity(named: "Audit \(screen) at AX5") { _ in
-            try app.performAccessibilityAudit(for: Self.auditTypes)
+            try app.performAccessibilityAudit(for: Self.auditTypes) { issue in
+                var finding = LargeTextAuditFinding(screen: screen, issue: issue, namingByLabel: Self.namesElementsByLabel)
+                if let index = expected.firstIndex(of: finding.key) {
+                    expected.remove(at: index)
+                    finding.isKnown = true
+                }
+                findings.append(finding)
+                // An unknown finding also records XCTest's own failure, with its screenshot.
+                return finding.isKnown
+            }
+        }
+
+        // Kept on a passing run too, for Scripts/audit-issues.sh.
+        let lines = findings.map(\.record) + expected.map { "\($0)\t-\tGONE" }
+        let attachment = XCTAttachment(string: lines.joined(separator: "\n"))
+        attachment.name = "\(LargeTextAuditFinding.attachmentPrefix) \(screen)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
+        for finding in findings where !finding.isKnown {
+            XCTFail("Not in LargeTextAuditBaseline.tsv, fix it or add: \(finding.key)\t<owner>")
+        }
+        for key in expected {
+            XCTFail("No longer found, remove from LargeTextAuditBaseline.tsv: \(key)")
         }
     }
 
@@ -46,6 +79,8 @@ class LargeTextAuditTestCase: BaseUITestCase {
 
 /// Screens that need no account.
 final class LargeTextAuditSignedOutTests: LargeTextAuditTestCase {
+
+    override class var namesElementsByLabel: Bool { true }
 
     func testIntro() throws {
         XCTAssertTrue(app.buttons["Log In"].waitForExistence(timeout: 30), "Expected the intro screen")
