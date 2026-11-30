@@ -2170,7 +2170,7 @@ struct ConversationScreen: View {
         }
         await conversationController.refreshReactions(for: conversationID)
         // Reading the thread clears its own delivered pushes; other chats keep theirs.
-        await pushController.clearDeliveredNotifications(for: conversationID)
+        await pushController.clearDeliveredNotifications(for: [conversationID])
         didInitialRead = true
     }
 
