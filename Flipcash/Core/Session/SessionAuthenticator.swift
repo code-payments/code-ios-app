@@ -327,13 +327,15 @@ final class SessionAuthenticator {
             owner: owner
         )
 
-        // Activate at bootstrap only once a phone is already verified. A new
-        // user who granted contacts during onboarding but hasn't verified a
-        // phone yet must not sync — or fire the "already on Flipcash" dialog —
-        // before completing the Send phone step. In-screen activation handles
-        // the post-verify case. Contacts access is deliberately not checked
-        // here: `runSync()` gates on live status every pass, so changes made
-        // in Settings are honored without a second, drift-prone check.
+        // Activate at bootstrap only when the stored profile has a verified
+        // phone, which covers an offline relaunch. A new user who granted
+        // contacts during onboarding but hasn't verified a phone yet must not
+        // sync before completing the Send phone step. A wiped store or a
+        // mid-session verify is picked up by `Session.storeProfile`, which
+        // activates on every verified fetch. Contacts access is deliberately
+        // not checked here: `runSync()` gates on live status every pass, so
+        // changes made in Settings are honored without a second, drift-prone
+        // check.
         Task.detached { [contactSyncController, database] in
             let storedProfile = (try? database.getProfile()) ?? nil
             guard storedProfile?.isPhoneVerified == true else { return }
@@ -346,6 +348,7 @@ final class SessionAuthenticator {
             container: container,
             historyController: historyController,
             ratesController: ratesController,
+            contactSyncController: contactSyncController,
             database: database,
             keyAccount: initializedAccount.keyAccount,
             owner: owner,

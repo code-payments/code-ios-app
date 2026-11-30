@@ -55,18 +55,21 @@ extension Session {
 
     /// Shared by `Session.mock`, `Session.unverifiedMock`, and the
     /// `SessionContainer.mock` inner Session — they all need the same shape
-    /// but let the caller override `historyController`/`ratesController` so
-    /// the container can expose the same instances it handed the Session.
+    /// but let the caller override `historyController`/`ratesController`/
+    /// `contactSyncController` so the container can expose the same instances
+    /// it handed the Session.
     @MainActor
     static func makeMock(
         database: Database,
         historyController: HistoryController? = nil,
-        ratesController: RatesController? = nil
+        ratesController: RatesController? = nil,
+        contactSyncController: ContactSyncController? = nil
     ) -> Session {
         Session(
             container: .mock,
             historyController: historyController ?? HistoryController(container: .mock, database: database, owner: .mock),
             ratesController: ratesController ?? RatesController(container: .mock, database: database),
+            contactSyncController: contactSyncController ?? ContactSyncController(client: Container.mock.flipClient, database: database, owner: .mock),
             database: database,
             keyAccount: .mock,
             owner: .init(
@@ -93,7 +96,8 @@ extension SessionContainer {
         let session = Session.makeMock(
             database: database,
             historyController: historyController,
-            ratesController: ratesController
+            ratesController: ratesController,
+            contactSyncController: contactSyncController
         )
         return .init(
             session: session,

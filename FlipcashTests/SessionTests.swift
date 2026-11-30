@@ -754,6 +754,58 @@ struct SessionOfflineCacheTests {
 }
 
 @MainActor
+@Suite("Session.storeProfile activates contact sync", .serialized)
+struct SessionContactSyncActivationTests {
+
+    private static let unverified = Profile(displayName: "Test", phone: Phone?.none, email: nil)
+
+    /// `.notDetermined` keeps `runSync` away from the real Contacts store, as in
+    /// `ContactSyncControllerTests.LifecycleTests`.
+    private static func makeSession(database: Database = .mock) -> (Session, ContactSyncController) {
+        let contactSync = ContactSyncController(
+            client: MockContactSync(),
+            database: database,
+            owner: .mock,
+            authorizationStatusProvider: { .notDetermined }
+        )
+        return (Session.makeMock(database: database, contactSyncController: contactSync), contactSync)
+    }
+
+    @Test("A verified profile activates contact sync when the store has no profile")
+    func storeProfile_verifiedWithNoStoredProfile_activatesContactSync() async {
+        let (session, contactSync) = Self.makeSession()
+        #expect(session.profile == nil)
+
+        session.storeProfile(.verifiedFixture)
+
+        #expect(contactSync.observerTask != nil)
+        await contactSync.syncTask?.value
+    }
+
+    @Test("A verified profile activates contact sync when the stored profile is unverified")
+    func storeProfile_verifiedOverUnverified_activatesContactSync() async throws {
+        let database = Database.mock
+        try database.insertProfile(Self.unverified)
+        let (session, contactSync) = Self.makeSession(database: database)
+
+        session.storeProfile(.verifiedFixture)
+
+        #expect(contactSync.observerTask != nil)
+        await contactSync.syncTask?.value
+    }
+
+    @Test("An unverified profile leaves contact sync dormant")
+    func storeProfile_unverified_leavesContactSyncDormant() {
+        let (session, contactSync) = Self.makeSession()
+
+        session.storeProfile(Self.unverified)
+
+        #expect(contactSync.observerTask == nil)
+        #expect(contactSync.syncTask == nil)
+    }
+}
+
+@MainActor
 @Suite("Session.hasGiveableBalance")
 struct SessionHasGiveableBalanceTests {
 

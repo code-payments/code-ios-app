@@ -69,10 +69,12 @@ extension SessionContainer {
         // opens another SQLite file, and suites running in parallel exhaust the host's file descriptors.
         let ratesController = RatesController(container: .mock, database: database)
         let historyController = HistoryController(container: .mock, database: database, owner: .mock)
+        let contactSyncController = ContactSyncController(client: Container.mock.flipClient, database: database, owner: .mock)
         let session = Session(
             container: .mock,
             historyController: historyController,
             ratesController: ratesController,
+            contactSyncController: contactSyncController,
             database: database,
             keyAccount: .mock,
             owner: .init(
@@ -91,7 +93,7 @@ extension SessionContainer {
             ratesController: ratesController,
             historyController: historyController,
             pushController: .mock,
-            contactSyncController: ContactSyncController(client: Container.mock.flipClient, database: database, owner: .mock),
+            contactSyncController: contactSyncController,
             flipClient: Container.mock.flipClient
         )
     }

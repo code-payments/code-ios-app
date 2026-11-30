@@ -273,6 +273,7 @@ class Session {
     @ObservationIgnored private let flipClient: FlipClient
     @ObservationIgnored private let ratesController: RatesController
     @ObservationIgnored private let historyController: HistoryController
+    @ObservationIgnored private let contactSyncController: ContactSyncController
     @ObservationIgnored private let database: Database
 
     /// Cash links whose claim has settled on this device — see ``CashLinkClaimLog``. Held here
@@ -298,12 +299,13 @@ class Session {
 
     // MARK: - Init -
 
-    init(container: Container, historyController: HistoryController, ratesController: RatesController, database: Database, keyAccount: KeyAccount, owner: AccountCluster, userID: UserID) {
+    init(container: Container, historyController: HistoryController, ratesController: RatesController, contactSyncController: ContactSyncController, database: Database, keyAccount: KeyAccount, owner: AccountCluster, userID: UserID) {
         self.container         = container
         self.client            = container.client
         self.flipClient        = container.flipClient
         self.ratesController   = ratesController
         self.historyController = historyController
+        self.contactSyncController = contactSyncController
         self.database          = database
         self.keyAccount        = keyAccount
         self.owner             = owner
@@ -411,6 +413,13 @@ class Session {
             try await flipClient.fetchProfile(userID: userID, owner: ownerKeyPair)
         }
 
+        storeProfile(fetched)
+        Task { await linkPhoneForPaymentIfNeeded() }
+    }
+
+    /// Installs `fetched` as the signed-in user's profile and persists it, turning on contact sync
+    /// when it has a verified phone.
+    func storeProfile(_ fetched: Profile) {
         // A changed or removed phone number must be re-linked for payment, so drop
         // the per-session claim whenever the number differs from the one we linked.
         if profile?.phone?.e164 != fetched.phone?.e164 {
@@ -424,10 +433,15 @@ class Session {
         profile = fetched
         try? database.insertProfile(fetched)
         container.accountManager.cacheProfile(fetched, ownerPublicKey: keyAccount.ownerPublicKey)
-        Task { await linkPhoneForPaymentIfNeeded() }
 
         if didLinkPhone {
             Analytics.phoneNumberLinked()
+        }
+
+        // Covers a wiped store and a mid-session verify, which the bootstrap's stored-profile check
+        // misses; `activate()` is idempotent, so a repeat fetch only re-runs the sync.
+        if fetched.isPhoneVerified {
+            contactSyncController.activate()
         }
     }
 
