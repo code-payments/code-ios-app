@@ -683,6 +683,186 @@ struct ConversationControllerTests {
         #expect(messages.first?.id.value == 9)
     }
 
+    @Test("an echo carrying a client id replaces only its own send when two sends share their text")
+    func echoWithClientIDPicksItsSendAmongIdenticalTexts() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        _ = await controller.send("hi", to: ConversationID.test(1))
+        _ = await controller.send("hi", to: ConversationID.test(1))
+        let (first, second) = (mock.sentClientIDs[0], mock.sentClientIDs[1])
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("hi"), date: .now, unreadSeq: 0, senderClientMessageID: second)
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.count == 2)
+        let confirmed = try #require(messages.first { $0.id.value == 5 })
+        #expect(confirmed.stableID == second.uuidString)
+        #expect(confirmed.status == .sent)
+        let stillPending = try #require(messages.first { $0.id == .unassigned })
+        #expect(stillPending.clientMessageID == first)
+        #expect(stillPending.status == .failed)
+    }
+
+    @Test("an echo carrying an unknown client id is stored as its own message and leaves the pending send alone")
+    func echoWithUnknownClientIDDoesNotTouchPendingSend() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        _ = await controller.send("hi", to: ConversationID.test(1))
+        let pendingID = try #require(mock.sentClientIDs.first)
+
+        // Same sender and text, sent from another of the user's devices.
+        let otherDevice = UUID()
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("hi"), date: .now, unreadSeq: 0, senderClientMessageID: otherDevice)
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.count == 2)
+        #expect(messages.first { $0.id.value == 5 }?.clientMessageID == nil)
+        #expect(messages.first { $0.id == .unassigned }?.clientMessageID == pendingID)
+    }
+
+    @Test("a later send stays below an earlier one whose echo confirms it first")
+    func echoOfEarlierSendKeepsLaterSendBelow() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        // History, so both sends anchor to id 3 rather than the tail.
+        let history = ConversationMessage(id: MessageID(value: 3), senderID: UUID(), content: .text("x"), date: .now, unreadSeq: 0)
+        mock.emit(.sent([history], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 3 } }
+        _ = await controller.send("a", to: ConversationID.test(1))
+        _ = await controller.send("b", to: ConversationID.test(1))
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("a"), date: .now, unreadSeq: 0, senderClientMessageID: mock.sentClientIDs[0])
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.map(\.content) == [.text("x"), .text("a"), .text("b")])
+        #expect(messages.last?.id == .unassigned)
+    }
+
+    @Test("a send made after an earlier send's echo stays below it when the server clock runs ahead")
+    func sendAfterEchoStaysBelowItDespiteClockSkew() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let history = ConversationMessage(id: MessageID(value: 3), senderID: UUID(), content: .text("x"), date: .now, unreadSeq: 0)
+        mock.emit(.sent([history], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 3 } }
+        _ = await controller.send("a", to: ConversationID.test(1))
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("a"), date: .now.addingTimeInterval(5), unreadSeq: 0, senderClientMessageID: mock.sentClientIDs[0])
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+        _ = await controller.send("b", to: ConversationID.test(1))
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.map(\.content) == [.text("x"), .text("a"), .text("b")])
+        #expect(messages.last?.id == .unassigned)
+    }
+
+    private func attachDrafts(to controller: ConversationController) throws -> ChatDraftStore {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ChatDraftStore(directory: directory, owner: try PublicKey(Data(repeating: 7, count: 32)))
+        controller.chatDrafts = store
+        return store
+    }
+
+    @Test("an echo of a send whose reply failed confirms it and takes back the restored draft")
+    func echoAfterFailedReplyConfirmsTheSend() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        let drafts = try attachDrafts(to: controller)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let draft = ChatDraft(text: "on my way", replyTarget: nil)
+        #expect(!(await controller.send("on my way", to: .test(1), restoringOnFailure: draft)))
+        #expect(drafts.draft(for: .test(1)) == draft)
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("on my way"), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: .test(1)))
+        try await waitUntil { controller.messages(for: .test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: .test(1))
+        #expect(messages.count == 1)
+        #expect(messages.first?.stableID == clientID.uuidString)
+        #expect(messages.first?.status == .sent)
+        #expect(drafts.draft(for: .test(1)) == nil)
+    }
+
+    @Test("an echo carrying the client id of a send the server denied is stored on its own")
+    func echoLeavesDeniedSendAlone() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.denied
+        let controller = makeController(mock, selfUserID: me)
+        let drafts = try attachDrafts(to: controller)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let draft = ChatDraft(text: "on my way", replyTarget: nil)
+        #expect(!(await controller.send("on my way", to: .test(1), restoringOnFailure: draft)))
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("on my way"), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: .test(1)))
+        try await waitUntil { controller.messages(for: .test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: .test(1))
+        #expect(messages.count == 2)
+        #expect(messages.contains { $0.stableID == clientID.uuidString && $0.status == .failed })
+        #expect(drafts.draft(for: .test(1)) == draft)
+    }
+
+    @Test("a send whose echo lands before its reply fails stays confirmed and restores no draft")
+    func failedReplyAfterEchoLeavesTheSendConfirmed() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        mock.holdSend()
+        let controller = makeController(mock, selfUserID: me)
+        let drafts = try attachDrafts(to: controller)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let draft = ChatDraft(text: "on my way", replyTarget: nil)
+        let send = Task { await controller.send("on my way", to: .test(1), restoringOnFailure: draft) }
+        try await waitUntil { mock.sentClientIDs.count == 1 }
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("on my way"), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: .test(1)))
+        try await waitUntil { controller.messages(for: .test(1)).contains { $0.id.value == 5 } }
+
+        mock.releaseSend()
+        #expect(!(await send.value))
+        let messages = controller.messages(for: .test(1))
+        #expect(messages.count == 1)
+        #expect(messages.first?.stableID == clientID.uuidString)
+        #expect(messages.first?.status == .sent)
+        #expect(drafts.draft(for: .test(1)) == nil)
+    }
+
     @Test("a request message that fails to send stays in the transcript as failed")
     func paymentRequestSendFailureKeepsFailedRow() async {
         let mock = MockConversations()
@@ -720,6 +900,27 @@ struct ConversationControllerTests {
         #expect(messages.count == 1)
         #expect(messages.first?.status == .sent)
         #expect(messages.first?.id.value == 9)
+    }
+
+    @Test("an echo carrying the client id of a denied payment request is stored on its own")
+    func echoLeavesDeniedPaymentRequestAlone() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.denied
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+        await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1)
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .widget(.paymentRequest(id)), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.count == 2)
+        #expect(messages.contains { $0.stableID == clientID.uuidString && $0.status == .failed })
     }
 
     private struct ReadPointerRejected: Error {}
