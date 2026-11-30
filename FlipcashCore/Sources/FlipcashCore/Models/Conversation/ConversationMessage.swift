@@ -187,6 +187,11 @@ public struct ConversationMessage: Identifiable, Hashable, Sendable {
     /// loaded from the server, the stream, or the cache. Mutable so the store can carry it onto the
     /// confirmed server copy during reconciliation without rebuilding the whole value.
     public var clientMessageID: UUID?
+    /// The client message ID the server reports the sender sent this message with, on any sender's
+    /// message. Nil on a message the server wrote, one sent before the server carried it, a redacted
+    /// copy, and every copy read from the cache. Not unique: match it only against this user's own
+    /// pending sends, together with `senderID`.
+    public let senderClientMessageID: UUID?
     /// Whether the server returned this message under a redacted `ViewMode` rather than its full
     /// content — the request asked to render the chat blurred/placeholder-only, not that the server
     /// withheld something unrelated. `false` for every message fetched under the default `.full` mode.
@@ -218,6 +223,7 @@ public struct ConversationMessage: Identifiable, Hashable, Sendable {
         linkPreview: MessageLinkPreview? = nil,
         status: SendStatus = .sent,
         clientMessageID: UUID? = nil,
+        senderClientMessageID: UUID? = nil,
         redacted: Bool = false,
         reactionState: ReactionState? = nil,
         sealed: Sealed? = nil,
@@ -239,6 +245,7 @@ public struct ConversationMessage: Identifiable, Hashable, Sendable {
         self.linkPreview = linkPreview
         self.status = status
         self.clientMessageID = clientMessageID
+        self.senderClientMessageID = senderClientMessageID
         self.redacted = redacted
         self.reactionState = reactionState
         // Content still encrypted is its own ciphertext, so it always carries it as `sealed`.
@@ -285,6 +292,7 @@ extension ConversationMessage {
             linkPreview: linkPreview,
             status: status,
             clientMessageID: clientMessageID,
+            senderClientMessageID: senderClientMessageID,
             redacted: redacted,
             reactionState: reactionState,
             sealed: sealed,
@@ -354,6 +362,7 @@ extension ConversationMessage {
             linkPreview: preview,
             status: status,
             clientMessageID: clientMessageID,
+            senderClientMessageID: senderClientMessageID,
             redacted: redacted,
             reactionState: reactionState,
             sealed: sealed,
@@ -530,6 +539,7 @@ extension ConversationMessage {
         self.linkPreview = linkPreview
         self.status = .sent
         self.clientMessageID = nil
+        self.senderClientMessageID = proto.hasClientMessageID ? try? UUID(data: proto.clientMessageID.value) : nil
         self.redacted = proto.redacted
         self.reactionState = proto.hasReactions ? ReactionState(proto.reactions) : nil
         if case .encrypted(let scheme, let nonce, let ciphertext) = content {

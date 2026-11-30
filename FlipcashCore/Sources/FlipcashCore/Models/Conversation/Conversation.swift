@@ -320,6 +320,9 @@ public struct ConversationMember: Hashable, Sendable, Identifiable {
     /// When this member last advanced their READ watermark, for the read
     /// receipt. `nil` until the server reports a pointer with a timestamp.
     public var readPointerTimestamp: Date?
+    /// The `unreadSeq` of the message at ``readPointer``, from the same pointer. `nil` when the
+    /// server didn't record one, which is not the same as zero, and on every copy read from the cache.
+    public var readPointerUnreadSeq: UInt64?
     /// The blobs backing this member's profile picture, when they have one.
     /// The renditions authorize through the member's profile access context.
     public var profilePicture: ProfilePicture?
@@ -347,12 +350,13 @@ public struct ConversationMember: Hashable, Sendable, Identifiable {
 
     public var id: String { userID?.uuidString ?? displayName }
 
-    public init(userID: UserID?, displayName: String, phoneE164: String? = nil, readPointer: MessageID? = nil, readPointerTimestamp: Date? = nil, profilePicture: ProfilePicture? = nil, username: Username? = nil, joinedAt: Date? = nil, version: UInt64 = 0) {
+    public init(userID: UserID?, displayName: String, phoneE164: String? = nil, readPointer: MessageID? = nil, readPointerTimestamp: Date? = nil, readPointerUnreadSeq: UInt64? = nil, profilePicture: ProfilePicture? = nil, username: Username? = nil, joinedAt: Date? = nil, version: UInt64 = 0) {
         self.userID = userID
         self.displayName = displayName
         self.phoneE164 = phoneE164
         self.readPointer = readPointer
         self.readPointerTimestamp = readPointerTimestamp
+        self.readPointerUnreadSeq = readPointerUnreadSeq
         self.profilePicture = profilePicture
         self.username = username
         self.joinedAt = joinedAt
@@ -376,17 +380,20 @@ extension ConversationMember {
 
         var read: MessageID?
         var readAt: Date?
+        var readUnreadSeq: UInt64?
         for pointer in proto.pointers {
             switch pointer.type {
             case .read:
                 read = MessageID(pointer.value)
                 readAt = pointer.hasTs ? pointer.ts.date : nil
+                readUnreadSeq = pointer.hasUnreadSeq ? pointer.unreadSeq.value : nil
             case .delivered, .sent, .unknown, .UNRECOGNIZED:
                 break
             }
         }
         self.readPointer = read
         self.readPointerTimestamp = readAt
+        self.readPointerUnreadSeq = readUnreadSeq
         self.profilePicture = proto.userProfile.hasProfilePicture
             ? ProfilePicture(proto.userProfile.profilePicture)
             : nil

@@ -340,7 +340,7 @@ public struct ConversationStore: Sendable {
     public mutating func advanceSelfReadPointer(to messageID: MessageID, in conversationID: ConversationID, selfUserID: UserID) {
         // Self's read time is never surfaced — only the counterpart's receipt shows one — so advance
         // the watermark without a timestamp.
-        advanceReadPointer(to: messageID, for: selfUserID, at: nil, in: conversationID)
+        advanceReadPointer(to: messageID, for: selfUserID, at: nil, unreadSeq: nil, in: conversationID)
         if let unsynced = unsyncedSelfReadPointers[conversationID], unsynced >= messageID { return }
         unsyncedSelfReadPointers[conversationID] = messageID
     }
@@ -353,8 +353,9 @@ public struct ConversationStore: Sendable {
     }
 
     /// Monotonically advance a member's READ watermark; never moves it backward. `date` is when the
-    /// pointer was advanced (for the read receipt); stored only when the watermark actually moves.
-    private mutating func advanceReadPointer(to messageID: MessageID, for userID: UserID, at date: Date?, in conversationID: ConversationID) {
+    /// pointer was advanced (for the read receipt); it and `unreadSeq` are stored only when the
+    /// watermark actually moves.
+    private mutating func advanceReadPointer(to messageID: MessageID, for userID: UserID, at date: Date?, unreadSeq: UInt64?, in conversationID: ConversationID) {
         guard let convoIndex = position(of: conversationID),
               let memberIndex = conversations[convoIndex].members.firstIndex(where: { $0.userID == userID }) else {
             return
@@ -364,6 +365,7 @@ public struct ConversationStore: Sendable {
         }
         conversations[convoIndex].members[memberIndex].readPointer = messageID
         conversations[convoIndex].members[memberIndex].readPointerTimestamp = date
+        conversations[convoIndex].members[memberIndex].readPointerUnreadSeq = unreadSeq
     }
 
     /// Flips the hidden flag for a conversation in place, retaining it in the store; no-ops for a conversation not in the feed.
@@ -427,7 +429,7 @@ public struct ConversationStore: Sendable {
             return .none
         case .readPointersChanged(let conversationID, let pointers):
             for pointer in pointers {
-                advanceReadPointer(to: pointer.value, for: pointer.userID, at: pointer.date, in: conversationID)
+                advanceReadPointer(to: pointer.value, for: pointer.userID, at: pointer.date, unreadSeq: pointer.unreadSeq, in: conversationID)
                 if pointer.userID == selfUserID {
                     didSyncSelfReadPointer(pointer.value, in: conversationID)
                 }
@@ -893,6 +895,7 @@ public struct ConversationStore: Sendable {
         var conversation = conversation
         conversation.members[serverIndex].readPointer = local
         conversation.members[serverIndex].readPointerTimestamp = nil
+        conversation.members[serverIndex].readPointerUnreadSeq = nil
         if unsyncedSelfReadPointers[conversation.id].map({ $0 < local }) ?? true {
             unsyncedSelfReadPointers[conversation.id] = local
         }
