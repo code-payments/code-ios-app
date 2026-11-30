@@ -307,7 +307,8 @@ final class SessionAuthenticator {
         let ownerPublicKey = owner.authority.keyPair.publicKey
         
         let database = container.databaseStore.database(for: ownerPublicKey)
-        
+        let rebuiltUnits = container.databaseStore.takeRebuiltUnits(for: ownerPublicKey)
+
         let historyController = HistoryController(
             container: container,
             database: database,
@@ -354,7 +355,8 @@ final class SessionAuthenticator {
             database: database,
             keyAccount: initializedAccount.keyAccount,
             owner: owner,
-            userID: initializedAccount.userID
+            userID: initializedAccount.userID,
+            rebuiltUnits: rebuiltUnits
         )
 
         let walletConnection = WalletConnection(owner: owner, preferredLiquidityPool: { [weak session] in
@@ -370,7 +372,8 @@ final class SessionAuthenticator {
             historyController: historyController,
             pushController: pushController,
             contactSyncController: contactSyncController,
-            flipClient: container.flipClient
+            flipClient: container.flipClient,
+            rebuiltUnits: rebuiltUnits
         )
         wireReactionAlerts(on: sessionContainer, toasts: container.toasts)
         wireChatCashBills(on: sessionContainer)
@@ -825,7 +828,8 @@ final class SessionContainer {
         historyController: HistoryController,
         pushController: PushController,
         contactSyncController: ContactSyncController,
-        flipClient: FlipClient
+        flipClient: FlipClient,
+        rebuiltUnits: Set<StoreUnit> = []
     ) {
         self.session = session
         self.database = database
@@ -1176,16 +1180,7 @@ final class SessionContainer {
         conversationController.paymentRequests = self.paymentRequests
         self.rosterSearch = mentionSearch
 
-        // The blocklist drives which conversations the feed hides: it supplies the
-        // current set, reconciles the hidden flags on every change, and reconciles
-        // once now for the cache-seeded list.
-        conversationController.blockedUserIDs = { [weak blocklistController] in
-            Set((blocklistController?.blockedUsers ?? []).map(\.userID))
-        }
-        blocklistController.onBlocklistChanged = { [weak conversationController] in
-            conversationController?.reconcileHidden()
-        }
-        conversationController.reconcileHidden()
+        conversationController.followBlocklist(blocklistController, blocklistRebuilt: rebuiltUnits.contains(.blocklist))
         Task { await blocklistController.refresh() }
 
         // Suppress foreground chat pushes for the conversation that's currently

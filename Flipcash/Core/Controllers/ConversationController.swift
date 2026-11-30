@@ -92,6 +92,22 @@ final class ConversationController {
         }
     }
 
+    /// Takes the hidden set from `blocklist` and reconciles on each of its changes, and once now
+    /// unless `blocklistRebuilt`, when the cached list is empty until its first refresh.
+    func followBlocklist(_ blocklist: BlocklistController, blocklistRebuilt: Bool) {
+        blockedUserIDs = { [weak blocklist] in
+            Set((blocklist?.blockedUsers ?? []).map(\.userID))
+        }
+        blocklist.onBlocklistChanged = { [weak self] in
+            self?.reconcileHidden()
+        }
+        // Reconciling against an emptied blocklist un-hides every blocked DM, and the next write of
+        // each conversation persists that into its kept row.
+        if !blocklistRebuilt {
+            reconcileHidden()
+        }
+    }
+
     /// The Chats tab's source rows before archive is applied: tip DMs and joined groups. Already
     /// without hidden conversations, so everything downstream inherits that exclusion.
     private var chatListSource: [Conversation] {
