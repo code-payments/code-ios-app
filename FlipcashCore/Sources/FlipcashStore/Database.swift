@@ -26,7 +26,14 @@ public typealias Expression = SQLite.Expression
 // any behaviour.
 nonisolated open class Database: @unchecked Sendable {
 
-    private let storeURL: URL
+    /// Where the store lives: a file opened through separate reader and writer connections, or one
+    /// in-memory connection that serves both, since each `:memory:` connection is its own database.
+    private enum Storage {
+        case file(URL)
+        case memory(Connection)
+    }
+
+    private let storage: Storage
 
     /// Both are `nil` while the store is closed, and are guarded by `lock` — the two
     /// accessors below are the only things that touch them.
@@ -50,7 +57,10 @@ nonisolated open class Database: @unchecked Sendable {
                 return existing
             }
 
-            let connection = try Self.openWriter(at: storeURL)
+            let connection = switch storage {
+            case .file(let url): try Self.openWriter(at: url)
+            case .memory(let shared): shared
+            }
             _writer = connection
             return connection
         }
@@ -66,7 +76,10 @@ nonisolated open class Database: @unchecked Sendable {
                 return existing
             }
 
-            let connection = try Self.openReader(at: storeURL)
+            let connection = switch storage {
+            case .file(let url): try Self.openReader(at: url)
+            case .memory(let shared): shared
+            }
             _reader = connection
             return connection
         }
@@ -88,7 +101,7 @@ nonisolated open class Database: @unchecked Sendable {
         role: StoreBootstrap.Role = .app,
         rebuilding forced: Set<StoreUnit> = []
     ) throws {
-        self.storeURL = url
+        self.storage = .file(url)
         self.writeGuard = writeGuard
 
         // Opening both here keeps an unusable store path failing at `init`, where it
@@ -99,6 +112,20 @@ nonisolated open class Database: @unchecked Sendable {
 
         bootstrap = try write { writer in
             try StoreBootstrap.run(on: writer, schema: schema, role: role, rebuilding: forced)
+        }
+    }
+
+    /// Opens an empty store in memory at `schema`'s current shape, with reads and writes on one connection.
+    ///
+    /// The last resort when no file can be opened: it lasts only as long as this object, and sync fills it as it would a fresh store.
+    public init(inMemory schema: StoreSchema = .current) throws {
+        let connection = try Connection(.inMemory)
+        try connection.run("PRAGMA foreign_keys = ON;")
+        self.storage = .memory(connection)
+        self.writeGuard = .none
+
+        bootstrap = try write { writer in
+            try StoreBootstrap.run(on: writer, schema: schema, role: .app)
         }
     }
 
@@ -224,25 +251,16 @@ nonisolated open class Database: @unchecked Sendable {
 
     // MARK: - Versioning -
 
-    /// The schema version this build writes.
+    /// The whole-store version that builds before `store_version` compare against the legacy version file.
     ///
-    /// A launch that finds a lower version recorded beside the store deletes the store and rebuilds
-    /// it from sync, which is the project's substitute for schema migrations. Bump this whenever a
-    /// table definition in `Schema.swift` changes, and equally whenever the *encoding* of a value
-    /// already stored in a column changes — a new non-optional property on a `Codable` persisted as
-    /// a JSON blob leaves the column's SQL type untouched, but rows written by an earlier build stop
-    /// decoding, and the `try?` at the read sites turns that into a silent nil for the whole value.
-    ///
-    /// This used to be the `SQLiteVersion` key in the app's `Info.plist`. It moved into code because
-    /// the notification service extension needs the same number to decide whether the store on disk
-    /// is one it understands, and an extension cannot read the app's `Info.plist` — separate bundles.
-    /// Both targets link this module, so they cannot disagree.
+    /// Frozen: each unit now carries its own version in `store_version` (see ``StoreSchema``). The app
+    /// writes this number to the version file while every unit is at version 1, so downgrading to one
+    /// of those builds keeps the store, and deletes the file once any unit moves past version 1.
     public static let schemaVersion = 71
 
     /// Removes the store and the write-ahead log files beside it.
     ///
-    /// The version file is deliberately left alone: the caller deletes the store because the
-    /// recorded version is stale, and writes the new one immediately afterwards.
+    /// The version file is left alone; ``StoreOpener`` decides what it holds once the store is open again.
     public static func deleteStore(files: StoreLocation.Files) throws {
         let urlsToRemove: [URL] = [
             files.database,

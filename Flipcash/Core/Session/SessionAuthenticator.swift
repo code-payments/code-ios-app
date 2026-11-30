@@ -306,7 +306,7 @@ final class SessionAuthenticator {
         let owner = initializedAccount.owner
         let ownerPublicKey = owner.authority.keyPair.publicKey
         
-        let database = try! container.databaseStore.database(for: ownerPublicKey)
+        let database = container.databaseStore.database(for: ownerPublicKey)
         
         let historyController = HistoryController(
             container: container,

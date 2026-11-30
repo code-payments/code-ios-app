@@ -98,11 +98,16 @@ extension SQLite.Result {
     /// loses the lock race for about 10 seconds, a retry loop the busy timeout does not bound.
     /// Extended codes carry the primary code in their low byte, so one mask covers both shapes.
     var isLockContention: Bool {
+        [SQLITE_BUSY, SQLITE_PROTOCOL].contains(primaryCode)
+    }
+
+    /// The primary result code, with any extended code's upper bytes masked off.
+    var primaryCode: Int32 {
         let code: Int32 = switch self {
         case .error(_, let code, _): code
         case .extendedError(_, let extendedCode, _): extendedCode
         }
-        return [SQLITE_BUSY, SQLITE_PROTOCOL].contains(code & 0xFF)
+        return code & 0xFF
     }
 }
 
