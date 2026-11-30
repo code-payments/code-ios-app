@@ -201,6 +201,23 @@ struct StoreOpenerTests: StoreTesting {
         try expectFixtureDurableRows(in: opened.database)
     }
 
+    @Test("a store with every unit current opens for real under a guard that refuses writes")
+    func refusedGuardOnCurrentStoreOpensRealStore() throws {
+        let harness = try Harness()
+        defer { harness.remove() }
+        try harness.copyFixture()
+        let opener = harness.opener()
+        _ = opener.open(owner: harness.owner, files: harness.files, writeGuard: .none)
+
+        let opened = opener.open(owner: harness.owner, files: harness.files, writeGuard: RefusingWriteGuard())
+
+        #expect(opened.fallback == nil)
+        #expect(opened.rebuilt.isEmpty)
+        #expect(!opened.database.bootstrap.tookWriteLock)
+        #expect(harness.reports.entries.isEmpty)
+        try expectFixtureDurableRows(in: opened.database)
+    }
+
     // MARK: - Unreadable file -
 
     @Test("a file that isn't a database is deleted and rebuilt, and reported")

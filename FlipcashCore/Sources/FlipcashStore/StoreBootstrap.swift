@@ -69,12 +69,13 @@ nonisolated public enum StoreBootstrap {
     /// Reads `store_version` without a lock first and returns when no unit needs work, so a normal
     /// launch or push never takes the write lock. Otherwise it takes the lock with `BEGIN IMMEDIATE`,
     /// reads again under it, and applies every step, drop, create and stamp in that one transaction.
-    /// `connection` must be the store's write connection.
+    /// `connection` must be the store's write connection; `guardingWrite` wraps only that transaction.
     public static func run(
         on connection: Connection,
         schema: StoreSchema = .current,
         role: Role = .app,
-        rebuilding forced: Set<StoreUnit> = []
+        rebuilding forced: Set<StoreUnit> = [],
+        guardingWrite: (() throws -> Void) throws -> Void = { try $0() }
     ) throws -> Report {
         let unlocked = try Snapshot.read(from: connection)
         if forced.isEmpty, !needsWork(unlocked, schema: schema, role: role) {
@@ -82,7 +83,7 @@ nonisolated public enum StoreBootstrap {
         }
 
         var report = Report()
-        try connection.transaction(.immediate) {
+        try guardingWrite { try connection.transaction(.immediate) {
             let locked = try Snapshot.read(from: connection)
             var applied = Report()
             switch role {
@@ -95,7 +96,7 @@ nonisolated public enum StoreBootstrap {
             applied.available = after.available
             applied.versions = after.versions
             report = applied
-        }
+        } }
         report.tookWriteLock = true
 
         if !report.rebuilt.isEmpty || report.created {

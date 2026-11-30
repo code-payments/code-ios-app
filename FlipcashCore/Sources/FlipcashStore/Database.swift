@@ -93,7 +93,7 @@ nonisolated open class Database: @unchecked Sendable {
     /// Opens the store at `url` and brings its units to `schema` for `role`, rebuilding `forced` units outright.
     ///
     /// Throws whatever opening the file or the bootstrap throws; the bootstrap's own statements throw
-    /// ``StoreBootstrap/UnitFailed``. The bootstrap writes under `writeGuard`, like every other write.
+    /// ``StoreBootstrap/UnitFailed``. Only a bootstrap that has work to do writes, under `writeGuard`.
     public init(
         url: URL,
         writeGuard: any StoreWriteGuard = .none,
@@ -107,11 +107,13 @@ nonisolated open class Database: @unchecked Sendable {
         // Opening both here keeps an unusable store path failing at `init`, where it
         // has always failed, rather than deferring it to whichever query runs first.
         // The writer goes first: a store moved without its `-shm` can't be opened read-only until it has.
-        try write { _ in }
+        // Opening holds no lock afterwards, so it runs outside the guard, as reads do: a current store
+        // must open even when the guard refuses, and only the bootstrap's transaction needs protecting.
+        let connection = try self.writer
         _ = try reader
 
-        bootstrap = try write { writer in
-            try StoreBootstrap.run(on: writer, schema: schema, role: role, rebuilding: forced)
+        bootstrap = try StoreBootstrap.run(on: connection, schema: schema, role: role, rebuilding: forced) { body in
+            try write { _ in try body() }
         }
     }
 
