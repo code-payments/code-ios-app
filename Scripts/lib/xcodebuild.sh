@@ -13,3 +13,24 @@ run_xcodebuild() {
     set -o pipefail
     xcodebuild "$@" 2>&1 | xcsift -f toon
 }
+
+# Runs xcodebuild with the arguments after the first, writing the full log to the first,
+# and prints progress as it goes: each target as its build starts, each test as it
+# starts and ends, and every error. A cold build runs for most of an hour, and a
+# filter that prints only at the end looks hung for all of it.
+stream_xcodebuild() {
+    local log="$1"
+    shift
+    set -o pipefail
+    xcodebuild "$@" 2>&1 | tee "$log" | awk '
+        /\(in target \047[^\047]+\047/ {
+            match($0, /\(in target \047[^\047]+\047/)
+            target = substr($0, RSTART + 12, RLENGTH - 13)
+            if (!(target in seen)) { seen[target] = 1; print "  building " target; fflush() }
+            next
+        }
+        /^Test [Cc]ase \047.*\047 (started|passed|failed|skipped)/ || /^(✔|✘) Test / || /: error: / || /^error: / || /\*\* .* \*\*$/ {
+            print; fflush()
+        }
+    '
+}

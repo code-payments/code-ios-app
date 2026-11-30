@@ -1,0 +1,29 @@
+# Known findings of the AX5 accessibility audit (LargeTextAccessibilityAuditTests), as the
+# "Large text" workflow sees them on its pinned simulator. One line per finding, four
+# tab-separated fields: screen, audit type, element, and the PR or issue that owns the fix
+# (#<number>, or unowned).
+#
+# The audit fails on a finding missing here, and on a line no finding matched: remove a
+# line in the pull request that fixes it. A failure prints the line to add or remove;
+# Scripts/audit-issues.sh lists every finding in a result bundle.
+#
+# Elements on signed-in screens are named by type and identifier only, never their label:
+# this file and the CI log are public.
+
+Amount tray	dynamicType	button "."	unowned
+Amount tray	dynamicType	button "0"	unowned
+Amount tray	dynamicType	button "1"	unowned
+Amount tray	dynamicType	button "2"	unowned
+Amount tray	dynamicType	button "3"	unowned
+Amount tray	dynamicType	button "4"	unowned
+Amount tray	dynamicType	button "5"	unowned
+Amount tray	dynamicType	button "6"	unowned
+Amount tray	dynamicType	button "7"	unowned
+Amount tray	dynamicType	button "8"	unowned
+Amount tray	dynamicType	button "9"	unowned
+Amount tray	dynamicType	staticText "$"	unowned
+Amount tray	dynamicType	staticText "$1,250.00 available"	unowned
+Amount tray	dynamicType	staticText "0"	unowned
+Amount tray	textClipped	staticText "$1,250.00 available"	unowned
+Amount tray	textClipped	staticText "Add Cash"	unowned
+Swipe to send	dynamicType	staticText "Long label"	#1314
