@@ -105,26 +105,29 @@ struct SwipeLensEffect: ViewModifier, Animatable {
     }
 }
 
-/// Dims the content and sweeps a bright, tilted band across it on a loop. The band runs while
-/// `isRunning`, and pauses and fades away otherwise; with `isOn` off the content is left as is.
+/// Dims the content and lights part of it while `isLit`, fading the light away otherwise: a
+/// bright, tilted band sweeping across on a loop, or with `isStill` a fixed ramp, unlit at the
+/// leading end and full at the trailing end, so nothing moves.
 struct SwipeShimmer: ViewModifier {
 
-    let isOn: Bool
-    let isRunning: Bool
+    let isStill: Bool
+    let isLit: Bool
 
     func body(content: Content) -> some View {
-        if isOn {
-            content
-                .opacity(SwipeMetrics.shimmerLabelOpacity)
-                .overlay {
-                    content
-                        .mask(alignment: .leading) { band }
-                        .opacity(isRunning ? 1 : 0)
-                        .animation(.easeOut(duration: SwipeMetrics.shimmerFade), value: isRunning)
-                }
-        } else {
-            content
-        }
+        content
+            .opacity(SwipeMetrics.shimmerLabelOpacity)
+            .overlay {
+                content
+                    .mask(alignment: .leading) {
+                        if isStill {
+                            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                        } else {
+                            band
+                        }
+                    }
+                    .opacity(isLit ? 1 : 0)
+                    .animation(.easeOut(duration: SwipeMetrics.shimmerFade), value: isLit)
+            }
     }
 
     private var band: some View {
@@ -134,7 +137,7 @@ struct SwipeShimmer: ViewModifier {
             let period = SwipeMetrics.shimmerPeriod
 
             // Driven by the clock, so a body pass never restarts the sweep.
-            TimelineView(.animation(paused: !isRunning)) { context in
+            TimelineView(.animation(paused: !isLit)) { context in
                 let elapsed = context.date.timeIntervalSinceReferenceDate
                 let progress = elapsed.truncatingRemainder(dividingBy: period) / period
 
