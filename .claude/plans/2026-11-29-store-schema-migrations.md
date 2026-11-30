@@ -51,14 +51,14 @@ crosses units; the only foreign keys are the activity side tables pointing at `a
 
 | Unit | Kind | Tables |
 |---|---|---|
-| `chat` | durable | `conversation`, `conversation_message`, `conversation_member`, `conversation_history_gap` |
+| `chat` | durable | `conversation`, `conversation_message`, `conversation_member`, `conversation_history_gap`, `group_membership` |
 | `groupKeys` | durable | `groupKeyEnvelope` |
 | `contacts` | durable | `contact_sync_state`, `local_contacts_snapshot` |
 | `activity` | cache | `activity`, `cashLinkMetadata`, `swapMetadata`, `boostedReaction`, `requestedPayment`, `returnedPayment` |
 | `rates` | cache | `rate`, `verified_rate` |
-| one unit per table | cache | `balance`, `mint`, `limits`, `verified_reserve`, `profile`, `user_profile`, `userFlags`, `blocklist`, `flipcash_contact`, `group_membership`, `paymentRequest` |
+| one unit per table | cache | `balance`, `mint`, `limits`, `verified_reserve`, `profile`, `user_profile`, `userFlags`, `blocklist`, `flipcash_contact`, `paymentRequest` |
 
-The four `chat` tables share a unit because their rows depend on each other. A history gap's
+The `chat` tables share a unit because their rows depend on each other. A history gap's
 bounds are message ids, and the rows below a gap are only meaningful together with the gap
 (`Database+Conversations.swift:592-601`, `:621-631`). Migrating one without the other would show
 a broken transcript as contiguous.
@@ -119,7 +119,6 @@ value for them lives in a kept table or in `UserDefaults`. "Poller" is `Session.
 | `blocklist` | full fetch at bootstrap and every foreground (`SessionAuthenticator.swift:1179`, `AppDelegate.swift:169`) | see below |
 | `flipcash_contact` | `ContactSyncController.activate()`; an unchanged checksum still re-pulls the matched set (`ContactSyncController.swift:209-218`), and a changed one refreshes it (`:269`) | see below |
 | `paymentRequest` | on a miss in any rendered window (`ConversationLoadCoordinator.swift:336-349`) and in the chat-list preview (`TipConversationsScreen.swift:607-612`); not tied to message pages | a `.loading` placeholder card (`PaymentRequests.swift:178`) |
-| `group_membership` | the groups feed | departure detection breaks; next section |
 
 Three rebuilds have effects that reach past their own table. All three happen today on every wipe;
 this design makes them happen only when that unit is bumped.
@@ -150,21 +149,26 @@ The bootstrap returns the set of units it rebuilt, and the session uses it in tw
 
 For the activation gap, the design relies on PR 1 below instead of the rebuilt set. In that PR,
 `updateProfile` activates contact sync whenever the fetched profile is phone-verified, which covers
-a `profile` rebuild and every wipe today. Whether a first login on a new device hits the same gap
-hasn't been checked.
+a `profile` rebuild and every wipe today. `activate()` is idempotent
+(`ContactSyncController.swift:85-114`), so calling it on every verified fetch is safe. The
+bootstrap's comment says "in-screen activation handles the post-verify case"
+(`SessionAuthenticator.swift:330-336`), but no screen calls `activate()`, so a user who verifies a
+phone mid-session also waits for the next launch today. PR 1 covers that case too. The "already on
+Flipcash" dialog can't appear over login: `onFlipcashMatchCount` has no reader in the app, and the
+flag that gates it lives in `UserDefaults` (`ContactSyncController.swift:277-286`). Whether a first
+login on a new device hits the same gap hasn't been checked.
 
-### `group_membership` should move into `chat` (open question 1)
+### `group_membership` is in `chat` (decided)
 
-It was approved as a cache table, but dropping it while `conversation` survives breaks departure
-detection. The app seeds its joined-groups set from this table at hydrate
+It was first approved as a cache table, but dropping it while `conversation` survives breaks
+departure detection. The app seeds its joined-groups set from this table at hydrate
 (`ConversationController.swift:758`, `ConversationStore.swift:602-604`), and a group the feed no
 longer lists counts as departed only if it is in that set (`ConversationStore.swift:128-129`).
 With the table emptied and the conversation rows kept, a group the user left on another device is
 never in the set, so its row stays in the chat list behind the group gate. Today both tables are
 wiped together, which is why this doesn't happen now.
 
-The fix is to put `group_membership` in the `chat` unit. Until that's decided, the table above
-keeps it as a cache unit.
+So `group_membership` is in the `chat` unit, and the two can only be kept or rebuilt together.
 
 ### Optimistic sends are not stored today
 
@@ -271,7 +275,7 @@ baseline version, the bootstrap writes `71` to the file, so a downgrade to a 71 
 store. Once any unit passes its baseline, durable or cache, the bootstrap deletes the file, so an
 older build wipes the store as it does today instead of reading a shape it doesn't know.
 
-### Downgrades (open question 2)
+### Downgrades (decided)
 
 When a durable unit's recorded version is newer than the build knows:
 
@@ -287,9 +291,12 @@ keeps `compatible` where it was. `conversation_message` is written with `INSERT 
 (`Database+Conversations.swift:910-913`), which resets every column the statement doesn't name.
 That means a new message column is only downgrade-safe if its default is a correct value.
 
-### When a step fails (open question 3)
+### When a step fails (decided)
 
-The transaction rolls back, so the store stays at its old versions with its rows.
+The transaction rolls back, so the store stays at its old versions with its rows. Only an error
+thrown while running a step's or a rebuild's own statements counts toward the 3-launch counter
+below. A refused write guard (`StoreWriteRefused`, `BackgroundStoreWriteGuard.swift:33-48`), a
+held lock, and a failure to open the file never count, so they can't rebuild a unit.
 
 - `SQLITE_BUSY` or `SQLITE_LOCKED`, usually the extension mid-write: retry the transaction up to
   3 times. Each attempt already waits `busyTimeout` (`Database.swift:94`).
@@ -303,7 +310,9 @@ The transaction rolls back, so the store stays at its old versions with its rows
 The scratch store exists so the failure never reaches the `try!` in
 `SessionAuthenticator.swift:304`, which today crashes on any error from `database(for:)`. If the
 scratch file can't be opened either, which a full disk can cause, the last resort is an in-memory
-store. Sync fills either one from the server as it would a fresh store, and it's gone by the next
+store. `Database` opens separate reader and writer connections, so a plain `:memory:` path would
+give each its own empty database; the in-memory store has to share one database between them,
+and a test proves a write is visible to a read. Sync fills either one from the server as it would a fresh store, and it's gone by the next
 launch.
 
 Nothing a scratch session writes exists only on the device today. Messages and cursors come from
@@ -354,14 +363,19 @@ and the next app launch, the same window as today.
 
 The body runs only if every unit it names is available; otherwise the outcome is
 `.versionMismatch(unit:)`. This ships in the same change as the app bootstrap, because the two
-must agree on where the version lives.
+must agree on where the version lives. The extension's bootstrap makes one attempt: a held lock
+returns `.busy`, with no retry.
 
 | Call site | Units | When unavailable |
 |---|---|---|
 | `NotificationService.swift:778-780`, `persistMessages` | `chat` | breadcrumb as today; the notification still shows from its payload |
 | `NotificationService.swift:643-646`, `upsertUserProfile` | `user_profile` | skip the write; the name still comes from the profiles just fetched (`:648`) |
-| `ShareModel.swift:138-141`, `getConversations` + `getGroupMemberships` | `chat`, `group_membership` | `.chatsUnavailable`, as today |
-| `ExtensionStore.swift:119-123`, `getRates` | `rates` | no rates, so amounts show as they moved (`:112-114`) |
+| `NotificationService.swift:611-618`, `knownMembers` | `chat`, `user_profile` | no names, as on any mismatch today; a sender's name comes from the profile fetched on a miss |
+| `NotificationService.swift:670-672`, `message(id:)` | `chat` | no stored author, as today |
+| `NotificationService.swift:681-687`, `catchupCursor` | `chat` | cursor 0, as today |
+| `ShareModel.swift:138-141`, `getConversations` + `getGroupMemberships` | `chat` | `.chatsUnavailable`, as today |
+| `ShareModel.swift:348-350`, `persistMessages` | `chat` | breadcrumb, as today |
+| `ExtensionStore.swift:119-123`, `getRates` (via `displayCurrency`, `NotificationService.swift:476`) | `rates` | no rates, so amounts show as they moved (`:112-114`) |
 
 A message write no longer depends on the version of `user_profile`, or of any other unit it
 doesn't touch. After an update whose only chat change is `.schema` steps, or that doesn't change
@@ -512,16 +526,16 @@ Each item is its own PR, after this design is approved.
 2. Generate and check in the v71 fixture and its fingerprints. No behaviour change.
 3. `store_version`, the unit registry with no steps, the bootstrap, legacy adoption, the scratch
    fallback, the `Database.init` change, the extension's per-unit gate, and the session's use of
-   the rebuilt units. `DatabaseStore` stops deleting. Tests 1-10, 12, 13, 15.
+   the rebuilt units. `DatabaseStore` stops deleting. The Hard Rule, `CLAUDE.md`, and `testing.md`
+   change in the same PR, since that PR changes what the rule describes. Tests 1-10, 12, 13, 15.
 4. The App Group move. Test 11.
-5. The Hard Rule, `CLAUDE.md`, and `testing.md` updates.
 
-## Open questions
+## Decisions
 
-1. **`group_membership`:** move it into `chat`? Default: yes, for the departure-detection reason
-   above.
-2. **Downgrades:** keep a newer durable unit when `compatible` allows it, as above, or always
-   rebuild it? Default: the `compatible` rule. Downgrades reach internal and TestFlight builds, not
-   App Store users.
-3. **A step that keeps failing:** use the scratch store and retry, then rebuild that unit after 3
-   failed launches, as above, or retry forever? Default: rebuild after 3.
+Approved with the design:
+
+1. **`group_membership`** is in `chat`, for the departure-detection reason above.
+2. **Downgrades** follow the `compatible` rule. Downgrades reach internal and TestFlight builds,
+   not App Store users.
+3. **A step that keeps failing** uses the scratch store and retries, then rebuilds that unit after
+   3 failed launches.
