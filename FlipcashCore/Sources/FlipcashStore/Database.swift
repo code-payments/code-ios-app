@@ -74,21 +74,31 @@ nonisolated open class Database: @unchecked Sendable {
     
     // MARK: - Init -
     
-    public init(url: URL, writeGuard: any StoreWriteGuard = .none) throws {
+    /// What opening this store did to it: the units it rebuilt, and the units the caller may use.
+    public private(set) var bootstrap = StoreBootstrap.Report()
+
+    /// Opens the store at `url` and brings its units to `schema` for `role`, rebuilding `forced` units outright.
+    ///
+    /// Throws whatever opening the file or the bootstrap throws; the bootstrap's own statements throw
+    /// ``StoreBootstrap/UnitFailed``. The bootstrap writes under `writeGuard`, like every other write.
+    public init(
+        url: URL,
+        writeGuard: any StoreWriteGuard = .none,
+        schema: StoreSchema = .current,
+        role: StoreBootstrap.Role = .app,
+        rebuilding forced: Set<StoreUnit> = []
+    ) throws {
         self.storeURL = url
         self.writeGuard = writeGuard
 
         // Opening both here keeps an unusable store path failing at `init`, where it
         // has always failed, rather than deferring it to whichever query runs first.
+        // The writer goes first: a store moved without its `-shm` can't be opened read-only until it has.
         try write { _ in }
         _ = try reader
 
-        try write { writer in
-            try writer.transaction(.immediate) {
-                for unit in StoreUnit.allCases {
-                    try StoreSchema.createBaseline(unit, in: writer)
-                }
-            }
+        bootstrap = try write { writer in
+            try StoreBootstrap.run(on: writer, schema: schema, role: role, rebuilding: forced)
         }
     }
 

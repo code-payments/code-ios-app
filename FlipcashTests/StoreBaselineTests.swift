@@ -30,7 +30,8 @@ struct StoreBaselineTests {
         #expect(declared.count == Set(declared).count, "a table is listed by more than one unit")
 
         let tables = try strings(in: connection, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-        #expect(Set(tables) == Set(declared))
+        // `store_version` belongs to the bootstrap, not to a unit.
+        #expect(Set(tables) == Set(declared + [StoreBootstrap.versionTable]))
 
         let indexes = try pairs(in: connection, "SELECT name, tbl_name FROM sqlite_master WHERE type = 'index'")
         #expect(!indexes.isEmpty)

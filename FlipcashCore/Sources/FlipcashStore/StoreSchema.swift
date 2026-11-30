@@ -104,9 +104,9 @@ nonisolated public struct StoreSchema: Sendable {
             self.create = create
         }
 
-        /// A cache entry for `unit` at version 1, created by its baseline function.
-        public static func baseline(_ unit: StoreUnit) -> CacheUnit {
-            CacheUnit(unit, version: 1) { try StoreSchema.createBaseline(unit, in: $0) }
+        /// A cache entry for `unit` at `version`, created by its version 1 baseline function.
+        public static func baseline(_ unit: StoreUnit, version: Int = 1) -> CacheUnit {
+            CacheUnit(unit, version: version) { try StoreSchema.createBaseline(unit, in: $0) }
         }
     }
 
