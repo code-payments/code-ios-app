@@ -220,4 +220,25 @@ extension Profile {
             && coverPicture != nil
             && bio?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
+
+    /// This profile updated with the fields a `GetProfiles` profile carries — display name,
+    /// username, profile picture, join date and Tip Card customization — taken from `partial`,
+    /// and every other field kept as it is.
+    public func merging(partial: Profile) -> Profile {
+        Profile(
+            displayName: partial.displayName,
+            phone: phone,
+            email: email,
+            profilePicture: partial.profilePicture,
+            joinedAt: partial.joinedAt,
+            tipCardCustomization: partial.tipCardCustomization,
+            userID: partial.userID ?? userID,
+            username: partial.username,
+            minDmChatInitFee: minDmChatInitFee,
+            isUsernameAutoAssigned: isUsernameAutoAssigned,
+            bio: bio,
+            coverPicture: coverPicture,
+            isEmailAddressVerified: isEmailAddressVerified
+        )
+    }
 }

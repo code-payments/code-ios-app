@@ -54,7 +54,7 @@ struct ConversationTypingIndicatorTests {
             conversationID: .test(1),
             controller: controller,
             session: .mock,
-            knownAuthors: KnownAuthorDirectory(read: { [:] }, fetch: { _ in throw CancellationError() }, cache: { _, _ in })
+            knownAuthors: KnownAuthorDirectory(read: { [:] }, fetch: { _ in throw CancellationError() }, cache: { _ in })
         )
         return (mock, controller, coordinator)
     }

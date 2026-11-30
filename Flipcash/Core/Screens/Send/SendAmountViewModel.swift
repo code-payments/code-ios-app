@@ -217,7 +217,9 @@ final class SendAmountViewModel {
 
         if case .tip(let recipient) = target {
             self.recipientProfile = session.cachedUserProfile(for: recipient.userID)
-            if recipientProfile == nil {
+            // A row cached from `GetProfiles` doesn't carry the fee, so a missing fee is
+            // read from the full profile rather than trusted as "none set".
+            if recipientProfile?.minDmChatInitFee == nil {
                 loadRecipientProfile(recipient.userID)
             }
         }

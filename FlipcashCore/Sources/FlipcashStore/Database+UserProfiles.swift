@@ -38,6 +38,29 @@ nonisolated extension Database {
         }
     }
 
+    /// Cache profiles read through `GetProfiles`, which carry only some fields: each one is
+    /// merged into the row already held for its user (see `Profile.merging(partial:)`), so a
+    /// cached bio, cover or DM fee survives, and stored as is where there is no row yet.
+    public func mergeUserProfiles(_ profiles: [UserID: Profile]) throws {
+        guard !profiles.isEmpty else { return }
+        try write { writer in
+            try writer.transaction(.immediate) {
+                let t = UserProfileTable()
+                for (userID, partial) in profiles {
+                    // A row that no longer decodes is replaced rather than failing every write.
+                    let cached = try writer.pluck(t.table.filter(t.userID == userID))
+                        .flatMap { try? JSONDecoder().decode(Profile.self, from: $0[t.data]) }
+                    let merged = cached?.merging(partial: partial) ?? partial
+                    try writer.run(t.table.upsert(
+                        t.userID <- userID,
+                        t.data   <- try JSONEncoder().encode(merged),
+                        onConflictOf: t.userID
+                    ))
+                }
+            }
+        }
+    }
+
     // MARK: - Delete -
 
     /// Remove the cached profile for `userID`.

@@ -339,7 +339,7 @@ struct ChatMarkUnreadTests {
 
         // The preview loads its rows as the chat screen does and draws them with the screen's
         // transcript, read-only. Show it in a window, as the menu would, then let it go untapped.
-        let authors = KnownAuthorDirectory(read: { [:] }, fetch: { _ in throw CancellationError() }, cache: { _, _ in })
+        let authors = KnownAuthorDirectory(read: { [:] }, fetch: { _ in throw CancellationError() }, cache: { _ in })
         let coordinator = ConversationLoadCoordinator(
             conversationID: .test(1),
             controller: f.controller,
