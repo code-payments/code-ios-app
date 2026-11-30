@@ -117,7 +117,7 @@ value for them lives in a kept table or in `UserDefaults`. "Poller" is `Session.
 | `user_profile` | fetched on a miss (`KnownAuthorDirectory.swift:129-131`, `NotificationService.swift:446-455`) | activity rows have no fetch on a miss (`ActivityAvatar.swift:243-252`) and show a monogram |
 | `userFlags` | poller, `fetchUserFlagsIfNeeded` (`Session.swift:657`) | one tick |
 | `blocklist` | full fetch at bootstrap and every foreground (`SessionAuthenticator.swift:1179`, `AppDelegate.swift:169`) | see below |
-| `flipcash_contact` | `ContactSyncController.activate()`; an unchanged checksum still re-pulls the matched set (`ContactSyncController.swift:209-218`) | see below |
+| `flipcash_contact` | `ContactSyncController.activate()`; an unchanged checksum still re-pulls the matched set (`ContactSyncController.swift:209-216`), and a changed one refreshes it (`:268`) | see below |
 | `paymentRequest` | on a miss in any rendered window (`ConversationLoadCoordinator.swift:336-349`) and in the chat-list preview (`TipConversationsScreen.swift:607-612`); not tied to message pages | a `.loading` placeholder card (`PaymentRequests.swift:178`) |
 | `group_membership` | the groups feed | departure detection breaks; next section |
 
@@ -127,28 +127,31 @@ this design makes them happen only when that unit is bumped.
 - **`profile` blocks the `flipcash_contact` refill.** Contact sync is activated once, at
   bootstrap, and only if the stored profile is phone-verified (`SessionAuthenticator.swift:337-342`).
   After a rebuild the stored profile is nil at that point, because the fetch that writes it
-  (`Session.swift:425`) is still in flight. Nothing else activates contact sync, and foreground
-  sync is a no-op until it's activated (`ContactSyncController.swift:125-133`). So for the whole
+  (`Session.swift:425`) is still in flight. Nothing else calls `activate()` (the only other hit
+  is `AttachKeyboardOverlay.swift:92`, an unrelated model), and foreground sync is a no-op until
+  it's activated (`ContactSyncController.swift:125-133`). So for the whole
   first session there are no "On Flipcash" contacts, and the kept `local_contacts_snapshot` isn't
   surfaced either, which drops address-book names from DM titles.
 - **`profile` re-fires analytics.** `hasNewlyLinkedPhone(since: nil)` is true for any profile with
   a phone, so `Analytics.phoneNumberLinked()` fires again (`Session.swift:420-431`).
 - **`blocklist` writes into `chat`.** Bootstrap reconciles hidden flags against the cached
-  blocklist before refreshing it (`SessionAuthenticator.swift:1176-1179`). An empty cache
-  un-hides every blocked DM, and `setHidden` persists that into the kept `conversation` row
-  (`ConversationController.swift:76-93`). The refresh re-hides them through
+  blocklist before refreshing it (`SessionAuthenticator.swift:1178-1179`). Against an empty
+  cache, `reconcileHidden` (`ConversationController.swift:76-93`) un-hides every blocked DM in
+  memory, and the next write of that conversation persists it into the kept row
+  (`Database+Conversations.swift:702`). The refresh re-hides them through
   `onBlocklistChanged` (`SessionAuthenticator.swift:1174-1176`). If the refresh fails, they stay
   visible for the session.
 
 The bootstrap returns the set of units it rebuilt, and the session uses it in two places:
 
-- With `profile` rebuilt, contact sync is activated from `updateProfile` once the fetched
-  profile is phone-verified, and the phone-linked event is skipped for that first fetch.
+- With `profile` rebuilt, the phone-linked event is skipped for the first fetch.
 - With `blocklist` rebuilt, the bootstrap `reconcileHidden()` is skipped, and the first
   `onBlocklistChanged` does it.
 
-The activation fix in `updateProfile` doesn't depend on the rest of this design, so it's listed as
-its own PR below. Whether a first login on a new device hits the same gap hasn't been checked.
+For the activation gap, the design relies on PR 1 below instead of the rebuilt set. In that PR,
+`updateProfile` activates contact sync whenever the fetched profile is phone-verified, which covers
+a `profile` rebuild and every wipe today. Whether a first login on a new device hits the same gap
+hasn't been checked.
 
 ### `group_membership` should move into `chat` (open question 1)
 
@@ -206,14 +209,16 @@ anything has recorded a version for them.
 open connection (WAL, busyTimeout as today)
 BEGIN IMMEDIATE
   no tables in sqlite_master       → create every unit at its current shape, stamp all, COMMIT
-  no store_version                 → adopt the legacy store (below)
-  for each cache unit:
-    recorded != current            → drop its tables (children first), create, stamp
+  create store_version if missing
   for each durable unit:
+    no row                         → adopt it by fingerprint (Legacy stores, below)
     recorded == current            → nothing
     recorded <  current            → run steps recorded+1 ... current in order, stamp
     recorded >  current            → downgrade (below)
+  for each cache unit:
+    no row, or recorded != current → drop its tables (children first), create, stamp
 COMMIT
+write or delete the legacy version file (Legacy stores, below)
 return the units rebuilt by this open
 ```
 
@@ -227,27 +232,44 @@ every step, drop and stamp together, and the next open starts from the same stat
 
 ### Legacy stores
 
-A store written before this change has tables and no `store_version`. Its version file is not
-trusted in either direction. A missing file, a read error and unparseable contents no longer
-become 0, and a file that says 71 is not taken on faith either.
-
-Adoption compares the store's shape with the baseline instead:
+A store written before this change has tables and no `store_version` rows. Adoption is decided
+per unit, by "no row for this unit", so a store the extension has already partly adopted (below)
+takes the same path. The version file is not an input. A missing file, a read error and
+unparseable contents no longer become 0, and a file that says 71 isn't taken on faith either.
+Its contents, or the error from reading it, go into the log metadata.
 
 - For each durable unit, compare `PRAGMA table_xinfo` and the index list for the unit's tables
   with the baseline fingerprint checked in from the v71 fixture (Tests, below). A match adopts the
   unit at version 1 with its rows. A mismatch rebuilds that unit only and reports
   `StoreError.unrecognizedShape(unit)`.
-- Cache units are rebuilt, which costs a refetch and no data.
-- The version file's contents, or the error from reading it, go into the log metadata.
+- Cache units have no row, so they are rebuilt, which costs a refetch and no data.
 
-The floor is the baseline shape. A durable unit from before 71 is rebuilt, which is what happens
-to the whole store today. Older shapes could be fingerprinted from git history so more stores are
-adopted, but that isn't planned.
+**Shape alone is enough at this baseline, because every older store that matches it still
+decodes.** The Hard Rule bumps the version for encoding-only changes too, so a store that
+matches the v71 shape could in principle hold blobs the current decoder can't read. The bump
+history rules that out for `chat`:
 
-Builds from before this change still decide by the version file. While every unit's `compatible`
-is at its baseline, the bootstrap keeps writing `71` to the file, so a downgrade to a 71 build
-keeps the store. Once any unit's `compatible` passes its baseline, the bootstrap deletes the file,
-so an older build wipes the store as it does today instead of reading a shape it doesn't know.
+- The last bump that changed `chat` DDL is v67, `987a8cee9`, which added
+  `conversation_message.paymentRequestId`. A `chat` unit from v66 or older fails the fingerprint
+  and is rebuilt.
+- v68 (`51e8b4b99`, `UserFlags`) and v70 (`bf945722f`, `paymentRequest`) changed only cache
+  blobs.
+- v69 (`3e40a6860`) added `MediaAttachment.derived`, an optional, so a v68 `mediaJson` decodes
+  with no renditions and draws from the original.
+- v71 (`b69f1b0f3`) added `ConversationViewerState.archive`, read with `decodeIfPresent`, so a
+  v70 `viewerState` decodes as not archived until the next metadata fetch rewrites it
+  (`Database+Conversations.swift:1172-1201`).
+
+The walk for `groupKeys` and `contacts` back to their last DDL change goes with the fixture PR.
+For 68-71, no commit touched their encodings. If `main` bumps past 71 before the bootstrap lands,
+the baseline moves and the walk is redone. An encoding-only bump to a durable blob that old bytes
+can't decode would make the version file an input again, and the adoption would then have to run
+before the App Group move leaves the file behind.
+
+Builds from before this change still decide by the version file. While every unit is at its
+baseline version, the bootstrap writes `71` to the file, so a downgrade to a 71 build keeps the
+store. Once any unit passes its baseline, durable or cache, the bootstrap deletes the file, so an
+older build wipes the store as it does today instead of reading a shape it doesn't know.
 
 ### Downgrades (open question 2)
 
@@ -279,9 +301,15 @@ The transaction rolls back, so the store stays at its old versions with its rows
   owner and unit), rebuild that unit only, with its own error.
 
 The scratch store exists so the failure never reaches the `try!` in
-`SessionAuthenticator.swift:304`, which today crashes on any error from `database(for:)`. Sync
-fills the scratch store from the server as it would a fresh one, and it is deleted at the next
+`SessionAuthenticator.swift:304`, which today crashes on any error from `database(for:)`. If the
+scratch file can't be opened either, which a full disk can cause, the last resort is an in-memory
+store. Sync fills either one from the server as it would a fresh store, and it's gone by the next
 launch.
+
+Nothing a scratch session writes exists only on the device today. Messages and cursors come from
+the server, and group key envelopes can be fetched again (`getKeyEnvelope`,
+`FlipClient+Chat.swift:558`). Once Track B persists optimistic sends, a send made in a scratch
+session would be lost at the next launch. Track B has to account for that.
 
 ### Steps that scan rows
 
@@ -311,11 +339,18 @@ The extension never runs a `.scansRows` step.
 `ExtensionStore.swift:68-71` is replaced by the same bootstrap in an extension role:
 
 - A unit at its current version is available.
+- A durable unit with no row, which is every durable unit on the first push after the update that
+  ships this: the extension compares its fingerprint, as the app would, and stamps it on a match.
+  That reads only the schema, so it costs the same on any store size. On a mismatch the unit is
+  unavailable, and the app rebuilds it at its next launch.
 - A durable unit that is behind only by `.schema` steps: the extension runs those steps in the same
   transaction as the app would, and the unit is available.
 - A durable unit with a `.scansRows` step pending, a durable unit whose `compatible` is newer than
-  the extension, or a cache unit at any other version: unavailable.
-- The extension never drops or rebuilds anything.
+  the extension, or a cache unit with no row or at any other version: unavailable.
+- The extension creates `store_version` if it's missing, but never drops or rebuilds a unit.
+
+Without the adoption case, the release that ships this would drop every push between the update
+and the next app launch, the same window as today.
 
 The body runs only if every unit it names is available; otherwise the outcome is
 `.versionMismatch(unit:)`. This ships in the same change as the app bootstrap, because the two
@@ -326,7 +361,7 @@ must agree on where the version lives.
 | `NotificationService.swift:778-780`, `persistMessages` | `chat` | breadcrumb as today; the notification still shows from its payload |
 | `NotificationService.swift:643-646`, `upsertUserProfile` | `user_profile` | skip the write; the name still comes from the profiles just fetched (`:648`) |
 | `ShareModel.swift:138-141`, `getConversations` + `getGroupMemberships` | `chat`, `group_membership` | `.chatsUnavailable`, as today |
-| `ExtensionStore.swift:119-123`, `getRates` | `rate` | no rates, so amounts show as they moved (`:112-114`) |
+| `ExtensionStore.swift:119-123`, `getRates` | `rates` | no rates, so amounts show as they moved (`:112-114`) |
 
 A message write no longer depends on the version of `user_profile`, or of any other unit it
 doesn't touch. After an update whose only chat change is `.schema` steps, or that doesn't change
@@ -432,8 +467,10 @@ lands, the baseline and the fixture move to that commit.
 3. **Coverage and fingerprints.** Every table in a fresh store belongs to exactly one unit. Each
    unit's fingerprint matches the checked-in file for its current version. Changing a unit without
    bumping it fails, and bumping it means adding that unit's file and no other.
-4. **Durable blobs.** Bytes for each durable blob column, written at the baseline, decode with the
-   current decoder.
+4. **Durable blobs.** Bytes for each durable blob column decode with the current decoder. That
+   covers bytes written at the baseline and at every older version whose shape matches it: v67-70
+   for `chat`, including a v68 `mediaJson` with no renditions and a v70 `viewerState` with no
+   `archive`.
 5. **Legacy version file.** File says 71; missing; reading throws (injected reader); garbage;
    says 69. In each case, durable units matching the fingerprint are adopted with their rows. A
    fixture with one durable table altered rebuilds only that unit and reports once.
@@ -445,8 +482,10 @@ lands, the baseline and the fixture move to that commit.
    rebuilt.
 9. **Two processes.** Two connections run the bootstrap at the same time. Each step runs once,
    each unit is stamped once, and the second sees current versions. A held lock is retried.
-10. **Extension.** With `chat` behind by a `.schema` step, the extension runs it and stores the
-    message. With a `.scansRows` step pending, it returns `.versionMismatch(.chat)` and writes
+10. **Extension.** On the v71 fixture with no `store_version`, the extension adopts `chat` and
+    stores the message, leaves every cache unit without a row, and the app's next open adopts
+    the rest without touching `chat`. With `chat` behind by a `.schema` step, the extension runs
+    it and stores the message. With a `.scansRows` step pending, it returns `.versionMismatch(.chat)` and writes
     nothing. With `user_profile` stale, the message is stored and the profile write is skipped.
     The extension never drops a table.
 11. **App Group move.** A `moveItem` that throws (injected `FileManager`) leaves the legacy
@@ -454,12 +493,15 @@ lands, the baseline and the fixture move to that commit.
     location with its rows. The next launch, with a working `FileManager`, moves it with rows
     intact. The existing `StoreMigrationTests` that assert today's discard behaviour change with
     it.
-12. **Rebuilt units.** With `profile` rebuilt and the fetched profile phone-verified, contact sync
-    activates and `phoneNumberLinked` doesn't fire. With `blocklist` rebuilt, a blocked DM's
-    persisted `isHidden` stays true until the refresh lands.
+12. **Rebuilt units.** With `profile` rebuilt and the fetched profile phone-verified,
+    `phoneNumberLinked` doesn't fire. With `blocklist` rebuilt, a blocked DM's persisted
+    `isHidden` stays true until the refresh lands. The contact-sync activation test goes with
+    PR 1.
 13. **`rates` is one unit.** Bumping it empties both `rate` and `verified_rate`. No registry
     entry can hold one without the other (covered by test 3's table-to-unit map).
 14. **Scan budget.** Added with the first `.scansRows` step.
+15. **Version file for older builds.** While every unit is at its baseline, the file says 71. Once any unit
+    passes its baseline, the file is gone.
 
 ## Order of work
 
@@ -470,7 +512,7 @@ Each item is its own PR, after this design is approved.
 2. Generate and check in the v71 fixture and its fingerprints. No behaviour change.
 3. `store_version`, the unit registry with no steps, the bootstrap, legacy adoption, the scratch
    fallback, the `Database.init` change, the extension's per-unit gate, and the session's use of
-   the rebuilt units. `DatabaseStore` stops deleting. Tests 1-10, 12, 13.
+   the rebuilt units. `DatabaseStore` stops deleting. Tests 1-10, 12, 13, 15.
 4. The App Group move. Test 11.
 5. The Hard Rule, `CLAUDE.md`, and `testing.md` updates.
 
