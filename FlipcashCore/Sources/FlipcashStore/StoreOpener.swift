@@ -229,7 +229,7 @@ nonisolated public struct StoreOpener {
                 try FileManager.default.removeItem(at: files.version)
             }
         } catch {
-            logger.error("Legacy version file update failed", metadata: ["error": "\(error)"])
+            report(error, "Legacy version file update failed", ["error": "\(error)"])
         }
     }
 
