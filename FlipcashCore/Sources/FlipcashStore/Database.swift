@@ -83,7 +83,13 @@ nonisolated open class Database: @unchecked Sendable {
         try write { _ in }
         _ = try reader
 
-        try createTablesIfNeeded()
+        try write { writer in
+            try writer.transaction(.immediate) {
+                for unit in StoreUnit.allCases {
+                    try StoreSchema.createBaseline(unit, in: writer)
+                }
+            }
+        }
     }
 
     private static func openWriter(at url: URL) throws -> Connection {

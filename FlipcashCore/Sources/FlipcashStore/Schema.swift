@@ -506,385 +506,390 @@ nonisolated public struct ConversationMessageTable: Sendable {
 
 // MARK: - Tables -
 
-nonisolated extension Database {
-    public func createTablesIfNeeded() throws {
-        try write { writer in
-            let balanceTable          = BalanceTable()
-            let mintTable             = MintTable()
-            let activityTable         = ActivityTable()
-            let cashLinkMetadataTable = CashLinkMetadataTable()
+nonisolated extension StoreSchema {
 
-            try writer.transaction(.immediate) {
-                try writer.run(balanceTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(balanceTable.mint, primaryKey: true)
-                    t.column(balanceTable.quarks)
-                    t.column(balanceTable.costBasis)
-                    t.column(balanceTable.updatedAt)
-                })
-            }
-
-            try writer.transaction(.immediate) {
-                try writer.run(mintTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(mintTable.mint, primaryKey: true)
-                    t.column(mintTable.name)
-                    t.column(mintTable.symbol)
-                    t.column(mintTable.decimals)
-                    t.column(mintTable.bio)
-                    t.column(mintTable.imageURL)
-
-                    t.column(mintTable.vmAddress)
-                    t.column(mintTable.vmAuthority)
-                    t.column(mintTable.lockDuration)
-
-                    t.column(mintTable.currencyConfig)
-                    t.column(mintTable.liquidityPool)
-                    t.column(mintTable.seed)
-                    t.column(mintTable.authority)
-                    t.column(mintTable.mintVault)
-                    t.column(mintTable.coreMintVault)
-                    t.column(mintTable.coreMintFees)
-                    t.column(mintTable.supplyFromBonding)
-                    t.column(mintTable.sellFeeBps)
-
-                    t.column(mintTable.socialLinks)
-                    t.column(mintTable.billColors)
-
-                    t.column(mintTable.createdAt)
-
-                    t.column(mintTable.updatedAt)
-                })
-            }
-        
-            try writer.transaction(.immediate) {
-                try writer.run(activityTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(activityTable.id, primaryKey: true)
-                    t.column(activityTable.kind)
-                    t.column(activityTable.state)
-                    t.column(activityTable.title)
-                    t.column(activityTable.quarks)
-                    t.column(activityTable.nativeAmount)
-                    t.column(activityTable.currency)
-                    t.column(activityTable.mint)
-                    t.column(activityTable.date)
-                    t.column(activityTable.counterpartyUserID)
-                    t.column(activityTable.counterpartyPhone)
-                })
-            }
-        
-            try writer.transaction(.immediate) {
-                try writer.run(cashLinkMetadataTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(cashLinkMetadataTable.id, primaryKey: true)
-                    t.column(cashLinkMetadataTable.vault)
-                    t.column(cashLinkMetadataTable.canCancel)
-
-                    t.foreignKey(cashLinkMetadataTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
-                })
-            }
-
-            let swapMetadataTable = SwapMetadataTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(swapMetadataTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(swapMetadataTable.id, primaryKey: true)
-                    t.column(swapMetadataTable.fromMint)
-                    t.column(swapMetadataTable.fromQuarks)
-                    t.column(swapMetadataTable.fromNativeAmount)
-                    t.column(swapMetadataTable.fromCurrency)
-                    t.column(swapMetadataTable.toMint)
-                    t.column(swapMetadataTable.toQuarks)
-                    t.column(swapMetadataTable.toNativeAmount)
-                    t.column(swapMetadataTable.toCurrency)
-                    t.column(swapMetadataTable.feeNativeAmount)
-                    t.column(swapMetadataTable.feeCurrency)
-                    t.column(swapMetadataTable.state)
-
-                    t.foreignKey(swapMetadataTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
-                })
-            }
-
-            let boostedReactionTable = BoostedReactionTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(boostedReactionTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(boostedReactionTable.id, primaryKey: true)
-                    t.column(boostedReactionTable.conversationID)
-                    t.column(boostedReactionTable.messageID)
-                    t.column(boostedReactionTable.emoji)
-
-                    t.foreignKey(boostedReactionTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
-                })
-            }
-
-            let requestedPaymentTable = RequestedPaymentTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(requestedPaymentTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(requestedPaymentTable.id, primaryKey: true)
-                    t.column(requestedPaymentTable.conversationID)
-                    t.column(requestedPaymentTable.paymentRequestID)
-
-                    t.foreignKey(requestedPaymentTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
-                })
-            }
-
-            let returnedPaymentTable = ReturnedPaymentTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(returnedPaymentTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(returnedPaymentTable.id, primaryKey: true)
-                    t.column(returnedPaymentTable.conversationID)
-                    t.column(returnedPaymentTable.messageID)
-
-                    t.foreignKey(returnedPaymentTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
-                })
-            }
-
-            let paymentRequestTable = PaymentRequestTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(paymentRequestTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(paymentRequestTable.id, primaryKey: true)
-                    t.column(paymentRequestTable.conversationID)
-                    t.column(paymentRequestTable.version)
-                    t.column(paymentRequestTable.status)
-                    t.column(paymentRequestTable.endsAt)
-                    t.column(paymentRequestTable.createdAt)
-                    t.column(paymentRequestTable.metadata)
-                })
-                try writer.run(paymentRequestTable.table.createIndex(paymentRequestTable.conversationID, ifNotExists: true))
-            }
-
-            let groupKeyEnvelopeTable = GroupKeyEnvelopeTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(groupKeyEnvelopeTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(groupKeyEnvelopeTable.conversationID, primaryKey: true)
-                    t.column(groupKeyEnvelopeTable.envelope)
-                })
-            }
-
-            let limitsTable = LimitsTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(limitsTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(limitsTable.id, primaryKey: true)
-                    t.column(limitsTable.data)
-                })
-            }
-
-            let rateTable = RateTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(rateTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(rateTable.currency, primaryKey: true)
-                    t.column(rateTable.data)
-                })
-            }
-
-            let verifiedRateTable = VerifiedRateTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(verifiedRateTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(verifiedRateTable.currency, primaryKey: true)
-                    t.column(verifiedRateTable.rateProto)
-                })
-            }
-
-            let verifiedReserveTable = VerifiedReserveTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(verifiedReserveTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(verifiedReserveTable.mint, primaryKey: true)
-                    t.column(verifiedReserveTable.reserveProto)
-                })
-            }
-
-            let profileTable = ProfileTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(profileTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(profileTable.id, primaryKey: true)
-                    t.column(profileTable.data)
-                })
-            }
-
-            let userProfileTable = UserProfileTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(userProfileTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(userProfileTable.userID, primaryKey: true)
-                    t.column(userProfileTable.data)
-                })
-            }
-
-            let userFlagsTable = UserFlagsTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(userFlagsTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(userFlagsTable.id, primaryKey: true)
-                    t.column(userFlagsTable.data)
-                })
-            }
-
-            let contactSyncStateTable = ContactSyncStateTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(contactSyncStateTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(contactSyncStateTable.id, primaryKey: true)
-                    t.column(contactSyncStateTable.checksum)
-                })
-            }
-
-            let flipcashContactTable = FlipcashContactTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(flipcashContactTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(flipcashContactTable.e164, primaryKey: true)
-                    t.column(flipcashContactTable.dmChatId)
-                    t.column(flipcashContactTable.joinTs)
-                    t.column(flipcashContactTable.matchedAt)
-                })
-            }
-
-            let localContactsSnapshotTable = LocalContactsSnapshotTable()
-
-            try writer.transaction(.immediate) {
-                // Composite PK (e164, contactId): the same phone number may
-                // appear on multiple address-book contacts (a household
-                // landline, a shop number on several cards). The picker shows
-                // every (name, number) pair, so the snapshot has to preserve
-                // them all.
-                try writer.run(localContactsSnapshotTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(localContactsSnapshotTable.e164)
-                    t.column(localContactsSnapshotTable.contactId)
-                    t.primaryKey(localContactsSnapshotTable.e164, localContactsSnapshotTable.contactId)
-                })
-            }
-
-            let conversationTable = ConversationTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(conversationTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(conversationTable.id, primaryKey: true)
-                    t.column(conversationTable.lastActivity)
-                    t.column(conversationTable.catchupCursor)
-                    t.column(conversationTable.type, defaultValue: ConversationType.contactDm.rawValue)
-                    t.column(conversationTable.isHidden, defaultValue: false)
-                    t.column(conversationTable.title)
-                    t.column(conversationTable.pictureBlobID)
-                    t.column(conversationTable.pictureThumbnailBlobID)
-                    t.column(conversationTable.pictureThumbnailBlurhash)
-                    t.column(conversationTable.coverPictureBlobID)
-                    t.column(conversationTable.coverPictureThumbnailBlobID)
-                    t.column(conversationTable.coverPictureThumbnailBlurhash)
-                    t.column(conversationTable.rosterMemberCount, defaultValue: 0)
-                    t.column(conversationTable.rosterVersion, defaultValue: 0)
-                    t.column(conversationTable.rules)
-                    t.column(conversationTable.viewerState)
-                    t.column(conversationTable.creator)
-                    t.column(conversationTable.useE2Ee, defaultValue: false)
-                    t.column(conversationTable.isPrivate, defaultValue: false)
-                    t.column(conversationTable.pinCount, defaultValue: 0)
-                    t.column(conversationTable.pinVersion, defaultValue: 0)
-                    t.column(conversationTable.pinLatest)
-                })
-            }
-
-            let groupMembershipTable = GroupMembershipTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(groupMembershipTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(groupMembershipTable.conversationId, primaryKey: true)
-                })
-            }
-
-            let conversationMemberTable = ConversationMemberTable()
-
-            try writer.transaction(.immediate) {
-                // Rowid table: `userId` is nullable (the server may omit it), so it
-                // can't join a WITHOUT ROWID primary key. Writes replace a
-                // conversation's members wholesale.
-                try writer.run(conversationMemberTable.table.create(ifNotExists: true) { t in
-                    t.column(conversationMemberTable.conversationId)
-                    t.column(conversationMemberTable.userId)
-                    t.column(conversationMemberTable.displayName)
-                    t.column(conversationMemberTable.phoneE164)
-                    t.column(conversationMemberTable.readPointer)
-                    t.column(conversationMemberTable.readPointerTimestamp)
-                    t.column(conversationMemberTable.profilePictureBlobID)
-                    t.column(conversationMemberTable.profilePictureThumbnailBlobID)
-                    t.column(conversationMemberTable.profilePictureThumbnailBlurhash)
-                    t.column(conversationMemberTable.username)
-                })
-                // Every member write deletes by `conversationId` first. Created with
-                // `ifNotExists` so existing stores pick it up on open without a rebuild.
-                try writer.run(conversationMemberTable.table.createIndex(conversationMemberTable.conversationId, ifNotExists: true))
-            }
-
-            let conversationMessageTable = ConversationMessageTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(conversationMessageTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(conversationMessageTable.conversationId)
-                    t.column(conversationMessageTable.id)
-                    t.column(conversationMessageTable.senderId)
-                    t.column(conversationMessageTable.kind)
-                    t.column(conversationMessageTable.text)
-                    t.column(conversationMessageTable.quarks)
-                    t.column(conversationMessageTable.nativeAmount)
-                    t.column(conversationMessageTable.currency)
-                    t.column(conversationMessageTable.mint)
-                    t.column(conversationMessageTable.cashAction)
-                    t.column(conversationMessageTable.date)
-                    t.column(conversationMessageTable.unreadSeq)
-                    t.column(conversationMessageTable.eventSequence)
-                    t.column(conversationMessageTable.clientMessageID)
-                    t.column(conversationMessageTable.repliedToId)
-                    t.column(conversationMessageTable.lastEditedTs)
-                    t.column(conversationMessageTable.deletedBy)
-                    t.column(conversationMessageTable.deletedAt)
-                    t.column(conversationMessageTable.encryptedScheme)
-                    t.column(conversationMessageTable.encryptedNonce)
-                    t.column(conversationMessageTable.encryptedCiphertext)
-                    t.column(conversationMessageTable.decryptFailure)
-                    t.column(conversationMessageTable.reactionsJson)
-                    t.column(conversationMessageTable.mediaJson)
-                    t.column(conversationMessageTable.linkPreviewJson)
-                    t.column(conversationMessageTable.systemUserId)
-                    t.column(conversationMessageTable.systemAdmittedBy)
-                    t.column(conversationMessageTable.systemInvitedBy)
-                    t.column(conversationMessageTable.cashPaymentsJson)
-                    t.column(conversationMessageTable.cashReceiverId)
-                    t.column(conversationMessageTable.cashReturnOffer)
-                    t.column(conversationMessageTable.cashReturnOfId)
-                    t.column(conversationMessageTable.paymentRequestId)
-                    t.primaryKey(conversationMessageTable.conversationId, conversationMessageTable.id)
-                })
-            }
-
-            let historyGapTable = ConversationHistoryGapTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(historyGapTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(historyGapTable.conversationId, primaryKey: true)
-                    t.column(historyGapTable.belowId)
-                    t.column(historyGapTable.aboveId)
-                })
-            }
-
-            let blocklistTable = BlocklistTable()
-
-            try writer.transaction(.immediate) {
-                try writer.run(blocklistTable.table.create(ifNotExists: true, withoutRowid: true) { t in
-                    t.column(blocklistTable.userID, primaryKey: true)
-                    t.column(blocklistTable.blockedAt)
-                    t.column(blocklistTable.displayName)
-                    t.column(blocklistTable.avatarBlurhash)
-                })
-            }
-
-
+    /// Creates `unit`'s tables and indexes at their version 1 shape, on a connection the caller already
+    /// holds in a transaction.
+    ///
+    /// Frozen: a durable unit's later shapes are steps, and a cache unit's change edits its own function
+    /// and bumps its version. A change here that bumps nothing fails the baseline fingerprint tests.
+    static func createBaseline(_ unit: StoreUnit, in writer: Connection) throws {
+        switch unit {
+        case .chat:
+            try createChat(in: writer)
+        case .groupKeys:
+            try createGroupKeys(in: writer)
+        case .contacts:
+            try createContacts(in: writer)
+        case .activity:
+            try createActivity(in: writer)
+        case .rates:
+            try createRates(in: writer)
+        case .balance:
+            try createBalance(in: writer)
+        case .mint:
+            try createMint(in: writer)
+        case .limits:
+            try createLimits(in: writer)
+        case .verifiedReserve:
+            try createVerifiedReserve(in: writer)
+        case .profile:
+            try createProfile(in: writer)
+        case .userProfile:
+            try createUserProfile(in: writer)
+        case .userFlags:
+            try createUserFlags(in: writer)
+        case .blocklist:
+            try createBlocklist(in: writer)
+        case .flipcashContact:
+            try createFlipcashContact(in: writer)
+        case .paymentRequest:
+            try createPaymentRequest(in: writer)
         }
+    }
+
+    private static func createChat(in writer: Connection) throws {
+        let conversationTable = ConversationTable()
+        let groupMembershipTable = GroupMembershipTable()
+        let conversationMemberTable = ConversationMemberTable()
+        let conversationMessageTable = ConversationMessageTable()
+        let historyGapTable = ConversationHistoryGapTable()
+
+        try writer.run(conversationTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(conversationTable.id, primaryKey: true)
+            t.column(conversationTable.lastActivity)
+            t.column(conversationTable.catchupCursor)
+            t.column(conversationTable.type, defaultValue: ConversationType.contactDm.rawValue)
+            t.column(conversationTable.isHidden, defaultValue: false)
+            t.column(conversationTable.title)
+            t.column(conversationTable.pictureBlobID)
+            t.column(conversationTable.pictureThumbnailBlobID)
+            t.column(conversationTable.pictureThumbnailBlurhash)
+            t.column(conversationTable.coverPictureBlobID)
+            t.column(conversationTable.coverPictureThumbnailBlobID)
+            t.column(conversationTable.coverPictureThumbnailBlurhash)
+            t.column(conversationTable.rosterMemberCount, defaultValue: 0)
+            t.column(conversationTable.rosterVersion, defaultValue: 0)
+            t.column(conversationTable.rules)
+            t.column(conversationTable.viewerState)
+            t.column(conversationTable.creator)
+            t.column(conversationTable.useE2Ee, defaultValue: false)
+            t.column(conversationTable.isPrivate, defaultValue: false)
+            t.column(conversationTable.pinCount, defaultValue: 0)
+            t.column(conversationTable.pinVersion, defaultValue: 0)
+            t.column(conversationTable.pinLatest)
+        })
+
+        try writer.run(groupMembershipTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(groupMembershipTable.conversationId, primaryKey: true)
+        })
+
+        // Rowid table: `userId` is nullable (the server may omit it), so it
+        // can't join a WITHOUT ROWID primary key. Writes replace a
+        // conversation's members wholesale.
+        try writer.run(conversationMemberTable.table.create(ifNotExists: true) { t in
+            t.column(conversationMemberTable.conversationId)
+            t.column(conversationMemberTable.userId)
+            t.column(conversationMemberTable.displayName)
+            t.column(conversationMemberTable.phoneE164)
+            t.column(conversationMemberTable.readPointer)
+            t.column(conversationMemberTable.readPointerTimestamp)
+            t.column(conversationMemberTable.profilePictureBlobID)
+            t.column(conversationMemberTable.profilePictureThumbnailBlobID)
+            t.column(conversationMemberTable.profilePictureThumbnailBlurhash)
+            t.column(conversationMemberTable.username)
+        })
+        // Every member write deletes by `conversationId` first. Created with
+        // `ifNotExists` so existing stores pick it up on open without a rebuild.
+        try writer.run(conversationMemberTable.table.createIndex(conversationMemberTable.conversationId, ifNotExists: true))
+
+        try writer.run(conversationMessageTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(conversationMessageTable.conversationId)
+            t.column(conversationMessageTable.id)
+            t.column(conversationMessageTable.senderId)
+            t.column(conversationMessageTable.kind)
+            t.column(conversationMessageTable.text)
+            t.column(conversationMessageTable.quarks)
+            t.column(conversationMessageTable.nativeAmount)
+            t.column(conversationMessageTable.currency)
+            t.column(conversationMessageTable.mint)
+            t.column(conversationMessageTable.cashAction)
+            t.column(conversationMessageTable.date)
+            t.column(conversationMessageTable.unreadSeq)
+            t.column(conversationMessageTable.eventSequence)
+            t.column(conversationMessageTable.clientMessageID)
+            t.column(conversationMessageTable.repliedToId)
+            t.column(conversationMessageTable.lastEditedTs)
+            t.column(conversationMessageTable.deletedBy)
+            t.column(conversationMessageTable.deletedAt)
+            t.column(conversationMessageTable.encryptedScheme)
+            t.column(conversationMessageTable.encryptedNonce)
+            t.column(conversationMessageTable.encryptedCiphertext)
+            t.column(conversationMessageTable.decryptFailure)
+            t.column(conversationMessageTable.reactionsJson)
+            t.column(conversationMessageTable.mediaJson)
+            t.column(conversationMessageTable.linkPreviewJson)
+            t.column(conversationMessageTable.systemUserId)
+            t.column(conversationMessageTable.systemAdmittedBy)
+            t.column(conversationMessageTable.systemInvitedBy)
+            t.column(conversationMessageTable.cashPaymentsJson)
+            t.column(conversationMessageTable.cashReceiverId)
+            t.column(conversationMessageTable.cashReturnOffer)
+            t.column(conversationMessageTable.cashReturnOfId)
+            t.column(conversationMessageTable.paymentRequestId)
+            t.primaryKey(conversationMessageTable.conversationId, conversationMessageTable.id)
+        })
+
+        try writer.run(historyGapTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(historyGapTable.conversationId, primaryKey: true)
+            t.column(historyGapTable.belowId)
+            t.column(historyGapTable.aboveId)
+        })
+    }
+
+    private static func createGroupKeys(in writer: Connection) throws {
+        let groupKeyEnvelopeTable = GroupKeyEnvelopeTable()
+
+        try writer.run(groupKeyEnvelopeTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(groupKeyEnvelopeTable.conversationID, primaryKey: true)
+            t.column(groupKeyEnvelopeTable.envelope)
+        })
+    }
+
+    private static func createContacts(in writer: Connection) throws {
+        let contactSyncStateTable = ContactSyncStateTable()
+        let localContactsSnapshotTable = LocalContactsSnapshotTable()
+
+        try writer.run(contactSyncStateTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(contactSyncStateTable.id, primaryKey: true)
+            t.column(contactSyncStateTable.checksum)
+        })
+
+        // Composite PK (e164, contactId): the same phone number may
+        // appear on multiple address-book contacts (a household
+        // landline, a shop number on several cards). The picker shows
+        // every (name, number) pair, so the snapshot has to preserve
+        // them all.
+        try writer.run(localContactsSnapshotTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(localContactsSnapshotTable.e164)
+            t.column(localContactsSnapshotTable.contactId)
+            t.primaryKey(localContactsSnapshotTable.e164, localContactsSnapshotTable.contactId)
+        })
+    }
+
+    private static func createActivity(in writer: Connection) throws {
+        let activityTable = ActivityTable()
+        let cashLinkMetadataTable = CashLinkMetadataTable()
+        let swapMetadataTable = SwapMetadataTable()
+        let boostedReactionTable = BoostedReactionTable()
+        let requestedPaymentTable = RequestedPaymentTable()
+        let returnedPaymentTable = ReturnedPaymentTable()
+
+        try writer.run(activityTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(activityTable.id, primaryKey: true)
+            t.column(activityTable.kind)
+            t.column(activityTable.state)
+            t.column(activityTable.title)
+            t.column(activityTable.quarks)
+            t.column(activityTable.nativeAmount)
+            t.column(activityTable.currency)
+            t.column(activityTable.mint)
+            t.column(activityTable.date)
+            t.column(activityTable.counterpartyUserID)
+            t.column(activityTable.counterpartyPhone)
+        })
+
+        try writer.run(cashLinkMetadataTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(cashLinkMetadataTable.id, primaryKey: true)
+            t.column(cashLinkMetadataTable.vault)
+            t.column(cashLinkMetadataTable.canCancel)
+
+            t.foreignKey(cashLinkMetadataTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
+        })
+
+        try writer.run(swapMetadataTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(swapMetadataTable.id, primaryKey: true)
+            t.column(swapMetadataTable.fromMint)
+            t.column(swapMetadataTable.fromQuarks)
+            t.column(swapMetadataTable.fromNativeAmount)
+            t.column(swapMetadataTable.fromCurrency)
+            t.column(swapMetadataTable.toMint)
+            t.column(swapMetadataTable.toQuarks)
+            t.column(swapMetadataTable.toNativeAmount)
+            t.column(swapMetadataTable.toCurrency)
+            t.column(swapMetadataTable.feeNativeAmount)
+            t.column(swapMetadataTable.feeCurrency)
+            t.column(swapMetadataTable.state)
+
+            t.foreignKey(swapMetadataTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
+        })
+
+        try writer.run(boostedReactionTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(boostedReactionTable.id, primaryKey: true)
+            t.column(boostedReactionTable.conversationID)
+            t.column(boostedReactionTable.messageID)
+            t.column(boostedReactionTable.emoji)
+
+            t.foreignKey(boostedReactionTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
+        })
+
+        try writer.run(requestedPaymentTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(requestedPaymentTable.id, primaryKey: true)
+            t.column(requestedPaymentTable.conversationID)
+            t.column(requestedPaymentTable.paymentRequestID)
+
+            t.foreignKey(requestedPaymentTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
+        })
+
+        try writer.run(returnedPaymentTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(returnedPaymentTable.id, primaryKey: true)
+            t.column(returnedPaymentTable.conversationID)
+            t.column(returnedPaymentTable.messageID)
+
+            t.foreignKey(returnedPaymentTable.id, references: activityTable.table, activityTable.id, delete: .cascade)
+        })
+    }
+
+    private static func createRates(in writer: Connection) throws {
+        let rateTable = RateTable()
+        let verifiedRateTable = VerifiedRateTable()
+
+        try writer.run(rateTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(rateTable.currency, primaryKey: true)
+            t.column(rateTable.data)
+        })
+
+        try writer.run(verifiedRateTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(verifiedRateTable.currency, primaryKey: true)
+            t.column(verifiedRateTable.rateProto)
+        })
+    }
+
+    private static func createBalance(in writer: Connection) throws {
+        let balanceTable = BalanceTable()
+
+        try writer.run(balanceTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(balanceTable.mint, primaryKey: true)
+            t.column(balanceTable.quarks)
+            t.column(balanceTable.costBasis)
+            t.column(balanceTable.updatedAt)
+        })
+    }
+
+    private static func createMint(in writer: Connection) throws {
+        let mintTable = MintTable()
+
+        try writer.run(mintTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(mintTable.mint, primaryKey: true)
+            t.column(mintTable.name)
+            t.column(mintTable.symbol)
+            t.column(mintTable.decimals)
+            t.column(mintTable.bio)
+            t.column(mintTable.imageURL)
+
+            t.column(mintTable.vmAddress)
+            t.column(mintTable.vmAuthority)
+            t.column(mintTable.lockDuration)
+
+            t.column(mintTable.currencyConfig)
+            t.column(mintTable.liquidityPool)
+            t.column(mintTable.seed)
+            t.column(mintTable.authority)
+            t.column(mintTable.mintVault)
+            t.column(mintTable.coreMintVault)
+            t.column(mintTable.coreMintFees)
+            t.column(mintTable.supplyFromBonding)
+            t.column(mintTable.sellFeeBps)
+
+            t.column(mintTable.socialLinks)
+            t.column(mintTable.billColors)
+
+            t.column(mintTable.createdAt)
+
+            t.column(mintTable.updatedAt)
+        })
+    }
+
+    private static func createLimits(in writer: Connection) throws {
+        let limitsTable = LimitsTable()
+
+        try writer.run(limitsTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(limitsTable.id, primaryKey: true)
+            t.column(limitsTable.data)
+        })
+    }
+
+    private static func createVerifiedReserve(in writer: Connection) throws {
+        let verifiedReserveTable = VerifiedReserveTable()
+
+        try writer.run(verifiedReserveTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(verifiedReserveTable.mint, primaryKey: true)
+            t.column(verifiedReserveTable.reserveProto)
+        })
+    }
+
+    private static func createProfile(in writer: Connection) throws {
+        let profileTable = ProfileTable()
+
+        try writer.run(profileTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(profileTable.id, primaryKey: true)
+            t.column(profileTable.data)
+        })
+    }
+
+    private static func createUserProfile(in writer: Connection) throws {
+        let userProfileTable = UserProfileTable()
+
+        try writer.run(userProfileTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(userProfileTable.userID, primaryKey: true)
+            t.column(userProfileTable.data)
+        })
+    }
+
+    private static func createUserFlags(in writer: Connection) throws {
+        let userFlagsTable = UserFlagsTable()
+
+        try writer.run(userFlagsTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(userFlagsTable.id, primaryKey: true)
+            t.column(userFlagsTable.data)
+        })
+    }
+
+    private static func createBlocklist(in writer: Connection) throws {
+        let blocklistTable = BlocklistTable()
+
+        try writer.run(blocklistTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(blocklistTable.userID, primaryKey: true)
+            t.column(blocklistTable.blockedAt)
+            t.column(blocklistTable.displayName)
+            t.column(blocklistTable.avatarBlurhash)
+        })
+    }
+
+    private static func createFlipcashContact(in writer: Connection) throws {
+        let flipcashContactTable = FlipcashContactTable()
+
+        try writer.run(flipcashContactTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(flipcashContactTable.e164, primaryKey: true)
+            t.column(flipcashContactTable.dmChatId)
+            t.column(flipcashContactTable.joinTs)
+            t.column(flipcashContactTable.matchedAt)
+        })
+    }
+
+    private static func createPaymentRequest(in writer: Connection) throws {
+        let paymentRequestTable = PaymentRequestTable()
+
+        try writer.run(paymentRequestTable.table.create(ifNotExists: true, withoutRowid: true) { t in
+            t.column(paymentRequestTable.id, primaryKey: true)
+            t.column(paymentRequestTable.conversationID)
+            t.column(paymentRequestTable.version)
+            t.column(paymentRequestTable.status)
+            t.column(paymentRequestTable.endsAt)
+            t.column(paymentRequestTable.createdAt)
+            t.column(paymentRequestTable.metadata)
+        })
+        try writer.run(paymentRequestTable.table.createIndex(paymentRequestTable.conversationID, ifNotExists: true))
     }
 }
 
