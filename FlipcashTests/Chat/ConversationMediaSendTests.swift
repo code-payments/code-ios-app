@@ -194,6 +194,36 @@ struct ConversationMediaSendTests {
         #expect(controller.pendingMediaImage(forMessageID: clientID.uuidString) != nil)
     }
 
+    @Test("A late echo of a photo whose post failed confirms it and clears the failed overlay")
+    func echoAfterFailedPostConfirmsThePhoto() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.mediaSendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        #expect(!(await controller.sendMedia([uploadedChip("photo")], caption: nil, to: conversationID)))
+        let failed = try #require(pendingMedia(controller).first)
+        let clientID = try #require(failed.clientMessageID)
+        #expect(failed.status == .failed)
+        #expect(controller.pendingMediaProgress(forMessageID: clientID.uuidString) != nil)
+
+        let echo = ConversationMessage(
+            id: MessageID(value: 101), senderID: me,
+            content: .media([MediaAttachment(blobID: blobID("photo"), width: 4, height: 3, blurhash: nil)], caption: nil),
+            date: .now, unreadSeq: 0, senderClientMessageID: clientID
+        )
+        mock.emit(.sent([echo], in: conversationID))
+        try await waitUntil { pendingMedia(controller).isEmpty }
+
+        let messages = controller.messages(for: conversationID)
+        #expect(messages.count == 1)
+        #expect(messages.first?.stableID == clientID.uuidString)
+        #expect(messages.first?.status == .sent)
+        #expect(controller.pendingMediaProgress(forMessageID: clientID.uuidString) == nil)
+        #expect(controller.pendingMediaImage(forMessageID: clientID.uuidString) != nil)
+    }
+
     @Test("A later photo that finishes uploading first still posts second")
     func postsStrictlyInChipOrder() async {
         let mock = MockConversations()
