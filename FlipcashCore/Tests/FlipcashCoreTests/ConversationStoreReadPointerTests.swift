@@ -128,6 +128,27 @@ struct ConversationStoreReadPointerTests {
         #expect(store.unsyncedSelfReadPointers.isEmpty)
     }
 
+    @Test("A streamed pointer's unreadSeq moves with its value: a higher copy replaces both, a lower one is ignored whole")
+    func streamedPointerUnreadSeqMovesWithValue() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 3)])
+        func counterpart() -> ConversationMember? {
+            store.conversation(withID: conversationID(1))?.members.first { $0.userID == them }
+        }
+
+        store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [MemberReadPointer(userID: them, value: MessageID(value: 6), unreadSeq: 0)]))
+        #expect(counterpart()?.readPointer == MessageID(value: 6))
+        #expect(counterpart()?.readPointerUnreadSeq == 0)
+
+        store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [MemberReadPointer(userID: them, value: MessageID(value: 4), unreadSeq: 2)]))
+        #expect(counterpart()?.readPointer == MessageID(value: 6))
+        #expect(counterpart()?.readPointerUnreadSeq == 0)
+
+        store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [MemberReadPointer(userID: them, value: MessageID(value: 8))]))
+        #expect(counterpart()?.readPointer == MessageID(value: 8))
+        #expect(counterpart()?.readPointerUnreadSeq == nil)
+    }
+
     @Test("Loading one feed type leaves another type's unsynced pointer alone")
     func typedFeedLoadLeavesOtherTypes() {
         var store = ConversationStore(selfUserID: me)

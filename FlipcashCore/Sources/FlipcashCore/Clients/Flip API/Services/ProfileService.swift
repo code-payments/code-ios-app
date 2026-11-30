@@ -60,6 +60,34 @@ final class ProfileService: Sendable {
         }
     }
 
+    /// Fetches the public profiles of up to 100 users in one call, one per user
+    /// the server knows, in the order `userIDs` first names them.
+    func fetchProfiles(userIDs: [UserID], owner: KeyPair) async throws -> [Profile] {
+        logger.info("Fetching profiles", metadata: ["count": "\(userIDs.count)"])
+
+        var request = Flipcash_Profile_V1_GetProfilesRequest()
+        request.userIds = userIDs.map(\.proto)
+        request.auth    = owner.authFor(message: request)
+
+        let response: Flipcash_Profile_V1_GetProfilesResponse
+        do {
+            response = try await service.getProfiles(request, options: .unaryDefault)
+        } catch let error as RPCError {
+            throw ErrorFetchProfiles.from(transportError: error)
+        } catch {
+            throw ErrorFetchProfiles.unknown
+        }
+
+        let error = ErrorFetchProfiles(rawValue: response.result.rawValue) ?? .unknown
+        guard error == .ok else {
+            logger.error("Failed to fetch profiles", metadata: ["error": "\(error)"])
+            throw error
+        }
+        let profiles = try Profile.profiles(from: response)
+        logger.info("Profiles fetched", metadata: ["count": "\(profiles.count)"])
+        return profiles
+    }
+
     // MARK: - Setters -
     // Async-native, unlike `fetchProfile` above: a continuation over a detached
     // Task never propagates cancellation into the RPC.
@@ -298,6 +326,24 @@ extension ErrorFetchProfile: ServerError, TransportClassifiableError {
         case .ok, .transportFailure: .suppressed
         case .cancelled: .info
         case .notFound: .info
+        case .unknown, .rejected: .error
+        }
+    }
+}
+
+public enum ErrorFetchProfiles: Int, Error {
+    case ok
+    case unknown          = -1
+    case transportFailure = -2
+    case cancelled = -3
+    case rejected = -4
+}
+
+extension ErrorFetchProfiles: ServerError, TransportClassifiableError {
+    public var reportingLevel: ErrorReportingLevel {
+        switch self {
+        case .ok, .transportFailure: .suppressed
+        case .cancelled: .info
         case .unknown, .rejected: .error
         }
     }

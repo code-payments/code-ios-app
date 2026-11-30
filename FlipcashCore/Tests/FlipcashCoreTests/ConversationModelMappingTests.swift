@@ -32,6 +32,33 @@ struct ConversationModelMappingTests {
         #expect(message.unreadSeq == 3)
     }
 
+    @Test("A message with no client_message_id maps to a nil senderClientMessageID")
+    func messageWithoutClientMessageID() throws {
+        let proto = Flipcash_Messaging_V1_Message.with {
+            $0.messageID = .with { $0.value = 7 }
+            $0.content = [.with { $0.text = .with { $0.text = "hello" } }]
+        }
+
+        let message = try #require(ConversationMessage(proto))
+        #expect(message.senderClientMessageID == nil)
+    }
+
+    @Test("A message's client_message_id maps to senderClientMessageID and leaves the local clientMessageID and stableID alone")
+    func messageWithClientMessageID() throws {
+        let sent = UUID()
+        let proto = Flipcash_Messaging_V1_Message.with {
+            $0.messageID = .with { $0.value = 7 }
+            $0.senderID = .with { $0.value = UUID().data }
+            $0.content = [.with { $0.text = .with { $0.text = "hello" } }]
+            $0.clientMessageID = .with { $0.value = sent.data }
+        }
+
+        let message = try #require(ConversationMessage(proto))
+        #expect(message.senderClientMessageID == sent)
+        #expect(message.clientMessageID == nil)
+        #expect(message.stableID == "7")
+    }
+
     @Test("System content maps to .system with its fallback text and no sender")
     func systemMessageParses() throws {
         let proto = Flipcash_Messaging_V1_Message.with {
@@ -631,6 +658,29 @@ struct ConversationModelMappingTests {
         let member = ConversationMember(proto)
         #expect(member.readPointer == MessageID(value: 8))
         #expect(member.readPointerTimestamp == readAt)
+    }
+
+    @Test("Member maps the READ pointer's unread_seq: absent is nil, zero stays zero", arguments: [nil, 0, 4] as [UInt64?])
+    func memberMapsReadPointerUnreadSeq(unreadSeq: UInt64?) {
+        let proto = Flipcash_Chat_V1_Member.with {
+            $0.userID = .with { $0.value = UUID().data }
+            $0.pointers = [
+                .with {
+                    $0.type = .delivered
+                    $0.value = .with { $0.value = 9 }
+                    $0.unreadSeq = .with { $0.value = 99 }
+                },
+                .with {
+                    $0.type = .read
+                    $0.value = .with { $0.value = 8 }
+                    if let unreadSeq { $0.unreadSeq = .with { $0.value = unreadSeq } }
+                },
+            ]
+        }
+
+        let member = ConversationMember(proto)
+        #expect(member.readPointer == MessageID(value: 8))
+        #expect(member.readPointerUnreadSeq == unreadSeq)
     }
 
     @Test("Member maps the shared phone number and formats it for display")

@@ -262,6 +262,42 @@ struct ConversationStreamEventDecodeTests {
         #expect(pointers.map(\.date) == [readAt])
     }
 
+    @Test("A READ pointer's unread_seq decodes alongside its value: absent is nil, zero stays zero")
+    func readPointerUnreadSeq() {
+        let event = Flipcash_Event_V1_Event.with {
+            $0.chatUpdate = .with {
+                $0.chat = .with { $0.value = conversationBytes }
+                $0.pointerUpdates = .with {
+                    $0.pointers = [
+                        .with {
+                            $0.type = .read
+                            $0.userID = .with { $0.value = Data(repeating: 0x01, count: 16) }
+                            $0.value = .with { $0.value = 7 }
+                        },
+                        .with {
+                            $0.type = .read
+                            $0.userID = .with { $0.value = Data(repeating: 0x02, count: 16) }
+                            $0.value = .with { $0.value = 8 }
+                            $0.unreadSeq = .with { $0.value = 0 }
+                        },
+                        .with {
+                            $0.type = .read
+                            $0.userID = .with { $0.value = Data(repeating: 0x03, count: 16) }
+                            $0.value = .with { $0.value = 9 }
+                            $0.unreadSeq = .with { $0.value = 4 }
+                        },
+                    ]
+                }
+            }
+        }
+
+        guard case .readPointersChanged(_, let pointers) = ConversationStreamEvent.decode(event).first else {
+            Issue.record("expected .readPointersChanged"); return
+        }
+        #expect(pointers.map(\.value) == [MessageID(value: 7), MessageID(value: 8), MessageID(value: 9)])
+        #expect(pointers.map(\.unreadSeq) == [nil, 0, 4])
+    }
+
     @Test("Non-conversation events decode to nothing")
     func nonConversationEventIgnored() {
         #expect(ConversationStreamEvent.decode(Flipcash_Event_V1_Event.with { $0.test = .init() }).isEmpty)
