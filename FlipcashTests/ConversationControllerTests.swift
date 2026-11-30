@@ -964,7 +964,10 @@ struct ConversationControllerTests {
 
     @Test("Advancing stamps the pointer with the unreadSeq of the stored message it moved to")
     func advanceStampsPointer() async throws {
-        let (_, controller) = readPointerFixture(pointer: 3, messageIDs: [4, 5])
+        let (mock, controller) = readPointerFixture(pointer: 3, messageIDs: [4, 5])
+        mock.messages = [4, 5].map {
+            ConversationMessage(id: MessageID(value: $0), senderID: nil, content: .text("x"), date: Date(timeIntervalSince1970: 0), unreadSeq: $0 * 10)
+        }
         await controller.loadFeed()
         await controller.loadMessages(for: ConversationID.test(1))
 
@@ -972,7 +975,7 @@ struct ConversationControllerTests {
 
         let selfMember = controller.conversations.first?.members.first { $0.userID == controller.selfUserID }
         #expect(selfMember?.readPointer == MessageID(value: 5))
-        #expect(selfMember?.readPointerUnreadSeq == 5)
+        #expect(selfMember?.readPointerUnreadSeq == 50)
         try await waitUntil { controller.readPointerSyncTasks.isEmpty }
     }
 
