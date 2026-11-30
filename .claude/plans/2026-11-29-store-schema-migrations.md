@@ -117,7 +117,7 @@ value for them lives in a kept table or in `UserDefaults`. "Poller" is `Session.
 | `user_profile` | fetched on a miss (`KnownAuthorDirectory.swift:129-131`, `NotificationService.swift:446-455`) | activity rows have no fetch on a miss (`ActivityAvatar.swift:243-252`) and show a monogram |
 | `userFlags` | poller, `fetchUserFlagsIfNeeded` (`Session.swift:657`) | one tick |
 | `blocklist` | full fetch at bootstrap and every foreground (`SessionAuthenticator.swift:1179`, `AppDelegate.swift:169`) | see below |
-| `flipcash_contact` | `ContactSyncController.activate()`; an unchanged checksum still re-pulls the matched set (`ContactSyncController.swift:209-216`), and a changed one refreshes it (`:268`) | see below |
+| `flipcash_contact` | `ContactSyncController.activate()`; an unchanged checksum still re-pulls the matched set (`ContactSyncController.swift:209-218`), and a changed one refreshes it (`:269`) | see below |
 | `paymentRequest` | on a miss in any rendered window (`ConversationLoadCoordinator.swift:336-349`) and in the chat-list preview (`TipConversationsScreen.swift:607-612`); not tied to message pages | a `.loading` placeholder card (`PaymentRequests.swift:178`) |
 | `group_membership` | the groups feed | departure detection breaks; next section |
 
