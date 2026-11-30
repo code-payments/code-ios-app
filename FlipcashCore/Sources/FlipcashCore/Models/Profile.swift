@@ -131,7 +131,7 @@ public struct Profile: Codable, Equatable, Sendable {
     }
 
     /// `isUsernameAutoAssigned`, `bio`, `coverPicture` and `isEmailAddressVerified` are decoded with a default so rows
-    /// persisted before they existed still decode, without a `schemaVersion` bump.
+    /// persisted before they existed still decode, without bumping the `profile` store unit.
     ///
     /// A row without `isEmailAddressVerified` predates unverified email links, when the server
     /// held an email only after its code was confirmed, so its email counts as verified.

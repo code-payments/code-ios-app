@@ -961,7 +961,7 @@ PublicKey.usdcAuthority = "noaUtmcNjMFfE2Udd9dky67x5JNBAYfUGpq4cakZxzp"
 PublicKey.usdc.mintDecimals = 6
 
 // Database
-SQLiteVersion = 6 (migrations)
+Database.schemaVersion = 71 (frozen; each store unit is versioned in StoreSchema)
 
 // Timeouts
 Poller interval = 10 seconds
