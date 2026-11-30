@@ -287,10 +287,22 @@ public struct ConversationStore: Sendable {
     /// separately — via ``dropPending(clientMessageID:confirmedAt:in:)`` — only after the write that
     /// persists the copy succeeds, so a failed write never loses the send from the transcript. Returns
     /// nil when nothing matches (a counterpart message, or an unrelated history message); `claimed`
-    /// excludes sends already matched earlier in the same batch. The caller gates this on the id being
-    /// a *fresh* server id (not already persisted) so an old identical re-delivery never steals a send.
+    /// excludes sends already matched earlier in the same batch.
+    ///
+    /// A copy carrying `senderClientMessageID` matches only the send with that client id, whatever its
+    /// content or age, and otherwise nothing. A copy without one falls back to sender, content and send
+    /// time; the caller gates that fallback on the id being a *fresh* server id (not already persisted)
+    /// so an old identical re-delivery never steals a send.
     public func pendingMatch(for serverCopy: ConversationMessage, in conversationID: ConversationID, excluding claimed: Set<UUID>) -> UUID? {
         guard let pending = pendingByConversation[conversationID] else { return nil }
+        if let sentWith = serverCopy.senderClientMessageID {
+            // The id isn't unique across senders, so the sender must match too. A miss stores the copy
+            // as its own message: content can't overrule the id the server says it was sent with.
+            let isOwnSend = pending.contains {
+                $0.message.clientMessageID == sentWith && $0.message.senderID == serverCopy.senderID
+            }
+            return isOwnSend && !claimed.contains(sentWith) ? sentWith : nil
+        }
         let matches = pending.filter {
             $0.message.senderID == serverCopy.senderID
                 && $0.message.content == serverCopy.content
@@ -298,8 +310,8 @@ public struct ConversationStore: Sendable {
                 && $0.message.clientMessageID.map { !claimed.contains($0) } ?? false
         }
         // Reconcile only an unambiguous match. Two in-flight sends with identical text can't be told
-        // apart (the server echoes no client id), so leave them for their own send-RPC responses —
-        // which key on the exact client id — rather than cross-wiring one send's id onto the other's row.
+        // apart by content, so leave them for their own send-RPC responses — which key on the exact
+        // client id — rather than cross-wiring one send's id onto the other's row.
         guard matches.count == 1 else { return nil }
         return matches[0].message.clientMessageID
     }

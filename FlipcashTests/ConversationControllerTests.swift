@@ -683,6 +683,55 @@ struct ConversationControllerTests {
         #expect(messages.first?.id.value == 9)
     }
 
+    @Test("an echo carrying a client id replaces only its own send when two sends share their text")
+    func echoWithClientIDPicksItsSendAmongIdenticalTexts() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        _ = await controller.send("hi", to: ConversationID.test(1))
+        _ = await controller.send("hi", to: ConversationID.test(1))
+        let (first, second) = (mock.sentClientIDs[0], mock.sentClientIDs[1])
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("hi"), date: .now, unreadSeq: 0, senderClientMessageID: second)
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.count == 2)
+        let confirmed = try #require(messages.first { $0.id.value == 5 })
+        #expect(confirmed.stableID == second.uuidString)
+        #expect(confirmed.status == .sent)
+        let stillPending = try #require(messages.first { $0.id == .unassigned })
+        #expect(stillPending.clientMessageID == first)
+        #expect(stillPending.status == .failed)
+    }
+
+    @Test("an echo carrying an unknown client id is stored as its own message and leaves the pending send alone")
+    func echoWithUnknownClientIDDoesNotTouchPendingSend() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        _ = await controller.send("hi", to: ConversationID.test(1))
+        let pendingID = try #require(mock.sentClientIDs.first)
+
+        // Same sender and text, sent from another of the user's devices.
+        let otherDevice = UUID()
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("hi"), date: .now, unreadSeq: 0, senderClientMessageID: otherDevice)
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.count == 2)
+        #expect(messages.first { $0.id.value == 5 }?.clientMessageID == nil)
+        #expect(messages.first { $0.id == .unassigned }?.clientMessageID == pendingID)
+    }
+
     @Test("a request message that fails to send stays in the transcript as failed")
     func paymentRequestSendFailureKeepsFailedRow() async {
         let mock = MockConversations()
