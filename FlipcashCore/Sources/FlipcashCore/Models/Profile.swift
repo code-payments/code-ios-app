@@ -195,6 +195,11 @@ extension Profile {
             isEmailAddressVerified: proto.isEmailAddressVerified
         )
     }
+
+    /// The profiles a `GetProfiles` response carries, in the server's order.
+    static func profiles(from response: Flipcash_Profile_V1_GetProfilesResponse) throws -> [Profile] {
+        try response.userProfiles.map(Profile.init)
+    }
 }
 
 extension TipCardCustomization {
