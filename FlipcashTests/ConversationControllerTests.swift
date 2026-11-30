@@ -812,6 +812,29 @@ struct ConversationControllerTests {
         #expect(drafts.draft(for: .test(1)) == nil)
     }
 
+    @Test("an echo carrying the client id of a send the server denied is stored on its own")
+    func echoLeavesDeniedSendAlone() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.denied
+        let controller = makeController(mock, selfUserID: me)
+        let drafts = try attachDrafts(to: controller)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let draft = ChatDraft(text: "on my way", replyTarget: nil)
+        #expect(!(await controller.send("on my way", to: .test(1), restoringOnFailure: draft)))
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("on my way"), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: .test(1)))
+        try await waitUntil { controller.messages(for: .test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: .test(1))
+        #expect(messages.count == 2)
+        #expect(messages.contains { $0.stableID == clientID.uuidString && $0.status == .failed })
+        #expect(drafts.draft(for: .test(1)) == draft)
+    }
+
     @Test("a send whose echo lands before its reply fails stays confirmed and restores no draft")
     func failedReplyAfterEchoLeavesTheSendConfirmed() async throws {
         let me = UUID()
@@ -877,6 +900,27 @@ struct ConversationControllerTests {
         #expect(messages.count == 1)
         #expect(messages.first?.status == .sent)
         #expect(messages.first?.id.value == 9)
+    }
+
+    @Test("an echo carrying the client id of a denied payment request is stored on its own")
+    func echoLeavesDeniedPaymentRequestAlone() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.denied
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+        await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1)
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .widget(.paymentRequest(id)), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.count == 2)
+        #expect(messages.contains { $0.stableID == clientID.uuidString && $0.status == .failed })
     }
 
     private struct ReadPointerRejected: Error {}

@@ -416,6 +416,41 @@ struct ConversationStoreTests {
         #expect(store.pendingMessage(clientMessageID: clientID, in: conversationID(1)) != nil)
     }
 
+    @Test("an echo carrying a client id matches a send that failed")
+    func clientIDEchoMatchesFailedSend() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .failed, in: conversationID(1))
+        let landed = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: landed, in: conversationID(1), excluding: []) == clientID)
+    }
+
+    @Test("an echo carrying a client id leaves a denied send alone")
+    func clientIDEchoLeavesDeniedSendAlone() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .failed, refused: true, in: conversationID(1))
+        let copy = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: copy, in: conversationID(1), excluding: []) == nil)
+        #expect(store.pendingMessage(clientMessageID: clientID, in: conversationID(1))?.status == .failed)
+    }
+
+    @Test("a denied send sent again matches its echo")
+    func resentDeniedSendMatchesItsEcho() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .failed, refused: true, in: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .sending, in: conversationID(1))
+        let landed = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: landed, in: conversationID(1), excluding: []) == clientID)
+    }
+
     @Test("an echo carrying a client id matches only its sender's send")
     func clientIDEchoFromAnotherSenderDoesNotMatch() {
         let me = UUID(), them = UUID()

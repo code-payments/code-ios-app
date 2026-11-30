@@ -57,6 +57,8 @@ public struct ConversationStore: Sendable {
         /// holds regardless of which concurrent send the server confirms first.
         var anchor: UInt64
         let sequence: UInt64
+        /// The server answered this send DENIED, so no server copy is it; cleared when it's sent again.
+        var refused = false
     }
 
     /// The signed-in user, whose READ pointer a server copy is never allowed to lower. Nil in tests
@@ -269,10 +271,12 @@ public struct ConversationStore: Sendable {
         pendingByConversation[conversationID]?.first { $0.message.clientMessageID == clientMessageID }?.message
     }
 
-    /// Move a pending message between sending and failed.
-    public mutating func markPending(clientMessageID: UUID, status: SendStatus, in conversationID: ConversationID) {
+    /// Move a pending message between sending and failed; `refused` records that the server answered
+    /// the send DENIED, which a client-id echo then can't match.
+    public mutating func markPending(clientMessageID: UUID, status: SendStatus, refused: Bool = false, in conversationID: ConversationID) {
         guard let index = pendingByConversation[conversationID]?.firstIndex(where: { $0.message.clientMessageID == clientMessageID }) else { return }
         pendingByConversation[conversationID]?[index].message.status = status
+        pendingByConversation[conversationID]?[index].refused = refused
     }
 
     /// Removes a pending message the server never confirmed, so it leaves the transcript instead of
@@ -290,16 +294,16 @@ public struct ConversationStore: Sendable {
     /// excludes sends already matched earlier in the same batch.
     ///
     /// A copy carrying `senderClientMessageID` matches only the send with that client id, whatever its
-    /// content or age, and otherwise nothing. A copy without one falls back to sender, content and send
-    /// time; the caller gates that fallback on the id being a *fresh* server id (not already persisted)
-    /// so an old identical re-delivery never steals a send.
+    /// content or age, and otherwise nothing; a send the server refused is never it. A copy without
+    /// one falls back to sender, content and send time; the caller gates that fallback on the id being
+    /// a *fresh* server id (not already persisted) so an old identical re-delivery never steals a send.
     public func pendingMatch(for serverCopy: ConversationMessage, in conversationID: ConversationID, excluding claimed: Set<UUID>) -> UUID? {
         guard let pending = pendingByConversation[conversationID] else { return nil }
         if let sentWith = serverCopy.senderClientMessageID {
             // The id isn't unique across senders, so the sender must match too. A miss stores the copy
             // as its own message: content can't overrule the id the server says it was sent with.
             let isOwnSend = pending.contains {
-                $0.message.clientMessageID == sentWith && $0.message.senderID == serverCopy.senderID
+                $0.message.clientMessageID == sentWith && $0.message.senderID == serverCopy.senderID && !$0.refused
             }
             return isOwnSend && !claimed.contains(sentWith) ? sentWith : nil
         }

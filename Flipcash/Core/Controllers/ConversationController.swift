@@ -3246,7 +3246,7 @@ final class ConversationController {
             Analytics.sentMessage(chatType: chatType)
             return true
         } catch {
-            store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
+            store.markPending(clientMessageID: clientMessageID, status: .failed, refused: error as? ErrorSendMessage == .denied, in: conversationID)
             // `.failed` is memory-only here — the schema has no send-status column — so the words
             // go back to the draft store, which is the only thing that survives leaving the chat.
             failedSends?.didFail(clientMessageID: clientMessageID)
@@ -3318,7 +3318,7 @@ final class ConversationController {
                 ])
             }
         }
-        store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
+        store.markPending(clientMessageID: clientMessageID, status: .failed, refused: lastError as? ErrorSendMessage == .denied, in: conversationID)
         ErrorReporting.captureError(lastError, reason: "Failed to send payment request message")
         Analytics.sentMessage(chatType: chatType, error: lastError)
         return false
@@ -3691,7 +3691,7 @@ final class ConversationController {
             return true
         } catch {
             chip.progress.fail()
-            store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
+            store.markPending(clientMessageID: clientMessageID, status: .failed, refused: error as? ErrorSendMessage == .denied, in: conversationID)
             logger.error("Failed to send conversation photo", metadata: [
                 "conversationID": "\(conversationID)",
                 "error": "\(error)",
