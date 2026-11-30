@@ -315,6 +315,12 @@ give each its own empty database; the in-memory store has to share one database 
 and a test proves a write is visible to a read. Sync fills either one from the server as it would a fresh store, and it's gone by the next
 launch.
 
+None of the three, nor the rebuild after 3 launches, replays steps. Each creates the unit through
+its `create`, so a step that fails even on an empty table (SQL this device's SQLite doesn't
+support, say) fails only on the real store. If creating a store meant running every step, that
+step would fail on scratch and in memory too, reach `fatalError`, and fail again in the forced
+rebuild, so the app would crash on every launch.
+
 Nothing a scratch session writes exists only on the device today. Messages and cursors come from
 the server, and group key envelopes can be fetched again (`getKeyEnvelope`,
 `FlipClient+Chat.swift:558`). Once Track B persists optimistic sends, a send made in a scratch
@@ -415,9 +421,9 @@ enum StoreSchema {
             Step(2, kind: .schema, compatible: 1) { db in
                 try db.run("ALTER TABLE conversation_message ADD COLUMN ...")
             },
-        ]),
-        DurableUnit(.groupKeys, tables: [...], steps: []),
-        DurableUnit(.contacts, tables: [...], steps: []),
+        ], create: { db in ... }), // the version-2 shape, written out
+        DurableUnit(.groupKeys, tables: [...], steps: [], create: { db in ... }),
+        DurableUnit(.contacts, tables: [...], steps: [], create: { db in ... }),
     ]
     static let cache: [CacheUnit] = [
         CacheUnit(.activity, tables: [...], version: 1, create: { db in ... }),
@@ -429,7 +435,10 @@ enum StoreSchema {
 
 - **Cache change:** bump that unit's `version`. The rebuild drops and creates only that unit's
   tables, so it can't reach a message.
-- **Durable change:** append a step. A shipped step is never edited or removed.
+- **Durable change:** append a step and change the unit's `create` to the same shape. A shipped
+  step is never edited or removed. A fresh store, the scratch and in-memory stores and a forced
+  rebuild all go through `create`; steps run only on a store that already holds the unit. Test 2
+  catches a `create` that doesn't match the steps.
 - **Encoding change to a blob in a durable unit:** the decoder keeps reading the old bytes, or a
   step rewrites the rows (a `.scansRows` step under the budget rule). Today's Hard Rule says to
   bump the version for this. Under this design that's not enough, because a refetch doesn't repair
