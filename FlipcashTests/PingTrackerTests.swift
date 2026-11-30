@@ -57,6 +57,20 @@ struct PingTrackerTests {
     }
 
     @Test(
+        "A zero or negative server value keeps the current timeout",
+        arguments: [0, -1]
+    )
+    func nonPositiveTimeoutIgnored(value: Int) {
+        var fresh = PingTracker()
+        #expect(fresh.receivedPing(updatedTimeout: value) == 15)
+
+        var updated = PingTracker()
+        updated.receivedPing(updatedTimeout: 5) // timeoutSeconds = 10
+        #expect(updated.receivedPing(updatedTimeout: value) == 10)
+        #expect(updated.hasRecentPing)
+    }
+
+    @Test(
         "receivedPing returns the current timeout",
         arguments: [
             (input: Optional<Int>.none, expected: 15),
