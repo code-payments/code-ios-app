@@ -112,6 +112,8 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private var _deltaHead: UInt64 = 0
     private var _deltaError: Error?
     private var _deltaAfterSequences: [UInt64] = []
+    private var _deltaHeld = false
+    private var _deltaGateWaiters: [CheckedContinuation<Void, Never>] = []
     private var _didEnsure = false
     private var _didClose = false
     private var _streamContinuation: AsyncStream<ConversationStreamEvent>.Continuation?
@@ -349,6 +351,22 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
     /// The `afterSequence` cursors `getDelta` was called with, in order.
     var deltaAfterSequences: [UInt64] { lock.withLock { _deltaAfterSequences } }
+
+    /// Parks every `getDelta` after it records its cursor until `releaseDelta()`, so a test can
+    /// trigger further catch-ups while the first is provably in flight.
+    func holdDelta() {
+        lock.withLock { _deltaHeld = true }
+    }
+
+    /// Opens the `getDelta` gate and leaves it open.
+    func releaseDelta() {
+        let waiters = lock.withLock {
+            _deltaHeld = false
+            defer { _deltaGateWaiters.removeAll() }
+            return _deltaGateWaiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
     var didEnsure: Bool { lock.withLock { _didEnsure } }
     var didClose: Bool { lock.withLock { _didClose } }
     /// Whether `subscribeConversationStream` has been called — events emitted
@@ -662,7 +680,20 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
         afterSequence: UInt64,
         onBatch: @MainActor @Sendable @escaping (_ messages: [ConversationMessage], _ checkpoint: UInt64?) -> Void
     ) async throws -> UInt64 {
-        lock.withLock { _deltaAfterSequences.append(afterSequence) }
+        let held = lock.withLock {
+            _deltaAfterSequences.append(afterSequence)
+            return _deltaHeld
+        }
+        if held {
+            await withCheckedContinuation { continuation in
+                let parked = lock.withLock { () -> Bool in
+                    guard _deltaHeld else { return false }
+                    _deltaGateWaiters.append(continuation)
+                    return true
+                }
+                if !parked { continuation.resume() }
+            }
+        }
         let (batches, head, error) = lock.withLock { (_deltaBatches, _deltaHead, _deltaError) }
         for batch in batches {
             await MainActor.run { onBatch(batch.messages, batch.checkpoint) }
