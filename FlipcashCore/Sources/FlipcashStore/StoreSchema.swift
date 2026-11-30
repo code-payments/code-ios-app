@@ -9,7 +9,7 @@ public import SQLite
 ///
 /// Every unit starts at version 1, its shape at the v71 baseline. A cache unit changes by bumping
 /// its `version`, which drops and recreates only that unit's tables. A durable unit changes by
-/// appending a ``Step``; a shipped step is never edited or removed.
+/// appending a ``Step`` and updating its `create` to the same shape; a shipped step is never edited or removed.
 nonisolated public struct StoreSchema: Sendable {
 
     /// One change to a durable unit, taking it from `version - 1` to `version`.
@@ -62,8 +62,12 @@ nonisolated public struct StoreSchema: Sendable {
             steps.last?.version ?? 1
         }
 
-        /// A durable entry for `unit` with `steps` applied after its version 1 baseline.
-        public init(_ unit: StoreUnit, steps: [Step]) {
+        // Builds the unit at `version` without replaying `steps`, so a step that fails on this device
+        // still leaves a fresh, scratch or rebuilt unit that opens.
+        let create: @Sendable (Connection) throws -> Void
+
+        /// A durable entry for `unit` whose `steps` move an existing unit and whose `create` makes it from nothing at the shape they end on.
+        public init(_ unit: StoreUnit, steps: [Step], create: @escaping @Sendable (Connection) throws -> Void) {
             assert(unit.kind == .durable, "\(unit) is not a durable unit")
             assert(
                 steps.map(\.version) == Array((2..<(2 + steps.count))),
@@ -72,6 +76,12 @@ nonisolated public struct StoreSchema: Sendable {
             assert(steps.allSatisfy { $0.compatible <= $0.version }, "a step can't be compatible with a later version")
             self.unit = unit
             self.steps = steps
+            self.create = create
+        }
+
+        /// A durable entry for `unit` at its version 1 baseline, with no steps.
+        public static func baseline(_ unit: StoreUnit) -> DurableUnit {
+            DurableUnit(unit, steps: []) { try StoreSchema.createBaseline(unit, in: $0) }
         }
 
         /// The `compatible` value a unit at `version` records.
@@ -138,9 +148,9 @@ nonisolated public struct StoreSchema: Sendable {
     /// The registry this build ships.
     public static let current = StoreSchema(
         durable: [
-            DurableUnit(.chat, steps: []),
-            DurableUnit(.groupKeys, steps: []),
-            DurableUnit(.contacts, steps: []),
+            .baseline(.chat),
+            .baseline(.groupKeys),
+            .baseline(.contacts),
         ],
         cache: [
             .baseline(.activity),

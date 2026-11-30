@@ -339,10 +339,7 @@ nonisolated public enum StoreBootstrap {
 
     private static func create(_ entry: StoreSchema.DurableUnit, on connection: Connection) throws {
         try attributed(to: entry.unit) {
-            try StoreSchema.createBaseline(entry.unit, in: connection)
-            for step in entry.steps {
-                try step.run(connection)
-            }
+            try entry.create(connection)
         }
         try stamp(entry.unit, version: entry.version, compatible: entry.compatible(at: entry.version), on: connection)
     }

@@ -78,8 +78,11 @@ in the `store_version` table, and the bootstrap brings each unit to this build's
   refetched from the server) → bump that unit's `version` and change its `create` closure. The
   bootstrap drops and recreates only that unit's tables, so it can't reach a message.
 - **Durable unit** (`chat`, `groupKeys`, `contacts`: data the server can't hand back in one
-  refetch) → append a `StoreSchema.Step` to the unit's `steps`, and append the new shape's
-  fingerprint to `StoreBaseline.entries`. A shipped step is never edited or removed. `compatible`
+  refetch) → append a `StoreSchema.Step` to the unit's `steps`, change the unit's `create` to build
+  the same shape directly, and append the new shape's fingerprint to `StoreBaseline.entries`. A new,
+  scratch or rebuilt unit comes from `create` and never replays steps, so a step that fails on one
+  device can't stop the store from opening; `freshEqualsMigrated` fails when the two disagree. A
+  shipped step is never edited or removed. `compatible`
   is the oldest unit version whose code still reads and writes the new shape; a downgraded build
   keeps the unit only when its own version is at least that.
   - `.schema` steps are DDL that visits no rows (`CREATE TABLE`, `ADD COLUMN`). The notification and

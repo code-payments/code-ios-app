@@ -101,6 +101,21 @@ struct StoreBootstrapTests: StoreTesting {
         }
     }
 
+    @Test("a durable create that leaves out its steps' change doesn't match a migrated store")
+    func createMissingAStepDiffersFromMigrated() throws {
+        let schema = registry(chat: twoChatSteps(), createChat: createChatBaseline)
+        let copy = try StoreFixtureCopy()
+        defer { copy.remove() }
+        let migrated = try Database(url: copy.url, schema: schema)
+        let (directory, freshURL) = try temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fresh = try Database(url: freshURL, schema: schema)
+
+        let freshShape = try StoreFingerprint.read(.chat, from: fresh.reader)
+        let migratedShape = try StoreFingerprint.read(.chat, from: migrated.reader)
+        #expect(freshShape != migratedShape)
+    }
+
     // MARK: - Legacy shapes -
 
     @Test("a durable unit whose legacy shape doesn't match is rebuilt alone")

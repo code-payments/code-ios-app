@@ -7,7 +7,7 @@ import Foundation
 import Testing
 import SQLite
 @testable import FlipcashCore
-import FlipcashStore
+@testable import FlipcashStore
 
 /// Helpers for suites that open stores built from the v71 fixture or from scratch.
 protocol StoreTesting {}
@@ -23,15 +23,33 @@ extension StoreTesting {
     }
 
     /// The real registry with `chat`'s steps replaced and some cache units at other versions.
-    func registry(chat: [StoreSchema.Step] = [], bumping bumped: [StoreUnit: Int] = [:]) -> StoreSchema {
-        StoreSchema(
+    ///
+    /// `chat` is created by `createChat`, or by its baseline plus `chat` replayed when that's nil,
+    /// which is the shape a test step defines.
+    func registry(
+        chat: [StoreSchema.Step] = [],
+        createChat: (@Sendable (Connection) throws -> Void)? = nil,
+        bumping bumped: [StoreUnit: Int] = [:]
+    ) -> StoreSchema {
+        let create = createChat ?? { connection in
+            try StoreSchema.createBaseline(.chat, in: connection)
+            for step in chat {
+                try step.run(connection)
+            }
+        }
+        return StoreSchema(
             durable: StoreSchema.current.durable.map { entry in
-                entry.unit == .chat ? StoreSchema.DurableUnit(.chat, steps: chat) : entry
+                entry.unit == .chat ? StoreSchema.DurableUnit(.chat, steps: chat, create: create) : entry
             },
             cache: StoreSchema.current.cache.map { entry in
                 bumped[entry.unit].map { .baseline(entry.unit, version: $0) } ?? entry
             }
         )
+    }
+
+    /// Creates `chat` at its version 1 baseline, for a registry whose `create` mustn't follow its steps.
+    var createChatBaseline: @Sendable (Connection) throws -> Void {
+        { try StoreSchema.createBaseline(.chat, in: $0) }
     }
 
     /// A `.schema` step adding a column, then a `.scansRows` step indexing it.

@@ -131,12 +131,15 @@ struct StoreOpenerTests: StoreTesting {
 
     // MARK: - Failing unit -
 
-    @Test("a unit that fails three launches in a row is rebuilt alone on the third")
-    func repeatedUnitFailureRebuildsTheUnit() throws {
+    @Test(
+        "a unit that fails three launches in a row is rebuilt alone on the third",
+        arguments: [StoreOpenerTests.stepFailingOnRows, StoreOpenerTests.stepFailingEverywhere]
+    )
+    func repeatedUnitFailureRebuildsTheUnit(step: StoreSchema.Step) throws {
         let harness = try Harness()
         defer { harness.remove() }
         try harness.copyFixture()
-        let opener = harness.opener(schema: registry(chat: [Self.stepFailingOnRows]))
+        let opener = harness.opener(schema: registry(chat: [step], createChat: createChatBaseline))
 
         for launch in 1..<StoreOpener.failuresBeforeRebuild {
             let opened = opener.open(owner: harness.owner, files: harness.files, writeGuard: .none)
@@ -263,6 +266,11 @@ struct StoreOpenerTests: StoreTesting {
     /// Succeeds on an empty `conversation_message` and fails on the fixture's, whose group has several messages.
     private static let stepFailingOnRows = StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
         try db.run("CREATE UNIQUE INDEX conversation_message_one_per_conversation ON conversation_message (conversationId)")
+    }
+
+    /// Fails on any store, as a step using SQL this device's SQLite doesn't support would.
+    private static let stepFailingEverywhere = StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
+        try db.run("ALTER TABLE no_such_table ADD COLUMN probe INTEGER")
     }
 
     private func expectWritesAreReadable(in database: Database, sourceLocation: SourceLocation = #_sourceLocation) throws {
