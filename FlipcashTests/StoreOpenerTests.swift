@@ -143,7 +143,7 @@ struct StoreOpenerTests: StoreTesting {
 
             #expect(opened.fallback == .scratch)
             #expect(opener.failedLaunches(of: .chat, owner: harness.owner) == launch)
-            let untouched = try Connection(harness.files.database.path, readonly: true)
+            let untouched = try openRaw(harness.files.database)
             #expect(try !tables(in: untouched).contains("store_version"))
             #expect(try rowCount("conversation_message", in: untouched) == StoreFixtureV71.durableRowCounts["conversation_message"])
         }

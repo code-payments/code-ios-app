@@ -164,7 +164,7 @@ struct StoreBootstrapTests: StoreTesting {
             (error as? StoreBootstrap.UnitFailed)?.unit == .chat
         }
 
-        let raw = try Connection(copy.url.path, readonly: true)
+        let raw = try openRaw(copy.url)
         #expect(try tables(in: raw).contains(StoreBootstrap.versionTable) == false, "the version table was created inside the rolled-back transaction")
         #expect(try columns(of: "conversation_message", in: raw).contains("halfDone") == false)
         #expect(try rowCount("conversation_message", in: raw) == StoreFixtureV71.durableRowCounts["conversation_message"])
@@ -186,7 +186,7 @@ struct StoreBootstrapTests: StoreTesting {
             _ = try Database(url: copy.url, schema: registry(chat: [failing]))
         }
 
-        let raw = try Connection(copy.url.path, readonly: true)
+        let raw = try openRaw(copy.url)
         #expect(try recordedVersion(of: .chat, in: raw) == 1)
     }
 
@@ -273,7 +273,7 @@ struct StoreBootstrapTests: StoreTesting {
         let copy = try StoreFixtureCopy()
         defer { copy.remove() }
         try stampEveryUnit(at: copy.url)
-        let raw = try Connection(copy.url.path, readonly: true)
+        let raw = try openRaw(copy.url)
         #expect(try rowCount("rate", in: raw) > 0)
         #expect(try rowCount("verified_rate", in: raw) > 0)
 

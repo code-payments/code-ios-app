@@ -198,7 +198,7 @@ Place test support extensions in `FlipcashTests/TestSupport/` using the naming p
 - **A store as users have it:** open a copy, never the file in `FlipcashTests/StoreFixtures/`.
   `StoreFixtureCopy()` copies `store_fixture_v71.sqlite` into a fresh temp directory;
   `StoreFixtureV71` holds the typed reads it must still return. The fixture is a WAL file with no
-  `-shm`, so a read-only `Connection` on it fails: probe it read-write.
+  `-shm`, so a read-only `Connection` on it fails: probe it with `StoreTesting.openRaw(_:)`, which opens read-write.
 - **A pending step or a bumped cache unit:** pass a `StoreSchema` to `Database(url:schema:)`.
   `StoreTesting` (`FlipcashTests/TestSupport/StoreTesting.swift`) builds registries with injected
   steps and bumped units, stamps versions, and counts rows.

@@ -82,6 +82,11 @@ extension StoreTesting {
         #expect(try database.contactSyncState() == StoreFixtureV71.contactSyncState, sourceLocation: sourceLocation)
     }
 
+    /// Opens a raw connection on a store file for assertions, read-write because a WAL file with no `-shm` (the fixture) can't be opened read-only.
+    func openRaw(_ url: URL) throws -> Connection {
+        try Connection(url.path)
+    }
+
     func rowCount(_ table: String, in connection: Connection) throws -> Int {
         Int(try connection.scalar("SELECT count(*) FROM \"\(table)\"") as? Int64 ?? -1)
     }
