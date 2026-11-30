@@ -38,7 +38,8 @@ full log. When you run `xcodebuild` directly, filter it yourself: `set -o pipefa
   - One suite: `./Scripts/test.sh FlipcashCoreTests/ExchangedFiatTests`
   - Multiple suites: `./Scripts/test.sh FlipcashCoreTests/ExchangedFiatTests FlipcashCoreTests/FiatTests`
   - One test: `./Scripts/test.sh FlipcashCoreTests/ExchangedFiatTests/myTestCase()` (a Swift Testing test ID ends in `()`)
-  - Pass each identifier as its own argument; a list in one quoted string matches nothing. The script fails when no test ran, and prints the result bundle's path and the test count it read from it
+  - Pass each identifier as its own argument; a list in one quoted string matches nothing. The script fails when no test ran or every test skipped, and prints the result bundle's path and the test count it read from it
+  - On CI's simulator: `./Scripts/test.sh --ci-destination <Target>/<Suite> [...]` (see [Matching CI](#matching-ci))
 - **Full `AllTargets` suite is the user's job** — don't run it. If you think it's required before declaring work done, list it under **Blocked on me** in the end-of-run report and finish the rest.
 
 ### One simulator per checkout
@@ -59,6 +60,36 @@ xcrun simctl spawn <udid> log show --last 1h --style compact \
 `OS_REASON_RUNNINGBOARD` with `explanation:installcoordinationd` means another install replaced
 the app; the test did not crash. `Scripts/prune-orphan-deriveddata` deletes the simulators of
 removed worktrees along with their DerivedData.
+
+### Matching CI
+
+The "Large text" workflow pins its simulator in `.github/workflows/large-text.yml`
+(`CI_SIMULATOR_DEVICE`, `CI_SIMULATOR_RUNTIME`, and the Xcode it was set for, `CI_XCODE_VERSION`).
+Snapshots and audit findings change with the runtime, so a default `test.sh` run (iPhone 17 on the
+newest runtime) can disagree with CI. `./Scripts/test.sh --ci-destination <ids>` reads those values
+and runs on `Flipcash CI <device> <checkout dir>`. It prints the `xcrun simctl create` command when
+that simulator doesn't exist, warns when your Xcode isn't `CI_XCODE_VERSION`, builds into the same
+DerivedData as a default run, and prints each target and test as it goes (the full log sits beside
+the result bundle), so a cold build doesn't look hung.
+
+### Large-text audit
+
+`FlipcashUITests/Audit` runs the AX5 accessibility audit (Dynamic Type and clipped text). It skips
+without `TEST_RUNNER_FLIPCASH_AUDIT=1`; `test.sh` sets it when an identifier names a
+`LargeTextAudit` suite. Each finding must be listed in
+`FlipcashUITests/Audit/LargeTextAuditBaseline.tsv` with the PR or issue that owns its fix. The
+test fails on a finding that isn't listed, and on a listed one that's gone, so the PR that fixes a
+finding deletes its line. Run it as CI does:
+
+```bash
+./Scripts/test.sh --ci-destination FlipcashUITests/LargeTextAuditSignedOutTests \
+  FlipcashUITests/LargeTextAuditSignedInTests FlipcashUITests/LargeTextAuditGroupMoneyTests
+```
+
+`./Scripts/audit-issues.sh <xcresult>` prints every finding in a result bundle, one per line,
+sorted: screen, audit type, element, description, and `KNOWN`, `NEW` or `GONE`. `test.sh` runs it
+after an audit; CI's "List audit findings" step prints the same list. xcsift shows only the first
+failure, so read the findings from this script instead.
 
 ### Comparing two builds
 
