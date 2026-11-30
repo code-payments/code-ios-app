@@ -94,10 +94,13 @@ final class LinkTokenCardView: UIView {
         addSubview(coinIcon)
 
         nameLabel.font = .appTextSmall
+        nameLabel.adjustsFontForContentSizeCategory = true
         nameLabel.numberOfLines = 1
         addSubview(nameLabel)
         layer.addSublayer(border)
         applyLayerColors()
+        // The labels follow the text size on their own, but their frames are laid out by hand.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self], action: #selector(setNeedsLayout))
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.applyLayerColors()
         }
@@ -133,7 +136,8 @@ final class LinkTokenCardView: UIView {
 
         surfaceShimmer.frame = bounds
 
-        watermark.font = .default(size: (height * Self.watermarkShare).rounded(), weight: .bold)
+        // Sized by the card, not the reader's text size.
+        watermark.font = .default(fixedSize: (height * Self.watermarkShare).rounded(), weight: .bold)
         let unbounded = CGFloat.greatestFiniteMagnitude
         let watermarkSize = watermark.sizeThatFits(CGSize(width: unbounded, height: unbounded))
         watermark.frame = CGRect(

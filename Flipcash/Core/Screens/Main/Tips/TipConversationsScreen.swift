@@ -642,7 +642,7 @@ struct TipConversationRow: View {
             var line = AttributedString(preview)
             if let author = previewAuthor(in: preview, knownAuthors: knownAuthors),
                let end = line.characters.index(line.startIndex, offsetBy: author.count, limitedBy: line.endIndex) {
-                line[line.startIndex..<end].font = Font.appTextSmall
+                line[line.startIndex..<end].font = AppFont.appTextSmall.font(at: dynamicTypeSize)
             }
             return line
         }

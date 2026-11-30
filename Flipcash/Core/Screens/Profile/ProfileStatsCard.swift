@@ -39,7 +39,7 @@ struct ProfileStatsCard: View {
         .padding(.horizontal, ProfileHeaderMetrics.inset)
     }
 
-    private func stat(title: String, value: String, valueFont: Font, identifier: String) -> some View {
+    private func stat(title: String, value: String, valueFont: AppFont, identifier: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.appTextCaption)

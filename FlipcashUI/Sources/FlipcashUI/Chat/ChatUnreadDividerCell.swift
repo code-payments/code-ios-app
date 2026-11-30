@@ -21,6 +21,7 @@ public final class ChatUnreadDividerCell: UICollectionViewCell {
     public override init(frame: CGRect) {
         super.init(frame: frame)
         label.font = .appTextCaption
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = UIColor(Color.textSecondary)
         label.textAlignment = .center
         label.setContentHuggingPriority(.required, for: .horizontal)

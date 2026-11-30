@@ -189,7 +189,7 @@ struct HomeTabView: View {
         items.normal.iconColor = normalColor
         items.selected.iconColor = selectedColor
         // Labels per node 10642:1325, colored like the glyph above.
-        let titleFont = UIFont.default(size: 10, weight: .semibold)
+        let titleFont = UIFont.default(fixedSize: 10, weight: .semibold)
         items.normal.titleTextAttributes = [.font: titleFont, .foregroundColor: normalColor]
         items.selected.titleTextAttributes = [.font: titleFont, .foregroundColor: selectedColor]
 

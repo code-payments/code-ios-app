@@ -136,11 +136,13 @@ final class LinkCashCardView: UIView {
         topPiece.addSubview(coinIcon)
 
         tokenLabel.font = .appTextSmall
+        tokenLabel.adjustsFontForContentSizeCategory = true
         tokenLabel.textColor = Self.ink.withAlphaComponent(0.55)
         tokenLabel.numberOfLines = 1
         topPiece.addSubview(tokenLabel)
 
         amountLabel.font = .appDisplaySmall
+        amountLabel.adjustsFontForContentSizeCategory = true
         amountLabel.textColor = Self.ink
         amountLabel.numberOfLines = 1
         amountLabel.textAlignment = .center
@@ -152,6 +154,7 @@ final class LinkCashCardView: UIView {
         stubPiece.addSubview(stubPill)
 
         stubLabel.font = .appTextSmall
+        stubLabel.adjustsFontForContentSizeCategory = true
         stubLabel.numberOfLines = 1
         stubLabel.textAlignment = .center
         stubPiece.addSubview(stubLabel)
@@ -181,11 +184,14 @@ final class LinkCashCardView: UIView {
         // Off-paper, and so outside either dim: the paper this would have sat on left with whoever
         // claimed the link.
         tornLabel.font = .appTextSmall
+        tornLabel.adjustsFontForContentSizeCategory = true
         tornLabel.textColor = UIColor(Color.textSecondary)
         tornLabel.textAlignment = .center
         tornLabel.numberOfLines = 1
         addSubview(tornLabel)
 
+        // The labels follow the text size on their own, but their frames are laid out by hand.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self], action: #selector(setNeedsLayout))
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.silhouette.strokeColor = Self.silhouetteStroke.resolvedColor(with: self.traitCollection).cgColor
         }

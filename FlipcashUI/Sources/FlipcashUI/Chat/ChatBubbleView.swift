@@ -122,7 +122,8 @@ public final class ChatBubbleView: UIView {
 
         addSubview(editedLabel)
 
-        hintLabel.font = .default(size: 12, weight: .semibold)
+        hintLabel.font = AppFont.default(size: 12, weight: .semibold).uiFont
+        hintLabel.adjustsFontForContentSizeCategory = true
         hintLabel.textColor = Self.hintColor
         hintLabel.numberOfLines = 0
         hintLabel.isHidden = true
@@ -140,6 +141,7 @@ public final class ChatBubbleView: UIView {
             return attributes
         }
         detailLabel.font = .appTextCaption
+        detailLabel.adjustsFontForContentSizeCategory = true
         detailLabel.textColor = Self.unavailableColor
         detailLabel.numberOfLines = 0
         detailLabel.isHidden = true
@@ -403,9 +405,10 @@ public final class ChatBubbleView: UIView {
 
         let isFromSelf = message.sender == .me
         let bodyFont: UIFont = if isPlaceholder {
-            .italicSystemFont(ofSize: ChatStyle.bodySize)
+            .italicSystemFont(ofSize: ChatStyle.bodyFont.pointSize)
         } else if message.rendersAsLargeEmoji {
-            .default(size: 48, weight: .medium)
+            // Already display-sized, so it keeps its size at every text size.
+            .default(fixedSize: 48, weight: .medium)
         } else {
             ChatStyle.bodyFont
         }

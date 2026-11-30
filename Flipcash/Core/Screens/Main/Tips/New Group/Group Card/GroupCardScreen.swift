@@ -161,7 +161,7 @@ struct GroupCardScreen: View {
 
         return VStack(spacing: 0) {
             Text(card.displayTitle)
-                .font(.default(size: fontSize, weight: .bold))
+                .font(AppFont.default(size: fontSize, weight: .bold).fixedFont)
                 .foregroundStyle(Color.textMain)
                 .lineLimit(2)
                 .truncationMode(.tail)

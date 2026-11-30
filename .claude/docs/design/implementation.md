@@ -122,7 +122,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 27. `Image.system(_:)` with a `SystemSymbol` case or `Image.asset(_:)` with an `Asset` case, never `Image(systemName: "...")` with a string and never an emoji in a `Text`. `UI/Theme/Image+Symbols.swift:13-19`.
 28. `Screens/Settings/SettingsMyAccountScreen.swift:18-22`; `Screens/Main/Home/WalletScreen.swift:592-594`.
 29. `Screens/Main/Home/WalletScreen.swift:649-662`.
-30. `Font.app*` tokens; `.font(.system(` on a `Text` and `.default(size:)` with a literal are the failures. `UI/Theme/AppFonts.swift:12-37`; `UI/Theme/FontBook.swift:108-110`.
+30. `.app*` tokens (`AppFont`) through `.font(_:)`; `.font(.system(` on a `Text` and `.default(size:)` with a literal are the failures. `Theme/AppFonts.swift:12-37`; `Theme/FontBook.swift:105-178`.
 31. `Screens/Main/Home/WalletScreen.swift:496-558`.
 
 ### Specifics: the code
@@ -175,7 +175,9 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 
 ### Needs a device: where to look
 
-- Dynamic Type: `Font.default` is `Font.custom(_:size:)`, so every token scales. `UI/Theme/FontBook.swift:108-110`.
+- Dynamic Type: `.font(_:)` with an `AppFont` reads `dynamicTypeSize` from the environment, so a SwiftUI token follows a text size change live and holds under a `.dynamicTypeSize` clamp. It scales on the body text style's curve and is exactly its House Standard size at the default text size. `Theme/FontBook.swift:105-178`.
+- UIKit: a label set from a token scales live once `adjustsFontForContentSizeCategory` is on. Hand-built text (`UIFont.default(size:)`, attributed strings, measured rows) takes the size of the traits it is built under, so its owner rebuilds it on `UITraitPreferredContentSizeCategory`; the chat transcript reloads every row (`ChatViewController.swift:472`). `Theme/FontBook.swift:201-219`.
+- Fixed at every text size: the tab bar titles drawn into the tab image (`TabBarItemStyle.swift:121`, `HomeTabView.swift:192`), the bar button appearance set at launch (`AppDelegate.swift:356`), text sized to a fixed canvas (the avatar monogram, `ContactAvatarView.swift:67`; the tip and group card names, `TipcardView.swift:81`, `GroupCardScreen.swift:164`), and any `default(fixedSize:)`, `fixedFont` or `fixedUIFont` caller.
 - Longest names: `SettingsRow`, the `TokenCardView` header, a chat bubble; the `Spacer(minLength:)` holds.
 - iOS 18 without glass: the `.ultraThinMaterial` open-card chrome, a `.clear` `PartialSheet`, the wallet's legacy pill clearance. `Screens/Main/Home/HomeTabView.swift:261`.
 - iOS 26: grouped glass sits in one `GlassContainer`.
@@ -273,7 +275,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 10. Cross-sheet dialogs go through `session.dialogItem`; a leaf's one-off dialog stays in local `@State`. `.dialog(item:)` is `.sheet(item:)` underneath. `DialogWindow.swift:11-13`; `UsernameEntryScreen.swift:32`.
 11. `.lineLimit` plus `.truncationMode(.middle)` for addresses and keys, `.tail` for names; `ExpandableText` for body. `ImmutableField.swift:27`; `TipCardLinkRow.swift:46`; `ExpandableText.swift:10-12`.
 12. `.minimumScaleFactor`. `AmountText.swift:43-45`.
-13. `.fixedSize(horizontal: false, vertical: true)`. `Font.default` is `.custom(_:size:)`, which scales with Dynamic Type. `Dialog.swift:49`; `PhantomEducationScreen.swift:42`.
+13. `.fixedSize(horizontal: false, vertical: true)`. The tokens scale with Dynamic Type, so wrapped text needs the vertical room. `Dialog.swift:49`; `PhantomEducationScreen.swift:42`.
 14. `ConfirmPhoneScreen.swift:67-70` (blank second line reserved); `CurrencyDiscoveryRow.swift:22` (`.monospacedDigit()`).
 15. `UsernameEntryScreen.swift:70,84`; `OnboardingNameViewModel.swift:80-97`.
 16. `ButtonStateLabel` through `.loading` then `.success`. `ButtonStyle` cannot see the action's state, and an `if isSubmitting { ProgressView() }` label drops the checkmark. `OnboardingNameViewModel.swift:74-78`.
@@ -341,7 +343,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 
 ### Needs a device: iOS settings
 
-- AX5: Settings > Accessibility > Display & Text Size > Larger Text, slider to the end. The UIKit chat transcript uses fixed-size `UIFont.default` and will not scale.
+- AX5: Settings > Accessibility > Display & Text Size > Larger Text, slider to the end. SwiftUI screens and the chat transcript follow the slider without a relaunch; the tab bar titles and bar buttons keep their size.
 - A toast is announced to VoiceOver at `ToastController.swift:72`.
 
 ## Agents: what the plugin's agents read here
@@ -366,7 +368,7 @@ they run in this repo.
 - **Folders:** screens under `Flipcash/Core/Screens`; the shared UI library is
   `FlipcashUI/Sources/FlipcashUI/Views/`.
 - **Tokens:** `Metrics.*`, an `.app*` font, a name from `Theme/Colors.swift`, a `ChatMotion` preset,
-  an `Image.system`/`Image.asset` case. **Literals:** `Font.default(size:weight:)`,
+  an `Image.system`/`Image.asset` case. **Literals:** `.default(size:weight:)`,
   `.font(.system(`, a number, `Color(`, `Color.white.opacity(`.
 - **States** to look for: a `switch` over a state enum, `Loadable`, an empty branch, `ButtonState`,
   an error path, pressed feedback, Dynamic Type handling.

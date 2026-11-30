@@ -78,7 +78,7 @@ struct TipcardView: View {
             .truncationMode(.tail)
             .multilineTextAlignment(.center)
             .padding(.horizontal, size.width * 0.08)
-            .font(.default(size: nameFontSize, weight: .bold))
+            .font(AppFont.default(size: nameFontSize, weight: .bold).fixedFont)
             .foregroundStyle(Color.textMain)
             .padding(.top, size.height * 0.06)
 
@@ -92,7 +92,7 @@ struct TipcardView: View {
                     // opacity, is what separates the handle from the name; a
                     // second type size read as an afterthought next to Figma
                     // and Android.
-                    .font(.default(size: nameFontSize, weight: .medium))
+                    .font(AppFont.default(size: nameFontSize, weight: .medium).fixedFont)
                     .foregroundStyle(Color.textMain)
                     .opacity(0.5)
                     .padding(.top, size.width * Self.subtitleGapFraction)
