@@ -756,6 +756,29 @@ struct ConversationControllerTests {
         #expect(messages.last?.id == .unassigned)
     }
 
+    @Test("a send made after an earlier send's echo stays below it when the server clock runs ahead")
+    func sendAfterEchoStaysBelowItDespiteClockSkew() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let history = ConversationMessage(id: MessageID(value: 3), senderID: UUID(), content: .text("x"), date: .now, unreadSeq: 0)
+        mock.emit(.sent([history], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 3 } }
+        _ = await controller.send("a", to: ConversationID.test(1))
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("a"), date: .now.addingTimeInterval(5), unreadSeq: 0, senderClientMessageID: mock.sentClientIDs[0])
+        mock.emit(.sent([echo], in: ConversationID.test(1)))
+        try await waitUntil { controller.messages(for: ConversationID.test(1)).contains { $0.id.value == 5 } }
+        _ = await controller.send("b", to: ConversationID.test(1))
+
+        let messages = controller.messages(for: ConversationID.test(1))
+        #expect(messages.map(\.content) == [.text("x"), .text("a"), .text("b")])
+        #expect(messages.last?.id == .unassigned)
+    }
+
     private func attachDrafts(to controller: ConversationController) throws -> ChatDraftStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
