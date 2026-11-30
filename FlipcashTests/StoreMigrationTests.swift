@@ -11,7 +11,7 @@ import FlipcashStore
 @testable import Flipcash
 
 @Suite("Store migration")
-struct StoreMigrationTests {
+struct StoreMigrationTests: StoreTesting {
 
     private let owner = try! PublicKey(Data(repeating: 7, count: 32))
 
@@ -74,8 +74,8 @@ struct StoreMigrationTests {
 
         #expect(StoreMigration.migrateIfNeeded(owner: owner, location: location) == .migrated)
 
-        // Through the type the app actually uses, including its `createTablesIfNeeded` pass,
-        // which is the step that would fail against a half-moved or truncated file. It also
+        // Through the type the app actually uses, including its bootstrap, which is the step
+        // that would fail against a half-moved or truncated file. It also
         // covers the writer-before-reader ordering in `Database.init`: a freshly migrated store
         // has no `-shm`, and only a writer can create one.
         let database = try Database(url: current.database)
@@ -98,20 +98,19 @@ struct StoreMigrationTests {
         #expect(!exists(legacy.version))
     }
 
-    /// The store is deleted and rebuilt whenever the recorded version is older than the build's,
-    /// and a missing version file reads as 0. A migration that dropped the version file would
-    /// therefore wipe the store it had just moved.
-    @Test("the recorded version survives the move")
-    func versionFileMovesWithTheStore() throws {
+    /// The store records its own versions in `store_version`, so the file a shipped build kept
+    /// beside it is swept rather than moved.
+    @Test("the version file stays behind and is swept")
+    func versionFileIsNotCarried() throws {
         let location = try makeLocation()
         let legacy = location.legacyFiles(owner: owner)
         let current = location.files(owner: owner)
         try seedStore(at: legacy.database, value: "row")
         try Database.setUserVersion(version: 9, files: legacy)
 
-        _ = StoreMigration.migrateIfNeeded(owner: owner, location: location)
-
-        #expect(try Database.userVersion(files: current) == 9)
+        #expect(StoreMigration.migrateIfNeeded(owner: owner, location: location) == .migrated)
+        #expect(!exists(current.version))
+        #expect(!exists(legacy.version))
     }
 
     @Test("a store with no recorded version still moves")
@@ -191,9 +190,9 @@ struct StoreMigrationTests {
         #expect(!exists(legacy.database))
     }
 
-    /// The half-completed move the ordering is designed around: the version file landed, the
-    /// process died, the database is still in the old directory.
-    @Test("a move interrupted after the version file finishes on the next run")
+    /// Older builds moved the version file first, so a move one of them interrupted left a version
+    /// file at the destination and the database in the old directory. That isn't a store there.
+    @Test("a move an older build interrupted after the version file finishes on the next run")
     func interruptedMoveResumes() throws {
         let location = try makeLocation()
         let legacy = location.legacyFiles(owner: owner)
@@ -205,34 +204,18 @@ struct StoreMigrationTests {
 
         #expect(outcome == .migrated)
         #expect(try readProbe(at: current.database) == "resumed")
-        #expect(try Database.userVersion(files: current) == 3)
-    }
-
-    /// A destination version file is the record of a move that already got that far, so a legacy
-    /// one left beside it is stale rather than authoritative.
-    @Test("a version file already at the destination is not overwritten by the old one")
-    func destinationVersionFileIsAuthoritative() throws {
-        let location = try makeLocation()
-        let legacy = location.legacyFiles(owner: owner)
-        let current = location.files(owner: owner)
-        try seedStore(at: legacy.database, value: "row")
-        try Database.setUserVersion(version: 3, files: current)
-        try Database.setUserVersion(version: 1, files: legacy)
-
-        _ = StoreMigration.migrateIfNeeded(owner: owner, location: location)
-
-        #expect(try Database.userVersion(files: current) == 3)
-        #expect(!exists(legacy.version))
     }
 
     // MARK: - Failing -
 
-    @Test("an unreadable legacy store fails without leaving a partial one behind")
-    func corruptLegacyStoreDegrades() throws {
+    /// The app opens it in place, where the bootstrap decides what an unreadable file gets.
+    @Test("an unreadable legacy store is left where it is")
+    func corruptLegacyStoreStaysInPlace() throws {
         let location = try makeLocation()
         let legacy = location.legacyFiles(owner: owner)
         let current = location.files(owner: owner)
-        try Data("not a database".utf8).write(to: legacy.database)
+        let bytes = Data("not a database".utf8)
+        try bytes.write(to: legacy.database)
         try Database.setUserVersion(version: 5, files: legacy)
 
         let outcome = StoreMigration.migrateIfNeeded(owner: owner, location: location)
@@ -241,11 +224,133 @@ struct StoreMigrationTests {
             Issue.record("expected a failure, got \(outcome)")
             return
         }
-
-        // Nothing at the destination, so login opens a fresh store rather than one that is
-        // half of something else.
+        #expect(try Data(contentsOf: legacy.database) == bytes)
+        #expect(exists(legacy.version))
         #expect(!exists(current.database))
-        #expect(!exists(current.version))
+    }
+
+    @Test("a move that fails leaves the legacy store intact, and the next run moves it")
+    func failedMoveKeepsLegacyStore() throws {
+        let location = try makeLocation()
+        let legacy = location.legacyFiles(owner: owner)
+        let current = location.files(owner: owner)
+        try seedStore(at: legacy.database, value: "kept")
+
+        let outcome = StoreMigration.migrateIfNeeded(
+            owner: owner,
+            location: location,
+            fileManager: FailingMoveFileManager(.beforeWriting)
+        )
+
+        guard case .failed = outcome else {
+            Issue.record("expected a failure, got \(outcome)")
+            return
+        }
+        #expect(try readProbe(at: legacy.database) == "kept")
+        #expect(!exists(current.database))
+
+        #expect(StoreMigration.migrateIfNeeded(owner: owner, location: location) == .migrated)
+        #expect(try readProbe(at: current.database) == "kept")
+    }
+
+    @Test("a move that fails partway removes what it wrote at the destination")
+    func partialMoveIsRemoved() throws {
+        let location = try makeLocation()
+        let legacy = location.legacyFiles(owner: owner)
+        let current = location.files(owner: owner)
+        try seedStore(at: legacy.database, value: "kept")
+
+        let outcome = StoreMigration.migrateIfNeeded(
+            owner: owner,
+            location: location,
+            fileManager: FailingMoveFileManager(.afterPartialCopy)
+        )
+
+        guard case .failed = outcome else {
+            Issue.record("expected a failure, got \(outcome)")
+            return
+        }
+        #expect(!exists(current.database))
+        #expect(try readProbe(at: legacy.database) == "kept")
+    }
+
+    @Test("a move that fails after the source is gone keeps the destination")
+    func failureAfterLandingKeepsDestination() throws {
+        let location = try makeLocation()
+        let legacy = location.legacyFiles(owner: owner)
+        let current = location.files(owner: owner)
+        try seedStore(at: legacy.database, value: "kept")
+
+        let outcome = StoreMigration.migrateIfNeeded(
+            owner: owner,
+            location: location,
+            fileManager: FailingMoveFileManager(.afterLanding)
+        )
+
+        #expect(outcome == .migrated)
+        #expect(try readProbe(at: current.database) == "kept")
+        #expect(!exists(legacy.database))
+    }
+
+    // MARK: - Opening after a failed move -
+
+    @Test("a failed move opens the legacy store in place with its rows, and the next launch moves it")
+    @MainActor
+    func failedMoveOpensLegacyStoreInPlace() throws {
+        let location = try makeLocation()
+        let legacy = location.legacyFiles(owner: owner)
+        let current = location.files(owner: owner)
+        let fixture = try StoreFixtureCopy()
+        defer { fixture.remove() }
+        try FileManager.default.copyItem(at: fixture.url, to: legacy.database)
+
+        let failing = DatabaseStore(
+            resolveLocation: { location },
+            fileManager: FailingMoveFileManager(.beforeWriting)
+        )
+        let inPlace = failing.database(for: owner)
+        try expectFixtureDurableRows(in: inPlace)
+        try expectFixtureTypedReads(in: inPlace)
+        #expect(!exists(current.database))
+        try inPlace.close()
+
+        let retry = DatabaseStore(resolveLocation: { location })
+        let moved = retry.database(for: owner)
+        defer { try? moved.close() }
+        try expectFixtureDurableRows(in: moved)
+        try expectFixtureTypedReads(in: moved)
+        #expect(exists(current.database))
+        #expect(!exists(legacy.database))
     }
 }
 
+/// A `FileManager` whose moves fail, optionally after writing part of the destination the way a
+/// move across volumes can.
+private final class FailingMoveFileManager: FileManager, @unchecked Sendable {
+
+    enum Failure {
+        case beforeWriting
+        case afterPartialCopy
+        case afterLanding
+    }
+
+    private let failure: Failure
+
+    init(_ failure: Failure) {
+        self.failure = failure
+        super.init()
+    }
+
+    override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+        switch failure {
+        case .beforeWriting:
+            break
+        case .afterPartialCopy:
+            let bytes = try Data(contentsOf: srcURL)
+            try bytes.prefix(bytes.count / 2).write(to: dstURL)
+        case .afterLanding:
+            try super.moveItem(at: srcURL, to: dstURL)
+        }
+        throw CocoaError(.fileWriteOutOfSpace)
+    }
+}
