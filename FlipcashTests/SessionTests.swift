@@ -794,6 +794,18 @@ struct SessionContactSyncActivationTests {
         await contactSync.syncTask?.value
     }
 
+    @Test("A verified profile starts no second sync once contact sync is active")
+    func storeProfile_verifiedWhileActive_startsNoSync() async {
+        let (session, contactSync) = Self.makeSession()
+        session.storeProfile(.verifiedFixture)
+        await contactSync.syncTask?.value
+        #expect(contactSync.syncTask == nil)
+
+        session.storeProfile(.verifiedFixture)
+
+        #expect(contactSync.syncTask == nil)
+    }
+
     @Test("An unverified profile leaves contact sync dormant")
     func storeProfile_unverified_leavesContactSyncDormant() {
         let (session, contactSync) = Self.makeSession()

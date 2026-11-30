@@ -30,6 +30,9 @@ final class ContactSyncController {
     @ObservationIgnored internal private(set) var syncTask: Task<Void, Never>?
     @ObservationIgnored internal private(set) var observerTask: Task<Void, Never>?
     @ObservationIgnored private var joinObserverTask: Task<Void, Never>?
+
+    /// Whether ``activate()`` has run on this controller.
+    var isActive: Bool { observerTask != nil }
     @ObservationIgnored private var needsResync = false
 
     /// Resolved directory cache surfaced to the picker. Updated after every

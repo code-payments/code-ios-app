@@ -439,8 +439,8 @@ class Session {
         }
 
         // Covers a wiped store and a mid-session verify, which the bootstrap's stored-profile check
-        // misses; `activate()` is idempotent, so a repeat fetch only re-runs the sync.
-        if fetched.isPhoneVerified {
+        // misses. Skipped once active: `activate()` re-runs a full sync, and every launch fetches.
+        if fetched.isPhoneVerified, !contactSyncController.isActive {
             contactSyncController.activate()
         }
     }
