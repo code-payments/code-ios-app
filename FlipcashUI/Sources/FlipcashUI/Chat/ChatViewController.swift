@@ -168,10 +168,17 @@ public final class ChatViewController: UICollectionViewController {
         min(width, maxCardLayoutWidth)
     }
 
-    /// The width of a cash card in a row `available` points wide: the card's own width, narrowed
-    /// only when the row between the column insets can't hold it.
-    static func cashCardWidth(available: CGFloat) -> CGFloat {
-        min(ChatStyle.cardWidth, available - ChatColumnCell.rowInset * 2)
+    /// The width of a cash card in a row `available` points wide at `traits`' text size: the card's
+    /// own width, narrowed only when the row between the column insets can't hold it. Above the
+    /// default text size the card widens with the text, held clear of the avatar gutter so every
+    /// card in a transcript keeps one width.
+    static func cashCardWidth(available: CGFloat, traits: UITraitCollection) -> CGFloat {
+        let room = available - ChatColumnCell.rowInset * 2
+        guard traits.preferredContentSizeCategory > .large else {
+            return min(ChatStyle.cardWidth, room)
+        }
+        let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: ChatStyle.cardWidth, compatibleWith: traits)
+        return min(scaled, room - ChatColumnCell.authorGutterWidth)
     }
 
     /// The width a link message's card is held to, or nil when it takes the bubble's width. A message
@@ -182,7 +189,7 @@ public final class ChatViewController: UICollectionViewController {
 
     private func linkCardWidth(for card: LinkCard?, available: CGFloat) -> CGFloat? {
         guard case .message = card else { return nil }
-        return Self.cashCardWidth(available: available)
+        return Self.cashCardWidth(available: available, traits: collectionView.traitCollection)
     }
 
     /// Avatar bytes for the transcript's authors and typists, keyed by user id. Empty in a DM, where
@@ -893,7 +900,7 @@ public final class ChatViewController: UICollectionViewController {
         case let cell as ChatCashCardCell:
             // Every cash card is one width, so an incoming card in a group doesn't give up the avatar
             // gutter the way a bubble does.
-            cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth), authorImageData: authorImageData)
+            cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData)
             cell.onSendBack = { [weak self] in self?.onSendBack?(message.messageID) }
             cell.onReactionTap = { [weak self] emoji in self?.onReactionTap?(message.messageID, emoji) }
             cell.onReactionLongPress = { [weak self] emoji in self?.onReactionLongPress?(message.messageID, emoji) }
@@ -909,7 +916,7 @@ public final class ChatViewController: UICollectionViewController {
             cell.onReactionAdd = { [weak self] in self?.onReactionAdd?(message.messageID) }
             cell.onReactionBoost = { [weak self] in self?.onReactionBoost?(message.messageID) }
         case let cell as ChatPaymentRequestCell:
-            cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth), authorImageData: authorImageData)
+            cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData)
             cell.onRetry = { [weak self] id in self?.onRetry?(id) }
             cell.onReactionTap = { [weak self] emoji in self?.onReactionTap?(message.messageID, emoji) }
             cell.onReactionLongPress = { [weak self] emoji in self?.onReactionLongPress?(message.messageID, emoji) }

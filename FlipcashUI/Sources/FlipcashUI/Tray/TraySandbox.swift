@@ -450,13 +450,14 @@ private struct AmountFlowTray: View {
     @State private var usesCustom = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         TrayStack(flow: flow, icon: { _ in nil }, headerTitle: headerTitle, actions: actions) { step in
             switch step {
             case .choose:
                 TrayPage(message: "Choose how much to add to your balance.") {
-                    LazyVGrid(columns: TrayOptionTile.columns, spacing: TrayMetrics.rowGap) {
+                    LazyVGrid(columns: TrayOptionTile.columns(for: dynamicTypeSize), spacing: TrayMetrics.rowGap) {
                         ForEach(Self.presets, id: \.self) { value in
                             TrayOptionTile(sandboxFormatted(Decimal(string: value) ?? 0), isSelected: preset == value) {
                                 preset = value

@@ -181,6 +181,7 @@ struct PublicGroupPulseCard: View {
     let onSeeAll: () -> Void
 
     @Environment(\.bleedPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -269,12 +270,16 @@ struct PublicGroupPulseCard: View {
                 )
                 .overlay(alignment: .bottomTrailing) { hostMark }
 
-                HStack(spacing: 4) {
-                    Text("Hosted by")
-                        .foregroundStyle(palette.controlSecondaryStyle)
-                    Text(host.name)
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
+                Group {
+                    if dynamicTypeSize > .large {
+                        // The name drops under "Hosted by" and wraps only when the line doesn't fit, so neither breaks mid-word.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) { hostLabel(host) }
+                            VStack(alignment: .leading, spacing: 0) { hostLabel(host) }
+                        }
+                    } else {
+                        HStack(spacing: 4) { hostLabel(host, nameLineLimit: 1) }
+                    }
                 }
                 .font(.appTextSmall)
 
@@ -292,6 +297,15 @@ struct PublicGroupPulseCard: View {
         .buttonStyle(PublicGroupDimButtonStyle())
         .accessibilityLabel("Hosted by \(host.name)")
         .task(id: host.userID) { await loadPortrait(host) }
+    }
+
+    @ViewBuilder
+    private func hostLabel(_ host: GroupPortrait, nameLineLimit: Int? = nil) -> some View {
+        Text("Hosted by")
+            .foregroundStyle(palette.controlSecondaryStyle)
+        Text(host.name)
+            .foregroundStyle(palette.primaryText)
+            .lineLimit(nameLineLimit)
     }
 
     private var hostMark: some View {

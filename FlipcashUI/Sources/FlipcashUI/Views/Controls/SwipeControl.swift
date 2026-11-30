@@ -66,6 +66,7 @@ public struct SwipeControl: View {
 
     private var styledTrack: some View {
         track
+            .dynamicTypeSize(...SwipeMetrics.largestTypeSize)
             .padding(SwipeMetrics.thumbInset)
             .frame(height: SwipeMetrics.height)
             .background { trackBackground }

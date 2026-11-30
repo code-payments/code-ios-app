@@ -19,6 +19,16 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
     /// The designed card width; a narrower transcript caps it.
     static let designedWidth: CGFloat = 290
 
+    /// The card's width at `traits`' text size: ``designedWidth`` up to the default size, and wider
+    /// with the text above it so its title keeps whole words, never past `maxWidth`.
+    static func width(maxWidth: CGFloat, traits: UITraitCollection) -> CGFloat {
+        let category = traits.preferredContentSizeCategory
+        let width = category > .large
+            ? UIFontMetrics(forTextStyle: .body).scaledValue(for: designedWidth, compatibleWith: traits)
+            : designedWidth
+        return min(width, maxWidth)
+    }
+
     private static let padding: CGFloat = 16
 
     private let card = BubbleBackgroundView()
@@ -26,6 +36,9 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
     private let content: any UIView & UIContentView
     private var cardWidthConstraint: NSLayoutConstraint!
     private var reactionRowWidthConstraint: NSLayoutConstraint!
+    /// The card's height at its width: a hosting view's intrinsic height is its unwrapped one, so a
+    /// title that wraps would otherwise be measured a line short and clipped.
+    private var fittedHeightConstraint: NSLayoutConstraint!
     private var shown: ChatPaymentRequestContent.Card??
 
     public override init(frame: CGRect) {
@@ -48,6 +61,7 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
 
         cardWidthConstraint = card.widthAnchor.constraint(equalToConstant: Self.designedWidth)
         reactionRowWidthConstraint = reactionRow.widthAnchor.constraint(equalToConstant: Self.designedWidth)
+        fittedHeightConstraint = content.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             cardWidthConstraint,
             reactionRowWidthConstraint,
@@ -85,7 +99,7 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
     /// - Parameter maxWidth: the widest the card may be; the designed width caps it from above.
     public func configure(with message: ChatMessage, maxWidth: CGFloat, authorImageData: Data? = nil) {
         guard case .paymentRequest(let request) = message.content else { return }
-        let width = min(Self.designedWidth, maxWidth)
+        let width = Self.width(maxWidth: maxWidth, traits: .current)
         cardWidthConstraint.constant = width
         reactionRowWidthConstraint.constant = width
 
@@ -102,11 +116,23 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
         updateColumn(for: message, authorImageData: authorImageData)
 
         // A reconfigure in place (a grouping or reaction change) keeps the card it drew.
-        guard shown != .some(request.card) else { return }
-        shown = .some(request.card)
-        content.configuration = UIHostingConfiguration { PaymentRequestCard(content: request.card) }
-            .margins(.all, Self.padding)
-        accessibilityTraits.insert(.button)
+        if shown != .some(request.card) {
+            shown = .some(request.card)
+            content.configuration = UIHostingConfiguration { PaymentRequestCard(content: request.card) }
+                .margins(.all, Self.padding)
+            accessibilityTraits.insert(.button)
+        }
+        fitContent(toWidth: width)
+    }
+
+    /// Pins the hosted card to its height at `width`, which the text size can change in place.
+    private func fitContent(toWidth width: CGFloat) {
+        fittedHeightConstraint.constant = content.systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        ).height.rounded(.up)
+        fittedHeightConstraint.isActive = true
     }
 }
 

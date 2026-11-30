@@ -956,6 +956,9 @@ private struct TabBarSelectedIcons: UIViewControllerRepresentable {
                 // so VoiceOver still needs the name.
                 item.title = TabBarItemStyle.showsNativeTitles ? layout.title(for: tab) : nil
                 item.accessibilityLabel = layout.title(for: tab)
+                // The drawn title stays at the bar's fixed size, as the system's own titles do, so
+                // the bar's Large Content Viewer carries the tab at accessibility text sizes.
+                item.largeContentSizeImage = TabBarItemStyle.largeContentImage(for: tab, layout: layout)
             }
         }
 

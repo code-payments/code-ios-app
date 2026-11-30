@@ -26,4 +26,3 @@ Amount tray	dynamicType	staticText "$1,250.00 available"	unowned
 Amount tray	dynamicType	staticText "0"	unowned
 Amount tray	textClipped	staticText "$1,250.00 available"	unowned
 Amount tray	textClipped	staticText "Add Cash"	unowned
-Swipe to send	dynamicType	staticText "Long label"	#1314

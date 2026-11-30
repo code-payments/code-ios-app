@@ -237,8 +237,17 @@ enum ChatStyle {
 
     // MARK: - Reactions
 
-    /// A reaction pill's height.
+    /// A reaction pill's height at the default text size.
     static let pillHeight: CGFloat = 32
+
+    /// A reaction pill's height at the current text size: ``pillHeight`` at the default size, and
+    /// taller once its count grows, keeping the default size's space above and below the count.
+    static var scaledPillHeight: CGFloat {
+        let defaultLine = UIFont.default(fixedSize: pillCountSize, weight: .semibold).lineHeight
+        let inset = ((pillHeight - defaultLine) / 2).rounded(.down)
+        let line = UIFont.default(size: pillCountSize, weight: .semibold).lineHeight
+        return max(pillHeight, ceil(line + 2 * inset))
+    }
     /// Between a pill's leading edge and its emoji.
     static let pillLeadingPadding: CGFloat = 10
     /// Between a pill's count and its trailing edge.

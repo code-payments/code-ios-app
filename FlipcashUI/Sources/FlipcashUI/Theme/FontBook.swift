@@ -218,6 +218,11 @@ extension AppFont {
         .systemFont(ofSize: Self.scaledSize(size, for: traits.preferredContentSizeCategory), weight: uiWeight)
     }
 
+    /// The height of one line of this token at `dynamicTypeSize`.
+    public func lineHeight(at dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        uiFont(compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))).lineHeight
+    }
+
     private var uiWeight: UIFont.Weight {
         switch weight {
         case .ultraLight: .ultraLight

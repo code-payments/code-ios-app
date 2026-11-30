@@ -420,7 +420,7 @@ final class ReactionPillRowView: UIView {
     }
 
     private static let maxLines = 2
-    private static var buttonSize: CGSize { CGSize(width: ChatStyle.pillHeight, height: ChatStyle.pillHeight) }
+    private static var buttonSize: CGSize { CGSize(width: ChatStyle.scaledPillHeight, height: ChatStyle.scaledPillHeight) }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         guard !isEmpty else { return .zero }
@@ -601,14 +601,16 @@ struct ReactionRowLayout: Equatable {
 /// The "N more" pill standing in for the reactions past the second line; tapping it shows them all.
 private final class ReactionOverflowButton: UIControl {
 
-    private static var height: CGFloat { ChatStyle.pillHeight }
+    private static var height: CGFloat { ChatStyle.scaledPillHeight }
     private static var horizontalPadding: CGFloat { ChatStyle.pillLeadingPadding }
     private static var font: UIFont { .default(size: ChatStyle.pillCountSize, weight: .semibold) }
 
     private let label = UILabel()
 
+    /// Set on every layout pass of the row, which is also when the text size is current.
     var count = 0 {
         didSet {
+            label.font = Self.font
             label.text = Self.title(for: count)
             accessibilityLabel = "Show \(count) more reactions"
         }
@@ -625,7 +627,6 @@ private final class ReactionOverflowButton: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = ChatStyle.pillFill
-        layer.cornerRadius = Self.height / 2
         clipsToBounds = true
         label.font = Self.font
         label.textColor = ChatStyle.secondaryText
@@ -644,6 +645,8 @@ private final class ReactionOverflowButton: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Its height follows the text size, so the round ends are set from the laid-out height.
+        layer.cornerRadius = bounds.height / 2
         label.frame = bounds
     }
 }
@@ -654,7 +657,10 @@ private final class ReactionOverflowButton: UIControl {
 /// platter lays itself out larger than a 28pt frame.
 private final class ReactionAddButton: UIControl {
 
-    private static var iconSize: CGFloat { ChatStyle.addReactionIconSize }
+    /// Grows with the pill, keeping the glyph's share of the circle the default size draws.
+    private static var iconSize: CGFloat {
+        ChatStyle.addReactionIconSize * ChatStyle.scaledPillHeight / ChatStyle.pillHeight
+    }
     /// The pre-iOS 26 disc: white at 18% in dark, Apple's system fill in light.
     private static let flatFill = UIColor(Color(light: Color(r: 120, g: 120, b: 128, o: 0.2), dark: .white.opacity(0.18)))
 
