@@ -2259,12 +2259,13 @@ final class ConversationController {
         }
     }
 
-    /// Adopt pending sends' client ids onto *fresh* server echoes (ones not already persisted), so the
-    /// persisted confirmed rows keep each send's identity and the echo collapses onto the pending row
-    /// instead of duplicating it. A re-delivery of an already-stored id is left alone (it can't steal a
-    /// send). Returns the enriched messages plus the matched pairs; the caller drops the matched
-    /// pendings — via ``commitReconciled(_:in:)`` — only after the write persisting the batch succeeds,
-    /// so a failed write never loses a send from the transcript.
+    /// Adopt pending sends' client ids onto server echoes, so the persisted confirmed rows keep each
+    /// send's identity and the echo collapses onto the pending row instead of duplicating it. An echo
+    /// carrying the client id it was sent with matches that send exactly; one without it matches by
+    /// content, and only when its server id is *fresh* (not already persisted), so an identical
+    /// re-delivery can't steal a send. Returns the enriched messages plus the matched pairs; the caller
+    /// drops the matched pendings — via ``commitReconciled(_:in:)`` — only after the write persisting
+    /// the batch succeeds, so a failed write never loses a send from the transcript.
     private func reconciledForPersist(_ messages: [ConversationMessage], in conversationID: ConversationID) -> (messages: [ConversationMessage], reconciled: [(clientID: UUID, confirmedID: MessageID)]) {
         // No pending send to reconcile against → skip the per-message existence probes (the common
         // receive/catch-up path, where every server message would otherwise cost a DB read).
@@ -2273,7 +2274,8 @@ final class ConversationController {
         var pairs: [(clientID: UUID, confirmedID: MessageID)] = []
         let enriched = messages.map { message in
             guard message.clientMessageID == nil,
-                  !((try? database.messageExists(id: message.id, conversationID: conversationID)) ?? true),
+                  message.senderClientMessageID != nil
+                    || !((try? database.messageExists(id: message.id, conversationID: conversationID)) ?? true),
                   let clientID = store.pendingMatch(for: message, in: conversationID, excluding: claimed)
             else { return message }
             claimed.insert(clientID)
@@ -2285,10 +2287,18 @@ final class ConversationController {
         return (enriched, pairs)
     }
 
-    /// Drop the pending rows whose echoes just persisted, re-anchoring later still-pending sends.
+    /// Drop the pending rows whose echoes just persisted, re-anchoring later still-pending sends, and
+    /// settle each send as its own reply would: the echo proves the server has it, and the reply may
+    /// still be in flight or may already have failed.
     private func commitReconciled(_ pairs: [(clientID: UUID, confirmedID: MessageID)], in conversationID: ConversationID) {
         for pair in pairs {
             store.dropPending(clientMessageID: pair.clientID, confirmedAt: pair.confirmedID, in: conversationID)
+            failedSends?.didSucceed(clientMessageID: pair.clientID)
+            if let chip = pendingMediaChips.removeValue(forKey: pair.clientID) {
+                chip.progress.finish()
+                keepSentImage(chip.image, clientMessageID: pair.clientID)
+                pendingMedia?.remove(clientMessageID: pair.clientID)
+            }
         }
     }
 
@@ -3208,10 +3218,11 @@ final class ConversationController {
                 linkPreview: linkPreview,
                 clientMessageID: clientMessageID
             )
-            // Persist the row carrying its client id (the server echoes none) so the DB keeps the send's
-            // identity across a round-trip. The pending row is dropped only once the confirmed copy is
-            // durably readable — a failed write leaves the send visible (the stream echo or a catch-up
-            // reconciles it later) instead of vanishing it.
+            // Persist the row carrying its client id (a server copy maps it only to
+            // `senderClientMessageID`) so the DB keeps the send's identity across a round-trip. The
+            // pending row is dropped only once the confirmed copy is durably readable — a failed write
+            // leaves the send visible (the stream echo or a catch-up reconciles it later) instead of
+            // vanishing it.
             var confirmed = message
             confirmed.clientMessageID = clientMessageID
             let ok = persist(operation: "send-message", scope: .messages([confirmed.id], in: conversationID)) { try database.upsertConversationMessages([confirmed], conversationID: conversationID) }
@@ -3235,7 +3246,7 @@ final class ConversationController {
             Analytics.sentMessage(chatType: chatType)
             return true
         } catch {
-            store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
+            store.markPending(clientMessageID: clientMessageID, status: .failed, refused: error as? ErrorSendMessage == .denied, in: conversationID)
             // `.failed` is memory-only here — the schema has no send-status column — so the words
             // go back to the draft store, which is the only thing that survives leaving the chat.
             failedSends?.didFail(clientMessageID: clientMessageID)
@@ -3307,7 +3318,7 @@ final class ConversationController {
                 ])
             }
         }
-        store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
+        store.markPending(clientMessageID: clientMessageID, status: .failed, refused: lastError as? ErrorSendMessage == .denied, in: conversationID)
         ErrorReporting.captureError(lastError, reason: "Failed to send payment request message")
         Analytics.sentMessage(chatType: chatType, error: lastError)
         return false
@@ -3660,9 +3671,11 @@ final class ConversationController {
             confirmed.clientMessageID = clientMessageID
             let ok = persist(operation: "send-media-message", scope: .messages([confirmed.id], in: conversationID)) { try database.upsertConversationMessages([confirmed], conversationID: conversationID) }
             if ok {
-                keepSentImage(chip.image, clientMessageID: clientMessageID)
+                // An echo that confirmed the photo first has already kept its image.
+                if pendingMediaChips.removeValue(forKey: clientMessageID) != nil {
+                    keepSentImage(chip.image, clientMessageID: clientMessageID)
+                }
                 store.dropPending(clientMessageID: clientMessageID, confirmedAt: message.id, in: conversationID)
-                pendingMediaChips[clientMessageID] = nil
                 pendingMedia?.remove(clientMessageID: clientMessageID)
             } else {
                 scheduleGapCatchUp(conversationID)
@@ -3678,7 +3691,7 @@ final class ConversationController {
             return true
         } catch {
             chip.progress.fail()
-            store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
+            store.markPending(clientMessageID: clientMessageID, status: .failed, refused: error as? ErrorSendMessage == .denied, in: conversationID)
             logger.error("Failed to send conversation photo", metadata: [
                 "conversationID": "\(conversationID)",
                 "error": "\(error)",

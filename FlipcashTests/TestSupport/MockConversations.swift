@@ -114,6 +114,8 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private var _deltaAfterSequences: [UInt64] = []
     private var _deltaHeld = false
     private var _deltaGateWaiters: [CheckedContinuation<Void, Never>] = []
+    private var _sendHeld = false
+    private var _sendGateWaiters: [CheckedContinuation<Void, Never>] = []
     private var _didEnsure = false
     private var _didClose = false
     private var _streamContinuation: AsyncStream<ConversationStreamEvent>.Continuation?
@@ -367,6 +369,22 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
         }
         for waiter in waiters { waiter.resume() }
     }
+
+    /// Parks every `sendMessage` after it records its send until `releaseSend()`, so a test can
+    /// deliver the send's echo while its reply is provably still in flight.
+    func holdSend() {
+        lock.withLock { _sendHeld = true }
+    }
+
+    /// Opens the `sendMessage` gate and leaves it open.
+    func releaseSend() {
+        let waiters = lock.withLock {
+            _sendHeld = false
+            defer { _sendGateWaiters.removeAll() }
+            return _sendGateWaiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
     var didEnsure: Bool { lock.withLock { _didEnsure } }
     var didClose: Bool { lock.withLock { _didClose } }
     /// Whether `subscribeConversationStream` has been called — events emitted
@@ -568,9 +586,20 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
 
     func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID) async throws -> ConversationMessage {
-        lock.withLock {
+        let held = lock.withLock {
             _sent.append(Sent(conversationID: conversationID, text: text, repliedTo: repliedTo, linkPreview: linkPreview))
             _sentClientIDs.append(clientMessageID)
+            return _sendHeld
+        }
+        if held {
+            await withCheckedContinuation { continuation in
+                let parked = lock.withLock { () -> Bool in
+                    guard _sendHeld else { return false }
+                    _sendGateWaiters.append(continuation)
+                    return true
+                }
+                if !parked { continuation.resume() }
+            }
         }
         if let error = sendError { throw error }
         return sendResult ?? ConversationMessage(

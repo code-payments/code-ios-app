@@ -367,6 +367,120 @@ struct ConversationStoreTests {
         #expect(store.pendingMessage(clientMessageID: clientB, in: conversationID(1)) != nil)
     }
 
+    private func echo(_ id: UInt64, _ content: ConversationMessage.Content, sender: UserID?, sentWith clientID: UUID?, at: TimeInterval = 0) -> ConversationMessage {
+        ConversationMessage(id: MessageID(value: id), senderID: sender, content: content, date: Date(timeIntervalSince1970: at), unreadSeq: 0, senderClientMessageID: clientID)
+    }
+
+    @Test("an echo carrying a client id picks its own send out of two identical-text sends")
+    func clientIDEchoPicksItsSendAmongIdenticalTexts() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientA = UUID(), clientB = UUID()
+        store.insertPending(pending(clientA, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        store.insertPending(pending(clientB, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        let echoOfB = echo(5, .text("hi"), sender: me, sentWith: clientB)
+        #expect(store.pendingMatch(for: echoOfB, in: conversationID(1), excluding: []) == clientB)
+    }
+
+    @Test("an echo carrying a client id matches a photo send whose upload left no blob id")
+    func clientIDEchoMatchesPhotoWithoutBlobID() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        let optimistic = MediaAttachment(blobID: nil, width: 4, height: 3, blurhash: nil)
+        let row = ConversationMessage(id: MessageID(value: .max), senderID: me, content: .media([optimistic], caption: nil), date: Date(timeIntervalSince1970: 0), unreadSeq: 0, status: .sending, clientMessageID: clientID)
+        store.insertPending(row, anchoredTo: 0, into: conversationID(1))
+        let uploaded = MediaAttachment(blobID: BlobID(data: Data([1])), width: 4, height: 3, blurhash: "L00000")
+        let echoOfPhoto = echo(5, .media([uploaded], caption: nil), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: echoOfPhoto, in: conversationID(1), excluding: []) == clientID)
+    }
+
+    @Test("an echo carrying a client id matches its send outside the content window")
+    func clientIDEchoIgnoresSendTimeWindow() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        let lateEcho = echo(5, .text("hi"), sender: me, sentWith: clientID, at: 100_000)
+        #expect(store.pendingMatch(for: lateEcho, in: conversationID(1), excluding: []) == clientID)
+    }
+
+    @Test("an echo carrying an unknown client id matches nothing, even a send with the same text")
+    func unknownClientIDEchoDoesNotFallBackToContent() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        let otherSend = echo(5, .text("hi"), sender: me, sentWith: UUID())
+        #expect(store.pendingMatch(for: otherSend, in: conversationID(1), excluding: []) == nil)
+        #expect(store.pendingMessage(clientMessageID: clientID, in: conversationID(1)) != nil)
+    }
+
+    @Test("an echo carrying a client id matches a send that failed")
+    func clientIDEchoMatchesFailedSend() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .failed, in: conversationID(1))
+        let landed = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: landed, in: conversationID(1), excluding: []) == clientID)
+    }
+
+    @Test("an echo carrying a client id leaves a denied send alone")
+    func clientIDEchoLeavesDeniedSendAlone() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .failed, refused: true, in: conversationID(1))
+        let copy = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: copy, in: conversationID(1), excluding: []) == nil)
+        #expect(store.pendingMessage(clientMessageID: clientID, in: conversationID(1))?.status == .failed)
+    }
+
+    @Test("a denied send sent again matches its echo")
+    func resentDeniedSendMatchesItsEcho() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .failed, refused: true, in: conversationID(1))
+        store.markPending(clientMessageID: clientID, status: .sending, in: conversationID(1))
+        let landed = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: landed, in: conversationID(1), excluding: []) == clientID)
+    }
+
+    @Test("an echo carrying a client id matches only its sender's send")
+    func clientIDEchoFromAnotherSenderDoesNotMatch() {
+        let me = UUID(), them = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        let theirs = echo(5, .text("hi"), sender: them, sentWith: clientID)
+        #expect(store.pendingMatch(for: theirs, in: conversationID(1), excluding: []) == nil)
+    }
+
+    @Test("an echo carrying a client id matches only a send in its own conversation")
+    func clientIDEchoInAnotherConversationDoesNotMatch() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        let elsewhere = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: elsewhere, in: conversationID(2), excluding: []) == nil)
+    }
+
+    @Test("an echo carrying a client id already claimed in the batch matches nothing")
+    func claimedClientIDEchoDoesNotMatch() {
+        let me = UUID()
+        var store = ConversationStore()
+        let clientID = UUID()
+        store.insertPending(pending(clientID, "hi", sender: me, at: 0), anchoredTo: 0, into: conversationID(1))
+        let repeated = echo(5, .text("hi"), sender: me, sentWith: clientID)
+        #expect(store.pendingMatch(for: repeated, in: conversationID(1), excluding: [clientID]) == nil)
+    }
+
     @Test("a send anchored at 0 (no history at send time) stays at the tail once history lands")
     func unanchoredSendStaysAtTail() {
         let me = UUID()
