@@ -236,25 +236,34 @@ final class ConversationController {
         chatMarkedUnread?.mark(id)
     }
 
-    /// Clears the mark and advances READ to the newest message, the same call opening the chat makes.
-    /// Other members see the receipt. A chat with nothing unread sends nothing.
+    /// Clears the mark and advances READ to the newest message, the same call opening the chat makes,
+    /// and clears the chat's delivered pushes. Other members see the receipt. A chat with nothing
+    /// unread sends nothing.
     func markRead(_ id: ConversationID, source: ChatReadSource) {
-        chatMarkedUnread?.clear(id)
-        guard let conversation = conversation(withID: id),
-              hasUnreadMessages(conversation),
-              let newest = conversation.lastMessage?.id
-        else { return }
-        advanceReadPointer(to: newest, in: id)
+        markRead([id])
+    }
+
+    /// ``markRead(_:source:)`` for each of `ids`, clearing their delivered pushes in one pass.
+    private func markRead(_ ids: [ConversationID]) {
+        for id in ids {
+            chatMarkedUnread?.clear(id)
+            guard let conversation = conversation(withID: id),
+                  hasUnreadMessages(conversation),
+                  let newest = conversation.lastMessage?.id
+            else { continue }
+            advanceReadPointer(to: newest, in: id)
+        }
+        // A push can outlive its unread state, such as one for a chat read on another device.
+        clearDeliveredNotifications(Set(ids))
     }
 
     /// Read All: reads every unread chat in the main list, muted included, and clears every mark
-    /// there. Archived chats keep theirs. Returns how many chats it read, for analytics.
+    /// and delivered push there. Archived chats keep theirs. Returns how many chats it read, for
+    /// analytics.
     @discardableResult
     func readAllChats() -> Int {
         let unread = chatListConversations.filter(isUnread)
-        for conversation in unread {
-            markRead(conversation.id, source: .menu)
-        }
+        markRead(unread.map(\.id))
         Analytics.chatsReadAll(count: unread.count)
         return unread.count
     }
@@ -269,7 +278,7 @@ final class ConversationController {
             return
         case .read:
             types.forEach { Analytics.chatMarkedRead(chatType: $0, source: .selection) }
-            ids.forEach { markRead($0, source: .selection) }
+            markRead(ids)
         case .unread:
             types.forEach { Analytics.chatMarkedUnread(chatType: $0, source: .selection) }
             ids.forEach { markUnread($0, source: .selection) }
@@ -503,6 +512,10 @@ final class ConversationController {
     /// The current blocklist (wired to `BlocklistController`), used to reconcile
     /// which conversations are hidden from the feed.
     @ObservationIgnored var blockedUserIDs: () -> Set<UserID> = { [] }
+
+    /// Removes these chats' delivered pushes from Notification Center — wired to
+    /// ``PushController/clearDeliveredNotifications(for:)`` at session setup.
+    @ObservationIgnored var clearDeliveredNotifications: (Set<ConversationID>) -> Void = { _ in }
 
     /// A conversation's participation rules weighed against the signed-in user — wired to
     /// ``conversationGate(session:rules:rates:)`` at session setup. The default gates nothing,

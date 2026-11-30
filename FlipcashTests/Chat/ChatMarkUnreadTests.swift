@@ -384,6 +384,48 @@ struct ChatMarkUnreadTests {
         #expect(f.marks.markedIDs.isEmpty)
     }
 
+    // MARK: - Delivered pushes
+
+    @Test("Mark as Read clears the chat's delivered pushes, even with nothing unread")
+    func markReadClearsDeliveredPushes() async throws {
+        let f = try await fixture(feed: [chat(1, pointer: 5)])
+        var cleared: [Set<ConversationID>] = []
+        f.controller.clearDeliveredNotifications = { cleared.append($0) }
+
+        f.controller.markRead(.test(1), source: .swipe)
+
+        #expect(cleared == [[.test(1)]])
+    }
+
+    @Test("Read All clears the delivered pushes of the chats it read in one pass, archived chats' left alone")
+    func readAllClearsDeliveredPushes() async throws {
+        let f = try await fixture(feed: [
+            chat(1, pointer: 2, last: 5),   // unread
+            chat(2, pointer: 5),            // marked
+            chat(3, pointer: 5),            // read
+            chat(4, pointer: 2, last: 5),   // archived, unread
+        ])
+        f.marks.mark(.test(2))
+        f.controller.archive(.test(4))
+        var cleared: [Set<ConversationID>] = []
+        f.controller.clearDeliveredNotifications = { cleared.append($0) }
+
+        f.controller.readAllChats()
+
+        #expect(cleared == [[.test(1), .test(2)]])
+    }
+
+    @Test("Select mode's Read clears the selected chats' delivered pushes in one pass")
+    func selectionReadClearsDeliveredPushes() async throws {
+        let f = try await fixture(feed: [chat(1, pointer: 2, last: 5), chat(3, pointer: 5)])
+        var cleared: [Set<ConversationID>] = []
+        f.controller.clearDeliveredNotifications = { cleared.append($0) }
+
+        f.controller.apply(.read, to: [.test(1), .test(3)])
+
+        #expect(cleared == [[.test(1), .test(3)]])
+    }
+
     /// A link-card source that knows nothing; the preview's chat has no links.
     @Test("Swipe titles are the short form; the menu and VoiceOver keep \"Mark as …\"")
     func swipeTitlesAreShort() {

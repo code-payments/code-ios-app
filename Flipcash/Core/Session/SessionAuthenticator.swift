@@ -6,6 +6,8 @@
 //
 
 import SwiftUI
+import Intents
+import UserNotifications
 import FlipcashCore
 import FlipcashStore
 import FlipcashUI
@@ -82,6 +84,9 @@ final class SessionAuthenticator {
     /// The server calls behind a registration or login. A seam for tests; the default goes to
     /// ``flipClient`` and ``client``.
     @ObservationIgnored var remote: AccountRemote
+
+    /// What logout clears from the system outside the app's own storage. A seam for tests.
+    @ObservationIgnored var systemTraces: SystemTraces = .live
 
     /// Whether the server-gate poller is running.
     var isPolling: Bool { poller != nil }
@@ -650,6 +655,11 @@ final class SessionAuthenticator {
         // Drop cached notification previews — they hold chat text in cleartext in the App Group.
         NotificationPreviewCache.clear()
 
+        // The same text sits in the pushes still in Notification Center, and the chats donated to
+        // Siri and the Share sheet keep naming the account's contacts and groups.
+        systemTraces.removeDeliveredNotifications()
+        systemTraces.deleteDonatedInteractions()
+
         // Drop every cached blob for the same reason: other people's photographs, unencrypted, in a
         // container the next account on the device reads from.
         BlobCache.clearAll()
@@ -1186,6 +1196,9 @@ final class SessionContainer {
         pushController.isArchived = { [weak conversationController] conversationID in
             conversationController?.isArchived(conversationID) == true
         }
+        conversationController.clearDeliveredNotifications = { [weak pushController] conversationIDs in
+            Task { await pushController?.clearDeliveredNotifications(for: conversationIDs) }
+        }
 
         let chatSpotlightIndexer = ChatSpotlightIndexer(
             controller: conversationController,
@@ -1292,6 +1305,31 @@ struct InitializedAccount {
 
 extension SessionAuthenticator {
     static let mock: SessionAuthenticator = SessionAuthenticator(container: .mock)
+}
+
+// MARK: - SystemTraces -
+
+/// What the system keeps of a signed-in account outside the app's own storage: the pushes still in
+/// Notification Center, and the chats the app and its notification extension donated to Siri and
+/// the Share sheet. Tests replace it to observe a logout without touching the system.
+struct SystemTraces {
+    var removeDeliveredNotifications: () -> Void
+    var deleteDonatedInteractions: () -> Void
+
+    static let live = SystemTraces(
+        removeDeliveredNotifications: {
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        },
+        deleteDonatedInteractions: {
+            Task { @MainActor in
+                do {
+                    try await INInteraction.deleteAll()
+                } catch {
+                    logger.error("Failed to delete donated chat interactions", metadata: ["error": "\(error)"])
+                }
+            }
+        }
+    )
 }
 
 // MARK: - AccountRemote -

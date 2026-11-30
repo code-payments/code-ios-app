@@ -147,12 +147,17 @@ class PushController {
         center.setBadgeCount(0)
     }
 
-    /// Removes delivered notifications for a single conversation from Notification
-    /// Center. Called when the user opens that conversation, so reading a thread
-    /// clears its own pushes without disturbing other chats or non-chat alerts.
-    func clearDeliveredNotifications(for conversationID: ConversationID) async {
+    /// Removes delivered notifications for these conversations from Notification
+    /// Center. Called when the user opens a conversation or reads chats from the list,
+    /// so reading a thread clears its own pushes without disturbing other chats or
+    /// non-chat alerts.
+    func clearDeliveredNotifications(for conversationIDs: Set<ConversationID>) async {
+        guard !conversationIDs.isEmpty else { return }
         let identifiers = await center.deliveredNotifications()
-            .filter { NotificationPayload.chatID($0.request.content.userInfo) == conversationID }
+            .filter { notification in
+                guard let chatID = NotificationPayload.chatID(notification.request.content.userInfo) else { return false }
+                return conversationIDs.contains(chatID)
+            }
             .map { $0.request.identifier }
 
         guard !identifiers.isEmpty else { return }
