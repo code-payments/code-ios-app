@@ -191,8 +191,11 @@ private struct SwipingTrack: View {
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.swipeHoldsStill) private var holdsStill
 
     @GestureState private var dragOffset: CGFloat? = nil
+    @State private var isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @State private var isNudging = false
     @State private var isPressed = false
     // Set on the press spring, outside the drag's animation-disabled transaction.
@@ -205,6 +208,11 @@ private struct SwipingTrack: View {
     var body: some View {
         let isNormal = state == .normal
         let isTouching = dragOffset != nil
+        let motion = SwipeIdleMotion.resolve(
+            reduceMotion: reduceMotion,
+            isLowPower: isLowPower || holdsStill,
+            isSceneActive: scenePhase == .active
+        )
         let wantsLift = (isPressed || isTouching) && isNormal && isEnabled
         let position = knobX + (dragOffset ?? 0)
         let nudgeX: CGFloat = (isNormal && isEnabled && dragOffset == nil && isNudging && !reduceMotion) ? SwipeMetrics.nudgeDistance : 0
@@ -223,8 +231,8 @@ private struct SwipingTrack: View {
                 .foregroundStyle(.textMain)
                 // Before the lens, so the band bends with the label.
                 .modifier(SwipeShimmer(
-                    isOn: !reduceMotion,
-                    isRunning: isNormal && isEnabled && !isTouching
+                    isStill: motion == .still,
+                    isLit: motion != .paused && isNormal && isEnabled && !isTouching
                 ))
                 .padding(.horizontal, thumbWidth)
                 .frame(maxWidth: .infinity, maxHeight: .infinity) // span the track so the mask and lens are in track coordinates
@@ -299,6 +307,14 @@ private struct SwipingTrack: View {
         }
         .sensoryFeedback(SwipeMetrics.releaseHaptic, trigger: releaseCount)
         .task {
+            for await _ in NotificationCenter.default.notifications(named: .NSProcessInfoPowerStateDidChange) {
+                isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
+        }
+        // Each nudge moves the lens, which redraws the label under it, so the loop only runs
+        // while the motion does.
+        .task(id: motion == .running) {
+            guard motion == .running else { return }
             do {
                 try await Task.delay(seconds: 3)
                 while true {

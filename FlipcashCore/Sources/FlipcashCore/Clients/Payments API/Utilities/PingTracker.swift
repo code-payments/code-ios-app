@@ -13,11 +13,13 @@ struct PingTracker {
     /// Records a ping and returns the current timeout. When the server provides
     /// `updatedTimeout`, it is doubled before being stored — the stream is given
     /// twice the server-requested window before the next ping is treated as missed.
+    /// A zero or negative value, which is what a ping without a delay decodes to, keeps the
+    /// current timeout.
     @discardableResult
     mutating func receivedPing(updatedTimeout: Int? = nil) -> Int {
         lastPing = .now
 
-        if let updatedTimeout {
+        if let updatedTimeout, updatedTimeout > 0 {
             let newTimeout = updatedTimeout * 2
             if timeoutSeconds != newTimeout {
                 timeoutSeconds = newTimeout

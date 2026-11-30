@@ -27,6 +27,9 @@ class BaseUITestCase: XCTestCase {
     /// Beta-flag option rawValues to enable for the test via `--beta-flags`.
     var enabledBetaFlags: [String] { [] }
 
+    /// Launch arguments appended after the defaults, such as a text size.
+    var additionalLaunchArguments: [String] { [] }
+
     override func setUp() async throws {
         try await super.setUp()
         continueAfterFailure = false
@@ -36,6 +39,7 @@ class BaseUITestCase: XCTestCase {
         if !enabledBetaFlags.isEmpty {
             app.launchArguments.append("--beta-flags=\(enabledBetaFlags.joined(separator: ","))")
         }
+        app.launchArguments += additionalLaunchArguments
 
         // The previous test's app instance can still be running here. The reset
         // API only promises that a running app "might" be terminated during the
@@ -59,8 +63,9 @@ class BaseUITestCase: XCTestCase {
         if requiresAuthentication {
             try loginTestAccount()
         } else if requiresUsdfOnlyAccount {
-            let accessKey = Bundle(for: Self.self).infoDictionary?["UITestUsdfOnlyAccessKey"] as? String ?? ""
-            try XCTSkipIf(accessKey.isEmpty, "FLIPCASH_UI_TEST_USDF_ONLY_ACCESS_KEY not set in secrets.local.xcconfig — skipping USDF-only UI test")
+            guard let accessKey = configuredAccessKey("UITestUsdfOnlyAccessKey") else {
+                throw XCTSkip("FLIPCASH_UI_TEST_USDF_ONLY_ACCESS_KEY not set in secrets.local.xcconfig — skipping USDF-only UI test")
+            }
 
             let loginURL = URL(string: "flipcash://login#e=\(accessKey.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? accessKey)")!
             app.open(loginURL)
@@ -73,8 +78,9 @@ class BaseUITestCase: XCTestCase {
     /// test when no access key is configured. Callable mid-test after a
     /// relaunch as well as from `setUp`.
     func loginTestAccount() throws {
-        let accessKey = Bundle(for: Self.self).infoDictionary?["UITestAccessKey"] as? String ?? ""
-        try XCTSkipIf(accessKey.isEmpty, "FLIPCASH_UI_TEST_ACCESS_KEY not set in secrets.local.xcconfig — skipping authenticated UI test")
+        guard let accessKey = configuredAccessKey("UITestAccessKey") else {
+            throw XCTSkip("FLIPCASH_UI_TEST_ACCESS_KEY not set in secrets.local.xcconfig — skipping authenticated UI test")
+        }
 
         let loginURL = URL(string: "flipcash://login#e=\(accessKey.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? accessKey)")!
         app.open(loginURL)
@@ -82,6 +88,13 @@ class BaseUITestCase: XCTestCase {
         // Re-login resumes onboarding, which asks for push permission when it is
         // still undetermined on this simulator.
         allowPushNotificationsIfNeeded()
+    }
+
+    /// The access key under `infoKey`, or `nil` when it's unset or still the placeholder.
+    private func configuredAccessKey(_ infoKey: String) -> String? {
+        let accessKey = Bundle(for: Self.self).infoDictionary?[infoKey] as? String ?? ""
+        // secrets.xcconfig, which CI builds with, ships `xxx` for both UI-test access keys.
+        return accessKey.isEmpty || accessKey == "xxx" ? nil : accessKey
     }
 
     /// Registers a new account via the write-down branch — the fastest path,

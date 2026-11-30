@@ -28,6 +28,15 @@ extension FlipClient {
         }
     }
 
+    /// Fetches the public profiles of 1 to 100 users in one call: one per user the
+    /// server knows, in the order `userIDs` first names them, with unknown users
+    /// left out. Each profile carries only the user ID, display name, username,
+    /// profile picture, join date and Tip Card customization; read anything else
+    /// with ``fetchProfile(userID:owner:)``.
+    public func fetchProfiles(userIDs: [UserID], owner: KeyPair) async throws -> [Profile] {
+        try await profileService.fetchProfiles(userIDs: userIDs, owner: owner)
+    }
+
     /// Sets the caller's display name, which the server moderates before it
     /// persists. Returns the username the server auto-assigned from the name,
     /// or nil when it assigned none; callers should prefer it over assuming

@@ -232,8 +232,8 @@ final class NotificationService: UNNotificationServiceExtension {
         // Prefetch the recent transcript into the shared cache so the content extension renders from
         // the cache on expand with no resident gRPC connection. The banner is held until the transcript
         // is cached (the prefetch calls `deliver` after the read, before the slower branding round-trip)
-        // so the extension stays alive long enough to populate it; serviceExtensionTimeWillExpire
-        // delivers it if the read runs past the budget.
+        // so the extension stays alive long enough to populate it. The read's calls stop at
+        // `prefetchBudget`; serviceExtensionTimeWillExpire delivers it if anything still runs past that.
         //
         // Arm the box, then spawn the prefetch. Spawning runs in `startPrefetch`, which sees only the
         // `Sendable` `delivery` box + the `Sendable` `ConversationID` — never `self` and never a bare
@@ -267,20 +267,23 @@ final class NotificationService: UNNotificationServiceExtension {
         classifyForArchive: Bool,
         muted: Bool
     ) {
+        let deadline = ContinuousClock.now + prefetchBudget
         let task = Task {
-            await cachePreview(
-                for: conversationID,
-                embedded: embedded,
-                messageID: messageID,
-                isGroup: isGroup,
-                pushedSenderName: pushedSenderName,
-                viewerUsername: viewerUsername,
-                classifyForArchive: classifyForArchive,
-                muted: muted,
-                replaceBody: { delivery.replaceBody($0) },
-                promote: { delivery.promote() },
-                deliver: { delivery.deliver() }
-            )
+            await RPCDeadline.$current.withValue(deadline) {
+                await cachePreview(
+                    for: conversationID,
+                    embedded: embedded,
+                    messageID: messageID,
+                    isGroup: isGroup,
+                    pushedSenderName: pushedSenderName,
+                    viewerUsername: viewerUsername,
+                    classifyForArchive: classifyForArchive,
+                    muted: muted,
+                    replaceBody: { delivery.replaceBody($0) },
+                    promote: { delivery.promote() },
+                    deliver: { delivery.deliver() }
+                )
+            }
         }
         delivery.setPrefetchTask(task)
     }
@@ -534,21 +537,25 @@ final class NotificationService: UNNotificationServiceExtension {
             await persist(ChatStoreWrite(preview: merge(fetched: messages, embedded: embedded), delta: delta), for: conversationID, account: account)
             deliver()
             // After `deliver()`, beside the branding, so neither delays the banner. Best-effort: iOS
-            // may end the extension before the photo lands, which leaves nothing in the store.
-            async let photo: Void = prefetchPhoto(
-                of: embedded ?? messages.first { $0.id == messageID },
-                in: conversationID,
-                isGroup: isGroup,
-                muted: muted,
-                owner: owner,
-                selfUserID: account.userID,
-                client: client
-            )
-            let branding = (try? await client.resolveMintBranding(in: messages)) ?? [:]
-            if !branding.isEmpty {
-                NotificationPreviewCache.write(items(branding), for: conversationID)
+            // may end the extension before the photo lands, which leaves nothing in the store. The
+            // banner's budget no longer applies, so each call keeps its own timeout.
+            let pushed = embedded ?? messages.first { $0.id == messageID }
+            await RPCDeadline.$current.withValue(nil) {
+                async let photo: Void = prefetchPhoto(
+                    of: pushed,
+                    in: conversationID,
+                    isGroup: isGroup,
+                    muted: muted,
+                    owner: owner,
+                    selfUserID: account.userID,
+                    client: client
+                )
+                let branding = (try? await client.resolveMintBranding(in: messages)) ?? [:]
+                if !branding.isEmpty {
+                    NotificationPreviewCache.write(items(branding), for: conversationID)
+                }
+                await photo
             }
-            await photo
         } catch {
             // Best-effort prefetch — a transport failure: the content extension falls back to a live
             // fetch on open. The store write does not fall back, because the embedded message needs
@@ -718,6 +725,12 @@ final class NotificationService: UNNotificationServiceExtension {
     private nonisolated static let deltaMessageLimit = 200
     /// Runs alongside the preview fetch, so it adds to the banner's wait only past that fetch.
     private nonisolated static let deltaDeadline: Duration = .seconds(2)
+    /// How long the banner waits on the server, across every call before it is released.
+    ///
+    /// A call still running at this point fails, and the path that follows (the empty-read retries'
+    /// 750 ms, the store write, the delivery) takes about a second more: a banner in about 9 s, well
+    /// inside the roughly 30 s iOS gives the extension. Each call's own 15 s timeout still applies.
+    private nonisolated static let prefetchBudget: Duration = .seconds(8)
 
     /// The messages to write, preferring the fetched copy of any message the push also embedded.
     ///

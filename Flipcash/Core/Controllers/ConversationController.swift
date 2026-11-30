@@ -236,25 +236,34 @@ final class ConversationController {
         chatMarkedUnread?.mark(id)
     }
 
-    /// Clears the mark and advances READ to the newest message, the same call opening the chat makes.
-    /// Other members see the receipt. A chat with nothing unread sends nothing.
+    /// Clears the mark and advances READ to the newest message, the same call opening the chat makes,
+    /// and clears the chat's delivered pushes. Other members see the receipt. A chat with nothing
+    /// unread sends nothing.
     func markRead(_ id: ConversationID, source: ChatReadSource) {
-        chatMarkedUnread?.clear(id)
-        guard let conversation = conversation(withID: id),
-              hasUnreadMessages(conversation),
-              let newest = conversation.lastMessage?.id
-        else { return }
-        advanceReadPointer(to: newest, in: id)
+        markRead([id])
+    }
+
+    /// ``markRead(_:source:)`` for each of `ids`, clearing their delivered pushes in one pass.
+    private func markRead(_ ids: [ConversationID]) {
+        for id in ids {
+            chatMarkedUnread?.clear(id)
+            guard let conversation = conversation(withID: id),
+                  hasUnreadMessages(conversation),
+                  let newest = conversation.lastMessage?.id
+            else { continue }
+            advanceReadPointer(to: newest, in: id)
+        }
+        // A push can outlive its unread state, such as one for a chat read on another device.
+        clearDeliveredNotifications(Set(ids))
     }
 
     /// Read All: reads every unread chat in the main list, muted included, and clears every mark
-    /// there. Archived chats keep theirs. Returns how many chats it read, for analytics.
+    /// and delivered push there. Archived chats keep theirs. Returns how many chats it read, for
+    /// analytics.
     @discardableResult
     func readAllChats() -> Int {
         let unread = chatListConversations.filter(isUnread)
-        for conversation in unread {
-            markRead(conversation.id, source: .menu)
-        }
+        markRead(unread.map(\.id))
         Analytics.chatsReadAll(count: unread.count)
         return unread.count
     }
@@ -269,7 +278,7 @@ final class ConversationController {
             return
         case .read:
             types.forEach { Analytics.chatMarkedRead(chatType: $0, source: .selection) }
-            ids.forEach { markRead($0, source: .selection) }
+            markRead(ids)
         case .unread:
             types.forEach { Analytics.chatMarkedUnread(chatType: $0, source: .selection) }
             ids.forEach { markUnread($0, source: .selection) }
@@ -504,6 +513,10 @@ final class ConversationController {
     /// which conversations are hidden from the feed.
     @ObservationIgnored var blockedUserIDs: () -> Set<UserID> = { [] }
 
+    /// Removes these chats' delivered pushes from Notification Center — wired to
+    /// ``PushController/clearDeliveredNotifications(for:)`` at session setup.
+    @ObservationIgnored var clearDeliveredNotifications: (Set<ConversationID>) -> Void = { _ in }
+
     /// A conversation's participation rules weighed against the signed-in user — wired to
     /// ``conversationGate(session:rules:rates:)`` at session setup. The default gates nothing,
     /// which is right for every DM and for a group with no rules.
@@ -568,10 +581,13 @@ final class ConversationController {
     @ObservationIgnored private var hydratingConversationIDs: Set<ConversationID> = []
     /// The in-flight `AdvancePointer` send per conversation — see ``syncReadPointer(in:)``.
     @ObservationIgnored private(set) var readPointerSyncTasks: [ConversationID: Task<Void, Never>] = [:]
-    /// Conversations with a `GetDelta` catch-up in flight. Dedups overlapping triggers (foreground +
-    /// a near-simultaneous reconnect, or a gap-fill racing a reconnect) so two streams don't apply
-    /// checkpoints out of order and regress the frontier.
-    @ObservationIgnored private var catchUpInFlight: Set<ConversationID> = []
+    /// Conversations with a `GetDelta` catch-up in flight, and whether a trigger arrived during it.
+    /// Overlapping triggers (foreground + a near-simultaneous reconnect, or a gap-fill racing a
+    /// reconnect) never run side by side, so two streams can't apply checkpoints out of order and
+    /// regress the frontier; they fold into one more run once the current one ends.
+    @ObservationIgnored private var catchUpInFlight: [ConversationID: CatchUpRun] = [:]
+    /// A conversation's in-flight catch-up: running alone, or with another run asked for.
+    private enum CatchUpRun { case running, rerunRequested }
     /// Debounced live-gap catch-ups, one per conversation: a detected gap waits briefly (a late
     /// out-of-order event may close it) before spending a `GetDelta`.
     @ObservationIgnored private var gapCatchUpTasks: [ConversationID: Task<Void, Never>] = [:]
@@ -882,10 +898,12 @@ final class ConversationController {
     // MARK: - Event-log catch-up
 
     /// Reconcile a conversation's transcript from its persisted event-log cursor via `GetDelta`,
-    /// applying and persisting each batch's checkpoint as it arrives. Deduped per conversation — a
-    /// second caller while one is in flight no-ops. Fired on chat-open, foreground, reconnect, and a
-    /// detected live gap; none of these wait for a server ping. No-ops for a conversation the client
-    /// holds nothing for — no feed entry, no messages, no applied cursor.
+    /// applying and persisting each batch's checkpoint as it arrives. One run at a time per
+    /// conversation: a caller that arrives mid-run returns at once, and the running caller goes
+    /// again when its run ends, so events that landed after its head aren't left for a later
+    /// trigger. Any number of mid-run callers add one run. Fired on chat-open, foreground,
+    /// reconnect, and a detected live gap; none of these wait for a server ping. No-ops for a
+    /// conversation the client holds nothing for — no feed entry, no messages, no applied cursor.
     func catchUp(conversationID: ConversationID) async {
         guard conversation(withID: conversationID) != nil
             || hasMessages(for: conversationID)
@@ -901,9 +919,20 @@ final class ConversationController {
             ])
             return
         }
-        guard !catchUpInFlight.contains(conversationID) else { return }
-        catchUpInFlight.insert(conversationID)
-        defer { catchUpInFlight.remove(conversationID) }
+        guard catchUpInFlight[conversationID] == nil else {
+            catchUpInFlight[conversationID] = .rerunRequested
+            return
+        }
+        defer { catchUpInFlight[conversationID] = nil }
+        // `stop()` empties `catchUpInFlight`, which ends the loop without a rerun after logout.
+        repeat {
+            catchUpInFlight[conversationID] = .running
+            await runCatchUp(conversationID: conversationID)
+        } while catchUpInFlight[conversationID] == .rerunRequested && !Task.isCancelled && canRead(conversationID)
+    }
+
+    /// One `GetDelta` pass over a conversation, from its applied cursor to the server's head.
+    private func runCatchUp(conversationID: ConversationID) async {
         // Every batch is reported once, when the run ends, so a multi-batch catch-up re-reads the
         // open transcript once instead of once per batch. `catchUpInFlight` keeps this slot to one run.
         defer {
@@ -993,8 +1022,8 @@ final class ConversationController {
     /// That fetch needs a network, though - with none, `reloadFromDatabase()` reads what the extension
     /// already wrote straight off disk first, so the row surfaces even offline. A later GetDelta that
     /// does land re-applies the same row through the ordinary upsert-by-id write, so it can't duplicate
-    /// or reorder what was just reloaded. `catchUpInFlight` still dedupes a foreground refresh that
-    /// overlaps a reconnect's own catch-up of the same conversation.
+    /// or reorder what was just reloaded. `catchUpInFlight` folds a foreground refresh that overlaps
+    /// a reconnect's own catch-up of the same conversation into one more run after it.
     func handleForeground() {
         if !reloadedForForeground {
             reloadFromDatabase()

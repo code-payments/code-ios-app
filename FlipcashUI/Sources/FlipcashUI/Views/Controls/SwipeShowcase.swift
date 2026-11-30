@@ -26,6 +26,7 @@ public struct SwipeShowcaseScreen: View {
 
     @State private var outcome: SwipeShowcaseOutcome = .succeeds
     @State private var isLongLabel = false
+    @State private var holdsStill = false
 
     /// Creates the showcase.
     public init() {}
@@ -37,6 +38,7 @@ public struct SwipeShowcaseScreen: View {
                 Spacer(minLength: 24)
                 SwipeControl(text: label, action: outcome.action)
                     .disabled(outcome == .disabled)
+                    .environment(\.swipeHoldsStill, holdsStill)
             }
             .padding(20)
         }
@@ -54,6 +56,11 @@ public struct SwipeShowcaseScreen: View {
             .pickerStyle(.segmented)
 
             Toggle("Long label", isOn: $isLongLabel)
+                .font(.appTextMedium)
+                .foregroundStyle(Color.textMain)
+
+            // The simulator has no Low Power Mode, so this stands in for it.
+            Toggle("Hold effects still", isOn: $holdsStill)
                 .font(.appTextMedium)
                 .foregroundStyle(Color.textMain)
         }

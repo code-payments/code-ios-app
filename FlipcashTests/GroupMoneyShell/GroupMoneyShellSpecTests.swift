@@ -1944,8 +1944,20 @@ extension GroupMoneyShellSpecTests {
     /// does. The system bar's buttons take no accessibility activation in a test host, so its tab
     /// is picked the way UIKit picks it on a tap: the delegate is asked, the tab selected, and the
     /// delegate told, through whichever of the tab or view controller APIs the bar is built on.
+    ///
+    /// The switch runs with UIKit's animations off, through the layout that lands it. On iOS 26.2
+    /// the system cross-dissolves the two tabs' pages on any switch, where iOS 27 swaps them as
+    /// the shell assumes, and in a capture that dissolve reads as the shell's header fade. The
+    /// shell's fade runs off the clock, so it still draws. Nothing here awaits, so no other test
+    /// runs while the animations are off.
     fileprivate static func activateBarTab(_ label: String, in window: UIWindow) throws {
         window.layoutIfNeeded()
+        let animationsWereEnabled = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
+        defer {
+            window.layoutIfNeeded()
+            UIView.setAnimationsEnabled(animationsWereEnabled)
+        }
         let bar = try #require(visibleTabBar(in: window), "no tab bar")
         if let tabBar = bar as? UITabBar {
             let controller = try #require(tabBar.delegate as? UITabBarController, "the system bar has no tab bar controller")
@@ -2036,16 +2048,21 @@ extension GroupMoneyShellSpecTests {
     }
 
     /// What the bar on screen offers of the shell's titles and trailing controls. With
-    /// `includingTransparent`, views drawn fully transparent count too, so a header left in
-    /// place but hidden still shows up.
+    /// `includingTransparent`, the shell's views drawn fully transparent count too, so a header
+    /// left in place but hidden still shows up.
     fileprivate static func shellHeaderItems(in window: UIWindow, includingTransparent: Bool = true) -> ShellHeaderItems {
         window.layoutIfNeeded()
         guard let bar = navigationBar(in: window) else { return ShellHeaderItems(titles: [], controls: []) }
         // The walk reaches an element both as an accessibility child and through its view, so
         // each is counted once. By identity, so a second element on the same spot still counts.
         var seen = Set<ObjectIdentifier>()
+        // The shell draws its headers in SwiftUI. A `UILabel` is the bar's own title, from the
+        // screen's `.navigationTitle`, and counts only where drawn: on iOS 26.2
+        // `.toolbar(removing: .title)` leaves it in the bar under a fully transparent view.
+        let drawn = Set(elements(under: bar).map(ObjectIdentifier.init))
         let found = elements(under: bar, includingTransparent: includingTransparent)
             .filter { seen.insert(ObjectIdentifier($0)).inserted }
+            .filter { !($0 is UILabel) || drawn.contains(ObjectIdentifier($0)) }
         let titles = found
             .filter { $0.accessibilityTraits.contains(.header) }
             .compactMap(\.accessibilityLabel)

@@ -59,6 +59,7 @@ struct TransportClassificationTests {
     @Test func errorLinkUnverifiedEmail() { assertClassifies(ErrorLinkUnverifiedEmail.self) }
     @Test func errorGetCommunity() { assertClassifies(ErrorGetCommunity.self) }
     @Test func errorFetchProfile() { assertClassifies(ErrorFetchProfile.self) }
+    @Test func errorFetchProfiles() { assertClassifies(ErrorFetchProfiles.self) }
     @Test func errorUpdateFlipcard() { assertClassifies(ErrorUpdateFlipcard.self) }
     @Test func errorSetMinDmChatInitFee() { assertClassifies(ErrorSetMinDmChatInitFee.self) }
     @Test func errorBlocklist() { assertClassifies(ErrorBlocklist.self) }

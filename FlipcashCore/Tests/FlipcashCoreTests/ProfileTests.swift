@@ -308,6 +308,43 @@ struct ProfileTests {
 
         #expect(try Profile(proto).username == nil)
     }
+
+    // MARK: - GetProfiles -
+
+    @Test("A GetProfiles response maps to one profile per entry, in the server's order")
+    func getProfilesResponseKeepsServerOrder() throws {
+        let first = UUID()
+        let second = UUID()
+        let response = Flipcash_Profile_V1_GetProfilesResponse.with {
+            $0.result = .ok
+            $0.userProfiles = [
+                .with {
+                    $0.userID = .with { $0.value = second.data }
+                    $0.displayName = "Ted"
+                    $0.username = .with { $0.value = "ted_1" }
+                    $0.joinTs = .init(date: Date(timeIntervalSince1970: 1_700_000_000))
+                },
+                .with {
+                    $0.userID = .with { $0.value = first.data }
+                    $0.displayName = "Ana"
+                },
+            ]
+        }
+
+        let profiles = try Profile.profiles(from: response)
+
+        #expect(profiles.map(\.userID) == [second, first])
+        #expect(profiles.map(\.displayName) == ["Ted", "Ana"])
+        #expect(profiles[0].username == Username("ted_1"))
+        #expect(profiles[0].joinedAt == Date(timeIntervalSince1970: 1_700_000_000))
+        #expect(profiles[1].username == nil)
+        #expect(profiles[1].minDmChatInitFee == nil)
+    }
+
+    @Test("A GetProfiles response with no profiles maps to an empty list")
+    func getProfilesResponseWithNoProfiles() throws {
+        #expect(try Profile.profiles(from: .with { $0.result = .ok }).isEmpty)
+    }
 }
 
 private func makeProfile(email: String? = nil, phone: String? = nil) throws -> Profile {

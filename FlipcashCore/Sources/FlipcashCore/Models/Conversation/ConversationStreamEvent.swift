@@ -183,11 +183,15 @@ public struct MemberReadPointer: Sendable, Hashable {
     public let userID: UserID
     public let value: MessageID
     public let date: Date?
+    /// The `unreadSeq` of the message at `value`, from the same pointer; `nil` when the server
+    /// didn't record one, which is not the same as zero.
+    public let unreadSeq: UInt64?
 
-    public init(userID: UserID, value: MessageID, date: Date? = nil) {
+    public init(userID: UserID, value: MessageID, date: Date? = nil, unreadSeq: UInt64? = nil) {
         self.userID = userID
         self.value = value
         self.date = date
+        self.unreadSeq = unreadSeq
     }
 }
 
@@ -279,7 +283,12 @@ extension ConversationStreamEvent {
             switch pointer.type {
             case .read:
                 guard let userID = try? UUID(data: pointer.userID.value) else { return nil }
-                return MemberReadPointer(userID: userID, value: MessageID(pointer.value), date: pointer.hasTs ? pointer.ts.date : nil)
+                return MemberReadPointer(
+                    userID: userID,
+                    value: MessageID(pointer.value),
+                    date: pointer.hasTs ? pointer.ts.date : nil,
+                    unreadSeq: pointer.hasUnreadSeq ? pointer.unreadSeq.value : nil
+                )
             case .delivered, .sent, .unknown, .UNRECOGNIZED:
                 return nil
             }
