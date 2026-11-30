@@ -217,9 +217,7 @@ final class SendAmountViewModel {
 
         if case .tip(let recipient) = target {
             self.recipientProfile = session.cachedUserProfile(for: recipient.userID)
-            // A row cached from `GetProfiles` doesn't carry the fee, so a missing fee is
-            // read from the full profile rather than trusted as "none set".
-            if recipientProfile?.minDmChatInitFee == nil {
+            if Self.needsFullRecipientProfile(recipientProfile) {
                 loadRecipientProfile(recipient.userID)
             }
         }
@@ -229,6 +227,15 @@ final class SendAmountViewModel {
         } else {
             observeBalancesForInitialResolve()
         }
+    }
+
+    /// Whether a tip recipient's cached profile leaves their fee unknown, so the full profile
+    /// has to be read before the fee floor can be trusted.
+    ///
+    /// A row cached from `GetProfiles` never carries the fee, so a nil fee can't be read as
+    /// "none set".
+    static func needsFullRecipientProfile(_ cached: Profile?) -> Bool {
+        cached?.minDmChatInitFee == nil
     }
 
     /// Fills in the recipient's fee for the in-chat entry, whose counterpart

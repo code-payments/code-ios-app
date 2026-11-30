@@ -962,6 +962,13 @@ struct SendAmountViewModelTests {
         #expect(viewModel.tipFloor(in: .usd) == .preset(Self.presets))
     }
 
+    @Test("A cached recipient without a fee is read in full, since a GetProfiles row never carries one")
+    func needsFullRecipientProfile_readsWhenFeeMissing() {
+        #expect(SendAmountViewModel.needsFullRecipientProfile(nil))
+        #expect(SendAmountViewModel.needsFullRecipientProfile(Self.makeRecipientProfile()))
+        #expect(!SendAmountViewModel.needsFullRecipientProfile(Self.makeRecipientProfile(fee: .usd(5))))
+    }
+
     @Test("Once the DM exists, an in-chat send carries no floor at all")
     func tipFloor_chatExistingDM_hasNoFloor() async throws {
         let container = try await Self.makeFloorContainer()
