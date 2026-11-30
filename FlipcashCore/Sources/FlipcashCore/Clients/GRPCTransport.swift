@@ -19,12 +19,22 @@ extension CallOptions {
     /// long-lived streams aren't killed at the 15s mark.
     static var unaryDefault: CallOptions { unaryDefault(timeout: .seconds(15)) }
 
-    /// ``unaryDefault`` with a different deadline, for a caller on a tighter budget.
+    /// ``unaryDefault`` with a different deadline, for a caller on a tighter budget, cut short by
+    /// any ``RPCDeadline`` in scope.
     static func unaryDefault(timeout: Duration) -> CallOptions {
         var options = CallOptions.defaults
-        options.timeout = timeout
+        options.timeout = RPCDeadline.current.map { min(timeout, max(.zero, $0 - .now)) } ?? timeout
         return options
     }
+}
+
+/// One deadline shared by every unary RPC started in a scope, however many run one after another.
+///
+/// Each call keeps its own timeout as well and ends at whichever comes first. The services start
+/// their calls in unstructured tasks, which inherit task-local values, so the deadline reaches them.
+public enum RPCDeadline {
+    /// The instant the scope's unary RPCs must finish by; nil leaves each call its own timeout.
+    @TaskLocal public static var current: ContinuousClock.Instant?
 }
 
 /// Builds the gRPC v2 client transport. iOS uses `TransportServices`
