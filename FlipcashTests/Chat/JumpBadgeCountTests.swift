@@ -145,7 +145,7 @@ struct JumpBadgeCountTests {
             pointer: 5, database: database
         )
         // An unsynced advance behind the stored pointer: the stored 5 must win.
-        controller.store.advanceSelfReadPointer(to: MessageID(value: 3), in: id, selfUserID: UnreadFixtures.me)
+        controller.store.advanceSelfReadPointer(to: MessageID(value: 3), unreadSeq: nil, in: id, selfUserID: UnreadFixtures.me)
         let badge = badge(for: controller)
         badge.openingLoadLanded()
 

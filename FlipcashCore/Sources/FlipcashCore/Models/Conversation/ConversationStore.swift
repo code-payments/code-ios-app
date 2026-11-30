@@ -353,10 +353,13 @@ public struct ConversationStore: Sendable {
     /// Advances the signed-in user's READ watermark ahead of the server, and records it as unsynced
     /// until ``didSyncSelfReadPointer(_:in:)`` hears the server took it. Never moves it backward. A
     /// chat the feed hasn't delivered yet still records the unsynced pointer, so it gets sent.
-    public mutating func advanceSelfReadPointer(to messageID: MessageID, in conversationID: ConversationID, selfUserID: UserID) {
+    ///
+    /// `unreadSeq` is the stamp of the message at `messageID`, stored with the pointer; nil when the
+    /// caller doesn't have that message.
+    public mutating func advanceSelfReadPointer(to messageID: MessageID, unreadSeq: UInt64?, in conversationID: ConversationID, selfUserID: UserID) {
         // Self's read time is never surfaced — only the counterpart's receipt shows one — so advance
         // the watermark without a timestamp.
-        advanceReadPointer(to: messageID, for: selfUserID, at: nil, unreadSeq: nil, in: conversationID)
+        advanceReadPointer(to: ReadPointerState(value: messageID, unreadSeq: unreadSeq), for: selfUserID, at: nil, in: conversationID)
         if let unsynced = unsyncedSelfReadPointers[conversationID], unsynced >= messageID { return }
         unsyncedSelfReadPointers[conversationID] = messageID
     }
@@ -368,20 +371,19 @@ public struct ConversationStore: Sendable {
         unsyncedSelfReadPointers[conversationID] = nil
     }
 
-    /// Monotonically advance a member's READ watermark; never moves it backward. `date` is when the
-    /// pointer was advanced (for the read receipt); it and `unreadSeq` are stored only when the
-    /// watermark actually moves.
-    private mutating func advanceReadPointer(to messageID: MessageID, for userID: UserID, at date: Date?, unreadSeq: UInt64?, in conversationID: ConversationID) {
+    /// Monotonically advance a member's READ watermark by ``ReadPointerState/merged(_:over:)``; never
+    /// moves it backward. `date` is when the pointer was advanced (for the read receipt); it is stored
+    /// only when the watermark actually moves.
+    private mutating func advanceReadPointer(to pointer: ReadPointerState, for userID: UserID, at date: Date?, in conversationID: ConversationID) {
         guard let convoIndex = position(of: conversationID),
               let memberIndex = conversations[convoIndex].members.firstIndex(where: { $0.userID == userID }) else {
             return
         }
-        if let current = conversations[convoIndex].members[memberIndex].readPointer, messageID <= current {
-            return
-        }
-        conversations[convoIndex].members[memberIndex].readPointer = messageID
+        let held = conversations[convoIndex].members[memberIndex].readPointerState
+        let merged = ReadPointerState.merged(pointer, over: held)
+        guard merged != held else { return }
+        conversations[convoIndex].members[memberIndex].readPointerState = merged
         conversations[convoIndex].members[memberIndex].readPointerTimestamp = date
-        conversations[convoIndex].members[memberIndex].readPointerUnreadSeq = unreadSeq
     }
 
     /// Flips the hidden flag for a conversation in place, retaining it in the store; no-ops for a conversation not in the feed.
@@ -445,7 +447,12 @@ public struct ConversationStore: Sendable {
             return .none
         case .readPointersChanged(let conversationID, let pointers):
             for pointer in pointers {
-                advanceReadPointer(to: pointer.value, for: pointer.userID, at: pointer.date, unreadSeq: pointer.unreadSeq, in: conversationID)
+                advanceReadPointer(
+                    to: ReadPointerState(value: pointer.value, unreadSeq: pointer.unreadSeq),
+                    for: pointer.userID,
+                    at: pointer.date,
+                    in: conversationID
+                )
                 if pointer.userID == selfUserID {
                     didSyncSelfReadPointer(pointer.value, in: conversationID)
                 }
@@ -891,31 +898,44 @@ public struct ConversationStore: Sendable {
         return conversation
     }
 
-    /// `conversation` with the self READ pointer raised to the one the store already holds, when the
-    /// server's copy is behind it. The server never lowers a pointer, so a lower copy means an advance
-    /// it hasn't taken yet; that advance is kept and recorded as unsynced for the caller to re-send.
-    /// Android's `FeedSyncDelegate` keeps the same max.
+    /// `conversation` with the self READ pointer merged over the one the store already holds, by
+    /// ``ReadPointerState/merged(_:over:)``. The server never lowers a pointer, so a lower copy means
+    /// an advance it hasn't taken yet; that advance is kept and recorded as unsynced for the caller to
+    /// re-send. Android's `FeedSyncDelegate` keeps the same max.
     private mutating func keepingSelfReadPointer(_ conversation: Conversation) -> Conversation {
+        guard let result = mergedSelfReadPointer(conversation) else { return conversation }
+        if let server = result.server, server.value >= result.kept.value {
+            didSyncSelfReadPointer(server.value, in: conversation.id)
+        } else if unsyncedSelfReadPointers[conversation.id].map({ $0 < result.kept.value }) ?? true {
+            unsyncedSelfReadPointers[conversation.id] = result.kept.value
+        }
+        return result.conversation
+    }
+
+    /// `conversation` with the signed-in user's READ pointer as the store will hold it once this copy
+    /// is applied. The store itself doesn't change.
+    public func mergingSelfReadPointer(into conversation: Conversation) -> Conversation {
+        mergedSelfReadPointer(conversation)?.conversation ?? conversation
+    }
+
+    /// The signed-in user's READ pointer once `conversation`'s copy is merged over the store's, with
+    /// `conversation` carrying it. Nil when the copy has no viewer entry or neither side has a pointer.
+    private func mergedSelfReadPointer(_ conversation: Conversation) -> (conversation: Conversation, server: ReadPointerState?, kept: ReadPointerState)? {
         guard let selfUserID,
-              let serverIndex = conversation.members.firstIndex(where: { $0.userID == selfUserID }) else {
-            return conversation
+              let index = conversation.members.firstIndex(where: { $0.userID == selfUserID }) else {
+            return nil
         }
-        let server = conversation.members[serverIndex].readPointer
-        let local = self.conversation(withID: conversation.id)?.selfReadPointer(for: selfUserID)
-        guard let local, server.map({ $0 < local }) ?? true else {
-            if let server {
-                didSyncSelfReadPointer(server, in: conversation.id)
-            }
-            return conversation
-        }
+        let server = conversation.members[index].readPointerState
+        let held = self.conversation(withID: conversation.id)?.members.first { $0.userID == selfUserID }?.readPointerState
+        guard let kept = server.map({ ReadPointerState.merged($0, over: held) }) ?? held else { return nil }
         var conversation = conversation
-        conversation.members[serverIndex].readPointer = local
-        conversation.members[serverIndex].readPointerTimestamp = nil
-        conversation.members[serverIndex].readPointerUnreadSeq = nil
-        if unsyncedSelfReadPointers[conversation.id].map({ $0 < local }) ?? true {
-            unsyncedSelfReadPointers[conversation.id] = local
+        if kept != server {
+            conversation.members[index].readPointerState = kept
+            if kept.value != server?.value {
+                conversation.members[index].readPointerTimestamp = nil
+            }
         }
-        return conversation
+        return (conversation, server, kept)
     }
 
     private mutating func sort() {

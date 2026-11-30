@@ -72,6 +72,7 @@ nonisolated extension Database {
                     phoneE164: row[m.phoneE164],
                     readPointer: row[m.readPointer].map(MessageID.init(value:)),
                     readPointerTimestamp: row[m.readPointerTimestamp].map { Date(timeIntervalSinceReferenceDate: $0) },
+                    readPointerUnreadSeq: row[m.readPointerUnreadSeq],
                     profilePicture: memberProfilePicture(from: row),
                     username: row[m.username].flatMap(Username.init)
                 )
@@ -750,6 +751,7 @@ nonisolated extension Database {
                         m.phoneE164             <- member.phoneE164,
                         m.readPointer           <- member.readPointer?.value,
                         m.readPointerTimestamp  <- member.readPointerTimestamp?.timeIntervalSinceReferenceDate,
+                        m.readPointerUnreadSeq  <- member.readPointerUnreadSeq,
                         m.profilePictureBlobID          <- member.profilePicture?.blobID.data,
                         m.profilePictureThumbnailBlobID <- member.profilePicture?.thumbnailBlobID.data,
                         m.profilePictureThumbnailBlurhash <- member.profilePicture?.thumbnailBlurhash,

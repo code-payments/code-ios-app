@@ -255,10 +255,10 @@ extension Conversation {
     /// ``hasUnread(for:countedThrough:)`` is false, nil when the chat is unread but the count can't be known.
     ///
     /// The server stamps every message with a running `unreadSeq`, so the count is the newest
-    /// message's stamp minus the stamp of the message at the watermark. The feed reports the
-    /// watermark as a message id only, so `unreadSeqAt` supplies that message's stamp from local
-    /// storage; a watermark whose message isn't stored yields nil. A DM with no watermark counts
-    /// from zero, as ``hasUnread(for:countedThrough:)`` does.
+    /// message's stamp minus the watermark's, by ``UnreadCountRule``. The watermark's stamp comes
+    /// with the pointer when the server recorded one; otherwise `unreadSeqAt` supplies it from the
+    /// watermark's message, and a message the device doesn't have yields nil. A DM with no
+    /// watermark counts from zero, as ``hasUnread(for:countedThrough:)`` does.
     ///
     /// The stamp is one value for every member, so it counts a share payment for all of them.
     /// `uncounted` is how many share payments to someone else sit between the watermark and
@@ -271,14 +271,33 @@ extension Conversation {
     ) -> Int? {
         let latest = newest ?? lastMessage.flatMap { $0.countsAsUnread(for: selfUserID) ? $0 : nil }
         guard let latest, hasUnread(for: selfUserID, countedThrough: latest) else { return 0 }
-        var readSeq: UInt64 = 0
-        if let pointer = selfReadPointer(for: selfUserID), pointer.value > 0 {
-            guard let seq = unreadSeqAt(pointer) else { return nil }
-            readSeq = seq
-        }
+        let count = UnreadCountRule.count(
+            latestID: latest.id,
+            latestUnreadSeq: latest.unreadSeq,
+            pointer: countedReadPointer(for: selfUserID),
+            stampAt: unreadSeqAt
+        )
         // Unread by id but not by stamp: the newest message doesn't count toward unread.
-        guard latest.unreadSeq > readSeq else { return nil }
-        return max(1, Int(latest.unreadSeq - readSeq) - uncounted)
+        guard let count, count > 0 else { return nil }
+        return max(1, Int(count) - uncounted)
+    }
+
+    /// The READ watermark whose message's `unreadSeq` ``unreadCount(for:countedThrough:uncounted:unreadSeqAt:)``
+    /// has to look up: set only for an unread chat whose pointer carries no `unreadSeq`.
+    public func watermarkNeedingStamp(for selfUserID: UserID?, countedThrough newest: ConversationMessage? = nil) -> MessageID? {
+        let latest = newest ?? lastMessage.flatMap { $0.countsAsUnread(for: selfUserID) ? $0 : nil }
+        guard let latest, hasUnread(for: selfUserID, countedThrough: latest),
+              let pointer = countedReadPointer(for: selfUserID),
+              UnreadCountRule(latestID: latest.id, pointer: pointer) == .messageStamp
+        else { return nil }
+        return pointer.value
+    }
+
+    /// The signed-in user's READ pointer as the count reads it: a pointer at message zero is no pointer.
+    private func countedReadPointer(for selfUserID: UserID?) -> ReadPointerState? {
+        guard let pointer = members.first(where: { $0.userID == selfUserID })?.readPointerState,
+              pointer.value.value > 0 else { return nil }
+        return pointer
     }
 
     /// Whether the signed-in user has this chat muted as of `date`.
@@ -321,7 +340,7 @@ public struct ConversationMember: Hashable, Sendable, Identifiable {
     /// receipt. `nil` until the server reports a pointer with a timestamp.
     public var readPointerTimestamp: Date?
     /// The `unreadSeq` of the message at ``readPointer``, from the same pointer. `nil` when the
-    /// server didn't record one, which is not the same as zero, and on every copy read from the cache.
+    /// server didn't record one, which is not the same as zero.
     public var readPointerUnreadSeq: UInt64?
     /// The blobs backing this member's profile picture, when they have one.
     /// The renditions authorize through the member's profile access context.
@@ -361,6 +380,15 @@ public struct ConversationMember: Hashable, Sendable, Identifiable {
         self.username = username
         self.joinedAt = joinedAt
         self.version = version
+    }
+
+    /// ``readPointer`` with ``readPointerUnreadSeq``, the one state they merge as; nil with no pointer.
+    public var readPointerState: ReadPointerState? {
+        get { readPointer.map { ReadPointerState(value: $0, unreadSeq: readPointerUnreadSeq) } }
+        set {
+            readPointer = newValue?.value
+            readPointerUnreadSeq = newValue?.unreadSeq
+        }
     }
 
     /// The member's phone number formatted for display, used as a conversation

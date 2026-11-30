@@ -136,11 +136,16 @@ struct ConversationUnreadTests {
 
     /// A chat whose newest message is `lastSeq` on the unread sequence, with the viewer's READ
     /// watermark at message `readPointer`.
-    private func counted(lastID: UInt64, lastSeq: UInt64, readPointer: UInt64?, fromSelf: Bool = false) -> Conversation {
+    private func counted(lastID: UInt64, lastSeq: UInt64, readPointer: UInt64?, pointerSeq: UInt64? = nil, fromSelf: Bool = false) -> Conversation {
         Conversation(
             id: ConversationID(data: Data(repeating: 0x01, count: 32)),
             members: [
-                ConversationMember(userID: selfID, displayName: "Self", readPointer: readPointer.map(MessageID.init(value:))),
+                ConversationMember(
+                    userID: selfID,
+                    displayName: "Self",
+                    readPointer: readPointer.map(MessageID.init(value:)),
+                    readPointerUnreadSeq: pointerSeq
+                ),
                 ConversationMember(userID: otherID, displayName: "Them"),
             ],
             lastMessage: ConversationMessage(
@@ -190,5 +195,26 @@ struct ConversationUnreadTests {
         // The newest message didn't advance the stamp past the watermark's.
         let conversation = counted(lastID: 20, lastSeq: 5, readPointer: 8)
         #expect(conversation.unreadCount(for: selfID) { _ in 5 } == nil)
+    }
+
+    @Test("A watermark carrying its stamp counts without looking up its message")
+    func pointerStampSkipsLookup() {
+        let conversation = counted(lastID: 20, lastSeq: 12, readPointer: 8, pointerSeq: 5)
+        #expect(conversation.unreadCount(for: selfID) { _ in Issue.record("looked up"); return nil } == 7)
+        #expect(conversation.watermarkNeedingStamp(for: selfID) == nil)
+    }
+
+    @Test("A watermark stamped zero counts from zero, not as missing")
+    func zeroPointerStampIsReal() {
+        let conversation = counted(lastID: 20, lastSeq: 12, readPointer: 8, pointerSeq: 0)
+        #expect(conversation.unreadCount(for: selfID) { _ in Issue.record("looked up"); return nil } == 12)
+    }
+
+    @Test("Only an unread chat whose watermark carries no stamp needs its message")
+    func watermarkNeedingStampIsRuleFourOnly() {
+        #expect(counted(lastID: 20, lastSeq: 12, readPointer: 8).watermarkNeedingStamp(for: selfID) == MessageID(value: 8))
+        #expect(counted(lastID: 8, lastSeq: 5, readPointer: 8).watermarkNeedingStamp(for: selfID) == nil)
+        #expect(counted(lastID: 20, lastSeq: 15, readPointer: nil).watermarkNeedingStamp(for: selfID) == nil)
+        #expect(counted(lastID: 20, lastSeq: 12, readPointer: 8, fromSelf: true).watermarkNeedingStamp(for: selfID) == nil)
     }
 }

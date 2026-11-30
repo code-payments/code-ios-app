@@ -962,6 +962,20 @@ struct ConversationControllerTests {
         try await waitUntil { controller.store.unsyncedSelfReadPointers.isEmpty }
     }
 
+    @Test("Advancing stamps the pointer with the unreadSeq of the stored message it moved to")
+    func advanceStampsPointer() async throws {
+        let (_, controller) = readPointerFixture(pointer: 3, messageIDs: [4, 5])
+        await controller.loadFeed()
+        await controller.loadMessages(for: ConversationID.test(1))
+
+        controller.advanceReadPointer(to: MessageID(value: 5), in: ConversationID.test(1))
+
+        let selfMember = controller.conversations.first?.members.first { $0.userID == controller.selfUserID }
+        #expect(selfMember?.readPointer == MessageID(value: 5))
+        #expect(selfMember?.readPointerUnreadSeq == 5)
+        try await waitUntil { controller.readPointerSyncTasks.isEmpty }
+    }
+
     @Test("An advance in a chat the feed hasn't delivered still sends, and only once")
     func advanceBeforeFeedStillSends() async throws {
         let (mock, controller) = readPointerFixture(pointer: 3, messageIDs: [4, 5])

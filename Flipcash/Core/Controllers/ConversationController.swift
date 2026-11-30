@@ -367,10 +367,7 @@ final class ConversationController {
     /// Fetches the READ watermark's message when ``unreadCount(for:)`` can't be known without it,
     /// so the row's count fills in. A no-op for a chat whose count is already known.
     func resolveUnreadCount(for conversation: Conversation) async {
-        guard unreadCount(for: conversation) == nil,
-              let pointer = conversation.selfReadPointer(for: selfUserID),
-              storedUnreadSeq(of: pointer, in: conversation.id) == nil
-        else { return }
+        guard let pointer = watermarkToFetch(in: conversation) else { return }
         do {
             try await watermarkStamps.resolve(.init(conversationID: conversation.id, messageID: pointer)) {
                 try await messaging.getMessage(owner: owner, conversationID: conversation.id, messageID: pointer)
@@ -383,6 +380,16 @@ final class ConversationController {
             ])
             ErrorReporting.captureError(error, reason: "Failed to fetch the READ watermark's message")
         }
+    }
+
+    /// The READ watermark whose message the count of `conversation` still has to fetch: the chat is
+    /// unread, its pointer carries no `unreadSeq`, and the message is neither stored nor fetched.
+    private func watermarkToFetch(in conversation: Conversation) -> MessageID? {
+        guard let pointer = conversation.watermarkNeedingStamp(for: selfUserID, countedThrough: newestCountingAsUnread(in: conversation)),
+              watermarkStamps.stamp(for: .init(conversationID: conversation.id, messageID: pointer)) == nil,
+              storedUnreadSeq(of: pointer, in: conversation.id) == nil
+        else { return nil }
+        return pointer
     }
 
     /// The `unreadSeq` of a message this device stores.
@@ -1448,13 +1455,15 @@ final class ConversationController {
     }
 
     /// Resolves the unread count of every chat in `conversations` that can't show one yet, so the
-    /// numbers arrive with the list rather than popping in row by row. The feed carries the READ
-    /// pointer as a message id, not that message's `unreadSeq`, so a count is only local when the
-    /// pointer's message is stored; the rest cost a `GetMessage` each. Gives up waiting after
-    /// ``FeedReconcileTiming/unreadCap``; the lookups keep going and fill their rows in as they land.
+    /// numbers arrive with the list rather than popping in row by row. A READ pointer that carries
+    /// its message's `unreadSeq` counts locally, as does one whose message is stored; the rest cost a
+    /// `GetMessage` each. Each chat is judged by the pointer the store will hold once its copy lands.
+    /// With nothing to fetch it returns at once; otherwise it gives up waiting after
+    /// ``FeedReconcileTiming/unreadCap``, and the lookups keep going and fill their rows in as they land.
     private func resolveUnreadCounts(in conversations: [Conversation]) async {
         unresolvedUnreadQueue = conversations
-            .filter { hasUnreadMessages($0) && unreadCount(for: $0) == nil }
+            .map(store.mergingSelfReadPointer(into:))
+            .filter { watermarkToFetch(in: $0) != nil }
         guard !unresolvedUnreadQueue.isEmpty else { return }
         watermarkStamps.hold()
         let wait = BoundedWait(expecting: unresolvedUnreadQueue.count)
@@ -1621,20 +1630,23 @@ final class ConversationController {
         let conversations: [Conversation]
         if feed.includesArchived {
             conversations = feed.conversations + movingBetweenFolders(absentFrom: feed.conversations, since: mark) { $0.type == type }
+            // The READ pointer is written as the store merges it, not as this copy reports it.
+            let persisted = conversations.map(store.mergingSelfReadPointer(into:))
             store.setFeed(conversations, type: type)
             reconcileHidden()
             noteArchiveStateSynced()
-            persistChanges(operation: "replace-feed") { try database.replaceConversationFeed(conversations, type: type) }
+            persistChanges(operation: "replace-feed") { try database.replaceConversationFeed(persisted, type: type) }
         } else {
             // A chat the inbox omits may have been archived elsewhere rather than removed, so none
             // is dropped. The next sync that reads both folders settles them.
             conversations = feed.conversations
+            let persisted = conversations.map(store.mergingSelfReadPointer(into:))
             store.mergeFeed(conversations, type: type)
             reconcileHidden()
             syncArchiveCache()
             persistChanges(operation: "merge-inbox-feed") {
                 var changed = false
-                for conversation in conversations where conversation.type == type {
+                for conversation in persisted where conversation.type == type {
                     let rowChanged: Bool = try database.upsertConversation(conversation)
                     changed = changed || rowChanged
                 }
@@ -3740,11 +3752,14 @@ final class ConversationController {
         // A chat not in the feed yet has no member row to hold the pointer, only the unsynced entry.
         let previous = readThrough(for: conversationID)
         if let previous, messageID <= previous { return true }
-        store.advanceSelfReadPointer(to: messageID, in: conversationID, selfUserID: selfUserID)
         // The pointer only moves forward, so the window it just crossed holds exactly the messages the
         // reader is seeing for the first time. The reporter keeps only the inbound ones.
         let crossed = (try? database.messages(conversationID: conversationID, after: previous, through: messageID)) ?? []
-        receipts.reportRead(crossed, chatType: conversation(withID: conversationID)?.type)
+        let conversation = conversation(withID: conversationID)
+        // The pointer keeps the stamp of the message it moved to, so the next count needs no lookup.
+        let target = crossed.last { $0.id == messageID } ?? conversation?.lastMessage.flatMap { $0.id == messageID ? $0 : nil }
+        store.advanceSelfReadPointer(to: messageID, unreadSeq: target?.unreadSeq, in: conversationID, selfUserID: selfUserID)
+        receipts.reportRead(crossed, chatType: conversation?.type)
         persistConversation(conversationID)
         syncReadPointer(in: conversationID)
         return true

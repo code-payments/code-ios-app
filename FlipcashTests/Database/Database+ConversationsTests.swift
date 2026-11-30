@@ -894,6 +894,39 @@ struct DatabaseConversationsTests {
         #expect(loaded.lastMessage == preview)
     }
 
+    @Test("A READ pointer's unreadSeq round-trips with it, zero and unset kept apart")
+    func readPointerUnreadSeqRoundTrip() throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let members = [
+            ConversationMember(userID: selfID, displayName: "Self", readPointer: MessageID(value: 4), readPointerUnreadSeq: 0),
+            ConversationMember(userID: otherID, displayName: "Them", readPointer: MessageID(value: 3)),
+        ]
+        try database.upsertConversation(conversation(byte: 1, members: members))
+
+        let loaded = try #require(try database.getConversations().first)
+        #expect(loaded.members == members)
+    }
+
+    @Test("A store from before the unreadSeq column gains it on open, and its pointers read back unset")
+    func readPointerUnreadSeqColumnIsAddedOnOpen() throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let member = ConversationMember(userID: selfID, displayName: "Self", readPointer: MessageID(value: 4), readPointerUnreadSeq: 2)
+        try database.upsertConversation(conversation(byte: 1, members: [member]))
+        try Connection(url.path).run("ALTER TABLE conversation_member DROP COLUMN readPointerUnreadSeq")
+
+        let reopened = try Database(url: url)
+        let loaded = try #require(try reopened.getConversations().first?.members.first)
+        #expect(loaded.readPointer == MessageID(value: 4))
+        #expect(loaded.readPointerUnreadSeq == nil)
+
+        try reopened.upsertConversation(conversation(byte: 1, members: [member]))
+        #expect(try reopened.getConversations().first?.members.first?.readPointerUnreadSeq == 2)
+        // A second open finds the column and leaves it alone.
+        _ = try Database(url: url)
+    }
+
     @Test("A group's creator and use_e2ee round-trip; a DM's nil creator round-trips as nil")
     func creatorAndUseE2EeRoundTrip() throws {
         let (database, url) = try Database.makeTemp()
