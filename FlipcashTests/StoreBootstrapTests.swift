@@ -284,7 +284,73 @@ struct StoreBootstrapTests: StoreTesting {
         #expect(try rowCount("verified_rate", in: database.reader) == 0)
     }
 
+    // MARK: - Fingerprints -
+
+    @Test("each unit of a fresh store matches the baseline recorded for its current version", arguments: StoreUnit.allCases)
+    func freshStoreMatchesCurrentBaseline(unit: StoreUnit) throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+
+        let version = StoreSchema.current.version(of: unit)
+        let baseline = try #require(StoreBaseline.fingerprint(of: unit, version: version), "no baseline for \(unit) at version \(version)")
+        #expect(try StoreFingerprint.read(unit, from: database.reader) == baseline)
+    }
+
+    // MARK: - Durable blobs -
+
+    @Test("a photo written at v68, before renditions, reads with its fields and no renditions")
+    func v68MediaDecodes() throws {
+        let copy = try StoreFixtureCopy()
+        defer { copy.remove() }
+        // StoredMedia as a v68 build wrote it: MediaAttachment had no `derived` key.
+        let v68 = #"{"redacted":false,"caption":"A photo","attachments":[{"blobID":{"data":"QUFBQUFBQUFBQUFBQUFBQQ=="},"sealed":{"senderID":"00000000-0000-0000-0000-00000000000B","plaintextSize":4321},"height":4032,"width":3024,"blurhash":"LEHV6nWB2yk8"}]}"#
+        try replaceBlob(in: copy.url, table: "conversation_message", column: "mediaJson", containing: #""caption":"A photo""#, with: v68)
+
+        let database = try Database(url: copy.url)
+
+        let messages = try database.getConversationMessages(conversationID: StoreFixtureV71.groupID)
+        let expected = ConversationMessage(
+            id: MessageID(value: 21), senderID: StoreFixtureV71.otherID,
+            content: .media([
+                MediaAttachment(
+                    blobID: BlobID(data: Data(repeating: 0x41, count: 16)), width: 3024, height: 4032, blurhash: StoreFixtureV71.blurhash,
+                    sealed: SealedBlob(senderID: StoreFixtureV71.otherID, plaintextSize: 4321)
+                ),
+            ], caption: "A photo"),
+            date: StoreFixtureV71.at(210), unreadSeq: 21, eventSequence: 121
+        )
+        #expect(messages.first { $0.id == expected.id } == expected)
+        #expect(messages.count == StoreFixtureV71.expectedGroupMessages.count)
+    }
+
+    @Test("viewer state written at v70, before archive, reads with every other field and no archive")
+    func v70ViewerStateDecodes() throws {
+        let copy = try StoreFixtureCopy()
+        defer { copy.remove() }
+        // ConversationViewerState as a v70 build wrote it: no `archive` key.
+        let v70 = #"{"version":4,"canBan":true,"mute":{"until":{"_0":800000900}},"canInvite":true,"canSilence":true,"canEdit":true,"canPin":true,"silence":{"forever":{}}}"#
+        try replaceBlob(in: copy.url, table: "conversation", column: "viewerState", containing: #""archive""#, with: v70)
+
+        let database = try Database(url: copy.url)
+
+        let group = try database.getConversations().first { $0.id == StoreFixtureV71.groupID }
+        #expect(group?.viewerState == ConversationViewerState(
+            mute: .until(StoreFixtureV71.at(900)), canEdit: true, version: 4, silence: .forever,
+            canSilence: true, canBan: true, canInvite: true, canPin: true
+        ))
+    }
+
     // MARK: - Helpers -
+
+    /// Overwrites the one `column` value in `table` whose text contains `marker` with `json`'s bytes.
+    private func replaceBlob(in url: URL, table: String, column: String, containing marker: String, with json: String) throws {
+        let raw = try Connection(url.path)
+        try raw.run(
+            "UPDATE \(table) SET \(column) = ? WHERE CAST(\(column) AS TEXT) LIKE ?",
+            Blob(bytes: Array(json.utf8)), "%\(marker)%"
+        )
+        #expect(raw.changes == 1, "\(table).\(column) rows rewritten")
+    }
 
     private struct StepError: Error {}
 
