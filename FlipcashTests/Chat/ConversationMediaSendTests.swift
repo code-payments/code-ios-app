@@ -163,6 +163,37 @@ struct ConversationMediaSendTests {
         #expect(messages.first?.status == .sent)
     }
 
+    @Test("A photo whose echo lands before its post fails stays confirmed, with no failed bubble")
+    func failedPostAfterEchoLeavesThePhotoConfirmed() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        let controller = makeController(mock, selfUserID: me)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let gate = UploadGate()
+        let send = Task { await controller.sendMedia([gatedChip(gate)], caption: nil, to: conversationID) }
+        await yield { pendingMedia(controller).count == 1 }
+        let clientID = try #require(pendingMedia(controller).first?.clientMessageID)
+
+        let echo = ConversationMessage(
+            id: MessageID(value: 101), senderID: me,
+            content: .media([MediaAttachment(blobID: blobID("photo"), width: 4, height: 3, blurhash: nil)], caption: nil),
+            date: .now, unreadSeq: 0, senderClientMessageID: clientID
+        )
+        mock.emit(.sent([echo], in: conversationID))
+        try await waitUntil { pendingMedia(controller).isEmpty }
+
+        mock.mediaSendError = ErrorSendMessage.transportFailure
+        gate.open(.success(blobID("photo")))
+        #expect(!(await send.value))
+        let messages = controller.messages(for: conversationID)
+        #expect(messages.count == 1)
+        #expect(messages.first?.stableID == clientID.uuidString)
+        #expect(messages.first?.status == .sent)
+        #expect(controller.pendingMediaProgress(forMessageID: clientID.uuidString) == nil)
+        #expect(controller.pendingMediaImage(forMessageID: clientID.uuidString) != nil)
+    }
+
     @Test("A later photo that finishes uploading first still posts second")
     func postsStrictlyInChipOrder() async {
         let mock = MockConversations()

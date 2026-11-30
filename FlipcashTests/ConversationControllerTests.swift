@@ -732,6 +732,67 @@ struct ConversationControllerTests {
         #expect(messages.first { $0.id == .unassigned }?.clientMessageID == pendingID)
     }
 
+    private func attachDrafts(to controller: ConversationController) throws -> ChatDraftStore {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("drafts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let store = ChatDraftStore(directory: directory, owner: try PublicKey(Data(repeating: 7, count: 32)))
+        controller.chatDrafts = store
+        return store
+    }
+
+    @Test("an echo of a send whose reply failed confirms it and takes back the restored draft")
+    func echoAfterFailedReplyConfirmsTheSend() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me)
+        let drafts = try attachDrafts(to: controller)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let draft = ChatDraft(text: "on my way", replyTarget: nil)
+        #expect(!(await controller.send("on my way", to: .test(1), restoringOnFailure: draft)))
+        #expect(drafts.draft(for: .test(1)) == draft)
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("on my way"), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: .test(1)))
+        try await waitUntil { controller.messages(for: .test(1)).contains { $0.id.value == 5 } }
+
+        let messages = controller.messages(for: .test(1))
+        #expect(messages.count == 1)
+        #expect(messages.first?.stableID == clientID.uuidString)
+        #expect(messages.first?.status == .sent)
+        #expect(drafts.draft(for: .test(1)) == nil)
+    }
+
+    @Test("a send whose echo lands before its reply fails stays confirmed and restores no draft")
+    func failedReplyAfterEchoLeavesTheSendConfirmed() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        mock.holdSend()
+        let controller = makeController(mock, selfUserID: me)
+        let drafts = try attachDrafts(to: controller)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        let draft = ChatDraft(text: "on my way", replyTarget: nil)
+        let send = Task { await controller.send("on my way", to: .test(1), restoringOnFailure: draft) }
+        try await waitUntil { mock.sentClientIDs.count == 1 }
+        let clientID = try #require(mock.sentClientIDs.first)
+
+        let echo = ConversationMessage(id: MessageID(value: 5), senderID: me, content: .text("on my way"), date: .now, unreadSeq: 0, senderClientMessageID: clientID)
+        mock.emit(.sent([echo], in: .test(1)))
+        try await waitUntil { controller.messages(for: .test(1)).contains { $0.id.value == 5 } }
+
+        mock.releaseSend()
+        #expect(!(await send.value))
+        let messages = controller.messages(for: .test(1))
+        #expect(messages.count == 1)
+        #expect(messages.first?.stableID == clientID.uuidString)
+        #expect(messages.first?.status == .sent)
+        #expect(drafts.draft(for: .test(1)) == nil)
+    }
+
     @Test("a request message that fails to send stays in the transcript as failed")
     func paymentRequestSendFailureKeepsFailedRow() async {
         let mock = MockConversations()
