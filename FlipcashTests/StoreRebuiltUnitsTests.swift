@@ -55,7 +55,7 @@ struct StoreRebuiltUnitsTests {
         defer { Database.removeTemp(at: url) }
         let me = UUID()
         let blocked = UUID()
-        let (controller, blocklist, fake) = try await makeHiddenDM(me: me, blocked: blocked, database: database)
+        let (controller, blocklist, fake, _) = try await makeHiddenDM(me: me, blocked: blocked, database: database)
 
         controller.followBlocklist(blocklist, blocklistRebuilt: true)
         #expect(controller.conversations.map(\.isHidden) == [true])
@@ -65,13 +65,29 @@ struct StoreRebuiltUnitsTests {
         #expect(controller.conversations.map(\.isHidden) == [true])
     }
 
+    @Test("12b: with blocklist rebuilt, a DM feed load before the refresh keeps the server's hidden flag")
+    func blocklistRebuiltFeedLoadKeepsHidden() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let blocked = UUID()
+        let (controller, blocklist, _, mock) = try await makeHiddenDM(me: me, blocked: blocked, database: database)
+        controller.followBlocklist(blocklist, blocklistRebuilt: true)
+
+        mock.feed = [hiddenDM(me: me, blocked: blocked)]
+        _ = await controller.loadFeed(type: .tipDm)
+
+        #expect(controller.conversations.map(\.isHidden) == [true])
+        #expect(try database.getConversations().map(\.isHidden) == [true])
+    }
+
     @Test("12b: without a rebuild, the reconcile runs now against the cached blocklist")
     func keptBlocklistReconcilesNow() async throws {
         let (database, url) = try Database.makeTemp()
         defer { Database.removeTemp(at: url) }
         let me = UUID()
         let blocked = UUID()
-        let (controller, blocklist, _) = try await makeHiddenDM(me: me, blocked: blocked, database: database)
+        let (controller, blocklist, _, _) = try await makeHiddenDM(me: me, blocked: blocked, database: database)
 
         // The cached list is empty here, so this shows the un-hide the rebuilt path skips.
         controller.followBlocklist(blocklist, blocklistRebuilt: false)
@@ -86,15 +102,8 @@ struct StoreRebuiltUnitsTests {
         me: UserID,
         blocked: UserID,
         database: Database
-    ) async throws -> (ConversationController, BlocklistController, BlocklistControllerTests.FakeBlocklisting) {
-        _ = try database.upsertConversation(Conversation(
-            id: .test(1),
-            members: [
-                ConversationMember(userID: me, displayName: "", readPointer: nil),
-                ConversationMember(userID: blocked, displayName: "", readPointer: nil),
-            ],
-            lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 100), type: .tipDm, isHidden: true
-        ))
+    ) async throws -> (ConversationController, BlocklistController, BlocklistControllerTests.FakeBlocklisting, MockConversations) {
+        _ = try database.upsertConversation(hiddenDM(me: me, blocked: blocked))
         let mock = MockConversations()
         let controller = ConversationController(
             fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
@@ -106,6 +115,18 @@ struct StoreRebuiltUnitsTests {
         try #require(controller.conversations.map(\.isHidden) == [true])
 
         let fake = BlocklistControllerTests.FakeBlocklisting()
-        return (controller, BlocklistController(fetching: fake, database: database), fake)
+        return (controller, BlocklistController(fetching: fake, database: database), fake, mock)
+    }
+
+    /// The DM with `blocked`, hidden as the server sends and the store keeps it.
+    private func hiddenDM(me: UserID, blocked: UserID) -> Conversation {
+        Conversation(
+            id: .test(1),
+            members: [
+                ConversationMember(userID: me, displayName: "", readPointer: nil),
+                ConversationMember(userID: blocked, displayName: "", readPointer: nil),
+            ],
+            lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 100), type: .tipDm, isHidden: true
+        )
     }
 }
