@@ -254,7 +254,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 
 - Install the branch on the phone (`device-run.sh` in the design skill's `scripts/`).
 - First-frame jumps: Simulator, Debug, Slow Animations (Cmd+T), then the same surface at 1x on the phone.
-- Chat motion: launch with `--motion-sandbox` (`device-run.sh -- --motion-sandbox`, or loupe's `launch` with `"args":["--motion-sandbox"]`, as in the `verify` skill).
+- Chat motion: launch with `--motion-sandbox` (`device-run.sh -- --motion-sandbox`, or loupe's `launch` with `"args":["--motion-sandbox"]`).
 - Reduce Motion: Settings, Accessibility, Motion, Reduce Motion.
 
 ## States and copy lens
