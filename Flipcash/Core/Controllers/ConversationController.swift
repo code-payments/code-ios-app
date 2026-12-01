@@ -2362,14 +2362,16 @@ final class ConversationController {
         persistChanges(operation: "upsert-conversation", scope: scope) { try database.upsertConversation(withStoreMembers(conversation)) }
     }
 
-    /// A server copy of a group carrying the store's member list instead of its own. A group's server
-    /// list is only part of the roster, and the store merges it over the members this device already
-    /// knows; the database replaces a conversation's members on every write, so writing the server list
-    /// would drop those members from the cache. Call after the copy has been applied to the store.
+    /// A server copy carrying the store's members: a group's whole list, and any other chat's self READ
+    /// pointer merged over the held one. A group's server list is only part of the roster, and the store
+    /// merges it over the members this device already knows; the database replaces a conversation's
+    /// members on every write, so writing the server list would drop those members from the cache, and
+    /// a copy behind the held pointer would roll the cached one back until the next feed sync. Call
+    /// after the copy has been applied to the store.
     private func withStoreMembers(_ conversation: Conversation) -> Conversation {
         guard conversation.type == .group,
               let stored = store.conversation(withID: conversation.id) else {
-            return conversation
+            return store.mergingSelfReadPointer(into: conversation)
         }
         var conversation = conversation
         conversation.members = stored.members

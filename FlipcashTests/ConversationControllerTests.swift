@@ -1868,6 +1868,40 @@ struct ConversationControllerTests {
         #expect(try cachedMemberIDs(database) == [a, b, c])
     }
 
+    @Test("A DM refresh behind the held READ pointer writes the held one, so a relaunch still reads the chat as read")
+    func metadataRefresh_olderSelfPointer_relaunchReadsRead() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID(), them = UUID()
+        func dm(read: UInt64, lastActivity: TimeInterval) -> Conversation {
+            Conversation(
+                id: .test(1),
+                members: [
+                    ConversationMember(userID: me, displayName: "", readPointer: MessageID(value: read)),
+                    ConversationMember(userID: them, displayName: "Them"),
+                ],
+                lastMessage: ConversationMessage(id: MessageID(value: 10), senderID: them, content: .text("hi"), date: Date(timeIntervalSince1970: 100), unreadSeq: 10),
+                lastActivity: Date(timeIntervalSince1970: lastActivity)
+            )
+        }
+        let mock = MockConversations()
+        mock.feed = [dm(read: 10, lastActivity: 100)]
+        let controller = makeController(mock, selfUserID: me, database: database)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        await controller.loadFeed()
+
+        mock.emit(.metadataRefresh(dm(read: 8, lastActivity: 200)))
+        try await waitUntil { controller.conversation(withID: .test(1))?.lastActivity == Date(timeIntervalSince1970: 200) }
+        #expect(controller.conversation(withID: .test(1)).map(controller.hasUnreadMessages) == false)
+
+        let relaunched = makeController(MockConversations(), selfUserID: me, database: database)
+        await relaunched.hydrateFromDatabase()
+        let reloaded = try #require(relaunched.conversation(withID: .test(1)))
+        #expect(reloaded.members.first { $0.userID == me }?.readPointer == MessageID(value: 10))
+        #expect(!relaunched.hasUnreadMessages(reloaded))
+    }
+
     @Test("hydrateIfReady does not lay an applied cache back over the server's feed")
     func hydrateIfReady_afterFeed_keepsServerFeed() async throws {
         let (database, url) = try Database.makeTemp()
