@@ -29,8 +29,8 @@
       "deliverable": "diff"
     },
     "researcher": {
-      "agent": "claude",
-      "model": "sonnet",
+      "agent": "agy",
+      "model": "gemini-4-neon",
       "effort": "medium",
       "reports_to": "orchestrator",
       "charter": "Answer from outside sources, with a cited URL next to each claim.",
