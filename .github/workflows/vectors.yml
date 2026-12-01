@@ -33,6 +33,12 @@ concurrency:
   group: vectors-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The simulator both jobs test on. The tab and navigation bar layout tests assert
+# sizes for this device: on the xcode-27 image "first iPhone on the newest runtime"
+# was an iPhone Duo, and 20 of them failed there.
+env:
+  CI_SIMULATOR_DEVICE: iPhone 17 Pro
+
 jobs:
   # ---------------------------------------------------------------- vectors --
   vectors:
@@ -83,13 +89,19 @@ jobs:
             find "$root" -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
           done
 
-      # Simulator model names turn over with each runner image, so pick whatever
-      # iPhone is installed rather than naming one.
+      # The image's preinstalled simulators turn over with each release, so an image
+      # without a CI_SIMULATOR_DEVICE gets one created on its newest runtime.
       - name: Pick a simulator
         id: sim
-        run: |
+        run: &pick-simulator |
           set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json, sys
+          d = json.load(sys.stdin)["devices"]
+          print(next((x["udid"] for r in sorted(d, reverse=True) for x in d[r] if x["name"] == sys.argv[1]), ""))' "$CI_SIMULATOR_DEVICE")
+          if [ -z "$UDID" ]; then
+            UDID=$(xcrun simctl create "$CI_SIMULATOR_DEVICE" "$CI_SIMULATOR_DEVICE")
+          fi
+          echo "$CI_SIMULATOR_DEVICE: $UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
 
       - name: Ed25519 vectors
@@ -178,10 +190,7 @@ jobs:
 
       - name: Pick a simulator
         id: sim
-        run: |
-          set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+        run: *pick-simulator
 
       # Builds both test targets (FlipcashTests and FlipcashUITests) once for the
       # test steps below. The build runs -quiet (unquieted it prints every compile
