@@ -13,7 +13,7 @@ import FlipcashStore
 /// The migration against the containers the app actually uses, rather than two temporary
 /// directories standing in for them.
 ///
-/// `StoreMigrationTests` covers the logic — interruption, sweeping, version adoption — with injected
+/// `StoreMigrationTests` covers the logic — interruption, sweeping, a failed move — with injected
 /// paths. What it cannot cover is the part of a real upgrade that runs before any of that logic:
 /// resolving the App Group container. If the entitlement is not active at runtime,
 /// `StoreLocation.resolved` falls back to Application Support, both sides name the same file, the
@@ -98,13 +98,8 @@ struct StoreMigrationContainerTests {
         #expect(!exists(legacy.database))
         #expect(!exists(legacy.version))
 
-        // The recorded version has to arrive with the store. The seed writes whatever this build
-        // considers current, so the assertion tracks `Database.schemaVersion` instead of a literal
-        // that has to be edited on every schema bump. If the number did not travel, the launch that
-        // just migrated reads 0, decides the schema is stale, and deletes the store it moved.
-        let recorded = (try? Database.userVersion(files: current)) ?? 0
-        #expect(recorded == Database.schemaVersion)
-        #expect(Database.schemaVersion <= recorded)
+        // The version file stays behind: the store records its own versions in `store_version`.
+        #expect(!exists(current.version))
 
         // Reached through `Database`, which is how the app reads it — and a migrated store arrives as
         // a lone `.sqlite` with no `-shm`, the case that needs the writer opened before the reader.

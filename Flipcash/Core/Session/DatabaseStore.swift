@@ -32,11 +32,19 @@ final class DatabaseStore {
     private let writeGuard = BackgroundStoreWriteGuard()
 
     private let opener: StoreOpener
+    private let resolveLocation: () -> StoreLocation
+    private let fileManager: FileManager
 
-    init(opener: StoreOpener = StoreOpener(report: { error, reason, metadata in
-        ErrorReporting.captureError(error, reason: reason, metadata: metadata)
-    })) {
+    init(
+        opener: StoreOpener = StoreOpener(report: { error, reason, metadata in
+            ErrorReporting.captureError(error, reason: reason, metadata: metadata)
+        }),
+        resolveLocation: @escaping () -> StoreLocation = { StoreLocation.resolved() },
+        fileManager: FileManager = .default
+    ) {
         self.opener = opener
+        self.resolveLocation = resolveLocation
+        self.fileManager = fileManager
     }
 
     /// The owner's `Database`, opened on first use: resolves the store location, migrates a legacy
@@ -67,8 +75,8 @@ final class DatabaseStore {
         // Resolved once. Two calls could in principle disagree — the container lookup is a
         // system call, not a constant — and a migration that reads one directory while the
         // store opens from another is the failure this avoids.
-        let location = StoreLocation.resolved()
-        let files = location.files(owner: owner)
+        let location = resolveLocation()
+        var files = location.files(owner: owner)
 
         if !location.isShared {
             // The store still works; the notification extension cannot see it, so anything the
@@ -87,18 +95,19 @@ final class DatabaseStore {
             return opener.fallback(for: owner)
         }
 
-        switch StoreMigration.migrateIfNeeded(owner: owner, location: location) {
+        switch StoreMigration.migrateIfNeeded(owner: owner, location: location, fileManager: fileManager) {
         case .notNeeded, .alreadyMigrated:
             break
         case .migrated:
             logger.info("Migrated the database into the App Group container.")
         case .failed(let description):
-            // The migration cleaned up after itself, so what follows opens a fresh store and
-            // sync repopulates it. Worth reporting because the user pays for it in a full
-            // re-sync, and because it means the legacy store is still on disk.
+            // The legacy store is untouched, so this launch opens it where it is and keeps its rows.
+            // The extension can't see it there until the next launch's retry moves it, which is
+            // the same state as an unavailable App Group container.
+            files = location.legacyFiles(owner: owner)
             ErrorReporting.captureError(
                 OpenError.migrationFailed(description),
-                reason: "Database migration to the App Group container failed"
+                reason: "Database migration to the App Group container failed, opening the store in place"
             )
         }
 
