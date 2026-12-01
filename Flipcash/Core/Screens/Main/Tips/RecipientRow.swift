@@ -230,15 +230,15 @@ private extension View {
 }
 
 /// A row's trailing accessory: the last activity's time (or an "Unknown Contact" pill), followed
-/// by a dot while the chat has unread messages.
+/// by the row's unread mark: a count pill, a dot, or nothing.
 struct RecipientRowAccessory: View {
 
     let timestamp: Date
     let isUnknown: Bool
-    let hasUnread: Bool
+    let unreadMark: ChatRowUnreadMark
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: spacing) {
             if isUnknown {
                 Text("Unknown Contact")
                     .fixedSize(horizontal: true, vertical: false)
@@ -246,13 +246,47 @@ struct RecipientRowAccessory: View {
             } else {
                 Text(timestamp.formattedChatListTime())
                     .font(.default(size: 14, weight: .regular))
-                    .foregroundStyle(hasUnread ? Color.unreadIndicator : Color.textSecondary)
+                    .foregroundStyle(unreadMark.isUnread ? Color.unreadIndicator : Color.textSecondary)
             }
-            if hasUnread {
+            switch unreadMark {
+            case .none:
+                EmptyView()
+            case .dot:
                 Circle()
                     .fill(Color.unreadIndicator)
                     .frame(width: 9, height: 9)
+            case .count(let count):
+                UnreadCountPill(count: count)
             }
         }
+    }
+
+    /// The design sets the count pill 4 pt off the time (node 10329:8245); the dot keeps 6.
+    private var spacing: CGFloat {
+        switch unreadMark {
+        case .count:        4
+        case .none, .dot:   6
+        }
+    }
+}
+
+/// The unread count in a blue capsule, its digits in the page colour; "99+" above 99.
+private struct UnreadCountPill: View {
+
+    let count: Int
+
+    /// 18 pt at the default text size, scaled as `AppFont` scales so a single digit stays round.
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 18
+
+    var body: some View {
+        Text(UnreadCountLabel.text(for: count))
+            .font(.appTextHeading)
+            .tracking(-0.72)
+            .foregroundStyle(Color.backgroundMain)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .frame(minWidth: side, minHeight: side)
+            .background(Color.unreadIndicator, in: .capsule)
     }
 }
