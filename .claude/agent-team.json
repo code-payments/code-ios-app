@@ -22,7 +22,7 @@
     "worker": {
       "agent": "claude",
       "model": "sonnet",
-      "effort": "medium",
+      "effort": "high",
       "advisor": "fable",
       "reports_to": "orchestrator",
       "charter": "Make one scoped change and run the narrowest check that proves it.",
@@ -42,7 +42,7 @@
     "reviewer": {
       "agent": "claude",
       "model": "claude-opus-5-5",
-      "effort": "high",
+      "effort": "xhigh",
       "advisor": "fable",
       "reports_to": "orchestrator",
       "skill": "red-team",
@@ -76,8 +76,14 @@
     "**/.env*"
   ],
   "claude_sandbox": {
-    "allow_mach_lookup": ["com.apple.CoreSimulator.*"],
-    "excluded_commands": ["./Scripts/build.sh", "./Scripts/build.sh *", "./Scripts/test.sh *"]
+    "allow_mach_lookup": [
+      "com.apple.CoreSimulator.*"
+    ],
+    "excluded_commands": [
+      "./Scripts/build.sh",
+      "./Scripts/build.sh *",
+      "./Scripts/test.sh *"
+    ]
   },
   "defaults": {
     "on_unavailable": "claude",
