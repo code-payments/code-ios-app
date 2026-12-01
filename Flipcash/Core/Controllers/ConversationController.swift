@@ -1070,9 +1070,10 @@ final class ConversationController {
     /// Brings an opened or resumed chat's transcript to the server's head with the calls
     /// ``ChatTranscriptSync/plan(trigger:cursor:feedHead:)`` asks for: none for a chat stored up to
     /// its feed head, a delta from the cursor for one behind it, the newest page for one never
-    /// loaded. A catch-up already running is waited out first, and the plan starts from where it left
-    /// the cursor. `onReachedHead` runs once the transcript is at the head, before the reaction
-    /// refresh. Returns whether it reached the head.
+    /// loaded. The held head counts only while the event stream is delivering pings. A catch-up
+    /// already running is waited out first, and the plan starts from where it left the cursor.
+    /// `onReachedHead` runs once the transcript is at the head, before the reaction refresh. Returns
+    /// whether it reached the head.
     @discardableResult
     func syncTranscript(
         for conversationID: ConversationID,
@@ -1085,10 +1086,16 @@ final class ConversationController {
             ])
             return false
         }
+        // Asked before the wait: nothing may suspend between the wait and the catch-up it plans.
+        let streamIsHealthy = await streaming.isConversationStreamLikelyHealthy()
         await catchUpSettled(conversationID)
         guard !Task.isCancelled else { return false }
 
-        let feedHead = conversation(withID: conversationID)?.latestEventSequence ?? 0
+        // The in-memory cursors load with the feed cache, so a chat opened before it lands reads 0
+        // here while its history is already on disk.
+        store.setAppliedCursor(storedCursor(for: conversationID), for: conversationID)
+        // A stream that has gone quiet may have missed events past the held head.
+        let feedHead = streamIsHealthy ? conversation(withID: conversationID)?.latestEventSequence ?? 0 : 0
         let plan = ChatTranscriptSync.plan(
             trigger: trigger,
             cursor: store.appliedCursor(for: conversationID),
@@ -1248,10 +1255,25 @@ final class ConversationController {
     /// page via `GetMessages`, and seat the cursor to that page's lowest event sequence — a safe floor
     /// the next catch-up backfills from, never the head (which would skip the un-loaded window).
     /// Returns whether the page landed.
+    /// The catch-up cursor stored on disk for a chat, or 0 when it can't be read.
+    private func storedCursor(for conversationID: ConversationID) -> UInt64 {
+        do {
+            return try database.catchupCursor(conversationID: conversationID)
+        } catch {
+            logger.error("Failed to read a chat's stored catch-up cursor", metadata: [
+                "conversationID": "\(conversationID)",
+                "error": "\(error)",
+            ])
+            ErrorReporting.captureError(error, reason: "Failed to read a chat's stored catch-up cursor")
+            return 0
+        }
+    }
+
     private func resyncAfterReset(conversationID: ConversationID) async -> Bool {
         logger.info("Chat catch-up reset required, re-syncing history", metadata: ["conversationID": "\(conversationID)"])
-        // The stored rows were written under this cursor; the page's gap is bounded by it.
-        let held = store.appliedCursor(for: conversationID)
+        // The stored rows were written under this cursor; the page's gap is bounded by it. The stored
+        // one is read too, since the reset below zeroes it before the page lands.
+        let held = max(store.appliedCursor(for: conversationID), storedCursor(for: conversationID))
         store.resetCursor(for: conversationID)
         // Persist the reset now (persistCursor won't write 0): if the re-sync below throws, the stale
         // too-far-behind cursor must not survive to the next launch and immediately re-hit RESET_REQUIRED.

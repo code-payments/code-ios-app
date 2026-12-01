@@ -17,11 +17,11 @@ struct ChatTranscriptSyncTests {
 
     private let id = ConversationID.test(1)
 
-    private func makeController(_ mock: MockConversations) -> ConversationController {
+    private func makeController(_ mock: MockConversations, database: Database = try! Database.makeTemp().database) -> ConversationController {
         ConversationController(
             fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
             contactNaming: MockDMContactNaming(),
-            database: try! Database.makeTemp().database,
+            database: database,
             owner: .generate()!, selfUserID: UUID()
         )
     }
@@ -75,6 +75,37 @@ struct ChatTranscriptSyncTests {
         let mock = MockConversations()
         let controller = try await makeLoadedController(mock, head: 0)
         mock.deltaHead = 40
+
+        #expect(await controller.syncTranscript(for: id, trigger: .open))
+
+        #expect(mock.latestPageQueries.isEmpty)
+        #expect(mock.deltaAfterSequences == [40])
+    }
+
+    @Test("an open while the event stream is quiet asks the server even when the held head matches the cursor")
+    func quietStreamFetchesDelta() async throws {
+        let mock = MockConversations()
+        let controller = try await makeLoadedController(mock, head: 40)
+        mock.streamIsHealthy = false
+        mock.deltaHead = 40
+
+        #expect(await controller.syncTranscript(for: id, trigger: .open))
+
+        #expect(mock.latestPageQueries.isEmpty)
+        #expect(mock.deltaAfterSequences == [40])
+        #expect(mock.reactionSummaryRequests.count == 1)
+    }
+
+    @Test("an open before the feed cache lands plans from the stored cursor, not with a newest page")
+    func openBeforeHydratePlansFromStoredCursor() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        try database.upsertConversation(Conversation(id: id, members: [], lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 40), latestEventSequence: 40))
+        try database.persistMessages((1...40).map(message), cursor: 40, conversationID: id)
+        try #require(try database.catchupCursor(conversationID: id) == 40)
+        let mock = MockConversations()
+        mock.deltaHead = 40
+        let controller = makeController(mock, database: database)
 
         #expect(await controller.syncTranscript(for: id, trigger: .open))
 

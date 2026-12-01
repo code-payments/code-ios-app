@@ -576,26 +576,34 @@ nonisolated extension Database {
         try historyGap(conversationID: conversationID)?.above.value ?? 0
     }
 
-    /// Persists a newest page (and its cursor) the way ``persistMessages(_:cursor:conversationID:)``
-    /// does, first recording a history gap when ids are missing between the stored history and the
-    /// page (``ChatTranscriptSync/gap(storedNewest:pageOldest:)``). `heldCursor` is the catch-up
-    /// cursor the stored rows were written under; only rows it reaches count as history, since a feed
-    /// or notification preview past it can sit over ids never fetched. The older
-    /// rows are kept, not deleted, so paging back can reconnect to them instead of re-fetching them.
-    /// A page that misses an unfilled gap's upper run as well drops that run — it is bounded by gaps
-    /// on both sides — and moves the gap's upper bound to the new page, keeping its lower bound.
+    /// Persists a newest page whose event-log head is `cursor`, seated over the stored history by
+    /// ``ChatTranscriptSync/seat(storedNewest:pageOldest:pageHead:cursor:)``: a history gap is recorded
+    /// when ids are missing between the stored history and the page, and the stored cursor only moves
+    /// forward. Only rows the catch-up cursor reaches count as history, since a feed or notification
+    /// preview past it can sit over ids never fetched; that cursor is the higher of `heldCursor`, the
+    /// one the caller holds, and the stored one. The older rows are kept, not deleted, so paging back
+    /// can reconnect to them instead of re-fetching them. A page that misses an unfilled gap's upper
+    /// run as well drops that run — it is bounded by gaps on both sides — and moves the gap's upper
+    /// bound to the new page, keeping its lower bound.
     @discardableResult
     public func persistNewestPage(_ messages: [ConversationMessage], cursor: UInt64, heldCursor: UInt64, conversationID: ConversationID) throws -> Bool {
         try write { writer in
+            let c = ConversationTable()
             let m = ConversationMessageTable()
             let g = ConversationHistoryGapTable()
             var changed = false
             try writer.transaction(.immediate) {
-                if let pageOldest = messages.map(\.id.value).min(),
-                   let gap = ChatTranscriptSync.gap(
-                       storedNewest: try contiguousNewest(below: pageOldest, heldCursor: heldCursor, conversationID: conversationID, writer: writer),
-                       pageOldest: pageOldest
-                   ) {
+                let storedCursor = try writer.pluck(c.table.filter(c.id == conversationID.data)).flatMap { $0[c.catchupCursor] } ?? 0
+                let pageOldest = messages.map(\.id.value).min()
+                let seat = ChatTranscriptSync.seat(
+                    storedNewest: try pageOldest.flatMap {
+                        try contiguousNewest(below: $0, heldCursor: max(heldCursor, storedCursor), conversationID: conversationID, writer: writer)
+                    },
+                    pageOldest: pageOldest ?? 0,
+                    pageHead: cursor,
+                    cursor: storedCursor
+                )
+                if let gap = seat.gap {
                     let existing = try writer.pluck(g.table.filter(g.conversationId == conversationID.data))
                     let below = existing?[g.belowId] ?? gap.after
                     if existing != nil {
@@ -607,7 +615,7 @@ nonisolated extension Database {
                         g.aboveId <- gap.before
                     ))
                 }
-                changed = try writeMessages(messages, cursor: cursor, conversationID: conversationID, writer: writer)
+                changed = try writeMessages(messages, cursor: seat.cursor, conversationID: conversationID, writer: writer)
             }
             return changed
         }

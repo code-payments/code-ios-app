@@ -184,6 +184,9 @@ protocol ConversationEventStreaming: AnyObject, Sendable {
     func subscribeConversationStream(owner: KeyPair) async -> (events: AsyncStream<ConversationStreamEvent>, connectionState: AsyncStream<EventStreamConnectionState>)
     func ensureConversationStreamConnected()
     func closeConversationStream()
+    /// Whether the event stream is open and has delivered a ping recently, so events up to now have
+    /// reached the client.
+    func isConversationStreamLikelyHealthy() async -> Bool
     /// Asks the stream to carry, or stop carrying, archived groups' updates. The ack arrives on the
     /// connection-state stream as `.followingArchive`. Async so successive calls keep their order.
     func setConversationStreamFollowsArchive(_ follow: Bool) async

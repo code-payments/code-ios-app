@@ -156,6 +156,24 @@ struct ConversationHistoryGapTests {
         #expect(controller.olderAnchor(for: id, before: 201, step: 40) == 161)
     }
 
+    @Test("a newest page that lands before the feed cache counts the rows the stored cursor reaches as history")
+    func pageBeforeHydrateUsesStoredCursor() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        try database.upsertConversation(Conversation(id: id, members: [], lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 200), latestEventSequence: 200))
+        try database.persistMessages(messages(1...200), cursor: 200, conversationID: id)
+        let server = MockConversations()
+        server.messages = messages(180...229)
+        // The in-memory cursor is still 0: the feed cache that seeds it hasn't been applied.
+        let controller = makeController(server, database: database)
+
+        #expect(await controller.loadMessages(for: id))
+
+        #expect(try database.historyGap(conversationID: id) == nil)
+        #expect(try storedIDs(database) == Array(1...229))
+        #expect(try database.catchupCursor(conversationID: id) == 229)
+    }
+
     @Test("feed previews with no history under them leave the gap open to the server's end")
     func previewsFillToServerEnd() async throws {
         let (database, url) = try Database.makeTemp()
