@@ -1037,7 +1037,7 @@ final class SessionContainer {
             blockedUserIDs: { [weak blocklistController] in
                 Set(blocklistController?.blockedUsers.map(\.userID) ?? [])
             },
-            cache: { try database.upsertUserProfile($0, userID: $1) }
+            cache: ServerMentionSearch.profileCache(in: database)
         )
         conversationController.mentionSearch = mentionSearch
 

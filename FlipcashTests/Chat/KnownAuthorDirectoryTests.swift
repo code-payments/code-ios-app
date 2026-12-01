@@ -42,7 +42,12 @@ struct KnownAuthorDirectoryTests {
 
     private enum Unreachable: Error { case offline }
 
-    private func directory(_ recorder: Recorder) -> KnownAuthorDirectory {
+    /// A clock the test moves by hand, for the hold on senders whose request failed.
+    private final class ManualClock {
+        var now = ContinuousClock.now
+    }
+
+    private func directory(_ recorder: Recorder, clock: ManualClock = ManualClock()) -> KnownAuthorDirectory {
         KnownAuthorDirectory(
             read: { recorder.withState { $0.table } },
             fetch: { userIDs in
@@ -68,7 +73,8 @@ struct KnownAuthorDirectoryTests {
                         )
                     }
                 }
-            }
+            },
+            now: { clock.now }
         )
     }
 
@@ -168,21 +174,78 @@ struct KnownAuthorDirectoryTests {
         #expect(recorder.calls == [[sender]])
     }
 
-    @Test("A failed fetch is retried, so a sender is not lost to one bad request")
-    func retriesAfterAFailure() async {
+    @Test("A sender whose request failed is not asked again until the backoff has passed")
+    func resolve_failedSender_heldForBackoffThenRetried() async {
         let recorder = Recorder()
         let sender = UserID()
         recorder.withState { $0.failing = [sender] }
-        let directory = directory(recorder)
+        let clock = ManualClock()
+        let directory = directory(recorder, clock: clock)
 
         await directory.resolve([sender])
         #expect(directory.snapshot.membersByUserID[sender] == nil)
 
+        // A view that asks on every evaluation, while the server is still failing.
+        clock.now += .seconds(29)
+        await directory.resolve([sender])
+        #expect(recorder.calls == [[sender]])
+
         recorder.withState { $0.failing = [] }
+        clock.now += .seconds(1)
         await directory.resolve([sender])
 
         #expect(recorder.calls == [[sender], [sender]])
         #expect(directory.snapshot.membersByUserID[sender]?.displayName == "Ada")
+    }
+
+    @Test("A second failure holds the sender for a new backoff, timed from that failure")
+    func resolve_failedAgain_restartsTheBackoff() async {
+        let recorder = Recorder()
+        let sender = UserID()
+        recorder.withState { $0.failing = [sender] }
+        let clock = ManualClock()
+        let directory = directory(recorder, clock: clock)
+
+        await directory.resolve([sender])
+        clock.now += KnownAuthorDirectory.retryBackoff
+        await directory.resolve([sender])
+        clock.now += .seconds(29)
+        await directory.resolve([sender])
+
+        #expect(recorder.calls == [[sender], [sender]])
+    }
+
+    @Test("A sender cached with no name is asked about again, and the name the server now has lands")
+    func resolve_blankCachedName_fetchedAndLanded() async {
+        let recorder = Recorder()
+        let sender = UserID()
+        // The row a push writes for a sender who had no name when it arrived.
+        recorder.withState { $0.table[sender] = ConversationMember(userID: sender, displayName: "") }
+        let directory = directory(recorder)
+        await directory.reload()
+
+        await directory.resolve([sender])
+
+        #expect(recorder.calls == [[sender]])
+        #expect(directory.snapshot.membersByUserID[sender]?.displayName == "Ada")
+    }
+
+    @Test("A sender cached with no name who still has none is asked about once per launch")
+    func resolve_blankCachedName_stillNameless_askedOnce() async {
+        let recorder = Recorder()
+        let sender = UserID()
+        recorder.withState { state in
+            state.table[sender] = ConversationMember(userID: sender, displayName: "")
+            state.nameless = [sender]
+        }
+        let directory = directory(recorder)
+        await directory.reload()
+
+        await directory.resolve([sender])
+        await directory.resolve([sender])
+
+        #expect(recorder.calls == [[sender]])
+        #expect(directory.snapshot.membersByUserID[sender]?.displayName == "")
     }
 
     @Test("A resolved sender invalidates the snapshot, so a Chats row reading it redraws")
