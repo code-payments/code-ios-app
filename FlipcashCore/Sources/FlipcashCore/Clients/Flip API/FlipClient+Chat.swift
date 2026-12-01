@@ -483,6 +483,11 @@ extension FlipClient {
         Task { await eventStreamer.ensureConnected() }
     }
 
+    /// Whether the event stream is open and has delivered a ping recently.
+    public nonisolated func isConversationStreamLikelyHealthy() async -> Bool {
+        await eventStreamer.isLikelyHealthy
+    }
+
     public nonisolated func closeConversationStream() {
         Task { await eventStreamer.stop() }
     }

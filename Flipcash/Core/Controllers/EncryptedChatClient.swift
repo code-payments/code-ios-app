@@ -313,6 +313,10 @@ extension EncryptedChatClient: ConversationEventStreaming {
         client.closeConversationStream()
     }
 
+    func isConversationStreamLikelyHealthy() async -> Bool {
+        await client.isConversationStreamLikelyHealthy()
+    }
+
     func setConversationStreamFollowsArchive(_ follow: Bool) async {
         await client.setConversationStreamFollowsArchive(follow)
     }

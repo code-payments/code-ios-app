@@ -30,7 +30,7 @@ final class JumpBadgeCount {
     @ObservationIgnored private let sendsAtOpen: Int
     /// Inbound messages past this id arrived on this visit. Nil until the opening load has landed.
     @ObservationIgnored private var arrivalCutoff: MessageID?
-    /// Newest-page loads this chat had landed when the badge was built; a rise is a landing on this visit.
+    /// Transcript loads this chat had landed when the badge was built; a rise is a landing on this visit.
     @ObservationIgnored private let landingsAtOpen: Int
     /// What the reader has seen on this visit and not yet committed to the pointer; nil counts from
     /// the pointer alone.
@@ -52,7 +52,7 @@ final class JumpBadgeCount {
         self.openingCount = boundary.count ?? 0
         self.pointerAtOpen = controller.readThrough(for: conversationID)
         self.sendsAtOpen = controller.confirmedOwnSendCounts[conversationID] ?? 0
-        self.landingsAtOpen = controller.newestPageLandings[conversationID] ?? 0
+        self.landingsAtOpen = controller.transcriptLandings[conversationID] ?? 0
         if openingLoadLanded { self.openingLoadLanded() }
     }
 
@@ -89,12 +89,12 @@ final class JumpBadgeCount {
         arrivalCutoff = [pointerAtOpen, newest].compactMap { $0 }.max() ?? MessageID(value: 0)
     }
 
-    /// Seats the cutoff when a newest-page load landed on this visit by a path that didn't call
-    /// ``openingLoadLanded()`` (a backfill, or a retry after the opening load failed). Until one
-    /// has, nothing counts as an arrival.
+    /// Seats the cutoff when a transcript load landed on this visit by a path that didn't call
+    /// ``openingLoadLanded()`` (a backfill, a later catch-up, or a retry after the opening load
+    /// failed). Until one has, nothing counts as an arrival.
     private func seatCutoffFromLanding() {
         guard arrivalCutoff == nil,
-              (controller.newestPageLandings[conversationID] ?? 0) > landingsAtOpen else { return }
+              (controller.transcriptLandings[conversationID] ?? 0) > landingsAtOpen else { return }
         let newest = controller.newestInboundAtLanding[conversationID]
         arrivalCutoff = [pointerAtOpen, newest].compactMap { $0 }.max() ?? MessageID(value: 0)
     }

@@ -571,10 +571,11 @@ public struct ConversationStore: Sendable {
         appliedCursorByConversation[conversationID] = value
     }
 
-    /// Seed frontiers from the persisted cache at hydrate time. Ignores zero (unestablished) cursors.
+    /// Seed frontiers from the persisted cache at hydrate time. Ignores zero (unestablished) cursors
+    /// and never regresses a frontier a sync already moved past the cached one.
     public mutating func seedAppliedCursors(_ cursors: [ConversationID: UInt64]) {
-        for (conversationID, cursor) in cursors where cursor > 0 {
-            appliedCursorByConversation[conversationID] = cursor
+        for (conversationID, cursor) in cursors {
+            setAppliedCursor(cursor, for: conversationID)
         }
     }
 

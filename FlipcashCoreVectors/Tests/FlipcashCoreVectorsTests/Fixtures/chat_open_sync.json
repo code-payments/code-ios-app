@@ -1,0 +1,936 @@
+{
+  "algorithm": "chat-open-sync",
+  "source": "flipcash2-client-protocol c81c710: messaging.v1 Message.reactions, GetDelta, GetMessages",
+  "note": "cursor is the chat's stored event-log cursor (0 = never loaded). feedHead is the chat's latest_event_sequence as held from the feed or stream; null means not known. sync.expected.call is newestPage, delta or none; deltaAfter is the GetDelta cursor. seat ids are message ids in message order; gap bounds are exclusive. lowerBound.expected.storedNewest is the seat input; its gap is the seat gap for a page starting at pageOldest.",
+  "sync": [
+    {
+      "name": "never loaded, open",
+      "trigger": "open",
+      "cursor": 0,
+      "feedHead": 40,
+      "expected": {
+        "call": "newestPage",
+        "refreshReactions": false
+      }
+    },
+    {
+      "name": "never loaded, head unknown",
+      "trigger": "open",
+      "cursor": 0,
+      "feedHead": null,
+      "expected": {
+        "call": "newestPage",
+        "refreshReactions": false
+      }
+    },
+    {
+      "name": "never loaded, resume",
+      "trigger": "resume",
+      "cursor": 0,
+      "feedHead": 40,
+      "expected": {
+        "call": "newestPage",
+        "refreshReactions": false
+      }
+    },
+    {
+      "name": "current, open",
+      "trigger": "open",
+      "cursor": 40,
+      "feedHead": 40,
+      "expected": {
+        "call": "none",
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "held head behind cursor, open",
+      "trigger": "open",
+      "cursor": 41,
+      "feedHead": 40,
+      "expected": {
+        "call": "none",
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "behind by one, open",
+      "trigger": "open",
+      "cursor": 40,
+      "feedHead": 41,
+      "expected": {
+        "call": "delta",
+        "deltaAfter": 40,
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "behind by many, open",
+      "trigger": "open",
+      "cursor": 40,
+      "feedHead": 900,
+      "expected": {
+        "call": "delta",
+        "deltaAfter": 40,
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "head unknown, open",
+      "trigger": "open",
+      "cursor": 40,
+      "feedHead": null,
+      "expected": {
+        "call": "delta",
+        "deltaAfter": 40,
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "current, resume",
+      "trigger": "resume",
+      "cursor": 40,
+      "feedHead": 40,
+      "expected": {
+        "call": "delta",
+        "deltaAfter": 40,
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "behind, resume",
+      "trigger": "resume",
+      "cursor": 40,
+      "feedHead": 45,
+      "expected": {
+        "call": "delta",
+        "deltaAfter": 40,
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "current, reconnect",
+      "trigger": "reconnect",
+      "cursor": 40,
+      "feedHead": 40,
+      "expected": {
+        "call": "delta",
+        "deltaAfter": 40,
+        "refreshReactions": true
+      }
+    },
+    {
+      "name": "behind, reconnect",
+      "trigger": "reconnect",
+      "cursor": 40,
+      "feedHead": 45,
+      "expected": {
+        "call": "delta",
+        "deltaAfter": 40,
+        "refreshReactions": true
+      }
+    }
+  ],
+  "seat": [
+    {
+      "name": "nothing stored",
+      "storedNewest": null,
+      "pageOldest": 101,
+      "pageNewest": 150,
+      "cursor": 0,
+      "expected": {
+        "gap": null,
+        "cursor": 150
+      }
+    },
+    {
+      "name": "page overlaps stored",
+      "storedNewest": 120,
+      "pageOldest": 101,
+      "pageNewest": 150,
+      "cursor": 120,
+      "expected": {
+        "gap": null,
+        "cursor": 150
+      }
+    },
+    {
+      "name": "page starts right after stored",
+      "storedNewest": 100,
+      "pageOldest": 101,
+      "pageNewest": 150,
+      "cursor": 100,
+      "expected": {
+        "gap": null,
+        "cursor": 150
+      }
+    },
+    {
+      "name": "page leaves a hole",
+      "storedNewest": 80,
+      "pageOldest": 101,
+      "pageNewest": 150,
+      "cursor": 80,
+      "expected": {
+        "gap": {
+          "after": 80,
+          "before": 101
+        },
+        "cursor": 150
+      }
+    },
+    {
+      "name": "page older than stored",
+      "storedNewest": 160,
+      "pageOldest": 101,
+      "pageNewest": 150,
+      "cursor": 160,
+      "expected": {
+        "gap": null,
+        "cursor": 160
+      }
+    }
+  ],
+  "lowerBound": [
+    {
+      "name": "nothing stored",
+      "rows": [],
+      "heldCursor": 0,
+      "pageOldest": 101,
+      "expected": {
+        "storedNewest": null,
+        "gap": null
+      }
+    },
+    {
+      "name": "all rows vouched",
+      "rows": [
+        {
+          "id": 1,
+          "eventSequence": 1
+        },
+        {
+          "id": 2,
+          "eventSequence": 2
+        },
+        {
+          "id": 3,
+          "eventSequence": 3
+        },
+        {
+          "id": 4,
+          "eventSequence": 4
+        },
+        {
+          "id": 5,
+          "eventSequence": 5
+        },
+        {
+          "id": 6,
+          "eventSequence": 6
+        },
+        {
+          "id": 7,
+          "eventSequence": 7
+        },
+        {
+          "id": 8,
+          "eventSequence": 8
+        },
+        {
+          "id": 9,
+          "eventSequence": 9
+        },
+        {
+          "id": 10,
+          "eventSequence": 10
+        },
+        {
+          "id": 11,
+          "eventSequence": 11
+        },
+        {
+          "id": 12,
+          "eventSequence": 12
+        },
+        {
+          "id": 13,
+          "eventSequence": 13
+        },
+        {
+          "id": 14,
+          "eventSequence": 14
+        },
+        {
+          "id": 15,
+          "eventSequence": 15
+        },
+        {
+          "id": 16,
+          "eventSequence": 16
+        },
+        {
+          "id": 17,
+          "eventSequence": 17
+        },
+        {
+          "id": 18,
+          "eventSequence": 18
+        },
+        {
+          "id": 19,
+          "eventSequence": 19
+        },
+        {
+          "id": 20,
+          "eventSequence": 20
+        },
+        {
+          "id": 21,
+          "eventSequence": 21
+        },
+        {
+          "id": 22,
+          "eventSequence": 22
+        },
+        {
+          "id": 23,
+          "eventSequence": 23
+        },
+        {
+          "id": 24,
+          "eventSequence": 24
+        },
+        {
+          "id": 25,
+          "eventSequence": 25
+        },
+        {
+          "id": 26,
+          "eventSequence": 26
+        },
+        {
+          "id": 27,
+          "eventSequence": 27
+        },
+        {
+          "id": 28,
+          "eventSequence": 28
+        },
+        {
+          "id": 29,
+          "eventSequence": 29
+        },
+        {
+          "id": 30,
+          "eventSequence": 30
+        },
+        {
+          "id": 31,
+          "eventSequence": 31
+        },
+        {
+          "id": 32,
+          "eventSequence": 32
+        },
+        {
+          "id": 33,
+          "eventSequence": 33
+        },
+        {
+          "id": 34,
+          "eventSequence": 34
+        },
+        {
+          "id": 35,
+          "eventSequence": 35
+        },
+        {
+          "id": 36,
+          "eventSequence": 36
+        },
+        {
+          "id": 37,
+          "eventSequence": 37
+        },
+        {
+          "id": 38,
+          "eventSequence": 38
+        },
+        {
+          "id": 39,
+          "eventSequence": 39
+        },
+        {
+          "id": 40,
+          "eventSequence": 40
+        }
+      ],
+      "heldCursor": 40,
+      "pageOldest": 101,
+      "expected": {
+        "storedNewest": 40,
+        "gap": {
+          "after": 40,
+          "before": 101
+        }
+      }
+    },
+    {
+      "name": "only feed previews, never loaded",
+      "rows": [
+        {
+          "id": 30,
+          "eventSequence": 30
+        },
+        {
+          "id": 80,
+          "eventSequence": 80
+        }
+      ],
+      "heldCursor": 0,
+      "pageOldest": 101,
+      "expected": {
+        "storedNewest": 0,
+        "gap": {
+          "after": 0,
+          "before": 101
+        }
+      }
+    },
+    {
+      "name": "history then a newer preview, after a reset",
+      "rows": [
+        {
+          "id": 1,
+          "eventSequence": 1
+        },
+        {
+          "id": 2,
+          "eventSequence": 2
+        },
+        {
+          "id": 3,
+          "eventSequence": 3
+        },
+        {
+          "id": 4,
+          "eventSequence": 4
+        },
+        {
+          "id": 5,
+          "eventSequence": 5
+        },
+        {
+          "id": 6,
+          "eventSequence": 6
+        },
+        {
+          "id": 7,
+          "eventSequence": 7
+        },
+        {
+          "id": 8,
+          "eventSequence": 8
+        },
+        {
+          "id": 9,
+          "eventSequence": 9
+        },
+        {
+          "id": 10,
+          "eventSequence": 10
+        },
+        {
+          "id": 11,
+          "eventSequence": 11
+        },
+        {
+          "id": 12,
+          "eventSequence": 12
+        },
+        {
+          "id": 13,
+          "eventSequence": 13
+        },
+        {
+          "id": 14,
+          "eventSequence": 14
+        },
+        {
+          "id": 15,
+          "eventSequence": 15
+        },
+        {
+          "id": 16,
+          "eventSequence": 16
+        },
+        {
+          "id": 17,
+          "eventSequence": 17
+        },
+        {
+          "id": 18,
+          "eventSequence": 18
+        },
+        {
+          "id": 19,
+          "eventSequence": 19
+        },
+        {
+          "id": 20,
+          "eventSequence": 20
+        },
+        {
+          "id": 21,
+          "eventSequence": 21
+        },
+        {
+          "id": 22,
+          "eventSequence": 22
+        },
+        {
+          "id": 23,
+          "eventSequence": 23
+        },
+        {
+          "id": 24,
+          "eventSequence": 24
+        },
+        {
+          "id": 25,
+          "eventSequence": 25
+        },
+        {
+          "id": 26,
+          "eventSequence": 26
+        },
+        {
+          "id": 27,
+          "eventSequence": 27
+        },
+        {
+          "id": 28,
+          "eventSequence": 28
+        },
+        {
+          "id": 29,
+          "eventSequence": 29
+        },
+        {
+          "id": 30,
+          "eventSequence": 30
+        },
+        {
+          "id": 31,
+          "eventSequence": 31
+        },
+        {
+          "id": 32,
+          "eventSequence": 32
+        },
+        {
+          "id": 33,
+          "eventSequence": 33
+        },
+        {
+          "id": 34,
+          "eventSequence": 34
+        },
+        {
+          "id": 35,
+          "eventSequence": 35
+        },
+        {
+          "id": 36,
+          "eventSequence": 36
+        },
+        {
+          "id": 37,
+          "eventSequence": 37
+        },
+        {
+          "id": 38,
+          "eventSequence": 38
+        },
+        {
+          "id": 39,
+          "eventSequence": 39
+        },
+        {
+          "id": 40,
+          "eventSequence": 40
+        },
+        {
+          "id": 80,
+          "eventSequence": 80
+        }
+      ],
+      "heldCursor": 40,
+      "pageOldest": 51,
+      "expected": {
+        "storedNewest": 40,
+        "gap": {
+          "after": 40,
+          "before": 51
+        }
+      }
+    },
+    {
+      "name": "preview with no event sequence",
+      "rows": [
+        {
+          "id": 1,
+          "eventSequence": 1
+        },
+        {
+          "id": 2,
+          "eventSequence": 2
+        },
+        {
+          "id": 3,
+          "eventSequence": 3
+        },
+        {
+          "id": 4,
+          "eventSequence": 4
+        },
+        {
+          "id": 5,
+          "eventSequence": 5
+        },
+        {
+          "id": 6,
+          "eventSequence": 6
+        },
+        {
+          "id": 7,
+          "eventSequence": 7
+        },
+        {
+          "id": 8,
+          "eventSequence": 8
+        },
+        {
+          "id": 9,
+          "eventSequence": 9
+        },
+        {
+          "id": 10,
+          "eventSequence": 10
+        },
+        {
+          "id": 11,
+          "eventSequence": 11
+        },
+        {
+          "id": 12,
+          "eventSequence": 12
+        },
+        {
+          "id": 13,
+          "eventSequence": 13
+        },
+        {
+          "id": 14,
+          "eventSequence": 14
+        },
+        {
+          "id": 15,
+          "eventSequence": 15
+        },
+        {
+          "id": 16,
+          "eventSequence": 16
+        },
+        {
+          "id": 17,
+          "eventSequence": 17
+        },
+        {
+          "id": 18,
+          "eventSequence": 18
+        },
+        {
+          "id": 19,
+          "eventSequence": 19
+        },
+        {
+          "id": 20,
+          "eventSequence": 20
+        },
+        {
+          "id": 21,
+          "eventSequence": 21
+        },
+        {
+          "id": 22,
+          "eventSequence": 22
+        },
+        {
+          "id": 23,
+          "eventSequence": 23
+        },
+        {
+          "id": 24,
+          "eventSequence": 24
+        },
+        {
+          "id": 25,
+          "eventSequence": 25
+        },
+        {
+          "id": 26,
+          "eventSequence": 26
+        },
+        {
+          "id": 27,
+          "eventSequence": 27
+        },
+        {
+          "id": 28,
+          "eventSequence": 28
+        },
+        {
+          "id": 29,
+          "eventSequence": 29
+        },
+        {
+          "id": 30,
+          "eventSequence": 30
+        },
+        {
+          "id": 31,
+          "eventSequence": 31
+        },
+        {
+          "id": 32,
+          "eventSequence": 32
+        },
+        {
+          "id": 33,
+          "eventSequence": 33
+        },
+        {
+          "id": 34,
+          "eventSequence": 34
+        },
+        {
+          "id": 35,
+          "eventSequence": 35
+        },
+        {
+          "id": 36,
+          "eventSequence": 36
+        },
+        {
+          "id": 37,
+          "eventSequence": 37
+        },
+        {
+          "id": 38,
+          "eventSequence": 38
+        },
+        {
+          "id": 39,
+          "eventSequence": 39
+        },
+        {
+          "id": 40,
+          "eventSequence": 40
+        },
+        {
+          "id": 45,
+          "eventSequence": 0
+        }
+      ],
+      "heldCursor": 40,
+      "pageOldest": 101,
+      "expected": {
+        "storedNewest": 40,
+        "gap": {
+          "after": 40,
+          "before": 101
+        }
+      }
+    },
+    {
+      "name": "rows inside the page are ignored",
+      "rows": [
+        {
+          "id": 1,
+          "eventSequence": 1
+        },
+        {
+          "id": 2,
+          "eventSequence": 2
+        },
+        {
+          "id": 3,
+          "eventSequence": 3
+        },
+        {
+          "id": 4,
+          "eventSequence": 4
+        },
+        {
+          "id": 5,
+          "eventSequence": 5
+        },
+        {
+          "id": 6,
+          "eventSequence": 6
+        },
+        {
+          "id": 7,
+          "eventSequence": 7
+        },
+        {
+          "id": 8,
+          "eventSequence": 8
+        },
+        {
+          "id": 9,
+          "eventSequence": 9
+        },
+        {
+          "id": 10,
+          "eventSequence": 10
+        },
+        {
+          "id": 11,
+          "eventSequence": 11
+        },
+        {
+          "id": 12,
+          "eventSequence": 12
+        },
+        {
+          "id": 13,
+          "eventSequence": 13
+        },
+        {
+          "id": 14,
+          "eventSequence": 14
+        },
+        {
+          "id": 15,
+          "eventSequence": 15
+        },
+        {
+          "id": 16,
+          "eventSequence": 16
+        },
+        {
+          "id": 17,
+          "eventSequence": 17
+        },
+        {
+          "id": 18,
+          "eventSequence": 18
+        },
+        {
+          "id": 19,
+          "eventSequence": 19
+        },
+        {
+          "id": 20,
+          "eventSequence": 20
+        },
+        {
+          "id": 21,
+          "eventSequence": 21
+        },
+        {
+          "id": 22,
+          "eventSequence": 22
+        },
+        {
+          "id": 23,
+          "eventSequence": 23
+        },
+        {
+          "id": 24,
+          "eventSequence": 24
+        },
+        {
+          "id": 25,
+          "eventSequence": 25
+        },
+        {
+          "id": 26,
+          "eventSequence": 26
+        },
+        {
+          "id": 27,
+          "eventSequence": 27
+        },
+        {
+          "id": 28,
+          "eventSequence": 28
+        },
+        {
+          "id": 29,
+          "eventSequence": 29
+        },
+        {
+          "id": 30,
+          "eventSequence": 30
+        },
+        {
+          "id": 31,
+          "eventSequence": 31
+        },
+        {
+          "id": 32,
+          "eventSequence": 32
+        },
+        {
+          "id": 33,
+          "eventSequence": 33
+        },
+        {
+          "id": 34,
+          "eventSequence": 34
+        },
+        {
+          "id": 35,
+          "eventSequence": 35
+        },
+        {
+          "id": 36,
+          "eventSequence": 36
+        },
+        {
+          "id": 37,
+          "eventSequence": 37
+        },
+        {
+          "id": 38,
+          "eventSequence": 38
+        },
+        {
+          "id": 39,
+          "eventSequence": 39
+        },
+        {
+          "id": 40,
+          "eventSequence": 40
+        },
+        {
+          "id": 120,
+          "eventSequence": 120
+        }
+      ],
+      "heldCursor": 40,
+      "pageOldest": 101,
+      "expected": {
+        "storedNewest": 40,
+        "gap": {
+          "after": 40,
+          "before": 101
+        }
+      }
+    }
+  ]
+}

@@ -118,6 +118,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private var _sendGateWaiters: [CheckedContinuation<Void, Never>] = []
     private var _didEnsure = false
     private var _didClose = false
+    private var _streamIsHealthy = true
     private var _streamContinuation: AsyncStream<ConversationStreamEvent>.Continuation?
     private var _connectionStateContinuation: AsyncStream<EventStreamConnectionState>.Continuation?
 
@@ -387,6 +388,11 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
     var didEnsure: Bool { lock.withLock { _didEnsure } }
     var didClose: Bool { lock.withLock { _didClose } }
+    /// What ``isConversationStreamLikelyHealthy()`` answers; healthy unless a test says otherwise.
+    var streamIsHealthy: Bool {
+        get { lock.withLock { _streamIsHealthy } }
+        set { lock.withLock { _streamIsHealthy = newValue } }
+    }
     /// Whether `subscribeConversationStream` has been called — events emitted
     /// before that are dropped, so tests wait on this before `emit(_:)`.
     var streamOpened: Bool { lock.withLock { _streamContinuation != nil } }
@@ -810,6 +816,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
 
     func ensureConversationStreamConnected() { lock.withLock { _didEnsure = true } }
     func closeConversationStream() { lock.withLock { _didClose = true } }
+    func isConversationStreamLikelyHealthy() async -> Bool { lock.withLock { _streamIsHealthy } }
     func setConversationStreamFollowsArchive(_ follow: Bool) async { lock.withLock { _follows.append(follow) } }
 }
 

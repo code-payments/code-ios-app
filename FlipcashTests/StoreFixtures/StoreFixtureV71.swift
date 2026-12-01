@@ -282,8 +282,8 @@ enum StoreFixtureV71 {
     static func write(to database: Database) throws {
         // The conversation row must exist first: the page writes advance its catch-up cursor in place.
         try database.upsertConversation(group)
-        try database.persistNewestPage(belowGap, cursor: 104, conversationID: groupID)
-        try database.persistNewestPage(newestPage, cursor: 124, conversationID: groupID)
+        try database.persistNewestPage(belowGap, cursor: 104, heldCursor: 0, conversationID: groupID)
+        try database.persistNewestPage(newestPage, cursor: 124, heldCursor: 104, conversationID: groupID)
         try database.persistOlderPage(olderPage, conversationID: groupID)
 
         try database.upsertConversation(dm)
