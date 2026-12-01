@@ -2155,20 +2155,18 @@ struct ConversationScreen: View {
     /// Everything the screen does once the gate lets it read. Factored out of the opening `.task`
     /// because a join opens the gate mid-screen, which does not re-run that task.
     private func loadTranscript(for conversationID: ConversationID) async {
-        // The newest page IS the fresh state and seats the event-log cursor to head, so opening a
-        // chat needs no separate catch-up. Missed-while-open windows are reconciled by the
-        // foreground / reconnect / live-gap triggers instead.
-        let landed = await conversationController.loadMessages(for: conversationID)
-        // Only a load that landed seats the badge's arrival cutoff; after a failed one, the next
-        // successful newest-page load does, whichever path runs it.
-        if landed {
+        // A chat stored up to its feed head opens from disk; one behind it catches up from its
+        // cursor; one never loaded fetches the newest page. Missed-while-open windows are reconciled
+        // by the foreground / reconnect / live-gap triggers instead.
+        // Only a sync that reached the head seats the badge's arrival cutoff; after a failed one, the
+        // next transcript landing does, whichever path runs it.
+        await conversationController.syncTranscript(for: conversationID, trigger: .open) {
             // The coordinator may not exist yet; `syncCoordinator` applies this when it builds one.
             loadedConversationID = conversationID
             if let coordinator, coordinator.conversationID == conversationID {
                 coordinator.jumpBadge.openingLoadLanded()
             }
         }
-        await conversationController.refreshReactions(for: conversationID)
         // Reading the thread clears its own delivered pushes; other chats keep theirs.
         await pushController.clearDeliveredNotifications(for: [conversationID])
         didInitialRead = true

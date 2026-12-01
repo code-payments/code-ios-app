@@ -17,14 +17,22 @@ struct ConversationHistoryGapTests {
 
     private let id = ConversationID.test(1)
 
-    private func makeController(_ server: MockConversations, database: Database) -> ConversationController {
-        ConversationController(
+    /// A controller whose catch-up cursor is `heldCursor`, the cursor the stored rows were written under.
+    private func makeController(_ server: MockConversations, database: Database, heldCursor: UInt64 = 0) -> ConversationController {
+        let controller = ConversationController(
             fetching: server, membership: server, viewerSettings: server, messaging: server, streaming: server,
             contactNaming: MockDMContactNaming(),
             database: database,
             owner: .generate()!, selfUserID: UUID(),
             typingHeartbeatInterval: .seconds(3), incomingTypingExpiry: .seconds(10)
         )
+        if heldCursor > 0 { controller.store.setAppliedCursor(heldCursor, for: id) }
+        return controller
+    }
+
+    /// Writes `id` as the chat's feed preview, the way a feed refresh does: one row, no history under it.
+    private func storeFeedPreview(_ id: UInt64, in database: Database) throws {
+        try database.upsertConversation(Conversation(id: self.id, members: [], lastMessage: message(id), lastActivity: Date(timeIntervalSince1970: TimeInterval(id)), latestEventSequence: id))
     }
 
     private func message(_ id: UInt64) -> ConversationMessage {
@@ -45,7 +53,7 @@ struct ConversationHistoryGapTests {
         let server = MockConversations()
         server.messages = messages(301...350)
         server.olderHistory = messages(1...350)
-        let controller = makeController(server, database: database)
+        let controller = makeController(server, database: database, heldCursor: 200)
         #expect(await controller.loadMessages(for: id))
         return (server, controller)
     }
@@ -124,12 +132,89 @@ struct ConversationHistoryGapTests {
         try database.upsertConversationMessages(messages(1...200), conversationID: id)
         let server = MockConversations()
         server.messages = messages(180...229)
-        let controller = makeController(server, database: database)
+        let controller = makeController(server, database: database, heldCursor: 200)
 
         #expect(await controller.loadMessages(for: id))
 
         #expect(try database.historyGap(conversationID: id) == nil)
         #expect(try storedIDs(database) == Array(1...229))
+    }
+
+    @Test("a page that starts right after the stored rows records no gap")
+    func adjacentPageJoins() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        try database.upsertConversationMessages(messages(1...200), conversationID: id)
+        let server = MockConversations()
+        server.messages = messages(201...250)
+        let controller = makeController(server, database: database, heldCursor: 200)
+
+        #expect(await controller.loadMessages(for: id))
+
+        #expect(try database.historyGap(conversationID: id) == nil)
+        #expect(try storedIDs(database) == Array(1...250))
+        #expect(controller.olderAnchor(for: id, before: 201, step: 40) == 161)
+    }
+
+    @Test("feed previews with no history under them leave the gap open to the server's end")
+    func previewsFillToServerEnd() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        // Never opened: two feed refreshes left previews at 30 and 80, and there is no cursor.
+        try storeFeedPreview(30, in: database)
+        try storeFeedPreview(80, in: database)
+        let server = MockConversations()
+        server.messages = messages(101...150)
+        server.olderHistory = messages(1...150)
+        let controller = makeController(server, database: database)
+
+        #expect(await controller.loadMessages(for: id))
+        #expect(try database.historyGap(conversationID: id) == HistoryGap(below: MessageID(value: 0), above: MessageID(value: 101)))
+        #expect(controller.messages(for: id).map(\.id.value) == Array(101...150))
+
+        // The fill passes the preview at 80 instead of stopping on it.
+        await controller.loadOlderMessages(for: id)
+        #expect(try database.historyGap(conversationID: id) == HistoryGap(below: MessageID(value: 0), above: MessageID(value: 51)))
+        await controller.loadOlderMessages(for: id)
+
+        #expect(server.olderQueries.map(\.value) == [101, 51])
+        #expect(try storedIDs(database) == Array(1...150))
+    }
+
+    @Test("a reset bounds the gap by the history its old cursor reached, not by a preview above it")
+    func resetGapBelowPreview() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        try storeFeedPreview(80, in: database)
+        _ = try database.persistMessages(messages(1...40), cursor: 40, conversationID: id)
+        let server = MockConversations()
+        server.deltaError = ErrorGetDelta.resetRequired
+        server.messages = messages(51...100)
+        server.olderHistory = messages(1...100)
+        let controller = makeController(server, database: database, heldCursor: 40)
+
+        await controller.catchUp(conversationID: id)
+        #expect(try database.historyGap(conversationID: id) == HistoryGap(below: MessageID(value: 40), above: MessageID(value: 51)))
+
+        await controller.loadOlderMessages(for: id)
+
+        #expect(server.olderQueries.map(\.value) == [51])
+        #expect(try database.historyGap(conversationID: id) == nil)
+        #expect(try storedIDs(database) == Array(1...100))
+    }
+
+    @Test("a page that continues the run above a gap keeps that run and the gap")
+    func adjacentPageAboveGapKeepsRun() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+
+        let (server, controller) = try await openAfterMissing(database)
+        server.messages = messages(351...400)
+        #expect(await controller.loadMessages(for: id))
+
+        #expect(try storedIDs(database) == Array(1...200) + Array(301...400))
+        #expect(try database.historyGap(conversationID: id) == HistoryGap(below: MessageID(value: 200), above: MessageID(value: 301)))
+        #expect(controller.messages(for: id).map(\.id.value) == Array(301...400))
     }
 
     @Test("a second miss before the gap fills drops the run between the gaps and keeps the oldest rows")

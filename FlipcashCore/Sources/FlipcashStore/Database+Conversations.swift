@@ -577,37 +577,56 @@ nonisolated extension Database {
     }
 
     /// Persists a newest page (and its cursor) the way ``persistMessages(_:cursor:conversationID:)``
-    /// does, first recording a history gap when the page does not overlap the stored rows. The older
+    /// does, first recording a history gap when ids are missing between the stored history and the
+    /// page (``ChatTranscriptSync/gap(storedNewest:pageOldest:)``). `heldCursor` is the catch-up
+    /// cursor the stored rows were written under; only rows it reaches count as history, since a feed
+    /// or notification preview past it can sit over ids never fetched. The older
     /// rows are kept, not deleted, so paging back can reconnect to them instead of re-fetching them.
     /// A page that misses an unfilled gap's upper run as well drops that run — it is bounded by gaps
     /// on both sides — and moves the gap's upper bound to the new page, keeping its lower bound.
     @discardableResult
-    public func persistNewestPage(_ messages: [ConversationMessage], cursor: UInt64, conversationID: ConversationID) throws -> Bool {
+    public func persistNewestPage(_ messages: [ConversationMessage], cursor: UInt64, heldCursor: UInt64, conversationID: ConversationID) throws -> Bool {
         try write { writer in
             let m = ConversationMessageTable()
             let g = ConversationHistoryGapTable()
             var changed = false
             try writer.transaction(.immediate) {
                 if let pageOldest = messages.map(\.id.value).min(),
-                   let newestStored = try writer.pluck(
-                       m.table.select(m.id).filter(m.conversationId == conversationID.data).order(m.id.desc)
-                   )?[m.id],
-                   newestStored < pageOldest {
+                   let gap = ChatTranscriptSync.gap(
+                       storedNewest: try contiguousNewest(below: pageOldest, heldCursor: heldCursor, conversationID: conversationID, writer: writer),
+                       pageOldest: pageOldest
+                   ) {
                     let existing = try writer.pluck(g.table.filter(g.conversationId == conversationID.data))
-                    let below = existing?[g.belowId] ?? newestStored
+                    let below = existing?[g.belowId] ?? gap.after
                     if existing != nil {
-                        try writer.run(m.table.filter(m.conversationId == conversationID.data && m.id > below && m.id < pageOldest).delete())
+                        try writer.run(m.table.filter(m.conversationId == conversationID.data && m.id > below && m.id < gap.before).delete())
                     }
                     try writer.run(g.table.insert(or: .replace,
                         g.conversationId <- conversationID.data,
                         g.belowId <- below,
-                        g.aboveId <- pageOldest
+                        g.aboveId <- gap.before
                     ))
                 }
                 changed = try writeMessages(messages, cursor: cursor, conversationID: conversationID, writer: writer)
             }
             return changed
         }
+    }
+
+    /// ``ChatTranscriptSync/storedNewest(rows:heldCursor:pageOldest:)`` over the stored rows, read as
+    /// the only two that can decide it: the newest row below the page that `heldCursor` reaches, and
+    /// the newest row below the page at all.
+    private func contiguousNewest(below pageOldest: UInt64, heldCursor: UInt64, conversationID: ConversationID, writer: Connection) throws -> UInt64? {
+        let m = ConversationMessageTable()
+        let below = m.table
+            .select(m.id, m.eventSequence)
+            .filter(m.conversationId == conversationID.data && m.id < pageOldest)
+            .order(m.id.desc)
+        let candidates = try [
+            writer.pluck(below.filter(m.eventSequence > 0 && m.eventSequence <= heldCursor)),
+            writer.pluck(below),
+        ].compactMap { $0 }.map { ChatTranscriptSync.StoredRow(id: $0[m.id], eventSequence: $0[m.eventSequence]) }
+        return ChatTranscriptSync.storedNewest(rows: candidates, heldCursor: heldCursor, pageOldest: pageOldest)
     }
 
     /// Persists a page of older history fetched before the transcript's oldest readable row, and
