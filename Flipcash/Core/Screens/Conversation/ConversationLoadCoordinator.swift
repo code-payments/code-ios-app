@@ -126,6 +126,10 @@ final class ConversationLoadCoordinator {
             loader.reveal(anchor)
         }
 
+        // Read ahead of the first paint, and outside the observation scope, so stored request
+        // cards and rows draw with it instead of filling in and pushing the messages.
+        paymentRequests?.hydrateNow(conversationID)
+
         // First paint is synchronous so an open never flashes an empty transcript; every later
         // change maps off the main thread.
         paint(currentInputs())

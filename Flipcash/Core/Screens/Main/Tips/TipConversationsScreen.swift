@@ -616,6 +616,12 @@ struct TipConversationRow: View {
             async let seal: Void = sessionContainer.paymentRequests.loadSeal(for: conversation.id)
             _ = await (request, seal)
         }
+        // Holding the seal before the chat opens lets the transcript word its request cards on the
+        // first paint.
+        .task(id: conversation.id) {
+            guard conversation.type == .group, conversation.isPrivate else { return }
+            await sessionContainer.paymentRequests.loadSeal(for: conversation.id)
+        }
     }
 
     private var lastRequestID: PaymentRequestID? {

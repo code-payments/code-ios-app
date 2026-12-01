@@ -1,0 +1,184 @@
+//
+//  ConversationPaymentRequestFirstPaintTests.swift
+//  FlipcashTests
+//
+//  Copyright © 2026 Code Inc. All rights reserved.
+//
+
+import Foundation
+import Testing
+import SharedCore
+import FlipcashCore
+import FlipcashStore
+@testable import Flipcash
+
+/// A chat's stored payment requests draw on the transcript's first paint, so the card and the
+/// request rows never fill in after the chat opens and push the messages around them.
+@MainActor
+@Suite("ConversationLoadCoordinator payment request first paint")
+struct ConversationPaymentRequestFirstPaintTests {
+
+    private let me = UUID()
+    private let creator = UUID()
+    private let requestID = PaymentRequestID(data: Data([1]))
+    private let base = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// The group's seal as `userID` holds it; private groups seal every request title with it.
+    private func seal(as userID: UUID) -> ChatSeal {
+        ChatSeal(cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: .test(1), selfUserID: userID)
+    }
+
+    private func request(
+        status: GroupPaymentRequest.Status = .open,
+        closedAt: Date? = nil,
+        text: GroupPaymentRequest.Text = .plaintext(title: "Dinner", description: "")
+    ) -> GroupPaymentRequest {
+        GroupPaymentRequest(
+            id: requestID,
+            creator: creator,
+            createdAt: base,
+            status: status,
+            closedAt: closedAt,
+            version: 1,
+            chatID: .test(1),
+            split: .init(
+                text: text,
+                currency: "usd",
+                endsAt: base.addingTimeInterval(86_400),
+                shares: [
+                    .init(userID: creator, nativeAmount: 10, paidAt: base, settlement: .creator),
+                    .init(userID: me, nativeAmount: 10, paidAt: nil, settlement: nil),
+                ]
+            )
+        )
+    }
+
+    private func message(_ id: UInt64, from sender: UUID, _ content: ConversationMessage.Content, minutes: Double) -> ConversationMessage {
+        ConversationMessage(
+            id: MessageID(value: id),
+            senderID: sender,
+            content: content,
+            date: base.addingTimeInterval(minutes * 60),
+            unreadSeq: 0
+        )
+    }
+
+    /// Opens a group whose store already holds `stored` and `persisted`, the way a relaunch finds it,
+    /// with `heldSeal` loaded beforehand the way the chat list row loads it.
+    private func open(
+        stored: [GroupPaymentRequest],
+        persisted: [ConversationMessage],
+        heldSeal: ChatSeal? = nil,
+        database: Database
+    ) async throws -> ConversationLoadCoordinator {
+        let group = Conversation(
+            id: .test(1),
+            members: [
+                ConversationMember(userID: creator, displayName: "Alex"),
+                ConversationMember(userID: me, displayName: "Me"),
+            ],
+            lastMessage: nil,
+            lastActivity: base,
+            type: .group,
+            title: "Group"
+        )
+        let mock = MockConversations()
+        mock.groupFeed = [group]
+        let controller = ConversationController(
+            fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
+            contactNaming: MockDMContactNaming(),
+            database: database,
+            owner: .generate()!, selfUserID: me
+        )
+        controller.start()
+        try await waitUntil { mock.streamOpened && controller.conversation(withID: .test(1)) != nil }
+        try database.upsertConversationMessages(persisted, conversationID: .test(1))
+        try database.upsertPaymentRequests(stored)
+        let directory = KnownAuthorDirectory(read: { [:] }, fetch: { _ in throw CancellationError() }, cache: { _ in })
+        await directory.reload()
+
+        // A relaunched store: nothing held in memory, every network read failing.
+        let paymentRequests = PaymentRequests(
+            getChatPage: { _, _, _ in throw ErrorGetChatPaymentRequests.unknown },
+            getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
+            openingSeal: { _ in heldSeal },
+            database: database
+        )
+        if heldSeal != nil {
+            await paymentRequests.loadSeal(for: .test(1))
+        }
+        return ConversationLoadCoordinator(
+            conversationID: .test(1),
+            controller: controller,
+            session: .mock,
+            knownAuthors: directory,
+            paymentRequests: paymentRequests
+        )
+    }
+
+    @Test("A stored request's card is worded on the first paint")
+    func storedRequest_cardDrawsOnFirstPaint() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+
+        let coordinator = try await open(stored: [request()], persisted: [widget], database: database)
+
+        // Read straight after init: a fill that waits for a task would show nil here.
+        let cards = coordinator.items.compactMap { item -> ChatPaymentRequestContent? in
+            guard case .message(let row) = item, case .paymentRequest(let content) = row.content else { return nil }
+            return content
+        }
+        #expect(cards.count == 1)
+        #expect(cards.first?.card?.title == "Dinner")
+    }
+
+    @Test("A stored encrypted request's card is worded on the first paint when the seal is held")
+    func storedEncryptedRequest_cardDrawsOnFirstPaintWithHeldSeal() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+
+        let coordinator = try await open(stored: [sealed], persisted: [widget], heldSeal: seal(as: me), database: database)
+
+        #expect(cards(in: coordinator).first?.card?.title == "Dinner")
+    }
+
+    @Test("A stored encrypted request's card stays loading on the first paint without the seal")
+    func storedEncryptedRequest_cardLoadsWithoutSeal() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+
+        let coordinator = try await open(stored: [sealed], persisted: [widget], database: database)
+
+        let drawn = cards(in: coordinator)
+        #expect(drawn.count == 1)
+        #expect(drawn.first?.card == nil)
+    }
+
+    private func cards(in coordinator: ConversationLoadCoordinator) -> [ChatPaymentRequestContent] {
+        coordinator.items.compactMap { item in
+            guard case .message(let row) = item, case .paymentRequest(let content) = row.content else { return nil }
+            return content
+        }
+    }
+
+    @Test("A stored closed request's row is placed on the first paint")
+    func storedClosedRequest_rowDrawsOnFirstPaint() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let later = message(2, from: me, .text("later"), minutes: 10)
+        let closed = request(status: .closed, closedAt: base.addingTimeInterval(5 * 60))
+
+        let coordinator = try await open(stored: [closed], persisted: [widget, later], database: database)
+
+        let rows = coordinator.items.filter { item in
+            if case .requestEvent = item { return true } else { return false }
+        }
+        #expect(rows.count == 1)
+    }
+}

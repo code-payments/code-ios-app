@@ -259,6 +259,17 @@ final class PaymentRequests {
         }
     }
 
+    /// Reads `conversationID`'s stored requests into the store before returning, so a transcript
+    /// painted next draws their cards and rows.
+    func hydrateNow(_ conversationID: ConversationID) {
+        guard let database else { return }
+        do {
+            merge(try database.paymentRequests(in: conversationID))
+        } catch {
+            logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
+        }
+    }
+
     /// Reads the stored copy of `id` into the store, ahead of the network read.
     private func hydrate(_ id: PaymentRequestID) async {
         guard let database else { return }
