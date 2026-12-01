@@ -1251,10 +1251,6 @@ final class ConversationController {
         }
     }
 
-    /// `RESET_REQUIRED`: the cursor is too far behind to stream a delta. Discard it, re-sync the newest
-    /// page via `GetMessages`, and seat the cursor to that page's lowest event sequence — a safe floor
-    /// the next catch-up backfills from, never the head (which would skip the un-loaded window).
-    /// Returns whether the page landed.
     /// The catch-up cursor stored on disk for a chat, or 0 when it can't be read.
     private func storedCursor(for conversationID: ConversationID) -> UInt64 {
         do {
@@ -1269,6 +1265,10 @@ final class ConversationController {
         }
     }
 
+    /// `RESET_REQUIRED`: the cursor is too far behind to stream a delta. Discard it, re-sync the newest
+    /// page via `GetMessages`, and seat the cursor to that page's lowest event sequence — a safe floor
+    /// the next catch-up backfills from, never the head (which would skip the un-loaded window).
+    /// Returns whether the page landed.
     private func resyncAfterReset(conversationID: ConversationID) async -> Bool {
         logger.info("Chat catch-up reset required, re-syncing history", metadata: ["conversationID": "\(conversationID)"])
         // The stored rows were written under this cursor; the page's gap is bounded by it. The stored
