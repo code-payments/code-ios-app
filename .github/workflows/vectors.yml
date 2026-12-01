@@ -37,7 +37,7 @@ jobs:
   # ---------------------------------------------------------------- vectors --
   vectors:
     name: Vectors
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +46,7 @@ jobs:
       # predate. Take the newest installed rather than pinning a version that
       # can drop out of the runner image.
       - name: Select the newest installed Xcode
+        id: xcode
         run: |
           set -euo pipefail
           XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
@@ -53,18 +54,20 @@ jobs:
             sudo xcode-select -s "$XCODE"
           fi
           xcodebuild -version
+          echo "build=$(xcodebuild -version | sed -n 's/^Build version //p')" >> "$GITHUB_OUTPUT"
 
       # Cold, FlipcashCore vectors spent 6-10 minutes compiling grpc/nio/protobuf.
       # Both packages build into ./.derived, which holds the compiled products and
       # the SwiftPM clones. A restore-key hit still saves under the new key, so a
       # manifest change refreshes it. PR runs can only read caches saved on main
-      # or on their own PR ref.
+      # or on their own PR ref. The Xcode build is in the key, so a cache from
+      # another Xcode is only a restore-key hit.
       - name: Restore DerivedData
         id: restore
         uses: actions/cache@v4
         with:
           path: .derived
-          key: vectors-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved', '!.derived/**') }}
+          key: vectors-dd-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('**/Package.swift', '**/Package.resolved', '!.derived/**') }}
           restore-keys: |
             vectors-dd-${{ runner.os }}-
 
@@ -111,12 +114,14 @@ jobs:
   # ------------------------------------------------------------- app build --
   app:
     name: Flipcash build and tests
-    runs-on: macos-15
+    # Swift Testing in Xcode 27 retries only the test that failed. On Xcode 26 the
+    # test plan's retryOnFailure reran all 4,445 tests for one flaky failure.
+    runs-on: xcode-27
     # The app build and its 1664 tests took 22 of the previous 30 on a quiet
     # run, which leaves nothing for a slow runner.
     timeout-minutes: 60
     # The cases "App tests" skips and "Quarantined app tests" runs, one test ID per
-    # line. Each fails every time on this runner and passes locally on Xcode 27.2:
+    # line. Each fails every time on Xcode 26.3 and passes locally on Xcode 27.2:
     # - openPanel_sitsAbovePlus: its 90 s waitUntil never sees the open panel's
     #   pixels above the bar on Xcode 26.3 (3 of 3 tries, run 41674530406); it
     #   passes in about 2 s on Xcode 27.2.
@@ -127,6 +132,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Select the newest installed Xcode
+        id: xcode
         run: |
           set -euo pipefail
           XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
@@ -134,12 +140,14 @@ jobs:
             sudo xcode-select -s "$XCODE"
           fi
           xcodebuild -version
+          echo "build=$(xcodebuild -version | sed -n 's/^Build version //p')" >> "$GITHUB_OUTPUT"
 
       # Hashed before the build: afterwards .derived/ holds the SwiftPM checkouts,
-      # whose Package.swift files would change the hash.
+      # whose Package.swift files would change the hash. The Xcode build is in the
+      # key, so a seed from another Xcode only matches the last restore key.
       - name: Cache key
         id: key
-        run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+        run: echo "dd=app-dd-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
 
       # Restored everywhere, saved only off pull_request: a multi-GB cache per PR
       # push would evict the main-branch seed that every PR starts from. Checkout
@@ -157,10 +165,10 @@ jobs:
             app-dd-${{ runner.os }}-
 
       # The last restore key brings back a build made against other package
-      # versions; keep only its SwiftPM clones (see "Drop build products restored
-      # from other packages" in the vectors job). Runs on push too: main computes the
-      # new package hash on merge and takes the same fallback, and a failed build
-      # never saves a fresh seed.
+      # versions or by another Xcode; keep only its SwiftPM clones (see "Drop build
+      # products restored from other packages" in the vectors job). Runs on push
+      # too: main computes the new package hash on merge and takes the same
+      # fallback, and a failed build never saves a fresh seed.
       - name: Drop build products restored from other packages
         if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
         run: find .derived/app -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
