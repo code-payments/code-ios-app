@@ -25,7 +25,7 @@ struct StoreBootstrapTests: StoreTesting {
         #expect(database.bootstrap.rebuilt == cacheUnits)
         #expect(database.bootstrap.unrecognized.isEmpty)
         #expect(database.bootstrap.available == Set(StoreUnit.allCases))
-        #expect(database.bootstrap.versions == allAt(1))
+        #expect(database.bootstrap.versions == shippedVersions)
         try expectFixtureDurableRows(in: database)
         try expectFixtureTypedReads(in: database)
         for table in cacheUnits.flatMap(\.tables) {
@@ -40,7 +40,7 @@ struct StoreBootstrapTests: StoreTesting {
 
         let database = try Database(url: copy.url, schema: registry(chat: twoChatSteps()))
 
-        #expect(database.bootstrap.versions[.chat] == 3)
+        #expect(database.bootstrap.versions[.chat] == shippedChat + 2)
         #expect(!database.bootstrap.rebuilt.contains(.chat))
         #expect(try columns(of: "conversation_message", in: database.reader).contains("testFlag"))
         try expectFixtureDurableRows(in: database)
@@ -103,7 +103,7 @@ struct StoreBootstrapTests: StoreTesting {
 
     @Test("a durable create that leaves out its steps' change doesn't match a migrated store")
     func createMissingAStepDiffersFromMigrated() throws {
-        let schema = registry(chat: twoChatSteps(), createChat: createChatBaseline)
+        let schema = registry(chat: twoChatSteps(), createChat: createShippedChat)
         let copy = try StoreFixtureCopy()
         defer { copy.remove() }
         let migrated = try Database(url: copy.url, schema: schema)
@@ -156,9 +156,9 @@ struct StoreBootstrapTests: StoreTesting {
         #expect(database.bootstrap.created)
         #expect(database.bootstrap.rebuilt.isEmpty)
         #expect(database.bootstrap.unrecognized.isEmpty)
-        #expect(database.bootstrap.versions == allAt(1))
+        #expect(database.bootstrap.versions == shippedVersions)
         for unit in StoreUnit.allCases {
-            #expect(try StoreFingerprint.read(unit, from: database.reader) == StoreBaseline.fingerprint(of: unit, version: 1))
+            #expect(try StoreFingerprint.read(unit, from: database.reader) == StoreBaseline.fingerprint(of: unit, version: StoreSchema.current.version(of: unit)))
         }
     }
 
@@ -168,7 +168,7 @@ struct StoreBootstrapTests: StoreTesting {
     func interruptedStepRollsBack() throws {
         let copy = try StoreFixtureCopy()
         defer { copy.remove() }
-        let failing = StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
+        let failing = StoreSchema.Step(shippedChat + 1, kind: .schema, compatible: 1) { db in
             try db.run("ALTER TABLE conversation_message ADD COLUMN halfDone INTEGER")
             throw StepError()
         }
@@ -186,7 +186,7 @@ struct StoreBootstrapTests: StoreTesting {
         #expect(try rowCount("user_profile", in: raw) > 0, "cache units are dropped in the same transaction")
 
         let retried = try Database(url: copy.url)
-        #expect(retried.bootstrap.versions == allAt(1))
+        #expect(retried.bootstrap.versions == shippedVersions)
         try expectFixtureDurableRows(in: retried)
     }
 
@@ -195,14 +195,14 @@ struct StoreBootstrapTests: StoreTesting {
         let copy = try StoreFixtureCopy()
         defer { copy.remove() }
         try stampEveryUnit(at: copy.url)
-        let failing = StoreSchema.Step(2, kind: .schema, compatible: 1) { _ in throw StepError() }
+        let failing = StoreSchema.Step(shippedChat + 1, kind: .schema, compatible: 1) { _ in throw StepError() }
 
         #expect(throws: StoreBootstrap.UnitFailed.self) {
             _ = try Database(url: copy.url, schema: registry(chat: [failing]))
         }
 
         let raw = try openRaw(copy.url)
-        #expect(try recordedVersion(of: .chat, in: raw) == 1)
+        #expect(try recordedVersion(of: .chat, in: raw) == shippedChat)
     }
 
     // MARK: - Downgrades -
@@ -211,13 +211,13 @@ struct StoreBootstrapTests: StoreTesting {
     func compatibleDowngradeKeepsUnit() throws {
         let copy = try StoreFixtureCopy()
         defer { copy.remove() }
-        try stampEveryUnit(at: copy.url, overriding: [.chat: (version: 3, compatible: 2)])
-        let buildAtTwo = registry(chat: [StoreSchema.Step(2, kind: .schema, compatible: 1) { _ in }])
+        try stampEveryUnit(at: copy.url, overriding: [.chat: (version: shippedChat + 2, compatible: shippedChat + 1)])
+        let buildOneAhead = registry(chat: [StoreSchema.Step(shippedChat + 1, kind: .schema, compatible: 1) { _ in }])
 
-        let database = try Database(url: copy.url, schema: buildAtTwo)
+        let database = try Database(url: copy.url, schema: buildOneAhead)
 
         #expect(database.bootstrap.rebuilt.isEmpty)
-        #expect(database.bootstrap.versions[.chat] == 3, "the newer stamp stays")
+        #expect(database.bootstrap.versions[.chat] == shippedChat + 2, "the newer stamp stays")
         #expect(database.bootstrap.available.contains(.chat))
         try expectFixtureDurableRows(in: database)
     }
@@ -226,16 +226,16 @@ struct StoreBootstrapTests: StoreTesting {
     func incompatibleDowngradeRebuildsUnit() throws {
         let copy = try StoreFixtureCopy()
         defer { copy.remove() }
-        try stampEveryUnit(at: copy.url, overriding: [.chat: (version: 3, compatible: 3)])
-        let buildAtTwo = registry(chat: [StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
+        try stampEveryUnit(at: copy.url, overriding: [.chat: (version: shippedChat + 2, compatible: shippedChat + 2)])
+        let buildOneAhead = registry(chat: [StoreSchema.Step(shippedChat + 1, kind: .schema, compatible: 1) { db in
             try db.run("ALTER TABLE conversation_message ADD COLUMN testFlag INTEGER NOT NULL DEFAULT 0")
         }])
 
-        let database = try Database(url: copy.url, schema: buildAtTwo)
+        let database = try Database(url: copy.url, schema: buildOneAhead)
 
         #expect(database.bootstrap.rebuilt == [.chat])
         #expect(database.bootstrap.incompatible == [.chat])
-        #expect(database.bootstrap.versions[.chat] == 2)
+        #expect(database.bootstrap.versions[.chat] == shippedChat + 1)
         #expect(try rowCount("conversation_message", in: database.reader) == 0)
         #expect(try columns(of: "conversation_message", in: database.reader).contains("testFlag"))
         #expect(try rowCount("groupKeyEnvelope", in: database.reader) == StoreFixtureV71.durableRowCounts["groupKeyEnvelope"])
@@ -260,7 +260,7 @@ struct StoreBootstrapTests: StoreTesting {
         let copy = try StoreFixtureCopy()
         defer { copy.remove() }
         let runs = Mutex(0)
-        let counted = StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
+        let counted = StoreSchema.Step(shippedChat + 1, kind: .schema, compatible: 1) { db in
             runs.withLock { $0 += 1 }
             // Hold the lock long enough that the other open has to wait for it.
             Thread.sleep(forTimeInterval: 0.2)
@@ -277,7 +277,7 @@ struct StoreBootstrapTests: StoreTesting {
         }
 
         #expect(runs.withLock { $0 } == 1)
-        #expect(reports.allSatisfy { $0.versions[.chat] == 2 })
+        #expect(reports.allSatisfy { $0.versions[.chat] == shippedChat + 1 })
         #expect(reports.filter { !$0.rebuilt.isEmpty }.count == 1, "only the first open rebuilds the cache units")
     }
 

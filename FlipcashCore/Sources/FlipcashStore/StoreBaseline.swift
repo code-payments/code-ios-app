@@ -122,6 +122,94 @@ nonisolated public enum StoreBaseline {
               index sqlite_autoindex_group_membership_1 unique=1 origin=pk partial=0
                 on conversationId desc=0 coll=BINARY
             """),
+        Entry(.chat, version: 2, """
+            table conversation type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column lastActivity type=REAL notnull=1 pk=0 hidden=0 default=<null>
+              column catchupCursor type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column type type=INTEGER notnull=1 pk=0 hidden=0 default=1
+              column isHidden type=INTEGER notnull=1 pk=0 hidden=0 default=0
+              column title type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column pictureBlobID type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column pictureThumbnailBlobID type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column pictureThumbnailBlurhash type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column coverPictureBlobID type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column coverPictureThumbnailBlobID type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column coverPictureThumbnailBlurhash type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column rosterMemberCount type=INTEGER notnull=1 pk=0 hidden=0 default=0
+              column rosterVersion type=INTEGER notnull=1 pk=0 hidden=0 default=0
+              column rules type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column viewerState type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column creator type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column useE2Ee type=INTEGER notnull=1 pk=0 hidden=0 default=0
+              column isPrivate type=INTEGER notnull=1 pk=0 hidden=0 default=0
+              column pinCount type=INTEGER notnull=1 pk=0 hidden=0 default=0
+              column pinVersion type=INTEGER notnull=1 pk=0 hidden=0 default=0
+              column pinLatest type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_conversation_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+            table conversation_history_gap type=table wr=1 strict=0
+              column conversationId type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column belowId type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column aboveId type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_conversation_history_gap_1 unique=1 origin=pk partial=0
+                on conversationId desc=0 coll=BINARY
+            table conversation_member type=table wr=0 strict=0
+              column conversationId type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column userId type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column displayName type=TEXT notnull=1 pk=0 hidden=0 default=<null>
+              column phoneE164 type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column readPointer type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column readPointerTimestamp type=REAL notnull=0 pk=0 hidden=0 default=<null>
+              column profilePictureBlobID type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column profilePictureThumbnailBlobID type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column profilePictureThumbnailBlurhash type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column username type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column readPointerUnreadSeq type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              index index_conversation_member_on_conversationid unique=0 origin=c partial=0
+                on conversationId desc=0 coll=BINARY
+            table conversation_message type=table wr=1 strict=0
+              column conversationId type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column id type=INTEGER notnull=1 pk=2 hidden=0 default=<null>
+              column senderId type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column kind type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column text type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column quarks type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column nativeAmount type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column currency type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column mint type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column cashAction type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column date type=REAL notnull=1 pk=0 hidden=0 default=<null>
+              column unreadSeq type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column eventSequence type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column clientMessageID type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column repliedToId type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column lastEditedTs type=REAL notnull=0 pk=0 hidden=0 default=<null>
+              column deletedBy type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column deletedAt type=REAL notnull=0 pk=0 hidden=0 default=<null>
+              column encryptedScheme type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column encryptedNonce type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column encryptedCiphertext type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column decryptFailure type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column reactionsJson type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column mediaJson type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column linkPreviewJson type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column systemUserId type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column systemAdmittedBy type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column systemInvitedBy type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column cashPaymentsJson type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column cashReceiverId type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column cashReturnOffer type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column cashReturnOfId type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column paymentRequestId type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_conversation_message_1 unique=1 origin=pk partial=0
+                on conversationId desc=0 coll=BINARY
+                on id desc=0 coll=BINARY
+            table group_membership type=table wr=1 strict=0
+              column conversationId type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              index sqlite_autoindex_group_membership_1 unique=1 origin=pk partial=0
+                on conversationId desc=0 coll=BINARY
+            """),
         Entry(.groupKeys, version: 1, """
             table groupKeyEnvelope type=table wr=1 strict=0
               column conversationID type=BLOB notnull=1 pk=1 hidden=0 default=<null>

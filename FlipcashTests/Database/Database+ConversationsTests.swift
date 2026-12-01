@@ -908,13 +908,17 @@ struct DatabaseConversationsTests {
         #expect(loaded.members == members)
     }
 
-    @Test("A store from before the unreadSeq column gains it on open, and its pointers read back unset")
-    func readPointerUnreadSeqColumnIsAddedOnOpen() throws {
+    @Test("A store at chat version 1 gains the unreadSeq column on open, and its pointers read back unset")
+    func readPointerUnreadSeqColumnIsAddedByChatStep() throws {
         let (database, url) = try Database.makeTemp()
         defer { Database.removeTemp(at: url) }
         let member = ConversationMember(userID: selfID, displayName: "Self", readPointer: MessageID(value: 4), readPointerUnreadSeq: 2)
         try database.upsertConversation(conversation(byte: 1, members: [member]))
-        try Connection(url.path).run("ALTER TABLE conversation_member DROP COLUMN readPointerUnreadSeq")
+        do {
+            let raw = try Connection(url.path)
+            try raw.run("ALTER TABLE conversation_member DROP COLUMN readPointerUnreadSeq")
+            try raw.run("UPDATE store_version SET version = 1, compatible = 1 WHERE unit = ?", StoreUnit.chat.rawValue)
+        }
 
         let reopened = try Database(url: url)
         let loaded = try #require(try reopened.getConversations().first?.members.first)
@@ -923,8 +927,6 @@ struct DatabaseConversationsTests {
 
         try reopened.upsertConversation(conversation(byte: 1, members: [member]))
         #expect(try reopened.getConversations().first?.members.first?.readPointerUnreadSeq == 2)
-        // A second open finds the column and leaves it alone.
-        _ = try Database(url: url)
     }
 
     @Test("A group's creator and use_e2ee round-trip; a DM's nil creator round-trips as nil")

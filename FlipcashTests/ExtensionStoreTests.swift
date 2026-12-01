@@ -117,7 +117,7 @@ struct ExtensionStoreTests: StoreTesting {
         }
 
         #expect(outcome == .wrote)
-        #expect(try recorded(.chat, at: location) == 1)
+        #expect(try recorded(.chat, at: location) == shippedChat)
         for unit in StoreUnit.allCases where unit != .chat {
             #expect(try recorded(unit, at: location) == nil, "\(unit) has no row until the app opens")
         }
@@ -127,7 +127,7 @@ struct ExtensionStoreTests: StoreTesting {
         defer { try? app.close() }
         #expect(app.bootstrap.rebuilt == cacheUnits)
         #expect(app.bootstrap.unrecognized.isEmpty)
-        #expect(app.bootstrap.versions == allAt(1))
+        #expect(app.bootstrap.versions == shippedVersions)
         #expect(try app.messagesWindow(conversationID: conversationID, limit: 10).map(\.id.value) == [1])
         #expect(try app.getConversationMessages(conversationID: StoreFixtureV71.groupID) == StoreFixtureV71.expectedGroupMessages)
         #expect(try app.getGroupMemberships() == StoreFixtureV71.expectedMemberships)
@@ -146,7 +146,7 @@ struct ExtensionStoreTests: StoreTesting {
         }
 
         #expect(outcome == .wrote)
-        #expect(try recorded(.chat, at: location) == 2)
+        #expect(try recorded(.chat, at: location) == shippedChat + 1)
         let raw = try Connection(location.files(owner: owner).database.path)
         #expect(try columns(of: "conversation_message", in: raw).contains("testFlag"))
         #expect(try storeTables(at: location) == before)
@@ -166,7 +166,7 @@ struct ExtensionStoreTests: StoreTesting {
         }
 
         #expect(outcome == .versionMismatch(unit: .chat))
-        #expect(try recorded(.chat, at: location) == 1)
+        #expect(try recorded(.chat, at: location) == shippedChat)
         let raw = try Connection(location.files(owner: owner).database.path)
         #expect(!(try columns(of: "conversation_message", in: raw).contains("testFlag")))
         #expect(try storeTables(at: location) == before)

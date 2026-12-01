@@ -148,7 +148,13 @@ nonisolated public struct StoreSchema: Sendable {
     /// The registry this build ships.
     public static let current = StoreSchema(
         durable: [
-            .baseline(.chat),
+            DurableUnit(.chat, steps: [
+                // Older code writes members without the column, which reads NULL: an unknown unreadSeq.
+                Step(2, kind: .schema, compatible: 1) { try addReadPointerUnreadSeq(in: $0) },
+            ]) { writer in
+                try createBaseline(.chat, in: writer)
+                try addReadPointerUnreadSeq(in: writer)
+            },
             .baseline(.groupKeys),
             .baseline(.contacts),
         ],

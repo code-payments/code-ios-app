@@ -51,7 +51,8 @@ struct StoreOpenerTests: StoreTesting {
         #expect(harness.reports.storeErrors.isEmpty)
         try expectFixtureDurableRows(in: opened.database)
         try expectFixtureTypedReads(in: opened.database)
-        #expect(try harness.versionFileContents() == "71")
+        // `chat` ships past its baseline, so the opener removes the file older builds read.
+        #expect(!FileManager.default.fileExists(atPath: harness.files.version.path))
     }
 
     @Test("a durable table altered before store_version rebuilds only its unit, reported once")
@@ -80,11 +81,11 @@ struct StoreOpenerTests: StoreTesting {
         defer { harness.remove() }
         try harness.copyFixture()
 
-        _ = harness.opener().open(owner: harness.owner, files: harness.files, writeGuard: .none)
+        _ = harness.opener(schema: baselineRegistry).open(owner: harness.owner, files: harness.files, writeGuard: .none)
         #expect(try harness.versionFileContents() == "71")
 
         let bumped = registry(chat: [
-            StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
+            StoreSchema.Step(shippedChat + 1, kind: .schema, compatible: 1) { db in
                 try db.run("ALTER TABLE conversation_message ADD COLUMN testFlag INTEGER NOT NULL DEFAULT 0")
             },
         ])
@@ -139,7 +140,7 @@ struct StoreOpenerTests: StoreTesting {
         let harness = try Harness()
         defer { harness.remove() }
         try harness.copyFixture()
-        let opener = harness.opener(schema: registry(chat: [step], createChat: createChatBaseline))
+        let opener = harness.opener(schema: registry(chat: [step], createChat: createShippedChat))
 
         for launch in 1..<StoreOpener.failuresBeforeRebuild {
             let opened = opener.open(owner: harness.owner, files: harness.files, writeGuard: .none)
@@ -234,7 +235,7 @@ struct StoreOpenerTests: StoreTesting {
         #expect(opened.fallback == nil)
         #expect(opened.rebuilt == Set(StoreUnit.allCases))
         #expect(harness.reports.entries.contains { $0.reason == "Store file unreadable, rebuilding it" })
-        #expect(try recordedVersion(of: .chat, in: opened.database.reader) == 1)
+        #expect(try recordedVersion(of: .chat, in: opened.database.reader) == shippedChat)
     }
 
     // MARK: - In memory -
@@ -258,18 +259,18 @@ struct StoreOpenerTests: StoreTesting {
         let database = try Database(inMemory: .current)
 
         try expectWritesAreReadable(in: database)
-        #expect(try recordedVersion(of: .chat, in: database.reader) == 1)
+        #expect(try recordedVersion(of: .chat, in: database.reader) == shippedChat)
     }
 
     // MARK: - Helpers -
 
     /// Succeeds on an empty `conversation_message` and fails on the fixture's, whose group has several messages.
-    private static let stepFailingOnRows = StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
+    private static let stepFailingOnRows = StoreSchema.Step(StoreSchema.current.version(of: .chat) + 1, kind: .schema, compatible: 1) { db in
         try db.run("CREATE UNIQUE INDEX conversation_message_one_per_conversation ON conversation_message (conversationId)")
     }
 
     /// Fails on any store, as a step using SQL this device's SQLite doesn't support would.
-    private static let stepFailingEverywhere = StoreSchema.Step(2, kind: .schema, compatible: 1) { db in
+    private static let stepFailingEverywhere = StoreSchema.Step(StoreSchema.current.version(of: .chat) + 1, kind: .schema, compatible: 1) { db in
         try db.run("ALTER TABLE no_such_table ADD COLUMN probe INTEGER")
     }
 

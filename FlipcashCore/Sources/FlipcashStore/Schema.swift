@@ -551,6 +551,12 @@ nonisolated extension StoreSchema {
         }
     }
 
+    /// Adds `conversation_member.readPointerUnreadSeq`, the change `chat` version 2 makes.
+    static func addReadPointerUnreadSeq(in writer: Connection) throws {
+        let conversationMemberTable = ConversationMemberTable()
+        try writer.run(conversationMemberTable.table.addColumn(conversationMemberTable.readPointerUnreadSeq))
+    }
+
     private static func createChat(in writer: Connection) throws {
         let conversationTable = ConversationTable()
         let groupMembershipTable = GroupMembershipTable()
