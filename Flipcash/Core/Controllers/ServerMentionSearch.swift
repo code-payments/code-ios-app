@@ -7,6 +7,7 @@
 
 import Foundation
 import FlipcashCore
+import FlipcashStore
 
 nonisolated private let logger = Logger(label: "flipcash.mention-search")
 
@@ -48,6 +49,15 @@ final class ServerMentionSearch: RosterSearchSource {
         self.owner = owner
         self.blockedUserIDs = blockedUserIDs
         self.cache = cache
+    }
+
+    /// The `cache` a signed-in session passes to ``init(fetching:owner:blockedUserIDs:cache:)``,
+    /// merging each suggestion's profile into the row `database` holds for that user.
+    ///
+    /// A suggestion embeds only part of a profile — no bio or cover picture — so writing it whole
+    /// would erase what the profile screen cached.
+    nonisolated static func profileCache(in database: Database) -> @Sendable (Profile, UserID) throws -> Void {
+        { profile, userID in try database.mergeUserProfiles([userID: profile]) }
     }
 
     func prepare(chatID: ConversationID) async -> Bool {

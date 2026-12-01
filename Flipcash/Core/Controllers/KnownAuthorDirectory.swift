@@ -41,8 +41,12 @@ final class KnownAuthorDirectory {
 
     /// Senders already asked about, so a transcript that re-maps mid-fetch does not ask again and a
     /// user the server has no name for, or doesn't know, is asked once rather than on every tick. A
-    /// failed request is removed again, so reopening the chat retries it.
+    /// failed request is removed again, and its senders wait out ``retryBackoff`` in ``retryAt``.
     @ObservationIgnored private var requested: Set<UserID> = []
+
+    /// When each sender whose request failed may be asked about again. A view that asks on every
+    /// evaluation would otherwise resend them on every redraw for as long as the server fails.
+    @ObservationIgnored private var retryAt: [UserID: ContinuousClock.Instant] = [:]
 
     /// Senders waiting for the next request, in the order they were first asked about.
     @ObservationIgnored private(set) var pending: [UserID] = []
@@ -62,14 +66,22 @@ final class KnownAuthorDirectory {
     /// The reload in flight, so concurrent requests collapse onto one read of the same store.
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
 
+    /// The current time. Injected so a test can move past ``retryBackoff`` without waiting it out.
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
+
+    /// How long a sender whose request failed waits before it can be asked about again.
+    nonisolated static let retryBackoff: Duration = .seconds(30)
+
     init(
         read: @escaping @Sendable () throws -> [UserID: ConversationMember],
         fetch: @escaping ([UserID]) async throws -> [Profile],
-        cache: @escaping @Sendable ([UserID: Profile]) throws -> Void
+        cache: @escaping @Sendable ([UserID: Profile]) throws -> Void,
+        now: @escaping () -> ContinuousClock.Instant = { .now }
     ) {
         self.read = read
         self.fetch = fetch
         self.cache = cache
+        self.now = now
     }
 
     convenience init(database: Database, flipClient: FlipClient, owner: KeyPair) {
@@ -130,13 +142,19 @@ final class KnownAuthorDirectory {
     /// Names the senders ``reload()`` could not, by fetching their profiles and caching them.
     ///
     /// Each sender is asked about once per launch: a chat roster is the cheaper source and wins, so
-    /// only the ids it leaves out are fetched, and an id that comes back nameless is not asked again.
-    /// Senders go out in `GetProfiles` requests of up to ``ProfileBatch/maxUserIDs``, one request at
-    /// a time; a call made while one is in flight waits for it, and its senders join the next.
+    /// only the ids it leaves out or holds with no name are fetched, and an id that comes back
+    /// nameless is not asked again. A failed request is retried no sooner than ``retryBackoff``
+    /// after it failed. Senders go out in `GetProfiles` requests of up to
+    /// ``ProfileBatch/maxUserIDs``, one request at a time; a call made while one is in flight waits
+    /// for it, and its senders join the next.
     func resolve(_ userIDs: some Sequence<UserID>) async {
         var added = false
-        for userID in userIDs where snapshot.membersByUserID[userID] == nil {
+        // A cached row with no name is a sender who had none when it was written — the push
+        // extension caches those — so it is asked about again rather than trusted for good.
+        for userID in userIDs where snapshot.membersByUserID[userID]?.displayName.isEmpty ?? true {
+            if let retryAt = retryAt[userID], now() < retryAt { continue }
             guard requested.insert(userID).inserted else { continue }
+            retryAt[userID] = nil
             pending.append(userID)
             added = true
         }
@@ -159,18 +177,19 @@ final class KnownAuthorDirectory {
     /// Caches the named profiles in `batch` and reloads, holding nameless ones for this launch.
     private func land(_ batch: ProfileBatch, asked: [UserID]) async {
         if let error = batch.error {
-            // Their rows stay unattributed, and the next open asks again.
+            // Their rows stay unattributed until a request after the backoff names them.
             logger.info("Failed to fetch chat authors' profiles", metadata: [
                 "count": "\(batch.failed.count)",
                 "error": "\(error)",
             ])
         }
+        let failedAt = now()
         var named: [UserID: Profile] = [:]
         var foundNameless = false
         for userID in asked {
             if batch.failed.contains(userID) {
-                // The next open asks again.
                 requested.remove(userID)
+                retryAt[userID] = failedAt + Self.retryBackoff
                 continue
             }
             guard let profile = batch.profiles[userID] else {
