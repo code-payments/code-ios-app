@@ -34,7 +34,9 @@ jobs:
   large-text:
     name: Large-text snapshots and audit
     runs-on: macos-15
-    timeout-minutes: 60
+    # The app job's cache comes from another Xcode, so this build only gets its
+    # SwiftPM clones and compiles cold, about 13 min longer than from a warm seed.
+    timeout-minutes: 75
     env:
       CI_XCODE_VERSION: "26.3"
       CI_SIMULATOR_DEVICE: iPhone 17 Pro
@@ -43,6 +45,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Select the newest installed Xcode
+        id: xcode
         run: |
           set -euo pipefail
           XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
@@ -50,17 +53,18 @@ jobs:
             sudo xcode-select -s "$XCODE"
           fi
           xcodebuild -version
+          echo "build=$(xcodebuild -version | sed -n 's/^Build version //p')" >> "$GITHUB_OUTPUT"
           VERSION=$(xcodebuild -version | sed -n 's/^Xcode //p')
           if [ "$VERSION" != "$CI_XCODE_VERSION" ]; then
             echo "::warning::Xcode is $VERSION, CI_XCODE_VERSION says $CI_XCODE_VERSION. Update it so Scripts/test.sh --ci-destination warns on the right version."
           fi
 
       # The same key as "Flipcash build and tests" in vectors.yml, so this job reads
-      # the DerivedData seed main saves there. It never saves one of its own: its
-      # build holds the UI-test account key.
+      # the DerivedData seed main saves there when both jobs run the same Xcode
+      # build. It never saves one of its own: its build holds the UI-test account key.
       - name: Cache key
         id: key
-        run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+        run: echo "dd=app-dd-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore app DerivedData
         id: restore

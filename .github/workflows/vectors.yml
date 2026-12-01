@@ -111,15 +111,18 @@ jobs:
   # ------------------------------------------------------------- app build --
   app:
     name: Flipcash build and tests
-    runs-on: macos-15
-    # The app build and its 1664 tests took 22 of the previous 30 on a quiet
-    # run, which leaves nothing for a slow runner.
-    timeout-minutes: 60
+    # Swift Testing in Xcode 27 retries only the test that failed. On Xcode 26 the
+    # test plan's retryOnFailure reruns all 4,445 tests for one flaky failure.
+    runs-on: xcode-27
+    # Without a warm cache this image built for 32-36 min, and one such run used
+    # all of the previous 60 (runs 46685927467, 46720139364). PR runs never save a
+    # cache, so a PR builds cold until main has saved one for this Xcode build.
+    timeout-minutes: 75
     # The cases "App tests" skips and "Quarantined app tests" runs, one test ID per
     # line, each with the reason it's here:
-    # - openPanel_sitsAbovePlus fails every time on this runner: its 90 s waitUntil
-    #   never sees the open panel's pixels above the bar on Xcode 26.3 (3 of 3
-    #   tries, run 41674530406). It passes in about 2 s locally on Xcode 27.2.
+    # - openPanel_sitsAbovePlus fails every time on Xcode 26.3: its 90 s waitUntil
+    #   never sees the open panel's pixels above the bar (3 of 3 tries, run
+    #   41674530406). It passes in about 2 s locally on Xcode 27.2.
     # - barSwitch_fadesTitleAndSettlesOnOne fails some runs, with either argument,
     #   and one failure makes the test plan's retryOnFailure rerun the whole suite.
     #   It was the failure in 6 of the 7 runs on Nov 29-30 whose App tests took
@@ -132,6 +135,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Select the newest installed Xcode
+        id: xcode
         run: |
           set -euo pipefail
           XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
@@ -139,12 +143,14 @@ jobs:
             sudo xcode-select -s "$XCODE"
           fi
           xcodebuild -version
+          echo "build=$(xcodebuild -version | sed -n 's/^Build version //p')" >> "$GITHUB_OUTPUT"
 
       # Hashed before the build: afterwards .derived/ holds the SwiftPM checkouts,
-      # whose Package.swift files would change the hash.
+      # whose Package.swift files would change the hash. The Xcode build is in the
+      # key, so a seed from another Xcode only matches the last restore key.
       - name: Cache key
         id: key
-        run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+        run: echo "dd=app-dd-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
 
       # Restored everywhere, saved only off pull_request: a multi-GB cache per PR
       # push would evict the main-branch seed that every PR starts from. Checkout
@@ -162,10 +168,10 @@ jobs:
             app-dd-${{ runner.os }}-
 
       # The last restore key brings back a build made against other package
-      # versions; keep only its SwiftPM clones (see "Drop build products restored
-      # from other packages" in the vectors job). Runs on push too: main computes the
-      # new package hash on merge and takes the same fallback, and a failed build
-      # never saves a fresh seed.
+      # versions or by another Xcode; keep only its SwiftPM clones (see "Drop build
+      # products restored from other packages" in the vectors job). Runs on push
+      # too: main computes the new package hash on merge and takes the same
+      # fallback, and a failed build never saves a fresh seed.
       - name: Drop build products restored from other packages
         if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
         run: find .derived/app -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
