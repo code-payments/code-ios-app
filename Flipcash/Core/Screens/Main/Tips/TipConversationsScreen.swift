@@ -557,10 +557,15 @@ struct TipConversationRow: View {
         let hasUnreadMessages = conversationController.hasUnreadMessages(conversation)
         let unreadMessageCount = hasUnreadMessages ? conversationController.unreadCount(for: conversation) : nil
         let subtitle = joinRequests.subtitle(preview: self.subtitle, hasUnreadMessages: hasUnreadMessages)
-        // Marked unread counts only when nothing is unread: it lights the dot, and a real unread
-        // count still goes to VoiceOver.
+        // Marked unread counts only when nothing is unread: it draws the dot when no request adds a
+        // number, and a real unread count still goes to VoiceOver.
         let isMarkedUnread = !hasUnreadMessages && conversationController.isMarkedUnread(conversation.id)
-        let hasUnread = hasUnreadMessages || joinRequests.count > 0 || isMarkedUnread
+        let unreadMark = ChatRowUnreadMark(
+            hasUnreadMessages: hasUnreadMessages,
+            unreadMessageCount: unreadMessageCount,
+            joinRequests: joinRequests,
+            isMarkedUnread: isMarkedUnread
+        )
         // A pending request moves the row up, so the time shown is the one it sorts by.
         let timestamp = conversationController.chatListJoinRequests(for: conversation.id)
             .sortTime(after: conversation.lastActivity)
@@ -592,7 +597,7 @@ struct TipConversationRow: View {
             RecipientRowAccessory(
                 timestamp: timestamp,
                 isUnknown: false,
-                hasUnread: hasUnread
+                unreadMark: unreadMark
             )
         }
         .accessibilityIdentifier(chatTypeIdentifier)
