@@ -18,7 +18,7 @@ nonisolated private let logger = Logger(label: "flipcash.known-authors")
 /// one — and the contract carries no roster RPC, so a sender outside that subset arrives as a bare
 /// user id and their rows would draw unattributed. ``reload()`` answers from what the device already
 /// holds: every chat roster row in the store, and every profile it has fetched. ``resolve(_:)``
-/// covers the rest by user id through `Profile.GetProfile`, which is public for any user, and caches
+/// covers the rest by user id through `Profile.GetProfiles`, which is public for any user, and caches
 /// what it gets so the next launch names that sender without a round trip.
 @MainActor
 @Observable
@@ -31,18 +31,25 @@ final class KnownAuthorDirectory {
     /// is no fake to hand a test.
     @ObservationIgnored private let read: @Sendable () throws -> [UserID: ConversationMember]
 
-    /// Fetches one user's public profile. Injected for the same reason `read` is — `FlipClient`
-    /// holds a live gRPC channel.
-    @ObservationIgnored private let fetch: (UserID) async throws -> Profile
+    /// Sends one `GetProfiles` request for up to ``ProfileBatch/maxUserIDs`` users. Injected for the
+    /// same reason `read` is — `FlipClient` holds a live gRPC channel.
+    @ObservationIgnored private let fetch: ([UserID]) async throws -> [Profile]
 
-    /// Writes a fetched profile into the local cache, which is what ``reload()`` then reads it back
+    /// Merges fetched profiles into the local cache, which is what ``reload()`` then reads them back
     /// out of — the fetch and the table stay one source rather than two.
-    @ObservationIgnored private let cache: @Sendable (Profile, UserID) throws -> Void
+    @ObservationIgnored private let cache: @Sendable ([UserID: Profile]) throws -> Void
 
     /// Senders already asked about, so a transcript that re-maps mid-fetch does not ask again and a
-    /// user the server has no name for is asked once rather than on every tick. A failed request is
-    /// removed again, so reopening the chat retries it.
+    /// user the server has no name for, or doesn't know, is asked once rather than on every tick. A
+    /// failed request is removed again, so reopening the chat retries it.
     @ObservationIgnored private var requested: Set<UserID> = []
+
+    /// Senders waiting for the next request, in the order they were first asked about.
+    @ObservationIgnored private(set) var pending: [UserID] = []
+
+    /// The fetch in flight. Senders asked about while it runs join ``pending`` and go out in its
+    /// next request, so a transcript that asks one row at a time still costs one request a window.
+    @ObservationIgnored private var drainTask: Task<Void, Never>?
 
     /// Senders whose profile came back with no display name, held for this launch only. They still
     /// need a row attributed to them — under their handle or the generic fallback — but caching them
@@ -57,8 +64,8 @@ final class KnownAuthorDirectory {
 
     init(
         read: @escaping @Sendable () throws -> [UserID: ConversationMember],
-        fetch: @escaping (UserID) async throws -> Profile,
-        cache: @escaping @Sendable (Profile, UserID) throws -> Void
+        fetch: @escaping ([UserID]) async throws -> [Profile],
+        cache: @escaping @Sendable ([UserID: Profile]) throws -> Void
     ) {
         self.read = read
         self.fetch = fetch
@@ -68,8 +75,8 @@ final class KnownAuthorDirectory {
     convenience init(database: Database, flipClient: FlipClient, owner: KeyPair) {
         self.init(
             read: { try database.knownMembers() },
-            fetch: { try await flipClient.fetchProfile(userID: $0, owner: owner) },
-            cache: { try database.upsertUserProfile($0, userID: $1) }
+            fetch: { try await flipClient.fetchProfiles(userIDs: $0, owner: owner) },
+            cache: { try database.mergeUserProfiles($0) }
         )
     }
 
@@ -122,56 +129,80 @@ final class KnownAuthorDirectory {
 
     /// Names the senders ``reload()`` could not, by fetching their profiles and caching them.
     ///
-    /// One request per sender per launch: a chat roster is the cheaper source and wins, so only the
-    /// ids it leaves out cost a round trip, and an id that comes back nameless is not asked again.
-    /// The requests run in sequence — a window rarely holds more than a handful of unnamed senders,
-    /// and a burst of them at open would contend with the messages the screen is still loading.
+    /// Each sender is asked about once per launch: a chat roster is the cheaper source and wins, so
+    /// only the ids it leaves out are fetched, and an id that comes back nameless is not asked again.
+    /// Senders go out in `GetProfiles` requests of up to ``ProfileBatch/maxUserIDs``, one request at
+    /// a time; a call made while one is in flight waits for it, and its senders join the next.
     func resolve(_ userIDs: some Sequence<UserID>) async {
-        var missing: [UserID] = []
+        var added = false
         for userID in userIDs where snapshot.membersByUserID[userID] == nil {
             guard requested.insert(userID).inserted else { continue }
-            missing.append(userID)
+            pending.append(userID)
+            added = true
         }
-        guard !missing.isEmpty else { return }
+        guard added else { return }
+        let task = drainTask ?? Task { await drain() }
+        drainTask = task
+        await task.value
+    }
 
-        var fetched: [(userID: UserID, profile: Profile)] = []
-        var foundNameless = false
-        for userID in missing {
-            do {
-                let profile = try await fetch(userID)
-                guard profile.displayName?.isEmpty == false else {
-                    nameless[userID] = ConversationMember(
-                        userID: userID,
-                        displayName: "",
-                        profilePicture: profile.profilePicture,
-                        username: profile.username
-                    )
-                    foundNameless = true
-                    continue
-                }
-                fetched.append((userID, profile))
-            } catch {
-                // Their rows stay unattributed, and the next open asks again.
-                requested.remove(userID)
-                logger.info("Failed to fetch a chat author's profile", metadata: [
-                    "userID": "\(userID)",
-                    "error": "\(error)",
-                ])
-            }
+    /// Fetches ``pending`` until it is empty, including senders that join while a request runs.
+    private func drain() async {
+        while !pending.isEmpty {
+            let asked = pending
+            pending = []
+            await land(ProfileBatch.fetch(asked, using: fetch), asked: asked)
         }
-        guard !fetched.isEmpty else {
+        drainTask = nil
+    }
+
+    /// Caches the named profiles in `batch` and reloads, holding nameless ones for this launch.
+    private func land(_ batch: ProfileBatch, asked: [UserID]) async {
+        if let error = batch.error {
+            // Their rows stay unattributed, and the next open asks again.
+            logger.info("Failed to fetch chat authors' profiles", metadata: [
+                "count": "\(batch.failed.count)",
+                "error": "\(error)",
+            ])
+        }
+        var named: [UserID: Profile] = [:]
+        var foundNameless = false
+        for userID in asked {
+            if batch.failed.contains(userID) {
+                // The next open asks again.
+                requested.remove(userID)
+                continue
+            }
+            guard let profile = batch.profiles[userID] else {
+                // A user the server doesn't know, held nameless like one it has no name for, so
+                // the transcript doesn't ask again on every tick.
+                nameless[userID] = ConversationMember(userID: userID, displayName: "")
+                foundNameless = true
+                continue
+            }
+            guard profile.displayName?.isEmpty == false else {
+                nameless[userID] = ConversationMember(
+                    userID: userID,
+                    displayName: "",
+                    profilePicture: profile.profilePicture,
+                    username: profile.username
+                )
+                foundNameless = true
+                continue
+            }
+            named[userID] = profile
+        }
+        guard !named.isEmpty else {
             if foundNameless { await reload() }
             return
         }
 
-        let landed = fetched
+        let landed = named
         await Task.detached { [cache] in
-            for entry in landed {
-                do {
-                    try cache(entry.profile, entry.userID)
-                } catch {
-                    logger.info("Failed to cache a chat author's profile", metadata: ["error": "\(error)"])
-                }
+            do {
+                try cache(landed)
+            } catch {
+                logger.info("Failed to cache chat authors' profiles", metadata: ["error": "\(error)"])
             }
         }.value
 

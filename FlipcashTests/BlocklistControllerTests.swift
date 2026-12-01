@@ -19,10 +19,12 @@ struct BlocklistControllerTests {
         var page: [BlockedUserProfile] = []
         var blocked: [UserID] = []
         var unblocked: [UserID] = []
-        /// When set, `getBlockedUserProfiles()` throws this instead of returning `page`.
+        /// When set, `getBlockedUserProfiles(cached:)` throws this instead of returning `page`.
         var error: Error?
         /// How many times the list has been pulled from the backend.
         private(set) var calls = 0
+        /// The list the controller showed when it last pulled.
+        private(set) var lastCached: [BlockedUserProfile] = []
 
         /// When true, each pull parks until ``open()``. The latch stays open afterwards so
         /// a pull that arrives late resumes rather than hanging the test.
@@ -37,8 +39,9 @@ struct BlocklistControllerTests {
             resuming.forEach { $0.resume() }
         }
 
-        func getBlockedUserProfiles() async throws -> [BlockedUserProfile] {
+        func getBlockedUserProfiles(cached: [BlockedUserProfile]) async throws -> [BlockedUserProfile] {
             calls += 1
+            lastCached = cached
             if gated, !isOpen {
                 await withCheckedContinuation { waiting.append($0) }
             }
@@ -136,29 +139,29 @@ struct BlocklistControllerTests {
 @MainActor
 struct BlocklistResolutionTests {
 
-    /// Resolves canned profiles, recording how many resolutions were ever in flight at
-    /// once. Each one suspends, so a concurrent resolver overlaps them and a serial one
-    /// cannot.
+    /// Answers `GetProfiles` requests with canned profiles, recording each request.
     @MainActor
     final class Resolver {
-        private(set) var peakInFlight = 0
-        private(set) var fetched: [UserID] = []
-        private var inFlight = 0
+        private(set) var requests: [[UserID]] = []
 
-        /// Users whose profile fetch fails.
-        var failing: Set<UserID> = []
-        /// Suspensions before a user's profile returns, used to make completion order
-        /// differ from the order the entries came in.
-        var suspensions: [UserID: Int] = [:]
+        /// When set, every request throws.
+        var failsEveryRequest = false
+        /// Users the server doesn't know, which the response leaves out.
+        var omitted: Set<UserID> = []
 
-        func fetch(_ userID: UserID) async throws -> Profile {
-            fetched.append(userID)
-            inFlight += 1
-            peakInFlight = max(peakInFlight, inFlight)
-            for _ in 0..<(suspensions[userID] ?? 2) { await Task.yield() }
-            inFlight -= 1
-            if failing.contains(userID) { throw URLError(.timedOut) }
-            return Profile(displayName: "name-\(userID.uuidString.prefix(8))", phone: Optional<Phone>.none, email: nil)
+        /// Returns the profiles in reverse, so a resolver that matched them by position
+        /// would put names on the wrong rows.
+        func fetch(_ userIDs: [UserID]) async throws -> [Profile] {
+            requests.append(userIDs)
+            await Task.yield()
+            if failsEveryRequest { throw URLError(.timedOut) }
+            return userIDs.reversed().filter { !omitted.contains($0) }.map {
+                Profile(displayName: Self.name(for: $0), phone: Optional<Phone>.none, email: nil, userID: $0)
+            }
+        }
+
+        static func name(for userID: UserID) -> String {
+            "name-\(userID.uuidString.prefix(8))"
         }
     }
 
@@ -168,53 +171,69 @@ struct BlocklistResolutionTests {
         }
     }
 
-    @Test("resolves profiles concurrently, up to the window")
-    func resolvesConcurrently() async {
-        let resolver = Resolver()
-        let blocked = entries(12)
-
-        let profiles = await FlipBlocklisting.resolve(blocked, concurrency: 4) { try await resolver.fetch($0) }
-
-        #expect(profiles.count == 12)
-        #expect(resolver.peakInFlight == 4)
+    private func shown(_ entry: BlockedUserEntry, as name: String) -> BlockedUserProfile {
+        BlockedUserProfile(userID: entry.userID, blockedAt: entry.blockedAt, displayName: name, avatarBlurhash: "LEHV6n")
     }
 
-    @Test("keeps the server's order whatever order profiles come back in")
-    func preservesServerOrder() async {
+    @Test("101 blocked users resolve in two requests")
+    func resolve_101Users_twoRequests() async {
+        let resolver = Resolver()
+        let blocked = entries(101)
+
+        let profiles = await FlipBlocklisting.resolve(blocked, cached: []) { try await resolver.fetch($0) }
+
+        #expect(resolver.requests.map(\.count) == [100, 1])
+        #expect(profiles.count == 101)
+    }
+
+    @Test("Each blocked user is asked about once, even when listed twice")
+    func resolve_repeatedUser_askedOnce() async {
+        let resolver = Resolver()
+        let blocked = entries(3)
+
+        _ = await FlipBlocklisting.resolve(blocked + [blocked[0]], cached: []) { try await resolver.fetch($0) }
+
+        #expect(resolver.requests == [blocked.map(\.userID)])
+    }
+
+    @Test("Names land on their own rows, in the server's order, whatever order the response uses")
+    func resolve_matchesProfilesByUserID() async {
         let resolver = Resolver()
         let blocked = entries(6)
-        // Earlier entries take longest, so completion order is the reverse of input order.
-        for (index, entry) in blocked.enumerated() {
-            resolver.suspensions[entry.userID] = (blocked.count - index) * 3
-        }
 
-        let profiles = await FlipBlocklisting.resolve(blocked, concurrency: 6) { try await resolver.fetch($0) }
+        let profiles = await FlipBlocklisting.resolve(blocked, cached: []) { try await resolver.fetch($0) }
 
         #expect(profiles.map(\.userID) == blocked.map(\.userID))
         #expect(profiles.map(\.blockedAt) == blocked.map(\.blockedAt))
+        #expect(profiles.map(\.displayName) == blocked.map { Resolver.name(for: $0.userID) })
     }
 
-    @Test("fetches each blocked user exactly once")
-    func fetchesEachUserOnce() async {
+    @Test("A failed request keeps the names already shown and falls back only where there are none")
+    func resolve_failedRequest_keepsShownNames() async {
         let resolver = Resolver()
-        let blocked = entries(9)
-
-        _ = await FlipBlocklisting.resolve(blocked, concurrency: 4) { try await resolver.fetch($0) }
-
-        #expect(Set(resolver.fetched) == Set(blocked.map(\.userID)))
-        #expect(resolver.fetched.count == blocked.count)
-    }
-
-    @Test("a failed profile keeps the entry under the fallback name")
-    func failedProfileKeepsEntry() async {
-        let resolver = Resolver()
+        resolver.failsEveryRequest = true
         let blocked = entries(3)
-        resolver.failing = [blocked[1].userID]
+        let cached = [shown(blocked[0], as: "Ada"), shown(blocked[2], as: "Grace")]
 
-        let profiles = await FlipBlocklisting.resolve(blocked, concurrency: 4) { try await resolver.fetch($0) }
+        let profiles = await FlipBlocklisting.resolve(blocked, cached: cached) { try await resolver.fetch($0) }
 
+        #expect(resolver.requests.count == 1)
         #expect(profiles.map(\.userID) == blocked.map(\.userID))
-        #expect(profiles[1].displayName == ConversationController.fallbackCounterpartName)
-        #expect(profiles[0].displayName != ConversationController.fallbackCounterpartName)
+        #expect(profiles.map(\.displayName) == ["Ada", ConversationController.fallbackCounterpartName, "Grace"])
+        #expect(profiles[0].avatarBlurhash == "LEHV6n")
+    }
+
+    @Test("A user the response leaves out keeps the name already shown")
+    func resolve_omittedUser_keepsShownName() async {
+        let resolver = Resolver()
+        let blocked = entries(2)
+        resolver.omitted = [blocked[1].userID]
+
+        let profiles = await FlipBlocklisting.resolve(blocked, cached: [shown(blocked[1], as: "Grace")]) {
+            try await resolver.fetch($0)
+        }
+
+        #expect(profiles[0].displayName == Resolver.name(for: blocked[0].userID))
+        #expect(profiles[1].displayName == "Grace")
     }
 }

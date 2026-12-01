@@ -625,32 +625,19 @@ final class NotificationService: UNNotificationServiceExtension {
         return names
     }
 
-    /// Display names for `userIDs` from their profiles, saved to the shared store so the next push
-    /// from the same member reads them locally. A failed or nameless fetch is left out.
+    /// Display names for `userIDs` from their profiles, merged into the shared store so the next
+    /// push from the same member reads them locally. A failed, missing or nameless profile is left out.
     private nonisolated static func fetchMemberNames(
         _ userIDs: Set<UserID>,
         owner: KeyPair,
         client: ChatNotificationClient
     ) async -> [UserID: String] {
-        guard !userIDs.isEmpty else { return [:] }
-        let profiles = await withTaskGroup(of: (UserID, Profile)?.self) { group in
-            for userID in userIDs {
-                group.addTask {
-                    guard let profile = try? await client.fetchProfile(userID: userID, owner: owner) else { return nil }
-                    return (userID, profile)
-                }
-            }
-            var profiles: [UserID: Profile] = [:]
-            for await case let (userID, profile)? in group {
-                profiles[userID] = profile
-            }
-            return profiles
-        }
+        let profiles = await ProfileBatch.fetch(userIDs) { userIDs in
+            try await client.fetchProfiles(userIDs: userIDs, owner: owner)
+        }.profiles
         guard !profiles.isEmpty else { return [:] }
         ExtensionStore.perform(owner: owner.publicKey) { database in
-            for (userID, profile) in profiles {
-                try database.upsertUserProfile(profile, userID: userID)
-            }
+            try database.mergeUserProfiles(profiles)
         }
         return profiles.compactMapValues { profile in
             guard let name = profile.displayName, !name.isEmpty else { return nil }

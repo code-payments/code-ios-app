@@ -105,11 +105,10 @@ public final class ChatNotificationClient: Sendable {
 
     // MARK: - Profiles -
 
-    /// Fetches the profile of `userID`, for naming a group member the shared store doesn't know.
-    public func fetchProfile(userID: UserID, owner: KeyPair) async throws -> Profile {
-        try await withCheckedThrowingContinuation { continuation in
-            profileService.fetchProfile(.userID(userID), owner: owner) { continuation.resume(with: $0) }
-        }
+    /// Fetches the public profiles of 1 to 100 users in one call, for naming group members the
+    /// shared store doesn't know. Unknown users are left out; see `FlipClient.fetchProfiles`.
+    public func fetchProfiles(userIDs: [UserID], owner: KeyPair) async throws -> [Profile] {
+        try await profileService.fetchProfiles(userIDs: userIDs, owner: owner)
     }
 
     // MARK: - Payment requests -

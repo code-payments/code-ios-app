@@ -64,7 +64,7 @@ struct ConversationQuoteAuthorTests {
         controller.start()
         try await waitUntil { mock.streamOpened && controller.conversation(withID: .test(1)) != nil }
         try database.upsertConversationMessages(persisted, conversationID: .test(1))
-        let directory = KnownAuthorDirectory(read: { known }, fetch: { _ in throw CancellationError() }, cache: { _, _ in })
+        let directory = KnownAuthorDirectory(read: { known }, fetch: { _ in throw CancellationError() }, cache: { _ in })
         await directory.reload()
 
         let coordinator = ConversationLoadCoordinator(
