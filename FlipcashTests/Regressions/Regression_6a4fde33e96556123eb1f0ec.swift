@@ -62,8 +62,8 @@ struct Regression_6a4fde3 {
     func databaseStore_sameOwnerTwice_returnsOneInstance() throws {
         try withThrowawayOwner { owner in
             let store = DatabaseStore()
-            let first = try store.database(for: owner)
-            let second = try store.database(for: owner)
+            let first = store.database(for: owner)
+            let second = store.database(for: owner)
             #expect(first === second)
         }
     }
@@ -73,8 +73,8 @@ struct Regression_6a4fde3 {
         try withThrowawayOwner { alice in
             try withThrowawayOwner { bob in
                 let store = DatabaseStore()
-                let alicesDatabase = try store.database(for: alice)
-                let bobsDatabase = try store.database(for: bob)
+                let alicesDatabase = store.database(for: alice)
+                let bobsDatabase = store.database(for: bob)
                 #expect(alicesDatabase !== bobsDatabase)
             }
         }

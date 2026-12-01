@@ -69,23 +69,42 @@ app can fix itself belongs in the service files that wrap the generated code.
 
 ## Database Schema Changes
 
-**Bump `Database.schemaVersion` on every change to what the store writes.** The app does not run
-migrations — when the version number increases, the database is deleted and rebuilt from server data
-on next login (`DatabaseStore.database(for:)`). This means:
+**Every change to what the store writes names the unit it touches in `StoreSchema.current`**
+(`FlipcashCore/Sources/FlipcashStore/StoreSchema.swift`). Each `StoreUnit` records its own version
+in the `store_version` table, and the bootstrap brings each unit to this build's version on open.
+`Database.schemaVersion` is frozen at 71; never bump it.
 
-- Adding/removing tables or columns → bump version
-- Changing which table a query reads from → bump version if the old schema can't satisfy the new query
-- **Changing the encoding of a value already stored in a column → bump version.** The column's SQL
-  type is unchanged, so nothing about `Schema.swift` looks different, but rows written by an earlier
-  build no longer decode. Adding a non-optional property to a `Codable` struct persisted as a JSON
-  blob is the usual way in: the synthesized decoder throws `keyNotFound` on an older row, and because
-  these reads are `try?`, the whole value silently becomes `nil` — losing every *other* field in the
-  blob too, not just the new one.
-- No migration code needed, but all data must be recoverable from server
+- **Cache unit** (`StoreUnit.kind == .cache`: rates, balances, activity, profile and the rest, all
+  refetched from the server) → bump that unit's `version` and change its `create` closure. The
+  bootstrap drops and recreates only that unit's tables, so it can't reach a message.
+- **Durable unit** (`chat`, `groupKeys`, `contacts`: data the server can't hand back in one
+  refetch) → append a `StoreSchema.Step` to the unit's `steps`, change the unit's `create` to build
+  the same shape directly, and append the new shape's fingerprint to `StoreBaseline.entries`. A new,
+  scratch or rebuilt unit comes from `create` and never replays steps, so a step that fails on one
+  device can't stop the store from opening; `freshEqualsMigrated` fails when the two disagree. A
+  shipped step is never edited or removed. `compatible`
+  is the oldest unit version whose code still reads and writes the new shape; a downgraded build
+  keeps the unit only when its own version is at least that.
+  - `.schema` steps are DDL that visits no rows (`CREATE TABLE`, `ADD COLUMN`). The notification and
+    share extensions run them too.
+  - `.scansRows` steps (`CREATE INDEX`, an `UPDATE` backfill, a table copy) run only in the app,
+    synchronously at login, so each comes with a test that holds it to a time budget on a large
+    store. One that can't meet it is split: a `.schema` step adds the column and a batched backfill
+    runs after login.
+- **Changing the encoding of a blob in a durable unit** → the decoder keeps reading the old bytes, or a
+  `.scansRows` step rewrites every row. The column's SQL type is unchanged, so `Schema.swift` looks
+  the same, but rows written by an earlier build stop decoding, and a refetch doesn't repair them: an
+  equal `eventSequence` keeps the stored row. Adding a non-optional property to a `Codable` struct
+  persisted as a JSON blob is the usual way in: the synthesized decoder throws `keyNotFound` on an
+  older row, and because these reads are `try?`, the whole value becomes `nil`. An undecodable
+  `mediaJson` drops the message from reads; `reactionsJson`, `rules`, `viewerState` and `pinLatest`
+  read as empty or absent until the next write.
+- **Changing the encoding of a blob in a cache unit** → bump that unit's version.
 
-The version lives in code, not `Info.plist`. It moved because the notification service extension needs
-the same number to decide whether the store on disk is one it understands, and an extension cannot read
-the app's `Info.plist`. Both targets load the same `FlipcashStore` module from the shared `FlipcashCore` framework, so they cannot disagree.
+`StoreBaselineTests` fails when a unit's fresh shape doesn't match its recorded fingerprint, so a
+table change with no step or bump fails CI, and the fingerprint lines a PR changes tell a reviewer
+which units it touches. `StoreFixtureV71` holds typed reads of a store shipped at 71; keep them
+passing through every step.
 
 Resist making a decoder tolerate the older shape (`decodeIfPresent`, a default value, a custom
 `init(from:)`). It preserves a stale value where the bump would fetch the correct one, and it is a

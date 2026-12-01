@@ -11,7 +11,7 @@ import FlipcashStore
 @testable import Flipcash
 
 @Suite("Extension store writes")
-struct ExtensionStoreTests {
+struct ExtensionStoreTests: StoreTesting {
 
     private let owner = try! PublicKey(Data(repeating: 9, count: 32))
 
@@ -27,12 +27,33 @@ struct ExtensionStoreTests {
         return StoreLocation(directory: group, legacyDirectory: support, isShared: true)
     }
 
-    /// Creates the store the way a logged-in app leaves it: tables built, version recorded.
-    private func seedStore(at location: StoreLocation, version: Int = Database.schemaVersion) throws {
-        let files = location.files(owner: owner)
-        let database = try Database(url: files.database)
+    /// Creates the store the way a logged-in app leaves it: every unit built and stamped current.
+    private func seedStore(at location: StoreLocation) throws {
+        let database = try Database(url: location.files(owner: owner).database)
         try database.close()
-        try Database.setUserVersion(version: version, files: files)
+    }
+
+    /// Puts a copy of the v71 fixture where the extension looks for the owner's store.
+    private func seedFixture(at location: StoreLocation) throws {
+        let fixture = try StoreFixtureCopy()
+        defer { fixture.remove() }
+        try FileManager.default.copyItem(at: fixture.url, to: location.files(owner: owner).database)
+    }
+
+    /// Opens the store the way the app does at login, so its bootstrap stamps every unit, then closes it.
+    private func openAsApp(at location: StoreLocation) throws {
+        try Database(url: location.files(owner: owner).database).close()
+    }
+
+    /// The store's table names, read without a bootstrap. Read-write: a WAL store with no `-shm` can't be opened read-only.
+    private func storeTables(at location: StoreLocation) throws -> Set<String> {
+        Set(try tables(in: Connection(location.files(owner: owner).database.path)))
+    }
+
+    private func recorded(_ unit: StoreUnit, at location: StoreLocation) throws -> Int? {
+        let raw = try Connection(location.files(owner: owner).database.path)
+        guard try tables(in: raw).contains(StoreBootstrap.versionTable) else { return nil }
+        return try recordedVersion(of: unit, in: raw)
     }
 
     private func message(id: UInt64, text: String, sequence: UInt64 = 1) -> ConversationMessage {
@@ -57,7 +78,7 @@ struct ExtensionStoreTests {
         let location = try makeLocation()
         let files = location.files(owner: owner)
 
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { _ in
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { _ in
             Issue.record("the body must not run without a store")
         }
 
@@ -69,44 +90,137 @@ struct ExtensionStoreTests {
         #expect(!exists(files.version))
     }
 
-    @Test("a store with no recorded version is left alone")
-    func missingVersionFileIsSkipped() throws {
+    @Test("a store with no version file still serves a current unit")
+    func versionFileIsNotAnInput() throws {
+        let location = try makeLocation()
+        try seedStore(at: location)
+        try? FileManager.default.removeItem(at: location.files(owner: owner).version)
+
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
+            try database.persistMessages([message(id: 1, text: "kept")], cursor: 0, conversationID: .test(2))
+        }
+
+        #expect(outcome == .wrote)
+    }
+
+    // MARK: - Units -
+
+    @Test("on a v71 store the extension adopts chat alone, and the app adopts the rest without touching it")
+    func extensionAdoptsChatThenAppAdoptsTheRest() throws {
+        let location = try makeLocation()
+        try seedFixture(at: location)
+        let before = try storeTables(at: location)
+        let conversationID = ConversationID.test(0x77)
+
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
+            try database.persistMessages([message(id: 1, text: "pushed")], cursor: 0, conversationID: conversationID)
+        }
+
+        #expect(outcome == .wrote)
+        #expect(try recorded(.chat, at: location) == shippedChat)
+        for unit in StoreUnit.allCases where unit != .chat {
+            #expect(try recorded(unit, at: location) == nil, "\(unit) has no row until the app opens")
+        }
+        #expect(try storeTables(at: location) == before.union([StoreBootstrap.versionTable]))
+
+        let app = try Database(url: location.files(owner: owner).database)
+        defer { try? app.close() }
+        #expect(app.bootstrap.rebuilt == cacheUnits)
+        #expect(app.bootstrap.unrecognized.isEmpty)
+        #expect(app.bootstrap.versions == shippedVersions)
+        #expect(try app.messagesWindow(conversationID: conversationID, limit: 10).map(\.id.value) == [1])
+        #expect(try app.getConversationMessages(conversationID: StoreFixtureV71.groupID) == StoreFixtureV71.expectedGroupMessages)
+        #expect(try app.getGroupMemberships() == StoreFixtureV71.expectedMemberships)
+    }
+
+    @Test("with chat behind by a schema step, the extension runs it and stores the message")
+    func extensionRunsSchemaSteps() throws {
+        let location = try makeLocation()
+        try seedFixture(at: location)
+        try openAsApp(at: location)
+        let before = try storeTables(at: location)
+        let schema = registry(chat: Array(twoChatSteps().prefix(1)))
+
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location, schema: schema) { database in
+            try database.persistMessages([message(id: 1, text: "pushed")], cursor: 0, conversationID: .test(0x78))
+        }
+
+        #expect(outcome == .wrote)
+        #expect(try recorded(.chat, at: location) == shippedChat + 1)
+        let raw = try Connection(location.files(owner: owner).database.path)
+        #expect(try columns(of: "conversation_message", in: raw).contains("testFlag"))
+        #expect(try storeTables(at: location) == before)
+    }
+
+    @Test("with a row-scanning step pending, the extension reports chat and writes nothing")
+    func extensionSkipsScanningSteps() throws {
+        let location = try makeLocation()
+        try seedFixture(at: location)
+        try openAsApp(at: location)
+        let before = try storeTables(at: location)
+        let conversationID = ConversationID.test(0x79)
+
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location, schema: registry(chat: twoChatSteps())) { database in
+            Issue.record("the body must not run against a unit this build can't use")
+            try database.persistMessages([message(id: 1, text: "dropped")], cursor: 0, conversationID: conversationID)
+        }
+
+        #expect(outcome == .versionMismatch(unit: .chat))
+        #expect(try recorded(.chat, at: location) == shippedChat)
+        let raw = try Connection(location.files(owner: owner).database.path)
+        #expect(!(try columns(of: "conversation_message", in: raw).contains("testFlag")))
+        #expect(try storeTables(at: location) == before)
+    }
+
+    @Test("with user_profile stale, the message is stored and the profile write is skipped")
+    func staleCacheUnitBlocksOnlyItsOwnWrites() throws {
+        let location = try makeLocation()
+        try seedFixture(at: location)
+        try openAsApp(at: location)
+        let before = try storeTables(at: location)
+        let schema = registry(bumping: [.userProfile: 2])
+
+        let stored = ExtensionStore.perform(owner: owner, units: [.chat], location: location, schema: schema) { database in
+            try database.persistMessages([message(id: 1, text: "pushed")], cursor: 0, conversationID: .test(0x7A))
+        }
+        let profile = ExtensionStore.perform(owner: owner, units: [.userProfile], location: location, schema: schema) { _ in
+            Issue.record("the body must not write a unit this build can't use")
+        }
+
+        #expect(stored == .wrote)
+        #expect(profile == .versionMismatch(unit: .userProfile))
+        #expect(try recorded(.userProfile, at: location) == 1)
+        #expect(try storeTables(at: location) == before)
+    }
+
+    @Test("a durable unit that doesn't match its baseline is left for the app")
+    func unrecognizedDurableUnitIsUnavailable() throws {
+        let location = try makeLocation()
+        try seedFixture(at: location)
+        let raw = try Connection(location.files(owner: owner).database.path)
+        try raw.run("ALTER TABLE conversation_message ADD COLUMN unknownColumn TEXT")
+        let before = try storeTables(at: location)
+
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { _ in
+            Issue.record("the body must not run against a unit this build doesn't recognize")
+        }
+
+        #expect(outcome == .versionMismatch(unit: .chat))
+        #expect(try storeTables(at: location) == before)
+    }
+
+    @Test("an empty store file stays empty")
+    func emptyFileIsNotBuilt() throws {
         let location = try makeLocation()
         let files = location.files(owner: owner)
-        let database = try Database(url: files.database)
-        try database.close()
+        #expect(FileManager.default.createFile(atPath: files.database.path, contents: Data()))
 
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { _ in
-            Issue.record("the body must not run without a recorded version")
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { _ in
+            Issue.record("the body must not run against a store the app hasn't built")
         }
 
-        #expect(outcome == .versionMismatch(recorded: nil))
-    }
-
-    @Test("a store recorded at an older schema is left for the app to rebuild")
-    func olderSchemaIsSkipped() throws {
-        let location = try makeLocation()
-        try seedStore(at: location, version: Database.schemaVersion - 1)
-
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { _ in
-            Issue.record("the body must not run against a stale schema")
-        }
-
-        #expect(outcome == .versionMismatch(recorded: Database.schemaVersion - 1))
-    }
-
-    @Test("a store recorded at a newer schema is left alone too")
-    func newerSchemaIsSkipped() throws {
-        // A user who installed a newer build and then downgraded. This build's `Schema` is the
-        // older one, so writing through it could hit a column that no longer means what it did.
-        let location = try makeLocation()
-        try seedStore(at: location, version: Database.schemaVersion + 1)
-
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { _ in
-            Issue.record("the body must not run against a newer schema")
-        }
-
-        #expect(outcome == .versionMismatch(recorded: Database.schemaVersion + 1))
+        #expect(outcome == .versionMismatch(unit: .chat))
+        #expect(try storeTables(at: location).isEmpty)
     }
 
     // MARK: - Writing -
@@ -117,7 +231,7 @@ struct ExtensionStoreTests {
         try seedStore(at: location)
         let conversationID = ConversationID.test(3)
 
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { database in
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
             try database.persistMessages(
                 [message(id: 1, text: "first"), message(id: 2, text: "second")],
                 cursor: 0,
@@ -141,7 +255,7 @@ struct ExtensionStoreTests {
         let conversationID = ConversationID.test(4)
 
         #expect(
-            ExtensionStore.perform(owner: owner, location: location) { database in
+            ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
                 try database.persistMessages([message(id: 9, text: "preview")], cursor: 0, conversationID: conversationID)
             } == .wrote
         )
@@ -162,7 +276,7 @@ struct ExtensionStoreTests {
 
         for _ in 0..<3 {
             #expect(
-                ExtensionStore.perform(owner: owner, location: location) { database in
+                ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
                     try database.persistMessages(batch, cursor: 0, conversationID: conversationID)
                 } == .wrote
             )
@@ -179,10 +293,10 @@ struct ExtensionStoreTests {
         try seedStore(at: location)
         let conversationID = ConversationID.test(6)
 
-        _ = ExtensionStore.perform(owner: owner, location: location) { database in
+        _ = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
             try database.persistMessages([message(id: 1, text: "edited", sequence: 5)], cursor: 0, conversationID: conversationID)
         }
-        _ = ExtensionStore.perform(owner: owner, location: location) { database in
+        _ = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
             try database.persistMessages([message(id: 1, text: "original", sequence: 2)], cursor: 0, conversationID: conversationID)
         }
 
@@ -206,7 +320,7 @@ struct ExtensionStoreTests {
         let files = location.files(owner: owner)
 
         #expect(
-            ExtensionStore.perform(owner: owner, location: location) { database in
+            ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
                 try database.persistMessages([message(id: 1, text: "flushed")], cursor: 0, conversationID: .test(7))
             } == .wrote
         )
@@ -225,7 +339,7 @@ struct ExtensionStoreTests {
         let conversationID = ConversationID.test(8)
 
         struct Boom: Error {}
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { database in
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
             try database.persistMessages([message(id: 1, text: "rolled back")], cursor: 0, conversationID: conversationID)
             throw Boom()
         }
@@ -258,7 +372,7 @@ struct ExtensionStoreTests {
         try holder.run("BEGIN EXCLUSIVE;")
         defer { try? holder.run("ROLLBACK;") }
 
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { database in
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { database in
             try database.persistMessages([message(id: 1, text: "contended")], cursor: 0, conversationID: .test(9))
         }
 

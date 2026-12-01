@@ -41,7 +41,7 @@ struct ConversationStoreReadPointerTests {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3)])
 
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
         #expect(pointer(store, 1) == MessageID(value: 5))
         #expect(store.unsyncedSelfReadPointers[conversationID(1)] == MessageID(value: 5))
 
@@ -53,8 +53,8 @@ struct ConversationStoreReadPointerTests {
     func olderSyncKeepsLaterAdvance() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3)])
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
-        store.advanceSelfReadPointer(to: MessageID(value: 7), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 7), unreadSeq: nil, in: conversationID(1), selfUserID: me)
 
         store.didSyncSelfReadPointer(MessageID(value: 5), in: conversationID(1))
         #expect(store.unsyncedSelfReadPointers[conversationID(1)] == MessageID(value: 7))
@@ -64,7 +64,7 @@ struct ConversationStoreReadPointerTests {
     func feedLoadNeverLowersSelfPointer() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3)])
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
         store.didSyncSelfReadPointer(MessageID(value: 5), in: conversationID(1))
 
         store.setFeed([conversation(1, pointer: 3)], type: .contactDm)
@@ -77,7 +77,7 @@ struct ConversationStoreReadPointerTests {
     func serverCatchingUpClearsUnsynced() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3)])
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
 
         store.setFeed([conversation(1, pointer: 6)], type: .contactDm)
 
@@ -89,7 +89,7 @@ struct ConversationStoreReadPointerTests {
     func metadataRefreshNeverLowersSelfPointer() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3)])
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
 
         store.apply(.metadataRefresh(conversation(1, pointer: nil)))
 
@@ -101,7 +101,7 @@ struct ConversationStoreReadPointerTests {
     func groupRefreshWithoutSelfKeepsPointerUnsynced() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3, type: .group)])
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
 
         store.apply(.metadataRefresh(Conversation(
             id: conversationID(1),
@@ -119,7 +119,7 @@ struct ConversationStoreReadPointerTests {
     func streamedSelfPointerClearsUnsynced() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3)])
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
 
         store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [MemberReadPointer(userID: them, value: MessageID(value: 9))]))
         #expect(store.unsyncedSelfReadPointers[conversationID(1)] == MessageID(value: 5))
@@ -149,11 +149,92 @@ struct ConversationStoreReadPointerTests {
         #expect(counterpart()?.readPointerUnreadSeq == nil)
     }
 
+    @Test("A streamed copy at the held pointer fills a missing unreadSeq and keeps the read time")
+    func streamedEqualCopyFillsStampKeepingReadTime() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 3)])
+        let readAt = Date(timeIntervalSince1970: 100)
+        store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [MemberReadPointer(userID: them, value: MessageID(value: 6), date: readAt)]))
+
+        store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [
+            MemberReadPointer(userID: them, value: MessageID(value: 6), date: Date(timeIntervalSince1970: 200), unreadSeq: 5),
+        ]))
+
+        let counterpart = store.conversation(withID: conversationID(1))?.members.first { $0.userID == them }
+        #expect(counterpart?.readPointerState == ReadPointerState(value: MessageID(value: 6), unreadSeq: 5))
+        #expect(counterpart?.readPointerTimestamp == readAt)
+    }
+
+    private func selfPointerState(_ store: ConversationStore, _ byte: UInt8) -> ReadPointerState? {
+        store.conversation(withID: conversationID(byte))?.members.first { $0.userID == me }?.readPointerState
+    }
+
+    private func conversation(_ byte: UInt8, pointer: ReadPointerState) -> Conversation {
+        var conversation = conversation(byte, pointer: pointer.value.value)
+        conversation.members[0].readPointerUnreadSeq = pointer.unreadSeq
+        return conversation
+    }
+
+    @Test("A local advance keeps the stamp of the message it moved to")
+    func localAdvanceKeepsStamp() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: ReadPointerState(value: MessageID(value: 3), unreadSeq: 2))])
+
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: 4, in: conversationID(1), selfUserID: me)
+
+        #expect(selfPointerState(store, 1) == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
+    }
+
+    @Test("A feed load behind the local advance keeps the local pointer's stamp")
+    func feedLoadBehindLocalAdvanceKeepsStamp() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 3)])
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: 4, in: conversationID(1), selfUserID: me)
+
+        store.setFeed([conversation(1, pointer: ReadPointerState(value: MessageID(value: 3), unreadSeq: 2))], type: .contactDm)
+
+        #expect(selfPointerState(store, 1) == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
+        #expect(store.unsyncedSelfReadPointers[conversationID(1)] == MessageID(value: 5))
+    }
+
+    @Test("A feed copy at the held pointer keeps the held unreadSeq, and still clears the unsynced entry")
+    func equalFeedCopyKeepsHeldStamp() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 3)])
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: 4, in: conversationID(1), selfUserID: me)
+
+        store.setFeed([conversation(1, pointer: ReadPointerState(value: MessageID(value: 5)))], type: .contactDm)
+
+        #expect(selfPointerState(store, 1) == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
+        #expect(store.unsyncedSelfReadPointers.isEmpty)
+    }
+
+    @Test("A feed copy at a held pointer without unreadSeq fills it")
+    func equalFeedCopyFillsMissingStamp() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 5)])
+
+        store.setFeed([conversation(1, pointer: ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))], type: .contactDm)
+
+        #expect(selfPointerState(store, 1) == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
+    }
+
+    @Test("mergingSelfReadPointer previews the feed copy's merge without changing the store")
+    func mergingPreviewLeavesStore() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))])
+
+        let merged = store.mergingSelfReadPointer(into: conversation(1, pointer: 5))
+
+        #expect(merged.members.first { $0.userID == me }?.readPointerState == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
+        #expect(store.unsyncedSelfReadPointers.isEmpty)
+    }
+
     @Test("Loading one feed type leaves another type's unsynced pointer alone")
     func typedFeedLoadLeavesOtherTypes() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3), conversation(2, pointer: 1, type: .tipDm)])
-        store.advanceSelfReadPointer(to: MessageID(value: 5), in: conversationID(1), selfUserID: me)
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: nil, in: conversationID(1), selfUserID: me)
 
         store.setFeed([conversation(2, pointer: 1, type: .tipDm)], type: .tipDm)
 

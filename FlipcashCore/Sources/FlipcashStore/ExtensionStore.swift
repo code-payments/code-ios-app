@@ -21,7 +21,7 @@ nonisolated private let logger = Logger(label: "flipcash.database.extension")
 /// writes, checkpoints, and closes within one call.
 ///
 /// The two guards in front of that cycle matter more than the cycle itself, and neither is a
-/// nicety — see ``perform(owner:location:fileManager:schemaVersion:_:)``.
+/// nicety — see ``perform(owner:units:location:fileManager:schema:_:)``.
 nonisolated public enum ExtensionStore {
 
     public enum Outcome: Equatable {
@@ -29,14 +29,14 @@ nonisolated public enum ExtensionStore {
         case wrote
         /// No store at the shared location. Nothing was created.
         case noStore
-        /// The version recorded beside the store is not the one this build writes.
-        case versionMismatch(recorded: Int?)
+        /// `unit`, one the body named, is not at a version this build reads and writes. Nothing ran.
+        case versionMismatch(unit: StoreUnit)
         /// Another connection held the store's locks for longer than SQLite would wait.
         case busy
         case failed(String)
     }
 
-    /// Opens the owner's store, runs `body` against it, then checkpoints and closes.
+    /// Opens the owner's store, runs `body` against it if every unit in `units` is usable, then checkpoints and closes.
     ///
     /// Returns rather than throws. Every outcome here is one the caller answers by doing nothing —
     /// a notification extension has no way to surface a store problem to the user, and no reason to
@@ -47,16 +47,18 @@ nonisolated public enum ExtensionStore {
     /// `StoreMigration` reads an existing destination as a finished migration and deletes the legacy
     /// store, so the user's history would go with it. The existence check is what prevents that.
     ///
-    /// **It also never writes into a schema it does not match.** A recorded version lower than
-    /// ``Database/schemaVersion`` means the app has not yet rebuilt the store for this build, and a
-    /// higher one means a newer build wrote it and the user has since downgraded. Rebuilding belongs
-    /// to the app, so both cases no-op.
+    /// **It also never writes into a unit it does not match.** `units` names every unit `body`
+    /// reads or writes. The bootstrap runs in the extension role, which adopts a durable unit whose
+    /// tables match its baseline and runs its pending `.schema` steps, but never drops or creates a
+    /// unit's tables: rebuilding belongs to the app. Any named unit still unusable after that
+    /// returns ``Outcome/versionMismatch(unit:)`` without running `body`.
     @discardableResult
     public static func perform(
         owner: PublicKey,
+        units: Set<StoreUnit>,
         location: StoreLocation = .resolved(),
         fileManager: FileManager = .default,
-        schemaVersion: Int = Database.schemaVersion,
+        schema: StoreSchema = .current,
         _ body: (Database) throws -> Void
     ) -> Outcome {
         let files = location.files(owner: owner)
@@ -65,20 +67,26 @@ nonisolated public enum ExtensionStore {
             return .noStore
         }
 
-        let recorded = try? Database.userVersion(files: files)
-        guard recorded == schemaVersion else {
-            return .versionMismatch(recorded: recorded)
-        }
-
         do {
-            let database = try Database(url: files.database)
+            let database = try Database(url: files.database, schema: schema, role: .appExtension(units: units))
             // Checkpoints and drops both connections. Runs even when `body` throws: a store left
             // open is the thing this type exists to avoid.
             defer { try? database.close() }
+
+            let available = database.bootstrap.available
+            if let unit = StoreUnit.allCases.first(where: { units.contains($0) && !available.contains($0) }) {
+                logger.info("Extension store unit unavailable", metadata: [
+                    "unit": "\(unit.rawValue)",
+                    "recorded": "\(database.bootstrap.versions[unit].map(String.init) ?? "none")",
+                    "current": "\(schema.version(of: unit))",
+                ])
+                return .versionMismatch(unit: unit)
+            }
+
             try body(database)
             return .wrote
 
-        } catch let error as SQLite.Result where error.isLockContention {
+        } catch let error where Self.isLockContention(error) {
             // The app holds the store's locks. Giving up is correct — whatever this write was carrying,
             // the app is in a better position to fetch it than the extension is to wait for it.
             return .busy
@@ -86,6 +94,18 @@ nonisolated public enum ExtensionStore {
         } catch {
             logger.error("Extension store write failed", metadata: ["error": "\(error)"])
             return .failed("\(error)")
+        }
+    }
+
+    /// Whether `error` is SQLite giving up on a held lock, including one a bootstrap step hit.
+    private static func isLockContention(_ error: any Error) -> Bool {
+        switch error {
+        case let result as SQLite.Result:
+            result.isLockContention
+        case let failed as StoreBootstrap.UnitFailed:
+            isLockContention(failed.underlying)
+        default:
+            false
         }
     }
 }
@@ -98,11 +118,16 @@ extension SQLite.Result {
     /// loses the lock race for about 10 seconds, a retry loop the busy timeout does not bound.
     /// Extended codes carry the primary code in their low byte, so one mask covers both shapes.
     var isLockContention: Bool {
+        [SQLITE_BUSY, SQLITE_PROTOCOL].contains(primaryCode)
+    }
+
+    /// The primary result code, with any extended code's upper bytes masked off.
+    var primaryCode: Int32 {
         let code: Int32 = switch self {
         case .error(_, let code, _): code
         case .extendedError(_, let extendedCode, _): extendedCode
         }
-        return [SQLITE_BUSY, SQLITE_PROTOCOL].contains(code & 0xFF)
+        return code & 0xFF
     }
 }
 
@@ -120,7 +145,7 @@ extension ExtensionStore {
     ) -> DisplayCurrency? {
         guard let currency = DisplayCurrency.sharedSelection else { return nil }
         var rates: [Rate] = []
-        perform(owner: owner, location: location, fileManager: fileManager) { database in
+        perform(owner: owner, units: [.rates], location: location, fileManager: fileManager) { database in
             rates = try database.getRates()
         }
         return DisplayCurrency(currency: currency, rates: rates)
