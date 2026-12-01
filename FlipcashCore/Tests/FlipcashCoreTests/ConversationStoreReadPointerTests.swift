@@ -230,6 +230,22 @@ struct ConversationStoreReadPointerTests {
         #expect(store.unsyncedSelfReadPointers.isEmpty)
     }
 
+    @Test("A roster join naming the viewer merges their READ pointer instead of replacing it")
+    func selfRosterJoinMergesPointer() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 3, type: .group)])
+        store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: 4, in: conversationID(1), selfUserID: me)
+        let rejoined = ConversationMember(userID: me, displayName: "Me", readPointer: MessageID(value: 3))
+
+        store.apply(.rosterChanged(conversationID: conversationID(1), updates: [
+            DecodedRosterUpdate(rosterSummary: ConversationRosterSummary(memberCount: 2, version: 1), change: .joined(member: rejoined, chat: nil)),
+        ]))
+
+        let viewer = store.conversation(withID: conversationID(1))?.members.first { $0.userID == me }
+        #expect(viewer?.readPointerState == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
+        #expect(viewer?.displayName == "Me")
+    }
+
     @Test("Loading one feed type leaves another type's unsynced pointer alone")
     func typedFeedLoadLeavesOtherTypes() {
         var store = ConversationStore(selfUserID: me)
