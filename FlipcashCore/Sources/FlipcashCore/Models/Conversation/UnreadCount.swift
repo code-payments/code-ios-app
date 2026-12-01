@@ -20,9 +20,15 @@ public struct ReadPointerState: Hashable, Sendable {
     }
 
     /// `copy` laid over `held`: a higher copy replaces both fields, clearing `unreadSeq` when it
-    /// carries none, and any other copy is ignored whole. A local advance is a higher copy.
+    /// carries none; a copy at the same message only fills a missing `unreadSeq`; a lower copy is
+    /// ignored whole. A local advance merges the same way.
     public static func merged(_ copy: ReadPointerState, over held: ReadPointerState?) -> ReadPointerState {
         guard let held, copy.value <= held.value else { return copy }
+        // Goes past the proto comment, which ignores any copy that isn't higher, so stores written
+        // before the field existed pick it up without waiting for the pointer to move.
+        if copy.value == held.value, held.unreadSeq == nil {
+            return copy
+        }
         return held
     }
 }

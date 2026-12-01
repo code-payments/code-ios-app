@@ -383,7 +383,10 @@ public struct ConversationStore: Sendable {
         let merged = ReadPointerState.merged(pointer, over: held)
         guard merged != held else { return }
         conversations[convoIndex].members[memberIndex].readPointerState = merged
-        conversations[convoIndex].members[memberIndex].readPointerTimestamp = date
+        // A copy that only fills the stamp leaves the watermark, and so its read time, where it was.
+        if merged.value != held?.value {
+            conversations[convoIndex].members[memberIndex].readPointerTimestamp = date
+        }
     }
 
     /// Flips the hidden flag for a conversation in place, retaining it in the store; no-ops for a conversation not in the feed.

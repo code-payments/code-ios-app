@@ -1,7 +1,7 @@
 {
   "algorithm": "unread-count",
   "source": "flipcash2-protobuf-api 174446e (#176): messaging.v1.Pointer.unread_seq, Message.unread_seq",
-  "note": "Ids are integers in message order. pointer null means no READ pointer. pointer.unreadSeq absent means the field is unset; 0 is a real value. fetchedUnreadSeq is the unread_seq of the message at pointer.value, used only when expected.fetch is true. merge: copy.local true means the client advanced its own pointer to that message.",
+  "note": "Ids are integers in message order. pointer null means no READ pointer. pointer.unreadSeq absent means the field is unset; 0 is a real value. fetchedUnreadSeq is the unread_seq of the message at pointer.value, used only when expected.fetch is true. merge: copy.local true means the client advanced its own pointer to that message. A copy at the same message as the held pointer only fills a missing unreadSeq; this goes past the proto comment, which ignores any copy that is not higher, so installs upgraded before the field existed pick it up without waiting for the pointer to move.",
   "count": [
     {
       "name": "no pointer, nothing counting yet",
@@ -215,7 +215,7 @@
       }
     },
     {
-      "name": "equal copy ignored, even with unread_seq",
+      "name": "equal copy fills a missing unread_seq",
       "held": {
         "value": 5
       },
@@ -224,7 +224,51 @@
         "unreadSeq": 3
       },
       "expected": {
+        "value": 5,
+        "unreadSeq": 3
+      }
+    },
+    {
+      "name": "equal copy fills a missing unread_seq of 0",
+      "held": {
         "value": 5
+      },
+      "copy": {
+        "value": 5,
+        "unreadSeq": 0
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 0
+      }
+    },
+    {
+      "name": "equal copy never replaces a held unread_seq",
+      "held": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "copy": {
+        "value": 5,
+        "unreadSeq": 4
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 3
+      }
+    },
+    {
+      "name": "equal copy without unread_seq keeps the held one",
+      "held": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "copy": {
+        "value": 5
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 3
       }
     },
     {

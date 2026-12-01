@@ -149,6 +149,22 @@ struct ConversationStoreReadPointerTests {
         #expect(counterpart()?.readPointerUnreadSeq == nil)
     }
 
+    @Test("A streamed copy at the held pointer fills a missing unreadSeq and keeps the read time")
+    func streamedEqualCopyFillsStampKeepingReadTime() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 3)])
+        let readAt = Date(timeIntervalSince1970: 100)
+        store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [MemberReadPointer(userID: them, value: MessageID(value: 6), date: readAt)]))
+
+        store.apply(.readPointersChanged(conversationID: conversationID(1), pointers: [
+            MemberReadPointer(userID: them, value: MessageID(value: 6), date: Date(timeIntervalSince1970: 200), unreadSeq: 5),
+        ]))
+
+        let counterpart = store.conversation(withID: conversationID(1))?.members.first { $0.userID == them }
+        #expect(counterpart?.readPointerState == ReadPointerState(value: MessageID(value: 6), unreadSeq: 5))
+        #expect(counterpart?.readPointerTimestamp == readAt)
+    }
+
     private func selfPointerState(_ store: ConversationStore, _ byte: UInt8) -> ReadPointerState? {
         store.conversation(withID: conversationID(byte))?.members.first { $0.userID == me }?.readPointerState
     }
@@ -181,8 +197,8 @@ struct ConversationStoreReadPointerTests {
         #expect(store.unsyncedSelfReadPointers[conversationID(1)] == MessageID(value: 5))
     }
 
-    @Test("A feed copy at the held pointer is ignored whole, and still clears the unsynced entry")
-    func equalFeedCopyIsIgnoredWhole() {
+    @Test("A feed copy at the held pointer keeps the held unreadSeq, and still clears the unsynced entry")
+    func equalFeedCopyKeepsHeldStamp() {
         var store = ConversationStore(selfUserID: me)
         store.setFeed([conversation(1, pointer: 3)])
         store.advanceSelfReadPointer(to: MessageID(value: 5), unreadSeq: 4, in: conversationID(1), selfUserID: me)
@@ -191,6 +207,16 @@ struct ConversationStoreReadPointerTests {
 
         #expect(selfPointerState(store, 1) == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
         #expect(store.unsyncedSelfReadPointers.isEmpty)
+    }
+
+    @Test("A feed copy at a held pointer without unreadSeq fills it")
+    func equalFeedCopyFillsMissingStamp() {
+        var store = ConversationStore(selfUserID: me)
+        store.setFeed([conversation(1, pointer: 5)])
+
+        store.setFeed([conversation(1, pointer: ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))], type: .contactDm)
+
+        #expect(selfPointerState(store, 1) == ReadPointerState(value: MessageID(value: 5), unreadSeq: 4))
     }
 
     @Test("mergingSelfReadPointer previews the feed copy's merge without changing the store")

@@ -151,25 +151,25 @@ struct ChatListLaunchSyncTests {
         controller.stop()
     }
 
-    @Test("a cached pointer without its stamp keeps the lookup when the feed's copy at the same message carries one")
-    func equalStampedCopyKeepsTheLookup() async throws {
+    // A lookup would hold the reconcile for the whole cap, so the time limit fails the test if one queues.
+    @Test("a cached pointer without its stamp takes the stamp from the feed's copy at the same message", .timeLimit(.minutes(1)))
+    func equalStampedCopyFillsTheCachedPointer() async throws {
         let db = try cached([tipDm(2, activity: 200, last: message(5), readPointer: 1)])
         let mock = MockConversations()
         mock.feed = [tipDm(2, activity: 200, last: message(5), readPointer: 1, pointerSeq: 1)]
-        mock.singleMessages = [MessageID(value: 1): message(1, seq: 2)]
-        let controller = makeController(mock, database: db)
+        mock.singleMessageDelay = .seconds(3600)
+        let controller = makeController(mock, database: db, timing: .init(feedCap: .seconds(2), unreadCap: .seconds(3600)))
         controller.start()
-        // Only the start task loads the feed, and only after the cache is seated, so a listed row is the cached copy.
-        try await waitUntil { ids(controller) == [.test(2)] }
+        // Seated by the cache, or already by the start task's feed load, which runs only after it.
+        try await waitUntil { controller.conversation(withID: .test(2)) != nil }
 
         await controller.loadFeed()
 
         let row = try #require(controller.conversation(withID: .test(2)))
-        #expect(mock.singleMessageQueries == [MessageID(value: 1)])
-        #expect(controller.unreadCount(for: row) == 3)
-        // The store keeps the cached pointer whole, and the cache matches it.
+        #expect(mock.singleMessageQueries.isEmpty)
+        #expect(controller.unreadCount(for: row) == 4)
         let persisted = try #require(try db.getConversations().first { $0.id == .test(2) })
-        #expect(persisted.members.first?.readPointerState == ReadPointerState(value: MessageID(value: 1)))
+        #expect(persisted.members.first?.readPointerState == ReadPointerState(value: MessageID(value: 1), unreadSeq: 1))
         controller.stop()
     }
 
