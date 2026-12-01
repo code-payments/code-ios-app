@@ -603,6 +603,27 @@ struct SharePaymentListTests {
         #expect(preview(controller, conversation) == "Jordan paid Alex $40 for Tahoe cabin")
     }
 
+    @Test("72: a message the row can't show, under a payment to someone else, leaves the chat read", arguments: [
+        ConversationMessage.Content.deleted(.init(deletedBy: alex, deletedAt: noon)),
+        .encrypted(scheme: 2, nonce: Data([1]), ciphertext: Data([2])),
+        .system(fallbackText: "", event: nil),
+    ])
+    func hiddenMessageUnderPaymentStaysRead(hidden: ConversationMessage.Content) throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let controller = makeController(viewer: sam, database: database)
+        // Read through Alex's text (2); then Alex's message 3, which the row can't show, and
+        // Jordan's payment to Alex (4) as the latest.
+        let conversation = group(viewer: sam, read: 2, latest: payment(4, by: jordan))
+        try database.upsertConversation(conversation)
+        try database.upsertConversationMessages(
+            [text(2, from: alex), ConversationMessage(id: MessageID(value: 3), senderID: alex, content: hidden, date: noon, unreadSeq: 3), payment(4, by: jordan)],
+            conversationID: chat
+        )
+        #expect(!controller.hasUnreadMessages(conversation))
+        #expect(controller.unreadCount(for: conversation) == 0)
+    }
+
     @Test("74: a stored share payment reads back with its request id")
     func persistsRequestID() throws {
         let (database, url) = try Database.makeTemp()

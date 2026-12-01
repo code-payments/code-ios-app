@@ -126,18 +126,19 @@ nonisolated extension Database {
     private func latestMessage(conversationId: Data) throws -> ConversationMessage? {
         let m = ConversationMessageTable()
         guard let row = try reader.pluck(
-            // Neither a tombstone, an encrypted row still waiting on the peer's key, nor a blank system
-            // message, which has nothing to preview.
-            m.table.filter(
-                m.conversationId == conversationId
-                    && m.kind != 2
-                    && (m.kind != 3 || m.decryptFailure != nil)
-                    && (m.kind != 6 || m.text != "")
-            ).order(m.id.desc)
+            m.table.filter(m.conversationId == conversationId && Self.hasContent(m)).order(m.id.desc)
         ) else {
             return nil
         }
         return conversationMessage(from: row)
+    }
+
+    /// Rows a chat row can draw: neither a tombstone, an encrypted row still waiting on the peer's
+    /// key, nor a blank system message.
+    private static func hasContent(_ m: ConversationMessageTable) -> Expression<Bool?> {
+        m.kind != 2
+            && (m.kind != 3 || m.decryptFailure != nil)
+            && (m.kind != 6 || m.text != "")
     }
 
     /// The newest stored message id (tombstones included) — the mark-read / receive-buzz anchor.
@@ -300,14 +301,16 @@ nonisolated extension Database {
         m.paymentRequestId == nil || (m.cashReceiverId != nil && m.cashReceiverId == selfUserID)
     }
 
-    /// The newest stored message that can be unread for `selfUserID`, or nil when none is stored:
-    /// the message a chat's unread state reads when its latest is a share payment to someone else.
+    /// The newest stored message with something to draw that can be unread for `selfUserID`, or nil
+    /// when none is stored: the message a chat's unread state reads when its latest is a share
+    /// payment to someone else.
     public func newestMessageCountingAsUnread(conversationID: ConversationID, for selfUserID: UUID) throws -> ConversationMessage? {
         let m = ConversationMessageTable()
         guard let row = try reader.pluck(
             m.table.filter(
                 m.conversationId == conversationID.data
                     && m.id >= (try historyFloor(conversationID))
+                    && Self.hasContent(m)
                     && Self.countsAsUnread(m, for: selfUserID)
             ).order(m.id.desc)
         ) else { return nil }
