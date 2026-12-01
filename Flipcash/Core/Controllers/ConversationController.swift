@@ -614,8 +614,12 @@ final class ConversationController {
     /// reconnect) never run side by side, so two streams can't apply checkpoints out of order and
     /// regress the frontier; they fold into one more run once the current one ends.
     @ObservationIgnored private var catchUpInFlight: [ConversationID: CatchUpRun] = [:]
-    /// A conversation's in-flight catch-up: running alone, or with another run asked for.
-    private enum CatchUpRun { case running, rerunRequested }
+    /// A conversation's in-flight catch-up: whether another run was asked for during it, and the
+    /// transcript syncs waiting for it to end.
+    private struct CatchUpRun {
+        var rerunRequested = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
+    }
     /// Debounced live-gap catch-ups, one per conversation: a detected gap waits briefly (a late
     /// out-of-order event may close it) before spending a `GetDelta`.
     @ObservationIgnored private var gapCatchUpTasks: [ConversationID: Task<Void, Never>] = [:]
@@ -623,9 +627,9 @@ final class ConversationController {
     @ObservationIgnored private var extensionStoreWriteToken: AnyObject?
     /// The debounced reload a burst of extension store writes coalesces into.
     @ObservationIgnored private var extensionStoreWriteReload: Task<Void, Never>?
-    /// Conversations with a newest-page `GetMessages` in flight. Read by the backfill so it doesn't
-    /// re-fetch a page the open chat is already loading; `loadMessages` itself never short-circuits,
-    /// because the opening screen awaits the fresh page it returns.
+    /// Conversations with a newest-page `GetMessages`, or an opening sync's delta, in flight. Read by
+    /// the backfill so it doesn't re-fetch what the open chat is already loading; `loadMessages`
+    /// itself never short-circuits, because the opening screen awaits the fresh page it returns.
     @ObservationIgnored private var messageLoadsInFlight: Set<ConversationID> = []
     @ObservationIgnored private let receiptSettle = ReceiptSettleGate()
     @ObservationIgnored private let watermarkStamps = ReadWatermarkStamps()
@@ -933,34 +937,65 @@ final class ConversationController {
     /// reconnect, and a detected live gap; none of these wait for a server ping. No-ops for a
     /// conversation the client holds nothing for — no feed entry, no messages, no applied cursor.
     func catchUp(conversationID: ConversationID) async {
+        await catchUpReachingHead(conversationID: conversationID)
+    }
+
+    /// ``catchUp(conversationID:)``, returning whether its last run brought the transcript to the
+    /// server's head. False when it skipped the chat or returned at once because a run was in flight.
+    @discardableResult
+    private func catchUpReachingHead(conversationID: ConversationID) async -> Bool {
         guard conversation(withID: conversationID) != nil
             || hasMessages(for: conversationID)
             || store.appliedCursor(for: conversationID) > 0 else {
             logger.info("Skipping catch-up for a conversation the client holds nothing for", metadata: [
                 "conversationID": "\(conversationID)",
             ])
-            return
+            return false
         }
         guard canRead(conversationID) else {
             logger.info("Skipping catch-up for a conversation the user may not read", metadata: [
                 "conversationID": "\(conversationID)",
             ])
-            return
+            return false
         }
         guard catchUpInFlight[conversationID] == nil else {
-            catchUpInFlight[conversationID] = .rerunRequested
-            return
+            catchUpInFlight[conversationID]?.rerunRequested = true
+            return false
         }
-        defer { catchUpInFlight[conversationID] = nil }
+        catchUpInFlight[conversationID] = CatchUpRun()
+        defer { endCatchUp(conversationID) }
         // `stop()` empties `catchUpInFlight`, which ends the loop without a rerun after logout.
+        var reachedHead = false
         repeat {
-            catchUpInFlight[conversationID] = .running
-            await runCatchUp(conversationID: conversationID)
-        } while catchUpInFlight[conversationID] == .rerunRequested && !Task.isCancelled && canRead(conversationID)
+            catchUpInFlight[conversationID]?.rerunRequested = false
+            reachedHead = await runCatchUp(conversationID: conversationID)
+        } while catchUpInFlight[conversationID]?.rerunRequested == true && !Task.isCancelled && canRead(conversationID)
+        return reachedHead
+    }
+
+    /// Clears the conversation's run slot and resumes the syncs waiting on it.
+    private func endCatchUp(_ conversationID: ConversationID) {
+        let run = catchUpInFlight.removeValue(forKey: conversationID)
+        run?.waiters.forEach { $0.resume() }
+    }
+
+    /// Returns once no catch-up of the conversation is running, without asking for another run.
+    private func catchUpSettled(_ conversationID: ConversationID) async {
+        while catchUpInFlight[conversationID] != nil {
+            await withCheckedContinuation { continuation in
+                if catchUpInFlight[conversationID] != nil {
+                    catchUpInFlight[conversationID]?.waiters.append(continuation)
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
     }
 
     /// One `GetDelta` pass over a conversation, from its applied cursor to the server's head.
-    private func runCatchUp(conversationID: ConversationID) async {
+    /// Returns whether the transcript reached the head: every batch landed, or a reset re-synced the
+    /// newest page.
+    private func runCatchUp(conversationID: ConversationID) async -> Bool {
         // Every batch is reported once, when the run ends, so a multi-batch catch-up re-reads the
         // open transcript once instead of once per batch. `catchUpInFlight` keeps this slot to one run.
         defer {
@@ -1008,6 +1043,7 @@ final class ConversationController {
             } else {
                 store.setAppliedCursor(head, for: conversationID)
                 persistCursor(for: conversationID)
+                recordTranscriptLanding(in: conversationID)
             }
             // `after` vs `head`: equal means already current; a jump means the delta window that was
             // caught up. Observable so the production catch-up cadence can be traced.
@@ -1016,8 +1052,9 @@ final class ConversationController {
                 "after": "\(after)",
                 "head": "\(head)",
             ])
+            return !anyBatchFailed
         } catch let error as ErrorGetDelta where error == .resetRequired {
-            await resyncAfterReset(conversationID: conversationID)
+            return await resyncAfterReset(conversationID: conversationID)
         } catch {
             // Transport / denied / unknown: leave the cursor at the last persisted checkpoint so the
             // next trigger resumes from there. captureError classifies transient failures as suppressed.
@@ -1026,15 +1063,69 @@ final class ConversationController {
                 "error": "\(error)",
             ])
             ErrorReporting.captureError(error, reason: "Chat delta catch-up failed")
+            return false
         }
+    }
+
+    /// Brings an opened or resumed chat's transcript to the server's head with the calls
+    /// ``ChatTranscriptSync/plan(trigger:cursor:feedHead:)`` asks for: none for a chat stored up to
+    /// its feed head, a delta from the cursor for one behind it, the newest page for one never
+    /// loaded. The held head counts only while the event stream is delivering pings. A catch-up
+    /// already running is waited out first, and the plan starts from where it left the cursor.
+    /// `onReachedHead` runs once the transcript is at the head, before the reaction refresh. Returns
+    /// whether it reached the head.
+    @discardableResult
+    func syncTranscript(
+        for conversationID: ConversationID,
+        trigger: ChatTranscriptSync.Trigger,
+        onReachedHead: () -> Void = {}
+    ) async -> Bool {
+        guard canRead(conversationID) else {
+            logger.info("Skipping transcript sync for a conversation the user may not read", metadata: [
+                "conversationID": "\(conversationID)",
+            ])
+            return false
+        }
+        // Asked before the wait: nothing may suspend between the wait and the catch-up it plans.
+        let streamIsHealthy = await streaming.isConversationStreamLikelyHealthy()
+        await catchUpSettled(conversationID)
+        guard !Task.isCancelled else { return false }
+
+        // The in-memory cursors load with the feed cache, so a chat opened before it lands reads 0
+        // here while its history is already on disk.
+        store.setAppliedCursor(storedCursor(for: conversationID), for: conversationID)
+        // A stream that has gone quiet may have missed events past the held head.
+        let feedHead = streamIsHealthy ? conversation(withID: conversationID)?.latestEventSequence ?? 0 : 0
+        let plan = ChatTranscriptSync.plan(
+            trigger: trigger,
+            cursor: store.appliedCursor(for: conversationID),
+            feedHead: feedHead > 0 ? feedHead : nil
+        )
+        let reachedHead: Bool
+        switch plan.call {
+        case .newestPage:
+            reachedHead = await loadMessages(for: conversationID)
+        case .delta:
+            // This catch-up is the chat's backfill: a queued or concurrent one would repeat it.
+            backfillQueue.remove(conversationID)
+            messageLoadsInFlight.insert(conversationID)
+            defer { messageLoadsInFlight.remove(conversationID) }
+            reachedHead = await catchUpReachingHead(conversationID: conversationID)
+        case .none:
+            reachedHead = true
+        }
+        if reachedHead { onReachedHead() }
+        if plan.refreshesReactions {
+            await refreshReactions(for: conversationID)
+        }
+        return reachedHead
     }
 
     /// Foreground hook (`AppDelegate` `.active`): reconcile the on-screen chat regardless of any ping.
     func catchUpOpenChat() {
         guard let visibleConversationID else { return }
         Task {
-            await catchUp(conversationID: visibleConversationID)
-            await refreshReactions(for: visibleConversationID)
+            await syncTranscript(for: visibleConversationID, trigger: .resume)
         }
     }
 
@@ -1160,11 +1251,29 @@ final class ConversationController {
         }
     }
 
+    /// The catch-up cursor stored on disk for a chat, or 0 when it can't be read.
+    private func storedCursor(for conversationID: ConversationID) -> UInt64 {
+        do {
+            return try database.catchupCursor(conversationID: conversationID)
+        } catch {
+            logger.error("Failed to read a chat's stored catch-up cursor", metadata: [
+                "conversationID": "\(conversationID)",
+                "error": "\(error)",
+            ])
+            ErrorReporting.captureError(error, reason: "Failed to read a chat's stored catch-up cursor")
+            return 0
+        }
+    }
+
     /// `RESET_REQUIRED`: the cursor is too far behind to stream a delta. Discard it, re-sync the newest
     /// page via `GetMessages`, and seat the cursor to that page's lowest event sequence — a safe floor
     /// the next catch-up backfills from, never the head (which would skip the un-loaded window).
-    private func resyncAfterReset(conversationID: ConversationID) async {
+    /// Returns whether the page landed.
+    private func resyncAfterReset(conversationID: ConversationID) async -> Bool {
         logger.info("Chat catch-up reset required, re-syncing history", metadata: ["conversationID": "\(conversationID)"])
+        // The stored rows were written under this cursor; the page's gap is bounded by it. The stored
+        // one is read too, since the reset below zeroes it before the page lands.
+        let held = max(store.appliedCursor(for: conversationID), storedCursor(for: conversationID))
         store.resetCursor(for: conversationID)
         // Persist the reset now (persistCursor won't write 0): if the re-sync below throws, the stale
         // too-far-behind cursor must not survive to the next launch and immediately re-hit RESET_REQUIRED.
@@ -1176,19 +1285,22 @@ final class ConversationController {
             // Page + floor cursor land atomically (a failed write must not seat the cursor), and a
             // non-overlapping page records a history gap instead of joining the older rows.
             let ok = persist(operation: "reset-resync", scope: .conversation(conversationID)) {
-                try database.persistNewestPage(reconciled, cursor: floor, conversationID: conversationID)
+                try database.persistNewestPage(reconciled, cursor: floor, heldCursor: held, conversationID: conversationID)
             }
             if ok {
                 commitReconciled(pairs, in: conversationID)
                 if floor > 0 { store.setAppliedCursor(floor, for: conversationID) }
+                recordTranscriptLanding(in: conversationID)
             }
             refreshFeedPreview(for: conversationID)
+            return ok
         } catch {
             logger.error("Failed to re-sync after catch-up reset", metadata: [
                 "conversationID": "\(conversationID)",
                 "error": "\(error)",
             ])
             ErrorReporting.captureError(error, reason: "Failed to re-sync after chat catch-up reset")
+            return false
         }
     }
 
@@ -1276,7 +1388,10 @@ final class ConversationController {
         readPointerSyncTasks.removeAll()
         gapCatchUpTasks.values.forEach { $0.cancel() }
         gapCatchUpTasks.removeAll()
-        catchUpInFlight.removeAll()
+        // A waiting sync is resumed, never dropped, so the screen awaiting it can finish.
+        for conversationID in Array(catchUpInFlight.keys) {
+            endCatchUp(conversationID)
+        }
         typing.stop()
         receiptSettle.cancel()
         streaming.closeConversationStream()
@@ -3056,13 +3171,14 @@ final class ConversationController {
             // only from the page up, and paging back fills the gap until it reaches them.
             let (reconciled, pairs) = reconciledForPersist(messages, in: conversationID)
             let head = messages.map(\.eventSequence).max() ?? 0
+            let held = store.appliedCursor(for: conversationID)
             let ok = persist(operation: "load-messages", scope: .conversation(conversationID)) {
-                try database.persistNewestPage(reconciled, cursor: head, conversationID: conversationID)
+                try database.persistNewestPage(reconciled, cursor: head, heldCursor: held, conversationID: conversationID)
             }
             if ok {
                 commitReconciled(pairs, in: conversationID)
                 if head > 0 { store.setAppliedCursor(head, for: conversationID) }
-                recordNewestPageLanding(in: conversationID)
+                recordTranscriptLanding(in: conversationID)
             }
             refreshFeedPreview(for: conversationID)
             return ok
@@ -3076,15 +3192,16 @@ final class ConversationController {
         }
     }
 
-    /// Successful newest-page loads per chat, from any path: the opening load, a retry, a backfill,
-    /// the gate lifting, a join.
-    @ObservationIgnored private(set) var newestPageLandings: [ConversationID: Int] = [:]
-    /// The newest inbound id stored when the latest landing finished, so the history that page
+    /// Loads per chat that brought its transcript to the server's head, from any path: a newest page
+    /// (the opening load, a retry, a backfill, the gate lifting, a join, a reset re-sync) or a
+    /// catch-up whose every batch landed.
+    @ObservationIgnored private(set) var transcriptLandings: [ConversationID: Int] = [:]
+    /// The newest inbound id stored when the latest landing finished, so the history that load
     /// brought in can be told apart from what arrives after it.
     @ObservationIgnored private(set) var newestInboundAtLanding: [ConversationID: MessageID] = [:]
 
-    private func recordNewestPageLanding(in conversationID: ConversationID) {
-        newestPageLandings[conversationID, default: 0] += 1
+    private func recordTranscriptLanding(in conversationID: ConversationID) {
+        transcriptLandings[conversationID, default: 0] += 1
         newestInboundAtLanding[conversationID] = newestInboundMessageID(in: conversationID)
     }
 

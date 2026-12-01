@@ -137,7 +137,7 @@ public actor EventStreamer {
 
     /// A live stream that has received a ping recently. Wall-clock based via
     /// `PingTracker`, so it stays accurate across app suspension.
-    private var isLikelyHealthy: Bool {
+    public var isLikelyHealthy: Bool {
         streamReference != nil && pingTracker.hasRecentPing
     }
 

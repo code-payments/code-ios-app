@@ -48,3 +48,4 @@ Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`
 3. Review changes with `git diff`
 4. Switch statements are exhaustive (no unnecessary `default` cases)
 5. Changes are minimal and focused on the task
+6. A rule that reads in-memory state filled after launch (cache hydrate, first feed, event stream) has a test where that state is still at its pre-load value, not only seeded. Applied cursors, for example, read 0 until `applyCache` seeds them.

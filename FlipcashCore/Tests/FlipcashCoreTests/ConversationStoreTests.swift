@@ -571,6 +571,15 @@ struct ConversationStoreTests {
         #expect(store.appliedCursor(for: conversationID(2)) == 0)   // zero ignored
     }
 
+    @Test("seeding from a cache read earlier never lowers a cursor a sync already advanced")
+    func seedNeverRegresses() {
+        var store = ConversationStore()
+        store.setAppliedCursor(20, for: conversationID(1))
+        store.seedAppliedCursors([conversationID(1): 12, conversationID(2): 5])
+        #expect(store.appliedCursor(for: conversationID(1)) == 20)
+        #expect(store.appliedCursor(for: conversationID(2)) == 5)
+    }
+
     @Test("reseatCursor forces the cursor regardless of monotonicity (failed-persist recovery)")
     func reseatCursorForces() {
         var store = ConversationStore()
