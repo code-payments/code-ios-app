@@ -38,11 +38,14 @@ struct ChatListLaunchSyncTests {
     }
 
     private func tipDm(
-        _ n: UInt8, activity: TimeInterval, last: ConversationMessage? = nil, readPointer: UInt64? = nil
+        _ n: UInt8, activity: TimeInterval, last: ConversationMessage? = nil, readPointer: UInt64? = nil, pointerSeq: UInt64? = nil
     ) -> Conversation {
         Conversation(
             id: .test(n),
-            members: [ConversationMember(userID: me, displayName: "", readPointer: readPointer.map(MessageID.init(value:)))],
+            members: [ConversationMember(
+                userID: me, displayName: "",
+                readPointer: readPointer.map(MessageID.init(value:)), readPointerUnreadSeq: pointerSeq
+            )],
             lastMessage: last, lastActivity: Date(timeIntervalSince1970: activity), type: .tipDm
         )
     }
@@ -121,6 +124,52 @@ struct ChatListLaunchSyncTests {
         try await waitUntil { ids(controller) == [.test(2), .test(1)] }
         #expect(controller.unreadCount(for: unread) == nil)
         try await waitUntil { controller.unreadCount(for: unread) != nil }
+        controller.stop()
+    }
+
+    // A lookup would hold the reconcile for the whole cap, so the time limit fails the test if one queues.
+    @Test("READ pointers that carry their stamp count without a GetMessage or the unread wait", .timeLimit(.minutes(1)))
+    func stampedPointersSkipTheUnreadWait() async throws {
+        let unread = tipDm(2, activity: 200, last: message(5), readPointer: 1, pointerSeq: 1)
+        // Unread by id but not by stamp: the newest message didn't move the stamp.
+        let level = tipDm(3, activity: 150, last: message(6, seq: 4), readPointer: 2, pointerSeq: 4)
+        // A listed chat routes the feed through the reconcile rather than applying each feed as it lands.
+        let db = try cached([tipDm(1, activity: 100)])
+        let mock = MockConversations()
+        mock.feed = [tipDm(1, activity: 100), unread, level]
+        mock.singleMessageDelay = .seconds(3600)
+        let controller = makeController(mock, database: db, timing: .init(feedCap: .seconds(2), unreadCap: .seconds(3600)))
+        controller.start()
+        // Seated by the cache, or already by the start task's feed load, which runs only after it.
+        try await waitUntil { controller.conversation(withID: .test(1)) != nil }
+
+        await controller.loadFeed()
+
+        #expect(ids(controller) == [.test(2), .test(3), .test(1)])
+        #expect(mock.singleMessageQueries.isEmpty)
+        #expect(controller.unreadCount(for: unread) == 4)
+        controller.stop()
+    }
+
+    // A lookup would hold the reconcile for the whole cap, so the time limit fails the test if one queues.
+    @Test("a cached pointer without its stamp takes the stamp from the feed's copy at the same message", .timeLimit(.minutes(1)))
+    func equalStampedCopyFillsTheCachedPointer() async throws {
+        let db = try cached([tipDm(2, activity: 200, last: message(5), readPointer: 1)])
+        let mock = MockConversations()
+        mock.feed = [tipDm(2, activity: 200, last: message(5), readPointer: 1, pointerSeq: 1)]
+        mock.singleMessageDelay = .seconds(3600)
+        let controller = makeController(mock, database: db, timing: .init(feedCap: .seconds(2), unreadCap: .seconds(3600)))
+        controller.start()
+        // Seated by the cache, or already by the start task's feed load, which runs only after it.
+        try await waitUntil { controller.conversation(withID: .test(2)) != nil }
+
+        await controller.loadFeed()
+
+        let row = try #require(controller.conversation(withID: .test(2)))
+        #expect(mock.singleMessageQueries.isEmpty)
+        #expect(controller.unreadCount(for: row) == 4)
+        let persisted = try #require(try db.getConversations().first { $0.id == .test(2) })
+        #expect(persisted.members.first?.readPointerState == ReadPointerState(value: MessageID(value: 1), unreadSeq: 1))
         controller.stop()
     }
 

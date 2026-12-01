@@ -1,0 +1,306 @@
+{
+  "algorithm": "unread-count",
+  "source": "flipcash2-protobuf-api 174446e (#176): messaging.v1.Pointer.unread_seq, Message.unread_seq",
+  "note": "Ids are integers in message order. pointer null means no READ pointer. pointer.unreadSeq absent means the field is unset; 0 is a real value. fetchedUnreadSeq is the unread_seq of the message at pointer.value, used only when expected.fetch is true. merge: copy.local true means the client advanced its own pointer to that message. A copy at the same message as the held pointer only fills a missing unreadSeq; this goes past the proto comment, which ignores any copy that is not higher, so installs upgraded before the field existed pick it up without waiting for the pointer to move.",
+  "count": [
+    {
+      "name": "no pointer, nothing counting yet",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 0
+      },
+      "pointer": null,
+      "expected": {
+        "count": 0,
+        "rule": 1,
+        "fetch": false
+      }
+    },
+    {
+      "name": "no pointer",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": null,
+      "expected": {
+        "count": 7,
+        "rule": 1,
+        "fetch": false
+      }
+    },
+    {
+      "name": "pointer at latest",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 10,
+        "unreadSeq": 7
+      },
+      "expected": {
+        "count": 0,
+        "rule": 2,
+        "fetch": false
+      }
+    },
+    {
+      "name": "pointer past latest (latest deleted)",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 12,
+        "unreadSeq": 8
+      },
+      "expected": {
+        "count": 0,
+        "rule": 2,
+        "fetch": false
+      }
+    },
+    {
+      "name": "pointer at latest without unread_seq needs no fetch",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 10
+      },
+      "expected": {
+        "count": 0,
+        "rule": 2,
+        "fetch": false
+      }
+    },
+    {
+      "name": "pointer behind with unread_seq",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 6,
+        "unreadSeq": 4
+      },
+      "expected": {
+        "count": 3,
+        "rule": 3,
+        "fetch": false
+      }
+    },
+    {
+      "name": "pointer unread_seq 0 is a real 0",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 2,
+        "unreadSeq": 0
+      },
+      "expected": {
+        "count": 7,
+        "rule": 3,
+        "fetch": false
+      }
+    },
+    {
+      "name": "pointer behind, latest does not count (own send)",
+      "latest": {
+        "id": 11,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 9,
+        "unreadSeq": 7
+      },
+      "expected": {
+        "count": 0,
+        "rule": 3,
+        "fetch": false
+      }
+    },
+    {
+      "name": "pointer behind without unread_seq fetches",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 6
+      },
+      "fetchedUnreadSeq": 4,
+      "expected": {
+        "count": 3,
+        "rule": 4,
+        "fetch": true
+      }
+    },
+    {
+      "name": "pointer behind without unread_seq, fetched 0",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 7
+      },
+      "pointer": {
+        "value": 1
+      },
+      "fetchedUnreadSeq": 0,
+      "expected": {
+        "count": 7,
+        "rule": 4,
+        "fetch": true
+      }
+    },
+    {
+      "name": "stale latest never goes below 0",
+      "latest": {
+        "id": 10,
+        "unreadSeq": 3
+      },
+      "pointer": {
+        "value": 6,
+        "unreadSeq": 5
+      },
+      "expected": {
+        "count": 0,
+        "rule": 3,
+        "fetch": false
+      }
+    }
+  ],
+  "merge": [
+    {
+      "name": "nothing held",
+      "held": null,
+      "copy": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 3
+      }
+    },
+    {
+      "name": "higher copy replaces both",
+      "held": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "copy": {
+        "value": 8,
+        "unreadSeq": 6
+      },
+      "expected": {
+        "value": 8,
+        "unreadSeq": 6
+      }
+    },
+    {
+      "name": "higher copy without unread_seq clears it",
+      "held": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "copy": {
+        "value": 8
+      },
+      "expected": {
+        "value": 8
+      }
+    },
+    {
+      "name": "equal copy fills a missing unread_seq",
+      "held": {
+        "value": 5
+      },
+      "copy": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 3
+      }
+    },
+    {
+      "name": "equal copy fills a missing unread_seq of 0",
+      "held": {
+        "value": 5
+      },
+      "copy": {
+        "value": 5,
+        "unreadSeq": 0
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 0
+      }
+    },
+    {
+      "name": "equal copy never replaces a held unread_seq",
+      "held": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "copy": {
+        "value": 5,
+        "unreadSeq": 4
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 3
+      }
+    },
+    {
+      "name": "equal copy without unread_seq keeps the held one",
+      "held": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "copy": {
+        "value": 5
+      },
+      "expected": {
+        "value": 5,
+        "unreadSeq": 3
+      }
+    },
+    {
+      "name": "lower copy ignored whole",
+      "held": {
+        "value": 8,
+        "unreadSeq": 6
+      },
+      "copy": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "expected": {
+        "value": 8,
+        "unreadSeq": 6
+      }
+    },
+    {
+      "name": "local advance sets both from the message",
+      "held": {
+        "value": 5,
+        "unreadSeq": 3
+      },
+      "copy": {
+        "value": 9,
+        "unreadSeq": 7,
+        "local": true
+      },
+      "expected": {
+        "value": 9,
+        "unreadSeq": 7
+      }
+    }
+  ]
+}

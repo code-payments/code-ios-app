@@ -419,6 +419,9 @@ nonisolated public struct ConversationMemberTable: Sendable {
     public let phoneE164             = Expression <String?> ("phoneE164")
     public let readPointer           = Expression <UInt64?> ("readPointer")
     public let readPointerTimestamp  = Expression <Double?> ("readPointerTimestamp")
+    // The `unreadSeq` of the message at `readPointer`, from the same pointer. NULL when the
+    // server didn't record one, which is not zero. Added by `chat` version 2.
+    public let readPointerUnreadSeq  = Expression <UInt64?> ("readPointerUnreadSeq")
     // Profile-picture rendition blob ids, when the member has a picture.
     public let profilePictureBlobID          = Expression <Data?>   ("profilePictureBlobID")
     public let profilePictureThumbnailBlobID = Expression <Data?>   ("profilePictureThumbnailBlobID")
@@ -546,6 +549,12 @@ nonisolated extension StoreSchema {
         case .paymentRequest:
             try createPaymentRequest(in: writer)
         }
+    }
+
+    /// Adds `conversation_member.readPointerUnreadSeq`, the change `chat` version 2 makes.
+    static func addReadPointerUnreadSeq(in writer: Connection) throws {
+        let conversationMemberTable = ConversationMemberTable()
+        try writer.run(conversationMemberTable.table.addColumn(conversationMemberTable.readPointerUnreadSeq))
     }
 
     private static func createChat(in writer: Connection) throws {

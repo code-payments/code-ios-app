@@ -7,7 +7,7 @@ import Foundation
 import Testing
 import SQLite
 @testable import FlipcashCore
-import FlipcashStore
+@testable import FlipcashStore
 
 @Suite("Store baseline at schema version 71")
 struct StoreBaselineTests {
@@ -67,13 +67,15 @@ struct StoreBaselineTests {
         }
     }
 
-    @Test("a fresh store's fingerprint equals each unit's version 1 baseline", arguments: StoreUnit.allCases)
-    func freshStoreMatchesBaseline(unit: StoreUnit) throws {
-        let (database, url) = try Database.makeTemp()
-        defer { Database.removeTemp(at: url) }
+    @Test("each durable unit's baseline create still makes its version 1 shape", arguments: StoreSchema.current.durable.map(\.unit))
+    func baselineCreateMatchesVersionOne(unit: StoreUnit) throws {
+        let connection = try Connection(.inMemory)
+        try connection.transaction {
+            try StoreSchema.createBaseline(unit, in: connection)
+        }
 
         let baseline = try #require(StoreBaseline.fingerprint(of: unit, version: 1))
-        #expect(try StoreFingerprint.read(unit, from: database.reader) == baseline)
+        #expect(try StoreFingerprint.read(unit, from: connection) == baseline)
     }
 
     // MARK: - Fixture -
