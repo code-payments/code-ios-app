@@ -653,7 +653,10 @@ public struct ConversationStore: Sendable {
                 // Matching on a nil id would overwrite the first unidentified member on the roster.
                 if let userID = member.userID {
                     if let existing = conversations[index].members.firstIndex(where: { $0.userID == userID }) {
-                        conversations[index].members[existing] = member
+                        let held = conversations[index].members[existing]
+                        conversations[index].members[existing] = userID == selfUserID
+                            ? member.keepingReadPointer(of: held)
+                            : member
                     } else {
                         conversations[index].members.append(member)
                     }
@@ -970,5 +973,21 @@ public struct ConversationStore: Sendable {
 
     private mutating func reindex() {
         indexByID = Dictionary(conversations.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+private extension ConversationMember {
+    /// This server copy with its READ pointer merged over `held`'s by ``ReadPointerState/merged(_:over:)``,
+    /// so a copy behind the held pointer doesn't undo an advance the server hasn't taken yet.
+    func keepingReadPointer(of held: ConversationMember) -> ConversationMember {
+        guard let heldState = held.readPointerState else { return self }
+        let kept = readPointerState.map { ReadPointerState.merged($0, over: heldState) } ?? heldState
+        guard kept != readPointerState else { return self }
+        var member = self
+        if kept.value != readPointerState?.value {
+            member.readPointerTimestamp = held.readPointerTimestamp
+        }
+        member.readPointerState = kept
+        return member
     }
 }
