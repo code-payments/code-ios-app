@@ -51,7 +51,7 @@ public class FlipClient: ObservableObject {
     public init(network: Network) throws {
         self.network = network
 
-        let client = try GRPCTransport.makeClient(host: network.hostForCore, port: network.port)
+        let client = try GRPCTransport.makeClient(for: network.core)
         self.grpcClient = client
         self.connectionTask = Task {
             do {
@@ -114,5 +114,5 @@ public class FlipClient: ObservableObject {
 }
 
 extension FlipClient {
-    public static let mock = try! FlipClient(network: .mainNet)
+    public static let mock = try! FlipClient(network: .offline)
 }

@@ -9,9 +9,6 @@ import NIOCore
 
 private let logger = Logger(label: "flipcash.grpc-transport")
 
-/// The app's gRPC v2 client transport type (Network.framework on iOS).
-public typealias AppTransport = ResolvingClientTransport
-
 extension CallOptions {
     /// Unary RPCs get a 15s deadline (ported from the v1 `CallOptions.default`),
     /// so they fail fast on a dead connection instead of waiting for the OS TCP
@@ -78,6 +75,14 @@ enum GRPCTransport {
         )
     }
 
+    /// Builds a client for `server`, or, when `server` is nil, one that opens no connection and fails every RPC locally.
+    static func makeClient(for server: Network.Endpoint?) throws -> GRPCClient<AppTransport> {
+        guard let server else {
+            return GRPCClient(transport: AppTransport(OfflineClientTransport()))
+        }
+        return try makeClient(host: server.host, port: server.port)
+    }
+
     /// Builds a client for the host whose RPCs carry the user agent and recover from a server GOAWAY.
     static func makeClient(
         host: String,
@@ -92,7 +97,7 @@ enum GRPCTransport {
             resolveRequests: resolveRequests
         )
         return GRPCClient(
-            transport: ResolvingClientTransport(base: transport, requests: resolveRequests),
+            transport: AppTransport(ResolvingClientTransport(base: transport, requests: resolveRequests)),
             interceptors: [UserAgentClientInterceptor()]
         )
     }

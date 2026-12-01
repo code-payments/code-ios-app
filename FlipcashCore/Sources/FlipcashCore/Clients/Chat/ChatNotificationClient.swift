@@ -15,10 +15,8 @@ private nonisolated let logger = Logger(label: "flipcash.chat-notification-clien
 /// SQLite `Database` graph is required.
 public final class ChatNotificationClient: Sendable {
 
-    /// The payments host + port for the transient mint-metadata connection (see `fetchMintMetadata`),
-    /// stored as plain values since `Network` isn't `Sendable`.
-    private let paymentsHost: String
-    private let port: Int
+    /// The payments server for the transient mint-metadata connection (see `fetchMintMetadata`).
+    private let payments: Network.Endpoint?
     private let messagingService: ChatMessagingService
     private let chatService: ChatService
     private let resolverService: ResolverService
@@ -33,12 +31,11 @@ public final class ChatNotificationClient: Sendable {
     // MARK: - Init -
 
     public init(network: Network = .mainNet) throws {
-        self.paymentsHost = network.hostForPayments
-        self.port = network.port
+        self.payments = network.payments
         // Messaging is served by the core host. The payments host (mint metadata) is reached by a
         // transient client in `fetchMintMetadata`, not a resident connection — a content extension's
         // memory budget can't carry a second connection open for its whole lifetime.
-        let coreClient = try GRPCTransport.makeClient(host: network.hostForCore, port: network.port)
+        let coreClient = try GRPCTransport.makeClient(for: network.core)
         self.coreClient = coreClient
         self.coreConnectionTask = Task {
             do { try await coreClient.runConnections() }
@@ -317,7 +314,7 @@ public final class ChatNotificationClient: Sendable {
         guard !mints.isEmpty else { return [:] }
         // A transient payments connection: opened for this fetch and torn down after, so it never
         // sits resident alongside the core connection in the extension's memory budget.
-        let paymentsClient = try GRPCTransport.makeClient(host: paymentsHost, port: port)
+        let paymentsClient = try GRPCTransport.makeClient(for: payments)
         let connectionTask = Task {
             do { try await paymentsClient.runConnections() }
             catch { logger.error("Payments connection loop terminated", metadata: ["error": "\(error)"]) }

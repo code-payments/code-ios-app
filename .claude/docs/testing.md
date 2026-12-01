@@ -113,11 +113,14 @@ On every run, check which image loaded: `vmmap <pid> | grep FlipcashUI`.
 
 **`Sanitizers` is a release gate and must exit 0** ([the release skill](../skills/release/SKILL.md)
 step 6a). Race reports go to the host app's stderr, not the xcodebuild log, so capture them with
-`TEST_RUNNER_TSAN_OPTIONS=log_path=…`. Hosted unit tests must not send live RPCs: test clients
-are real mainnet clients, and the traffic trips a TSan false positive inside swift-nio's
-`ByteBuffer`. Guard anything that fetches on a timer or at launch with
-`Container.isRunningUnitTests`. Details in
+`TEST_RUNNER_TSAN_OPTIONS=log_path=…`. Hosted unit tests never send live RPCs: in the unit-test
+host `Container` builds its clients on `Network.offline` (as do `Client.mock` and `FlipClient.mock`),
+which opens no connection and fails every RPC locally with `failedPrecondition`, logged by
+`flipcash.offline-transport`. A test that needs a response stubs it; it can't reach a server.
+Live traffic used to trip a TSan false positive inside swift-nio's `ByteBuffer`; details in
 [2026-11-12-tsan-nio-bytebuffer-race.md](../plans/2026-11-12-tsan-nio-bytebuffer-race.md).
+Still guard anything that fetches on a timer or at launch with `Container.isRunningUnitTests`,
+so the offline failures don't repeat for the whole run.
 
 TSan came off the UI tests first, where its runtime crashes during XCUITest's accessibility
 snapshots. That crash is inside the sanitizer, not app code. Details, evidence, and

@@ -37,8 +37,8 @@ class Container {
         
         // v2 transport construction is throwing, but it cannot fail for our fixed
         // DNS + TLS config (mirrors the v1 ClientConnection which never threw).
-        self.client                 = try! Client(network: .mainNet)
-        self.flipClient             = try! FlipClient(network: .mainNet)
+        self.client                 = try! Client(network: Self.network)
+        self.flipClient             = try! FlipClient(network: Self.network)
         self.accountManager         = AccountManager()
         self.betaFlags              = BetaFlags.shared
         self.preferences            = Preferences()
@@ -79,6 +79,12 @@ class Container {
     /// process that does not inherit that var, so this stays `false` there.
     nonisolated static var isRunningUnitTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    /// The network the app's clients talk to: offline in the unit-test host, so no test reaches a server,
+    /// and mainnet everywhere else, including the UI-test app.
+    static var network: Network {
+        isRunningUnitTests ? .offline : .mainNet
     }
 
     /// UI tests launch the app with `--ui-testing` so the host process can

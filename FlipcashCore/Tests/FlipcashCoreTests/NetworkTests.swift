@@ -4,18 +4,19 @@ import Testing
 @Suite("Network")
 struct NetworkTests {
 
-    @Test("Core host resolves to the production endpoint")
-    func hostForCore_mainNet_returnsProductionEndpoint() {
-        #expect(Network.mainNet.hostForCore == "fc-v2.api.flipcash-infra.net")
+    @Test("Mainnet's core server is the production endpoint")
+    func core_mainNet_returnsProductionEndpoint() {
+        #expect(Network.mainNet.core == .init(host: "fc-v2.api.flipcash-infra.net", port: 443))
     }
 
-    @Test("Payments host resolves to the production endpoint")
-    func hostForPayments_mainNet_returnsProductionEndpoint() {
-        #expect(Network.mainNet.hostForPayments == "ocp-v2.api.flipcash-infra.net")
+    @Test("Mainnet's payments server is the production endpoint")
+    func payments_mainNet_returnsProductionEndpoint() {
+        #expect(Network.mainNet.payments == .init(host: "ocp-v2.api.flipcash-infra.net", port: 443))
     }
 
-    @Test("Port is 443")
-    func port_mainNet_returns443() {
-        #expect(Network.mainNet.port == 443)
+    @Test("The offline network has no servers")
+    func offline_hasNoServers() {
+        #expect(Network.offline.core == nil)
+        #expect(Network.offline.payments == nil)
     }
 }
