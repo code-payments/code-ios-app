@@ -17,12 +17,13 @@ struct GRPCTransportTests {
     /// executable guarantee: if a dependency bump ever changes the default
     /// resolver registry, CI fails here instead of the app crashing at launch.
     @Test("Transport construction does not throw for any production host", arguments: [
-        Network.mainNet.hostForPayments,
-        Network.mainNet.hostForCore,
+        Network.mainNet.payments,
+        Network.mainNet.core,
     ])
-    func makeClientDoesNotThrow(host: String) {
+    func makeClientDoesNotThrow(server: Network.Endpoint?) throws {
+        let server = try #require(server)
         #expect(throws: Never.self) {
-            _ = try GRPCTransport.makeClient(host: host, port: Network.mainNet.port)
+            _ = try GRPCTransport.makeClient(host: server.host, port: server.port)
         }
     }
 }

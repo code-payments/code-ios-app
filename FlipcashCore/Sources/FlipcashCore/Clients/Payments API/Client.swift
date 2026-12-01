@@ -34,7 +34,7 @@ public class Client: ObservableObject {
     public init(network: Network) throws {
         self.network = network
 
-        let client = try GRPCTransport.makeClient(host: network.hostForPayments, port: network.port)
+        let client = try GRPCTransport.makeClient(for: network.payments)
         self.grpcClient = client
         self.connectionTask = Task {
             do {
@@ -87,5 +87,5 @@ public class Client: ObservableObject {
 }
 
 extension Client {
-    public static let mock = try! Client(network: .mainNet)
+    public static let mock = try! Client(network: .offline)
 }

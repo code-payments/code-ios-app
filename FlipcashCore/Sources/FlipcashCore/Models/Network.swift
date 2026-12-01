@@ -8,20 +8,35 @@
 
 import Foundation
 
-public enum Network {
+/// The servers a client talks to.
+public enum Network: Sendable {
+    /// The production servers.
     case mainNet
+    /// No servers: a client opens no connection and every RPC fails locally with `failedPrecondition`.
+    case offline
 }
 
 extension Network {
-    var hostForCore: String {
-        return "fc-v2.api.flipcash-infra.net"
+
+    /// A server's address.
+    struct Endpoint: Equatable, Sendable {
+        let host: String
+        let port: Int
     }
 
-    var hostForPayments: String {
-        return "ocp-v2.api.flipcash-infra.net"
+    /// The server for the Flipcash API, or nil on a network without servers.
+    var core: Endpoint? {
+        switch self {
+        case .mainNet: Endpoint(host: "fc-v2.api.flipcash-infra.net", port: 443)
+        case .offline: nil
+        }
     }
 
-    var port: Int {
-        return 443
+    /// The server for the payments (OCP) API, or nil on a network without servers.
+    var payments: Endpoint? {
+        switch self {
+        case .mainNet: Endpoint(host: "ocp-v2.api.flipcash-infra.net", port: 443)
+        case .offline: nil
+        }
     }
 }
