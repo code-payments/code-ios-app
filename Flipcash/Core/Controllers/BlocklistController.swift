@@ -38,6 +38,9 @@ final class BlocklistController {
     /// reconcile which chats are hidden.
     @ObservationIgnored var onBlocklistChanged: () -> Void = {}
 
+    /// Whether a refresh has replaced the list with the server's since this controller was made.
+    @ObservationIgnored private(set) var hasRefreshed = false
+
     /// The pass currently in flight, so concurrent callers share one instead of each
     /// opening its own.
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -73,6 +76,7 @@ final class BlocklistController {
         do {
             let users = try await fetching.getBlockedUserProfiles(cached: blockedUsers)
             blockedUsers = users
+            hasRefreshed = true
             onBlocklistChanged()
             try database.replaceBlocklist(users)
         } catch {

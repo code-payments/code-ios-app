@@ -617,7 +617,7 @@ final class NotificationService: UNNotificationServiceExtension {
     /// store can't be read (no store yet, busy, schema mismatch), which leaves rows unnamed.
     private nonisolated static func knownMemberNames(owner: PublicKey) -> [UserID: String] {
         var names: [UserID: String] = [:]
-        ExtensionStore.perform(owner: owner) { database in
+        ExtensionStore.perform(owner: owner, units: [.chat, .userProfile]) { database in
             for (userID, member) in try database.knownMembers() where !member.displayName.isEmpty {
                 names[userID] = member.displayName
             }
@@ -636,7 +636,7 @@ final class NotificationService: UNNotificationServiceExtension {
             try await client.fetchProfiles(userIDs: userIDs, owner: owner)
         }.profiles
         guard !profiles.isEmpty else { return [:] }
-        ExtensionStore.perform(owner: owner.publicKey) { database in
+        ExtensionStore.perform(owner: owner.publicKey, units: [.userProfile]) { database in
             try database.mergeUserProfiles(profiles)
         }
         return profiles.compactMapValues { profile in
@@ -661,7 +661,7 @@ final class NotificationService: UNNotificationServiceExtension {
             authorOf: { target in
                 if let hit = fetched.first(where: { $0.id == target }) { return hit.senderID }
                 var author: UserID?
-                ExtensionStore.perform(owner: account.keyAccount.ownerPublicKey) { database in
+                ExtensionStore.perform(owner: account.keyAccount.ownerPublicKey, units: [.chat]) { database in
                     author = try database.message(id: target, conversationID: conversationID)?.senderID
                 }
                 return author
@@ -674,7 +674,7 @@ final class NotificationService: UNNotificationServiceExtension {
     /// can't be read now. A `busy` store means the app is running and will catch up itself.
     private nonisolated static func storedCatchupCursor(for conversationID: ConversationID, owner: PublicKey) -> UInt64 {
         var cursor: UInt64 = 0
-        let outcome = ExtensionStore.perform(owner: owner) { database in
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat]) { database in
             cursor = try database.catchupCursor(conversationID: conversationID)
         }
         return outcome == .wrote ? cursor : 0
@@ -776,7 +776,7 @@ final class NotificationService: UNNotificationServiceExtension {
                     return
                 }
 
-                let outcome = ExtensionStore.perform(owner: owner) { database in
+                let outcome = ExtensionStore.perform(owner: owner, units: [.chat]) { database in
                     try database.persistMessages(write.messages, cursor: write.cursor, conversationID: conversationID)
                 }
 
@@ -791,10 +791,10 @@ final class NotificationService: UNNotificationServiceExtension {
                     // build that owns the shared store; `busy` is the app holding the store's locks,
                     // which means the app is running and will fetch this itself.
                     ExtensionReporting.breadcrumb("store write: \(outcome)")
-                case .versionMismatch(let recorded):
-                    // The app rebuilds the store on its next launch. Worth a breadcrumb because a
+                case .versionMismatch(let unit):
+                    // The app brings the unit forward at its next launch. Worth a breadcrumb because a
                     // mismatch that persists means preload is silently off for this user.
-                    ExtensionReporting.breadcrumb("store write skipped, schema \(recorded.map(String.init) ?? "none") != \(Database.schemaVersion)")
+                    ExtensionReporting.breadcrumb("store write skipped, unit \(unit.rawValue) unavailable")
                 case .failed(let description):
                     ExtensionReporting.capture(
                         StoreWriteError.failed(description),

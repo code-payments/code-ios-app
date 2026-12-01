@@ -191,6 +191,23 @@ extension RatesController {
 
 Place test support extensions in `FlipcashTests/TestSupport/` using the naming pattern `{Type}+TestSupport.swift`.
 
+## Store Tests
+
+- **A fresh store:** `Database.makeTemp()` or `Database(url:)` on a new path creates every unit at its
+  current version, as `Database.mock` does. Remove it with `Database.removeTemp(at:)`.
+- **A store as users have it:** open a copy, never the file in `FlipcashTests/StoreFixtures/`.
+  `StoreFixtureCopy()` copies `store_fixture_v71.sqlite` into a fresh temp directory;
+  `StoreFixtureV71` holds the typed reads it must still return. The fixture is a WAL file with no
+  `-shm`, so a read-only `Connection` on it fails: probe it with `StoreTesting.openRaw(_:)`, which opens read-write.
+- **A pending step or a bumped cache unit:** pass a `StoreSchema` to `Database(url:schema:)`.
+  `StoreTesting` (`FlipcashTests/TestSupport/StoreTesting.swift`) builds registries with injected
+  steps and bumped units, stamps versions, and counts rows.
+- **The app's open path:** build a `StoreOpener` with its own `UserDefaults` suite, scratch directory
+  and `report` closure, and `lockRetries: 0` where a held lock would otherwise wait out every retry.
+  Tests share the host app's standard defaults, so never count failures there.
+- **A store change:** add a `StoreBaseline.entries` row for the unit's new version, and a test that
+  the fixture copy reaches it with durable rows intact.
+
 ## UI Tests That Send Messages
 
 UI test sends are real: they reach the server and every member of the chat. The standing XCTests

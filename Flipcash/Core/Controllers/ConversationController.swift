@@ -74,22 +74,39 @@ final class ConversationController {
     /// blocklist so a blocked counterpart's chat drops from the feed and an
     /// unblocked one returns; re-run after each feed load and on any blocklist change.
     func reconcileHidden() {
+        // Until a rebuilt cache's first refresh lands, the list holds only blocks made since, so it
+        // can't clear a flag the server sent; un-hiding here would persist into the kept row.
+        let mayUnhide = !awaitingBlocklist
         let blocked = blockedUserIDs()
         for conversation in store.conversations {
             // `counterpart(excluding:)` picks an arbitrary member of a group, so one blocked member
             // would hide the whole chat from the feed — and this runs after every DM feed load, so a
             // group the feed never touched would vanish. Blocking is a DM relationship.
             guard conversation.type != .group else {
-                if conversation.isHidden { store.setHidden(false, in: conversation.id) }
+                if conversation.isHidden && mayUnhide { store.setHidden(false, in: conversation.id) }
                 continue
             }
             let hidden = conversation.counterpart(excluding: selfUserID)?.userID.map(blocked.contains) ?? false
-            if conversation.isHidden != hidden {
+            if conversation.isHidden != hidden && (hidden || mayUnhide) {
                 store.setHidden(hidden, in: conversation.id)
                 // Blocking someone drops the draft aimed at them along with their chat.
                 if hidden { chatDrafts?.remove(for: conversation.id) }
             }
         }
+    }
+
+    /// Takes the hidden set from `blocklist` and reconciles now and on each of its changes; with
+    /// `blocklistRebuilt`, reconciles only hide chats until the list's first successful refresh.
+    func followBlocklist(_ blocklist: BlocklistController, blocklistRebuilt: Bool) {
+        blockedUserIDs = { [weak blocklist] in
+            Set((blocklist?.blockedUsers ?? []).map(\.userID))
+        }
+        awaitingBlocklist = blocklistRebuilt && !blocklist.hasRefreshed
+        blocklist.onBlocklistChanged = { [weak self, weak blocklist] in
+            if blocklist?.hasRefreshed == true { self?.awaitingBlocklist = false }
+            self?.reconcileHidden()
+        }
+        reconcileHidden()
     }
 
     /// The Chats tab's source rows before archive is applied: tip DMs and joined groups. Already
@@ -516,6 +533,10 @@ final class ConversationController {
     /// Removes these chats' delivered pushes from Notification Center — wired to
     /// ``PushController/clearDeliveredNotifications(for:)`` at session setup.
     @ObservationIgnored var clearDeliveredNotifications: (Set<ConversationID>) -> Void = { _ in }
+
+    /// Set while the blocklist cache was rebuilt empty and hasn't been refreshed since, so a
+    /// reconcile can hide chats but leaves every hidden flag the server and the store set.
+    @ObservationIgnored private var awaitingBlocklist = false
 
     /// A conversation's participation rules weighed against the signed-in user — wired to
     /// ``conversationGate(session:rules:rates:)`` at session setup. The default gates nothing,

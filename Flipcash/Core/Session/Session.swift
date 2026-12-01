@@ -97,6 +97,7 @@ class Session {
     @ObservationIgnored let userID: UserID
 
     @ObservationIgnored private var hasLinkedPhoneForPayment = false
+    @ObservationIgnored private var phoneLinkedEvent: PhoneLinkedEvent
     @ObservationIgnored private var hasFetchedUserFlags = false
 
     var ownerKeyPair: KeyPair {
@@ -298,7 +299,9 @@ class Session {
 
     // MARK: - Init -
 
-    init(container: Container, historyController: HistoryController, ratesController: RatesController, database: Database, keyAccount: KeyAccount, owner: AccountCluster, userID: UserID) {
+    /// `rebuiltUnits` are the store units this launch's open rebuilt empty.
+    init(container: Container, historyController: HistoryController, ratesController: RatesController, database: Database, keyAccount: KeyAccount, owner: AccountCluster, userID: UserID, rebuiltUnits: Set<StoreUnit> = []) {
+        self.phoneLinkedEvent  = PhoneLinkedEvent(profileRebuilt: rebuiltUnits.contains(.profile))
         self.container         = container
         self.client            = container.client
         self.flipClient        = container.flipClient
@@ -419,7 +422,7 @@ class Session {
 
         // Fires once when a number first appears on the persisted profile; the
         // DB-hydrated profile means a relaunch with the same number won't re-fire.
-        let didLinkPhone = fetched.hasNewlyLinkedPhone(since: profile)
+        let didLinkPhone = phoneLinkedEvent.shouldReport(fetched: fetched, stored: profile)
 
         profile = fetched
         try? database.insertProfile(fetched)

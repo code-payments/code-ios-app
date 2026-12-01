@@ -39,7 +39,6 @@ struct Regression_6ab3f91 {
         let files = location.files(owner: owner)
         let database = try Database(url: files.database)
         try database.close()
-        try Database.setUserVersion(version: Database.schemaVersion, files: files)
         return location
     }
 
@@ -47,7 +46,7 @@ struct Regression_6ab3f91 {
     func lockingProtocol_isBusy() throws {
         let location = try makeSeededLocation()
 
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { _ in
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { _ in
             throw SQLite.Result.error(message: "locking protocol", code: SQLITE_PROTOCOL, statement: nil)
         }
 
@@ -58,7 +57,7 @@ struct Regression_6ab3f91 {
     func corrupt_isFailed() throws {
         let location = try makeSeededLocation()
 
-        let outcome = ExtensionStore.perform(owner: owner, location: location) { _ in
+        let outcome = ExtensionStore.perform(owner: owner, units: [.chat], location: location) { _ in
             throw SQLite.Result.error(message: "database disk image is malformed", code: SQLITE_CORRUPT, statement: nil)
         }
 

@@ -131,7 +131,7 @@ struct StoreMigrationContainerTests {
         // No location passed: `ExtensionStore` resolves the container itself, the way the notification
         // service extension does. That it finds this store is the whole point of the move.
         var read: String?
-        let outcome = ExtensionStore.perform(owner: owner) { database in
+        let outcome = ExtensionStore.perform(owner: owner, units: []) { database in
             read = try database.reader.scalar("SELECT value FROM probe LIMIT 1;") as? String
             try database.write { try $0.run("INSERT INTO probe (value) VALUES (?);", "written-by-the-extension") }
         }
@@ -152,7 +152,7 @@ struct StoreMigrationContainerTests {
         let current = StoreLocation.resolved().files(owner: owner)
         defer { remove(current) }
 
-        let outcome = ExtensionStore.perform(owner: owner) { _ in
+        let outcome = ExtensionStore.perform(owner: owner, units: []) { _ in
             Issue.record("The body must not run when there is no store at the shared path.")
         }
 
