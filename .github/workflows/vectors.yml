@@ -116,13 +116,18 @@ jobs:
     # run, which leaves nothing for a slow runner.
     timeout-minutes: 60
     # The cases "App tests" skips and "Quarantined app tests" runs, one test ID per
-    # line. Each fails every time on this runner and passes locally on Xcode 27.2:
-    # - openPanel_sitsAbovePlus: its 90 s waitUntil never sees the open panel's
-    #   pixels above the bar on Xcode 26.3 (3 of 3 tries, run 41674530406); it
-    #   passes in about 2 s on Xcode 27.2.
+    # line, each with the reason it's here:
+    # - openPanel_sitsAbovePlus fails every time on this runner: its 90 s waitUntil
+    #   never sees the open panel's pixels above the bar on Xcode 26.3 (3 of 3
+    #   tries, run 41674530406). It passes in about 2 s locally on Xcode 27.2.
+    # - barSwitch_fadesTitleAndSettlesOnOne fails some runs, with either argument,
+    #   and one failure makes the test plan's retryOnFailure rerun the whole suite.
+    #   It was the failure in 6 of the 7 runs on Nov 29-30 whose App tests took
+    #   over 15 min, all after #1309 (job 141936300322 ran 3 x 4,445 tests).
     env:
       QUARANTINED: |
         FlipcashTests/AttachPanelPlacementTests/openPanel_sitsAbovePlus()
+        FlipcashTests/GroupMoneyShellSpecTests/barSwitch_fadesTitleAndSettlesOnOne(leftAligned:)
     steps:
       - uses: actions/checkout@v4
 
