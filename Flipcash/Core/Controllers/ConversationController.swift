@@ -591,6 +591,8 @@ final class ConversationController {
     @ObservationIgnored private var feedLoadInterrupted = false
     /// Which chats' held feed heads a transcript sync may plan against.
     @ObservationIgnored private var heldHeads = HeldHeadTrust()
+    /// The held-head generation when `start()` began the launch, kept until the launch finishes.
+    @ObservationIgnored private var launchHeadGeneration: UInt64?
     /// Whether `prepareForForeground()` already re-read the store for this return to the foreground,
     /// so `handleForeground()` doesn't read it a second time.
     @ObservationIgnored private var reloadedForForeground = false
@@ -830,11 +832,16 @@ final class ConversationController {
         extensionStoreWriteToken = ChatStoreWriteNotification.observe { [weak self] in
             Task { @MainActor in self?.handleExtensionStoreWrite() }
         }
+        launchHeadGeneration = heldHeads.generation
         startTask = Task {
             await hydrateFromDatabase(loading: cache, unlessApplied: true)
             restorePendingMedia()
             await openStream()
             await loadFeed()
+            // A cancelled launch was stopped, and the field may already belong to the next one.
+            if !Task.isCancelled {
+                launchHeadGeneration = nil
+            }
         }
     }
 
@@ -1136,7 +1143,8 @@ final class ConversationController {
     }
 
     /// Foreground hook (`AppDelegate` `.active`): brings the feed and every lagging conversation up to
-    /// date, independent of stream health, and reconciles the open chat.
+    /// date, independent of stream health, and reconciles the open chat unless the launch is still
+    /// running with no background or reconnect since it began.
     ///
     /// `ensureConnected()` no-ops when the stream still *looks* healthy, and `catchUpOpenChat()` only
     /// reconciles the chat that's currently visible - so a resume with a quietly-dead stream, or with
@@ -1154,7 +1162,11 @@ final class ConversationController {
             reloadFromDatabase()
         }
         reloadedForForeground = false
-        catchUpOpenChat()
+        // The launch's first activation follows no background or reconnect its feed read could have
+        // missed, and a chat a cold link opened has just synced, so it only joins the feed read.
+        if launchHeadGeneration != heldHeads.generation {
+            catchUpOpenChat()
+        }
         // Joining a load that was in flight across a suspension would leave the feed as it was
         // before the app went away, so wait that one out and fetch again.
         let interrupted = feedLoadInterrupted ? feedLoadTask : nil
@@ -1379,6 +1391,7 @@ final class ConversationController {
     func stop() {
         startTask?.cancel()
         startTask = nil
+        launchHeadGeneration = nil
         feedLoadTask?.cancel()
         feedLoadTask = nil
         feedLoadInterrupted = false
