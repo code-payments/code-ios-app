@@ -260,16 +260,21 @@ final class ConversationController {
         markRead([id])
     }
 
-    /// ``markRead(_:source:)`` for each of `ids`, clearing their delivered pushes in one pass.
+    /// ``markRead(_:source:)`` for each of `ids`, sending their pointers together and clearing their
+    /// delivered pushes in one pass.
     private func markRead(_ ids: [ConversationID]) {
+        var moved: [ConversationID] = []
         for id in ids {
             chatMarkedUnread?.clear(id)
             guard let conversation = conversation(withID: id),
                   hasUnreadMessages(conversation),
-                  let newest = conversation.lastMessage?.id
+                  let newest = conversation.lastMessage?.id,
+                  canAdvancePointer(id),
+                  moveSelfReadPointer(to: newest, in: id)
             else { continue }
-            advanceReadPointer(to: newest, in: id)
+            moved.append(id)
         }
+        syncReadPointers(in: moved)
         // A push can outlive its unread state, such as one for a chat read on another device.
         clearDeliveredNotifications(Set(ids))
     }
@@ -3868,9 +3873,18 @@ final class ConversationController {
         // A pointer advance is denied to a non-member even when the fetch isn't, and a chat the user
         // cannot read has nothing to mark.
         guard canAdvancePointer(conversationID) else { return false }
+        if moveSelfReadPointer(to: messageID, in: conversationID) {
+            syncReadPointer(in: conversationID)
+        }
+        return true
+    }
+
+    /// Moves the local READ pointer to `messageID` and reports the receipts it crossed, leaving the
+    /// send to the caller. Returns false when the pointer already sits at or past `messageID`.
+    private func moveSelfReadPointer(to messageID: MessageID, in conversationID: ConversationID) -> Bool {
         // A chat not in the feed yet has no member row to hold the pointer, only the unsynced entry.
         let previous = readThrough(for: conversationID)
-        if let previous, messageID <= previous { return true }
+        if let previous, messageID <= previous { return false }
         // The pointer only moves forward, so the window it just crossed holds exactly the messages the
         // reader is seeing for the first time. The reporter keeps only the inbound ones.
         let crossed = (try? database.messages(conversationID: conversationID, after: previous, through: messageID)) ?? []
@@ -3880,7 +3894,6 @@ final class ConversationController {
         store.advanceSelfReadPointer(to: messageID, unreadSeq: target?.unreadSeq, in: conversationID, selfUserID: selfUserID)
         receipts.reportRead(crossed, chatType: conversation?.type)
         persistConversation(conversationID)
-        syncReadPointer(in: conversationID)
         return true
     }
 
@@ -3891,8 +3904,9 @@ final class ConversationController {
     }
 
     /// Sends `AdvancePointer` for the local pointer until the server holds it, one call in flight per
-    /// chat. A call that lands while an older one is in flight is carried by the loop, so a burst of
-    /// advances sends the newest id rather than every step.
+    /// chat, counting a batch that carries the chat. A call that lands while an older one is in flight
+    /// is carried by the loop, or sent once the batch returns, so a burst of advances sends the newest
+    /// id rather than every step.
     private func syncReadPointer(in conversationID: ConversationID) {
         guard readPointerSyncTasks[conversationID] == nil,
               store.unsyncedSelfReadPointers[conversationID] != nil else { return }
@@ -3908,14 +3922,80 @@ final class ConversationController {
                 try await messaging.markRead(owner: owner, conversationID: conversationID, messageID: target)
                 store.didSyncSelfReadPointer(target, in: conversationID)
             } catch {
-                logger.error("Failed to advance read pointer", metadata: [
-                    "conversationID": "\(conversationID)",
-                    "error": "\(error)",
-                ])
-                ErrorReporting.captureError(error, reason: "Failed to advance read pointer")
+                reportReadPointerFailure(error, in: conversationID)
                 return
             }
         }
+    }
+
+    /// The most advances one `BatchAdvancePointer` carries; the server rejects more.
+    private static let pointerBatchLimit = 100
+
+    /// Sends the unsynced READ pointers of `conversationIDs` in as few calls as it can. A single chat
+    /// goes through ``syncReadPointer(in:)``; more go out as `BatchAdvancePointer` calls of up to 100.
+    /// A chat with a call already in flight is left to that call.
+    private func syncReadPointers(in conversationIDs: [ConversationID]) {
+        var seen: Set<ConversationID> = []
+        let pending = conversationIDs.filter { id in
+            seen.insert(id).inserted
+                && readPointerSyncTasks[id] == nil
+                && store.unsyncedSelfReadPointers[id] != nil
+        }
+        switch pending.count {
+        case 0:
+            return
+        case 1:
+            syncReadPointer(in: pending[0])
+        default:
+            for chunk in pending.chunked(into: Self.pointerBatchLimit) {
+                let task = Task<Void, Never> { [weak self] in
+                    await self?.sendUnsyncedReadPointers(in: chunk)
+                }
+                for id in chunk { readPointerSyncTasks[id] = task }
+            }
+        }
+    }
+
+    /// Sends one `BatchAdvancePointer` for the unsynced READ pointers of `conversationIDs`, then
+    /// handles each entry's result the way ``sendUnsyncedReadPointer(in:)`` handles its one call.
+    private func sendUnsyncedReadPointers(in conversationIDs: [ConversationID]) async {
+        // Read at send time, so each chat goes out once, at its newest pointer.
+        let advances = conversationIDs.compactMap { id in
+            store.unsyncedSelfReadPointers[id].map { PointerAdvance(conversationID: id, kind: .read, messageID: $0) }
+        }
+        // The server takes 1-100 advances, so an empty batch is never sent.
+        var results: [Result<Void, any Error>] = []
+        if !advances.isEmpty, !Task.isCancelled {
+            results = await advancePointers(advances)
+        }
+        for id in conversationIDs { readPointerSyncTasks[id] = nil }
+        for (advance, result) in zip(advances, results) {
+            switch result {
+            case .success:
+                store.didSyncSelfReadPointer(advance.messageID, in: advance.conversationID)
+                // An advance made while the batch was in flight goes out on its own.
+                if !Task.isCancelled { syncReadPointer(in: advance.conversationID) }
+            case .failure(let error):
+                reportReadPointerFailure(error, in: advance.conversationID)
+            }
+        }
+    }
+
+    /// Each advance's result in request order; a batch that fails as a whole fails every advance.
+    private func advancePointers(_ advances: [PointerAdvance]) async -> [Result<Void, any Error>] {
+        do {
+            return try await messaging.advancePointers(owner: owner, advances: advances).map { $0.mapError { $0 } }
+        } catch {
+            return advances.map { _ in .failure(error) }
+        }
+    }
+
+    private func reportReadPointerFailure(_ error: any Error, in conversationID: ConversationID) {
+        logger.error("Failed to advance read pointer", metadata: [
+            "conversationID": "\(conversationID)",
+            "error": "\(error)",
+        ])
+        ErrorReporting.captureError(error, reason: "Failed to advance read pointer")
     }
 
     /// Re-sends every READ pointer the server is behind on, after a feed load has shown which those
@@ -3923,10 +4003,9 @@ final class ConversationController {
     /// Receipts are not reported again; they went out with the local advance. Android's
     /// `MessagingDelegate.reportReadPointer` does the same.
     private func resendUnsyncedReadPointers() {
-        for conversationID in store.unsyncedSelfReadPointers.keys where canAdvancePointer(conversationID) {
-            persistConversation(conversationID)
-            syncReadPointer(in: conversationID)
-        }
+        let unsynced = store.unsyncedSelfReadPointers.keys.filter { canAdvancePointer($0) }
+        for conversationID in unsynced { persistConversation(conversationID) }
+        syncReadPointers(in: unsynced)
     }
 
     // MARK: - Outgoing typing
