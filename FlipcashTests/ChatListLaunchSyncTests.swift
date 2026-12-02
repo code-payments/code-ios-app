@@ -303,6 +303,33 @@ struct ChatListLaunchSyncTests {
         controller.stop()
     }
 
+    // MARK: - Stop
+
+    @Test("a start stopped during its cache read seats no cache and opens no stream")
+    func stopDuringCacheRead_appliesNothing() async throws {
+        let db = try cached([tipDm(1, activity: 100)])
+        let mock = MockConversations()
+        mock.feed = [tipDm(1, activity: 100)]
+        let controller = makeController(mock, database: db)
+        let release = await db.holdReads()
+        defer { release() }
+
+        controller.start()
+        try await Task.sleep(for: .milliseconds(50))
+        // Unheld, the cache would be seated by now; held, the start is parked on the read.
+        #expect(ids(controller).isEmpty)
+        controller.stop()
+
+        release()
+        // The same read on the same connection, queued after the start's, then a settle for its continuation.
+        _ = try await db.loadConversationCache()
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(!mock.streamOpened)
+        #expect(ids(controller).isEmpty)
+        #expect(mock.dmFeedCalls == 0)
+    }
+
     // MARK: - Dedupe
 
     @Test("start and a foreground refresh make one fetch per feed")

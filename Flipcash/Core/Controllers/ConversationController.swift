@@ -788,6 +788,8 @@ final class ConversationController {
     private func hydrateFromDatabase(loading load: Task<ConversationCache, Error>, unlessApplied: Bool) async {
         do {
             let cache = try await load.value
+            // A start that stop() cancelled mid-read applies nothing: the session it read for has ended.
+            guard !Task.isCancelled else { return }
             if unlessApplied, hasAppliedCache { return }
             applyCache(cache)
         } catch {
@@ -830,6 +832,8 @@ final class ConversationController {
         }
         startTask = Task {
             await hydrateFromDatabase(loading: cache, unlessApplied: true)
+            // stop() cancels before clearing `startTask`, so this also holds once a new start() has begun.
+            guard !Task.isCancelled else { return }
             restorePendingMedia()
             await openStream()
             await loadFeed()
