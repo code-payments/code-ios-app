@@ -19,8 +19,12 @@ The "paid … Request" and "closed … Request" rows need the same two things, t
 The transcript paints synchronously in `ConversationLoadCoordinator.init` (:135). Before this change, stored requests reached the store only through the screen's `.task(id: PaymentRequestPoll)` (ConversationScreen.swift:1246). That task calls `refreshChat` → `hydrate(_:)`, which reads the database on a detached task. `loadSeal` ran after that. Both landed 200 to 300 ms after the first paint. The card then grew from its loading shape to its worded shape, and the request rows were inserted, which pushed the messages.
 
 ### Change
-- `PaymentRequests.hydrateNow(_:)` (:264) reads the chat's stored requests synchronously. The coordinator calls it just before the first paint (:131).
+- `PaymentRequests.hydrateNow(_:)` (:277) reads the chat's stored requests before the first paint. The coordinator calls it just before painting (:131).
+- The read runs off main, and the open waits for it at most 250 ms (`prePaintReadCap`, :59; `waitAtMost`, Deadline.swift:29). A read that finishes in time is merged before the paint. A later one paints its cards loading, and its requests and seal land when it finishes. Main holds no database lock while it waits, so a slow writer can't deadlock it.
+- When the chat has encrypted requests and no seal is held, the same read opens the seal from the chat key kept on the device (`GroupKeyEnvelopes.storedKey(for:)`, GroupKeyEnvelopes.swift:181, wired in SessionAuthenticator.swift:1147). It reads the stored envelope only and never the network. A push or deep-link open now draws worded cards too.
 - A chat list row now loads its chat's seal for every private group (TipConversationsScreen.swift:621-624). Before, only a row whose last message was a request loaded it. So the seal is usually held before the chat opens.
+- A DM's request widget draws as unsupported with no read (ConversationLoadCoordinator.swift:341). Before, it drew loading, read the request, and switched to unsupported when the read was refused. Requests exist only in private groups.
+- A loading card is already as tall as a filled split card with a one-line title, 145 pt in both at 393 pt wide, because its placeholder lines draw sample text. `ChatPaymentRequestCellTests` pins it.
 
 ### Measured
 Measured on simulator 7DC203EB-4F77-450B-B257-4C2578FD435C, chat "Test Nov 9" (9 request cards). The seal was not held when the chat opened. Logging was temporary and has been removed.
@@ -37,8 +41,11 @@ Times count from the start of the first paint.
 - The seal warm-up reads an envelope only for a private group whose key this device never fetched, once per install. Opening that chat would have read it anyway. On a relaunch, all 7 seals came from the store within 141 ms, with no `getEnvelope` calls.
 
 ### Gaps
-- If a chat opens from a push or a deep link before its row ever loaded a seal, its encrypted cards and request rows still fill in late. Today's fix covers only the chat list path.
-- A unit test covers the coordinator wording an encrypted card when the seal is held. The row loading that seal runs in a SwiftUI `.task`, so it has device evidence only.
+- A push or deep-link open still fills in late when the device kept no envelope for the chat, or kept one it can't open alone (an invite, or one another member wrapped). Both need a network read.
+- A card whose title wraps to two lines, or a collection card, is taller than the loading shape. It grows once when it fills.
+- When the 250 ms cap fires, request rows are inserted late and push the messages, as they did before this step.
+- The Measured table predates the off-main read and the cap. They haven't been timed on a device.
+- Unit tests cover the coordinator wording an encrypted card from a held seal and from a stored key. The row loading that seal runs in a SwiftUI `.task`, so it has device evidence only.
 - In the first run after install, two seals took about 703 ms. They may have been first-time envelope fetches. Not confirmed.
 
 ## Step 1: can the notification extension catch up every chat?
