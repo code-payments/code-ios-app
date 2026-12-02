@@ -15,7 +15,8 @@ struct HeldHeadTrust: Sendable {
     /// The count of drops so far, which a feed read captures before its request goes out.
     private(set) var generation: UInt64 = 0
 
-    // Nil until the first drop, so heads seated from disk or the first feed count at launch.
+    // Nil until the first drop, so every head counts at launch. The store doesn't keep heads, so a
+    // launch head comes from this session's feed, a GetChat, or a stream refresh, never from disk.
     private var trusted: Set<ConversationID>?
 
     /// Returns whether the held head of `conversationID` may stand in for asking the server.
