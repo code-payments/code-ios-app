@@ -22,9 +22,10 @@ and is linked from the map below. **Read the relevant doc before working in that
 
 **Design plugin.** The House Standard and the `critique`, `design-spec` and `walkthrough` skills come
 from [`code-payments/flipcash-design`](https://github.com/code-payments/flipcash-design).
-`.claude/settings.json` registers its marketplace once you trust this folder; install it with
-`claude plugin install flipcash-design@flipcash-design --scope project`, then run the skills as
-`/flipcash-design:<skill>`.
+`.claude/settings.json` registers its marketplace once you trust this folder; install it once per
+machine with `claude plugin install flipcash-design@flipcash-design --scope local`, then run the
+skills as `/flipcash-design:<skill>`. Every worktree of this repo loads that install, and
+`--scope project` would rewrite the tracked `.claude/settings.json`.
 
 ---
 
