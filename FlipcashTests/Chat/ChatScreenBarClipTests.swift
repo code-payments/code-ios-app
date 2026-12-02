@@ -25,6 +25,11 @@ struct ChatScreenBarClipTests {
     private let strip: CGFloat = 50
     private let row: CGFloat = 50
 
+    /// Each test starts from the fresh-install guess, whatever an earlier screen measured.
+    init() {
+        ChatScreenViewController.openingBarHeight = 80
+    }
+
     /// A screen on a live window, since the clip's animated path is taken only in one.
     private func makeScreen() -> (ChatScreenViewController, UIView, UIWindow) {
         let bar = UIView()
@@ -255,6 +260,15 @@ struct ChatScreenBarClipTests {
         report(screen, composerRow + 2 * row, open: [.mentions], mentions: 2 * row)
         window.layoutIfNeeded()
         #expect(rooms.last.map { $0 - strip } == withStrip)
+    }
+
+    @Test("A chat opens at the height the last chat's bar first measured")
+    func nextScreen_opensAtTheLastOpeningHeight() {
+        let (first, _, _) = makeScreen()
+        report(first, composerRow + 6)
+
+        let (_, bar, window) = makeScreen()
+        #expect(clipHeight(bar, window) == composerRow + 6)
     }
 }
 
