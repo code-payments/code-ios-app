@@ -291,6 +291,24 @@ struct ConversationPaymentRequestFirstPaintTests {
         #expect(!reads.withLock { $0.contains(requestID) })
     }
 
+    @Test("A DM open skips the stored request read, whose result it never draws")
+    func dmOpen_skipsStoredRead() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        // Encrypted text makes the stored read open the seal, so a seal lookup means the read ran.
+        let encrypted = request(text: .encrypted(scheme: 1, nonce: Data([1]), ciphertext: Data([2])))
+        let sealLookups = OSAllocatedUnfairLock(initialState: 0)
+
+        _ = try await open(
+            stored: [encrypted], persisted: [widget], type: .contactDm,
+            storedSeal: { _ in sealLookups.withLock { $0 += 1 }; return nil },
+            database: database
+        )
+
+        #expect(sealLookups.withLock { $0 } == 0)
+    }
+
     private func cards(in coordinator: ConversationLoadCoordinator) -> [ChatPaymentRequestContent] {
         coordinator.items.compactMap { item in
             guard case .message(let row) = item, case .paymentRequest(let content) = row.content else { return nil }

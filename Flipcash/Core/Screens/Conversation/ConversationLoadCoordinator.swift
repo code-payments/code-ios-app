@@ -127,8 +127,14 @@ final class ConversationLoadCoordinator {
         }
 
         // Read ahead of the first paint, and outside the observation scope, so stored request
-        // cards and rows draw with it instead of filling in and pushing the messages.
-        paymentRequests?.hydrateNow(conversationID)
+        // cards and rows draw with it instead of filling in and pushing the messages. A DM draws no
+        // request widget, so its open skips the read rather than block on it.
+        switch controller.conversation(withID: conversationID)?.type {
+        case .contactDm, .tipDm:
+            break
+        case .group, nil:
+            paymentRequests?.hydrateNow(conversationID)
+        }
 
         // First paint is synchronous so an open never flashes an empty transcript; every later
         // change maps off the main thread.
