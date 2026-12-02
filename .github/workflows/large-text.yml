@@ -110,18 +110,28 @@ jobs:
           fi
 
       # A script phase's log lists every build setting as an export line, the key
-      # included. -quiet hides those logs when the build succeeds.
+      # included. -quiet hides those logs when the build succeeds. -testPlan and the
+      # .xctestrun: see "App build" in vectors.yml.
       - name: App build
         id: build
         run: |
-          set -o pipefail
-          xcodebuild build-for-testing -scheme Flipcash \
+          set -euo pipefail
+          BUILD="$GITHUB_WORKSPACE/.derived/app/Build"
+          rm -rf "$BUILD"/Products/*.xctestrun "$BUILD/Products/Variant-TSan" "$BUILD/Intermediates.noindex/Variant-TSan"
+          xcodebuild build-for-testing -scheme Flipcash -testPlan AllTargets \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -skipMacroValidation \
             -quiet \
             COMPILER_INDEX_STORE_ENABLE=NO \
             2>&1 | sed -l -E '/^[[:space:]]*export /d'
+          shopt -s nullglob
+          runs=("$BUILD"/Products/Flipcash_AllTargets_*.xctestrun)
+          if [ "${#runs[@]}" -ne 1 ]; then
+            echo "::error::Expected one Flipcash_AllTargets .xctestrun in $BUILD/Products, found ${#runs[@]}"
+            exit 1
+          fi
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Boot the simulator
         run: |
@@ -139,9 +149,8 @@ jobs:
           TEST_RUNNER_SNAPSHOT_TESTING_RECORD: never
           TEST_RUNNER_SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
         run: |
-          xcodebuild test-without-building -scheme Flipcash \
+          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -parallel-testing-enabled NO \
             -only-testing:FlipcashTests/LargeTextSnapshotTests \
             -resultBundlePath "${{ runner.temp }}/LargeTextSnapshots.xcresult"
@@ -159,9 +168,8 @@ jobs:
           TEST_RUNNER_FLIPCASH_AUDIT: "1"
         run: |
           set -o pipefail
-          xcodebuild test-without-building -scheme Flipcash \
+          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -only-testing:FlipcashUITests/LargeTextAuditSignedOutTests \
             -only-testing:FlipcashUITests/LargeTextAuditSignedInTests \
             -only-testing:FlipcashUITests/LargeTextAuditGroupMoneyTests \
