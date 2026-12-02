@@ -65,12 +65,14 @@ struct ConversationPaymentRequestFirstPaintTests {
 
     /// Opens a group whose store already holds `stored` and `persisted`, the way a relaunch finds it,
     /// with `heldSeal` loaded beforehand the way the chat list row loads it, and `storedSeal` as the
-    /// seal the chat key kept on the device opens.
+    /// seal the chat key kept on the device opens. The open waits up to `readCap` for the stored read;
+    /// the default never runs out, so only a test that sets it races the read.
     private func open(
         stored: [GroupPaymentRequest],
         persisted: [ConversationMessage],
         heldSeal: ChatSeal? = nil,
         storedSeal: @escaping PaymentRequests.StoredSeal = { _ in nil },
+        readCap: Duration = .seconds(60),
         database: Database
     ) async throws -> ConversationLoadCoordinator {
         let group = Conversation(
@@ -105,7 +107,8 @@ struct ConversationPaymentRequestFirstPaintTests {
             getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
             openingSeal: { _ in heldSeal },
             storedSeal: storedSeal,
-            database: database
+            database: database,
+            prePaintReadCap: readCap
         )
         if heldSeal != nil {
             await paymentRequests.loadSeal(for: .test(1))
@@ -187,6 +190,30 @@ struct ConversationPaymentRequestFirstPaintTests {
         }, database: database)
 
         #expect(cards(in: coordinator).first?.card?.title == "Dinner")
+    }
+
+    @Test("A stored read that outlasts the cap paints a loading card, which the late read fills")
+    func stalledStoredRead_paintsLoadingThenFills() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let seal = seal(as: me)
+
+        // The read stalls until the gate opens; it gives up after 2 s so a wait on it fails, not hangs.
+        let coordinator = try await open(stored: [sealed], persisted: [widget], storedSeal: { _ in
+            _ = gate.wait(timeout: .now() + 2)
+            return seal
+        }, readCap: .zero, database: database)
+
+        let painted = cards(in: coordinator)
+        #expect(painted.count == 1)
+        #expect(painted.first?.card == nil)
+
+        gate.signal()
+        try await waitUntil { cards(in: coordinator).first?.card?.title == "Dinner" }
     }
 
     private func cards(in coordinator: ConversationLoadCoordinator) -> [ChatPaymentRequestContent] {
