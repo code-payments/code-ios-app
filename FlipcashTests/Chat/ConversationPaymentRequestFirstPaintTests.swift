@@ -30,12 +30,13 @@ struct ConversationPaymentRequestFirstPaintTests {
     }
 
     private func request(
+        id: PaymentRequestID? = nil,
         status: GroupPaymentRequest.Status = .open,
         closedAt: Date? = nil,
         text: GroupPaymentRequest.Text = .plaintext(title: "Dinner", description: "")
     ) -> GroupPaymentRequest {
         GroupPaymentRequest(
-            id: requestID,
+            id: id ?? requestID,
             creator: creator,
             createdAt: base,
             status: status,
@@ -76,7 +77,8 @@ struct ConversationPaymentRequestFirstPaintTests {
         storedSeal: @escaping PaymentRequests.StoredSeal = { _ in nil },
         getRequest: @escaping PaymentRequests.GetRequest = { _ in throw ErrorGetPaymentRequest.unknown },
         readCap: Duration = .seconds(60),
-        database: Database
+        database: Database,
+        openTook: ((Duration) -> Void)? = nil
     ) async throws -> ConversationLoadCoordinator {
         let chat = Conversation(
             id: .test(1),
@@ -121,13 +123,16 @@ struct ConversationPaymentRequestFirstPaintTests {
         if heldSeal != nil {
             await paymentRequests.loadSeal(for: .test(1))
         }
-        return ConversationLoadCoordinator(
+        let started = ContinuousClock.now
+        let coordinator = ConversationLoadCoordinator(
             conversationID: .test(1),
             controller: controller,
             session: .mock,
             knownAuthors: directory,
             paymentRequests: paymentRequests
         )
+        openTook?(ContinuousClock.now - started)
+        return coordinator
     }
 
     @Test("A stored request's card is worded on the first paint")
@@ -222,6 +227,41 @@ struct ConversationPaymentRequestFirstPaintTests {
 
         gate.signal()
         try await waitUntil { cards(in: coordinator).first?.card?.title == "Dinner" }
+    }
+
+    @Test("A SQLite read that outlasts the cap doesn't hold the first paint past it")
+    func slowSQLiteRead_firstPaintReturnsAtCap() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        // Enough rows that the real query and decode run well past the cap. The read shares the
+        // store's one reader connection with the paint's own reads, so this checks they aren't queued
+        // behind it.
+        let filler = (1...Self.slowReadRows).map { index in
+            request(id: PaymentRequestID(data: withUnsafeBytes(of: UInt32(index).bigEndian) { Data($0) } + Data([0xFF])))
+        }
+        try database.upsertPaymentRequests(filler)
+        let fullRead = try measure { _ = try database.paymentRequests(in: .test(1)) }
+        let cap = Duration.milliseconds(20)
+        try #require(fullRead > cap * 4, "the stored read must clearly outlast the cap; it took \(fullRead)")
+        var took = Duration.zero
+
+        let coordinator = try await open(
+            stored: [request()], persisted: [widget], readCap: cap, database: database,
+            openTook: { took = $0 }
+        )
+
+        #expect(took < cap + (fullRead - cap) / 2, "open took \(took); the read alone takes \(fullRead)")
+        #expect(cards(in: coordinator).first?.card == nil)
+        try await waitUntil(timeout: .seconds(30)) { cards(in: coordinator).first?.card?.title == "Dinner" }
+    }
+
+    private static let slowReadRows = 30_000
+
+    private func measure(_ work: () throws -> Void) rethrows -> Duration {
+        let started = ContinuousClock.now
+        try work()
+        return ContinuousClock.now - started
     }
 
     @Test("A DM's request widget draws unsupported on the first paint, without reading the request")
