@@ -455,8 +455,7 @@ final class ChatMessagingService: Sendable {
         }
     }
 
-    /// Sends 1-100 pointer moves in one call. Each move succeeds or fails on its own, so the batch
-    /// answers with one result per advance, in request order.
+    /// Sends 1-100 pointer moves in one call and returns each move's result in request order.
     func batchAdvancePointer(owner: KeyPair, advances: [PointerAdvance], completion: @Sendable @escaping (Result<[Result<Void, ErrorAdvancePointer>], ErrorBatchAdvancePointer>) -> Void) {
         let request = Flipcash_Messaging_V1_BatchAdvancePointerRequest.with {
             $0.advances = advances.map(\.proto)
