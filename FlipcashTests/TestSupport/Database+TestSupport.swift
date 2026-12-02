@@ -5,9 +5,32 @@
 
 import Foundation
 import FlipcashStore
+import SQLite
 @testable import Flipcash
 
 extension Database {
+    /// Holds the read connection until the returned closure runs, so a read started meanwhile, such as
+    /// `loadConversationCache()`, waits behind it. Nothing on the main actor may read while it's held.
+    func holdReads() async -> @Sendable () -> Void {
+        let gate = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { (held: CheckedContinuation<Void, Never>) in
+            Thread.detachNewThread {
+                var didHold = false
+                do {
+                    // A connection runs a transaction on its own serial queue, which every read on it shares.
+                    try self.reader.transaction {
+                        didHold = true
+                        held.resume()
+                        _ = gate.wait(timeout: .now() + 30)
+                    }
+                } catch {
+                    if !didHold { held.resume() }
+                }
+            }
+        }
+        return { gate.signal() }
+    }
+
     /// Build a fresh SQLite-backed `Database` rooted in `NSTemporaryDirectory()`
     /// with a unique filename. Callers are responsible for calling
     /// ``removeTemp(at:)`` in a `defer` to clean up the `.sqlite` / `-wal` /

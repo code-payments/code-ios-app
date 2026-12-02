@@ -54,7 +54,8 @@ public actor EventStreamer {
     private var connectionStateContinuation: AsyncStream<EventStreamConnectionState>.Continuation
 
     private let service: EventStreamingService
-    private var owner: KeyPair?
+    /// The account the stream is opened and reopened for; nil while stopped.
+    private(set) var owner: KeyPair?
 
     private var streamReference: StreamReference?
     private var isStreaming = false
@@ -65,7 +66,7 @@ public actor EventStreamer {
     private var pingTracker = PingTracker()
     /// Bumped on every `openStream()`; gRPC callbacks capture the value at open
     /// time so a torn-down stream's late status can't tear down its replacement.
-    private var streamGeneration: UInt = 0
+    private(set) var streamGeneration: UInt = 0
     /// Whether the current connection has been reported `.live`. Dedupes the
     /// per-ping liveness proof into a single `.live` per connection, and gates
     /// the matching `.disconnected` on teardown.
@@ -93,8 +94,8 @@ public actor EventStreamer {
 
     // MARK: - Public API
 
-    /// Attach a session's consumer: hand back FRESH event + connection-state streams and (idempotently)
-    /// open the underlying gRPC stream for `owner`. Vending a fresh pair per subscription is what lets a
+    /// Attach a session's consumer: hand back FRESH event + connection-state streams and open the
+    /// underlying gRPC stream for `owner` (idempotent for the same owner). Vending a fresh pair per subscription is what lets a
     /// newly switched-to/registered account receive live events (e.g. an incoming tip's chat) without an
     /// app relaunch — see the note on `events` for why the old streams can't be reused.
     public func subscribe(owner: KeyPair) -> (events: AsyncStream<ConversationStreamEvent>, connectionState: AsyncStream<EventStreamConnectionState>) {
@@ -109,10 +110,17 @@ public actor EventStreamer {
         return (events, connectionState)
     }
 
-    /// Open the event stream for the signed-in owner. Idempotent. Reached only via `subscribe(owner:)`
-    /// so a consumer always gets a fresh stream paired with the open.
+    /// Open the event stream for the signed-in owner. Idempotent for the same owner; a different owner
+    /// replaces the running stream. Reached only via `subscribe(owner:)` so a consumer always gets a
+    /// fresh stream paired with the open.
     private func start(owner: KeyPair) {
-        guard !isStreaming else { return }
+        if isStreaming {
+            // A stream still open for another account is one a logout raced; keeping it would carry the
+            // old account's auth into this session.
+            guard self.owner?.publicKey != owner.publicKey else { return }
+            logger.info("Reopening event stream for a different owner")
+            stop()
+        }
         self.owner = owner
         isStreaming = true
         openStream()
