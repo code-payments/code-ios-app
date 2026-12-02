@@ -33,20 +33,6 @@
       "isolation": "workspace",
       "deliverable": "diff"
     },
-    "researcher": {
-      "agent": "agy",
-      "model": "gemini-4-neon",
-      "effort": "medium",
-      "fallback": {
-        "model": "sonnet",
-        "effort": "medium"
-      },
-      "advisor": "fable",
-      "reports_to": "orchestrator",
-      "charter": "Answer from outside sources, with a cited URL next to each claim.",
-      "isolation": "none",
-      "deliverable": "document"
-    },
     "reviewer": {
       "agent": "codex",
       "model": "gpt-6.2-astra",
