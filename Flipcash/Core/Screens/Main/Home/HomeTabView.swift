@@ -450,6 +450,7 @@ struct HomeTabView: View {
         // list's bottom scroll edge effect is drawn over that inset, so the blur behind the
         // capsules would go too.
         .background(TabBarFade(isFaded: isChatSelecting))
+        .background(TabBarHide(isHidden: isTabBarHidden || drawsLeadingBar))
         .overlay { nativeLeadingBar }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { windowBottomInset = $0 }
     }
@@ -1046,19 +1047,45 @@ private struct TabBarFade: UIViewControllerRepresentable {
     }
 }
 
+/// Hides the system tab bar in the SwiftUI update that pushed a screen, so the pushed screen's first
+/// layout already has the bar's safe area gone.
+@available(iOS 26, *)
+private struct TabBarHide: UIViewControllerRepresentable {
+    let isHidden: Bool
+
+    func makeUIViewController(context: Context) -> Probe {
+        Probe()
+    }
+
+    func updateUIViewController(_ probe: Probe, context: Context) {
+        // `.toolbar(.hidden, for: .tabBar)` reaches the bar a main-queue turn later, which on a cold
+        // launch has been ~470 ms: a deep-linked chat drew its first frames 49 pt short. Showing the
+        // bar again, and a hide SwiftUI animates (the bill, the wallet card), stay with the modifier.
+        guard isHidden, context.transaction.animation == nil, let tabs = probe.resolvedTabBarController, !tabs.isTabBarHidden else { return }
+        UIView.performWithoutAnimation { tabs.setTabBarHidden(true, animated: false) }
+    }
+
+    final class Probe: UIViewController {}
+}
+
 private extension UIViewController {
 
     /// This controller is attached alongside the `TabView` rather than inside
     /// a tab, so `tabBarController` is nil — the bar has to be found from the
     /// window instead.
     var resolvedTabBar: UITabBar? {
-        if let bar = tabBarController?.tabBar { return bar }
+        resolvedTabBarController?.tabBar
+    }
+
+    /// The `UITabBarController` SwiftUI builds for the `TabView`, found from the window.
+    var resolvedTabBarController: UITabBarController? {
+        if let tabs = tabBarController { return tabs }
         guard let root = view.window?.rootViewController else { return nil }
 
         var queue: [UIViewController] = [root]
         while let next = queue.first {
             queue.removeFirst()
-            if let tabs = next as? UITabBarController { return tabs.tabBar }
+            if let tabs = next as? UITabBarController { return tabs }
             queue.append(contentsOf: next.children)
             if let presented = next.presentedViewController { queue.append(presented) }
         }

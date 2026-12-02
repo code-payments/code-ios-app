@@ -256,6 +256,15 @@ struct ChatScreenBarClipTests {
         window.layoutIfNeeded()
         #expect(rooms.last.map { $0 - strip } == withStrip)
     }
+
+    @Test("A chat opens at the height the last chat's bar first measured")
+    func nextScreen_opensAtTheLastOpeningHeight() {
+        let (first, _, _) = makeScreen()
+        report(first, composerRow + 6)
+
+        let (_, bar, window) = makeScreen()
+        #expect(clipHeight(bar, window) == composerRow + 6)
+    }
 }
 
 private extension UIView {

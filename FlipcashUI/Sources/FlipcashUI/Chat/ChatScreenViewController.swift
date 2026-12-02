@@ -130,6 +130,14 @@ public final class ChatScreenViewController: UIViewController {
     private static let spotlightAttempts = 8
     /// Whether a measured bar height has landed yet — the first one is applied without animation.
     private var didMeasureBar = false
+    /// Where the clip starts before the bar is measured: the last chat's first measure with no card open.
+    /// The measure has landed ~400 ms after the chat's first frames on a cold launch, so a fixed guess
+    /// showed the transcript's last rows moving by the difference.
+    static var openingBarHeight: CGFloat {
+        get { UserDefaults.standard.object(forKey: openingBarHeightKey) as? CGFloat ?? 80 }
+        set { UserDefaults.standard.set(newValue, forKey: openingBarHeightKey) }
+    }
+    private static let openingBarHeightKey = "chat.openingBarHeight"
 
     /// The cards the last measured bar height reported, so a card opening or closing is told apart
     /// from ordinary growth.
@@ -657,7 +665,7 @@ public final class ChatScreenViewController: UIViewController {
         barClip.addSubview(bar)
         controller?.didMove(toParent: self)
 
-        let clipHeightConstraint = barClip.heightAnchor.constraint(equalToConstant: 80)
+        let clipHeightConstraint = barClip.heightAnchor.constraint(equalToConstant: Self.openingBarHeight)
         let bottomConstraint = barClip.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         NSLayoutConstraint.activate([
             barClip.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -886,6 +894,9 @@ public final class ChatScreenViewController: UIViewController {
         // counts as open once it is measured, so the report that opens it already carries its height.
         let clipHeight = height - accessories.exitingHeight
         fade.isHidden = height <= 0
+        if isFirst, accessories.open.isEmpty, clipHeight > 0, clipHeight != Self.openingBarHeight {
+            Self.openingBarHeight = clipHeight
+        }
         guard clipHeight != previousClip else {
             // Back to the height a shrink is still holding the clip at, before the hold settled:
             // the settle no longer matches and won't run, so the transcript would keep reserving
