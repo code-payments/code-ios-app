@@ -49,16 +49,19 @@ struct ReadPointerBatchTests {
     private struct Fixture {
         let mock: MockConversations
         let controller: ConversationController
+        let database: Database
     }
 
-    private func fixture(feed: [Conversation]) async throws -> Fixture {
+    private func fixture(feed: [Conversation], receipts: ReceiptSpy? = nil) async throws -> Fixture {
         let mock = MockConversations()
         mock.feed = feed
+        let database = try Database.makeTemp().database
         let controller = ConversationController(
             fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
             contactNaming: MockDMContactNaming(),
-            database: try Database.makeTemp().database,
-            owner: .generate()!, selfUserID: me
+            database: database,
+            owner: .generate()!, selfUserID: me,
+            receipts: receipts?.makeReporter(selfUserID: me)
         )
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("read-batch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -66,7 +69,7 @@ struct ReadPointerBatchTests {
         controller.chatArchive = ChatArchiveStore(directory: directory, owner: owner)
         controller.chatMarkedUnread = LocalChatMarkedUnreadStore(directory: directory, owner: owner)
         await controller.loadFeed()
-        return Fixture(mock: mock, controller: controller)
+        return Fixture(mock: mock, controller: controller, database: database)
     }
 
     private func read(_ n: UInt8, at id: UInt64) -> PointerAdvance {
@@ -268,5 +271,42 @@ struct ReadPointerBatchTests {
         #expect(f.mock.pointerBatches.count == 1)
         #expect(pointer(f.controller, 1) == MessageID(value: 6))
         #expect(f.controller.store.unsyncedSelfReadPointers.isEmpty)
+    }
+
+    // MARK: - Same side effects as the single path
+
+    @Test("Read All's batch reports the same receipts and clears the same pushes as reading each chat on its own")
+    func batchSideEffectsMatchSingle() async throws {
+        let feed = [chat(1, pointer: 2), chat(2, pointer: 2)]
+        let singleSpy = ReceiptSpy()
+        let batchSpy = ReceiptSpy()
+        let single = try await fixture(feed: feed, receipts: singleSpy)
+        let batched = try await fixture(feed: feed, receipts: batchSpy)
+        // Messages 3-5 sit past READ at 2: the window each read crosses.
+        for f in [single, batched] {
+            for n: UInt8 in [1, 2] {
+                try f.database.upsertConversationMessages([3, 4, 5].map { message($0) }, conversationID: .test(n))
+            }
+        }
+        var singleCleared: [Set<ConversationID>] = []
+        var batchCleared: [Set<ConversationID>] = []
+        single.controller.clearDeliveredNotifications = { singleCleared.append($0) }
+        batched.controller.clearDeliveredNotifications = { batchCleared.append($0) }
+
+        for n: UInt8 in [1, 2] { single.controller.markRead(.test(n), source: .swipe) }
+        batched.controller.readAllChats()
+        try await settle(single.controller)
+        try await settle(batched.controller)
+
+        #expect(single.mock.markedRead.count == 2)
+        #expect(single.mock.pointerBatches.isEmpty)
+        #expect(batched.mock.markedRead.isEmpty)
+        #expect(batched.mock.pointerBatches.count == 1)
+
+        #expect(singleSpy.messages == [ConversationType?](repeating: .tipDm, count: 6))
+        #expect(batchSpy.messages == singleSpy.messages)
+        #expect(batchSpy.tips.isEmpty)
+        #expect(singleCleared == [[.test(1)], [.test(2)]])
+        #expect(batchCleared == [[.test(1), .test(2)]])
     }
 }
