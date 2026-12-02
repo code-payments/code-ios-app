@@ -17,6 +17,9 @@ name: Large text
 # FlipcashUITests/Audit/LargeTextAuditBaseline.tsv and fails on any other, or on a
 # listed one that's gone. "List audit findings" prints every finding of the run.
 #
+# Skipped when the pull request changes only files the app never reads, such as
+# docs; see the `changes` job.
+#
 # Snapshots and audit findings depend on the simulator runtime, so the job pins one
 # below. Scripts/test.sh --ci-destination reads these values to run on the same
 # device locally.
@@ -31,8 +34,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Skips the job when every changed file is one the app build and these tests
+  # never read: docs, agent config, other workflows, the vector packages,
+  # FlipcashCore's own tests, and scripts no build phase or step here runs. Any
+  # other file runs it, so a new path errs toward running. A job skipped by its
+  # `if:` counts as passing, which keeps this working if the check becomes
+  # required; see package-resolved.yml.
+  changes:
+    name: App inputs changed
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Diff against the base
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          IGNORED: '^(\.claude|docs|\.maestro|fastlane|TestFlight|\.well-known|\.github|CrossPlatformVectors|FlipcashCoreVectors|FlipcashCore/Tests)/|\.md$|^(LICENSE|\.gitignore)$|^Scripts/(build\.sh|test\.sh|bump-contract\.sh|generate_curve_tables\.py|prune-orphan-deriveddata|pull_secrets|pull_secrets_if_needed)$|^Scripts/(git-hooks|lib)/'
+          ALWAYS: '^\.github/workflows/large-text\.yml$'
+        run: |
+          set -euo pipefail
+          # workflow_dispatch has no base, and a base that is not reachable can't
+          # be diffed: run.
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE" HEAD)
+          if grep -qE "$ALWAYS" <<<"$files" || grep -vqE "$IGNORED" <<<"$files"; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app=false" >> "$GITHUB_OUTPUT"
+          fi
+
   large-text:
     name: Large-text snapshots and audit
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
