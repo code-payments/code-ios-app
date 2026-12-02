@@ -104,6 +104,11 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private var _deleteError: (any Error)?
     private var _markedRead: [MessageID] = []
     private var _markReadError: Error?
+    private var _pointerBatches: [[PointerAdvance]] = []
+    private var _pointerBatchError: Error?
+    private var _failingPointerAdvances: [ConversationID: ErrorAdvancePointer] = [:]
+    private var _heldPointerCalls: Set<PointerCall> = []
+    private var _pointerGateWaiters: [PointerCall: [CheckedContinuation<Void, Never>]] = [:]
     private var _typingCalls: [TypingCall] = []
     private var _typingCallsBegun = 0
     private var _heldTypingStates: Set<TypingState> = []
@@ -306,6 +311,51 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
         get { lock.withLock { _markReadError } }
         set { lock.withLock { _markReadError = newValue } }
     }
+    /// Every `advancePointers` call's advances, in call order.
+    var pointerBatches: [[PointerAdvance]] { lock.withLock { _pointerBatches } }
+    /// When set, `advancePointers` records the batch and then throws it, as a batch-level failure.
+    var pointerBatchError: Error? {
+        get { lock.withLock { _pointerBatchError } }
+        set { lock.withLock { _pointerBatchError = newValue } }
+    }
+    /// Chats whose advance in a batch answers with this per-advance failure; every other advance succeeds.
+    var failingPointerAdvances: [ConversationID: ErrorAdvancePointer] {
+        get { lock.withLock { _failingPointerAdvances } }
+        set { lock.withLock { _failingPointerAdvances = newValue } }
+    }
+
+    /// The read-pointer RPC a test can park: `markRead` or `advancePointers`.
+    enum PointerCall: Hashable, Sendable {
+        case single
+        case batch
+    }
+
+    /// Parks every `call` after it records its pointers until ``releasePointerCalls(_:)``, so a test
+    /// can advance again while that call is provably in flight.
+    func holdPointerCalls(_ call: PointerCall) {
+        lock.withLock { _ = _heldPointerCalls.insert(call) }
+    }
+
+    /// Opens the gate for `call` and leaves it open.
+    func releasePointerCalls(_ call: PointerCall) {
+        let waiters = lock.withLock {
+            _heldPointerCalls.remove(call)
+            return _pointerGateWaiters.removeValue(forKey: call) ?? []
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func awaitPointerGate(_ call: PointerCall) async {
+        await withCheckedContinuation { continuation in
+            let parked = lock.withLock { () -> Bool in
+                guard _heldPointerCalls.contains(call) else { return false }
+                _pointerGateWaiters[call, default: []].append(continuation)
+                return true
+            }
+            if !parked { continuation.resume() }
+        }
+    }
+
     var typingCalls: [TypingCall] { lock.withLock { _typingCalls } }
     /// Number of `notifyIsTyping` calls entered, counted before the gate — the
     /// awaitable signal that a send is in flight.
@@ -789,11 +839,19 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
 
     func markRead(owner: KeyPair, conversationID: ConversationID, messageID: MessageID) async throws {
-        let error = lock.withLock {
-            _markedRead.append(messageID)
-            return _markReadError
-        }
+        lock.withLock { _markedRead.append(messageID) }
+        await awaitPointerGate(.single)
+        if let error = markReadError { throw error }
+    }
+
+    func advancePointers(owner: KeyPair, advances: [PointerAdvance]) async throws -> [Result<Void, ErrorAdvancePointer>] {
+        lock.withLock { _pointerBatches.append(advances) }
+        await awaitPointerGate(.batch)
+        let (error, failing) = lock.withLock { (_pointerBatchError, _failingPointerAdvances) }
         if let error { throw error }
+        return advances.map { advance in
+            failing[advance.conversationID].map { .failure($0) } ?? .success(())
+        }
     }
 
     func notifyIsTyping(owner: KeyPair, conversationID: ConversationID, state: TypingState) async throws {

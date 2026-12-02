@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 import Testing
 @testable import FlipcashCore
 import FlipcashStore
@@ -1047,6 +1048,70 @@ struct DatabaseConversationsTests {
         try database.upsertConversation(conversation(byte: 2, lastActivity: Date(timeIntervalSince1970: 200)))
 
         #expect(try database.getConversations().map(\.id) == [ConversationID.test(2), ConversationID.test(1)])
+    }
+
+    // MARK: - Lookup by id -
+
+    @Test("Looking up a stored conversation by id returns what the feed read returns for it, and nil for one not stored")
+    func conversationWithID_matchesFeedRead() throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let members = { (byte: UInt8) in [
+            ConversationMember(userID: selfID, displayName: "Self-\(byte)", readPointer: MessageID(value: 1), readPointerUnreadSeq: 1),
+            ConversationMember(userID: otherID, displayName: "Them-\(byte)", phoneE164: "+14155550100", readPointer: nil),
+        ] }
+        let dm = conversation(byte: 1, members: members(1), lastActivity: Date(timeIntervalSince1970: 100))
+        let group = Conversation(
+            id: ConversationID.test(2),
+            members: members(2),
+            lastMessage: nil,
+            lastActivity: Date(timeIntervalSince1970: 200),
+            type: .group,
+            title: "Group",
+            viewerState: ConversationViewerState(mute: .until(Date(timeIntervalSince1970: 1_700_000_000)), version: 3),
+            creator: otherID,
+            useE2Ee: true,
+            pinSummary: ConversationPinSummary(latest: pin(5), count: 1, version: 2)
+        )
+        try database.upsertConversation(dm)
+        try database.upsertConversation(group)
+        try database.upsertConversation(conversation(byte: 3, members: members(3)))
+        // Re-writing the DM moves its member rows after the others', and its newest message is newer
+        // than its row's stored activity.
+        try database.upsertConversation(dm)
+        try database.upsertConversationMessages([textMessage(id: 1, at: 30), textMessage(id: 2, at: 500)], conversationID: dm.id)
+        try database.upsertConversationMessages([textMessage(id: 1, at: 150)], conversationID: group.id)
+
+        let feed = try database.getConversations()
+        #expect(feed.count == 3)
+        for stored in feed {
+            #expect(try database.conversation(withID: stored.id) == stored)
+        }
+        #expect(try database.conversation(withID: ConversationID.test(9)) == nil)
+    }
+
+    @Test("Looking up one conversation runs the same reads however many conversations are stored")
+    func conversationWithID_readsDoNotGrowWithFeed() throws {
+        func lookupStatements(storing count: UInt8) throws -> [String] {
+            let (database, url) = try Database.makeTemp()
+            defer { Database.removeTemp(at: url) }
+            for byte in 1...count {
+                try database.upsertConversation(conversation(byte: byte, members: [
+                    ConversationMember(userID: otherID, displayName: "Them-\(byte)", readPointer: nil),
+                ]))
+                try database.upsertConversationMessages([textMessage(id: UInt64(byte))], conversationID: ConversationID.test(byte))
+            }
+            let statements = OSAllocatedUnfairLock(initialState: [String]())
+            try database.reader.trace { sql in statements.withLock { $0.append(sql) } }
+            defer { try? database.reader.trace(nil) }
+
+            _ = try database.conversation(withID: ConversationID.test(1))
+            return statements.withLock { $0 }
+        }
+
+        let one = try lookupStatements(storing: 1)
+        let many = try lookupStatements(storing: 5)
+        #expect(many.count == one.count, "\(many)")
     }
 
     // MARK: - Feed replace -

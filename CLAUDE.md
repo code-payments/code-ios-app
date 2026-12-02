@@ -22,9 +22,10 @@ and is linked from the map below. **Read the relevant doc before working in that
 
 **Design plugin.** The House Standard and the `critique`, `design-spec` and `walkthrough` skills come
 from [`code-payments/flipcash-design`](https://github.com/code-payments/flipcash-design).
-`.claude/settings.json` registers its marketplace once you trust this folder; install it with
-`claude plugin install flipcash-design@flipcash-design --scope project`, then run the skills as
-`/flipcash-design:<skill>`.
+`.claude/settings.json` registers its marketplace once you trust this folder; install it once per
+machine with `claude plugin install flipcash-design@flipcash-design --scope local`, then run the
+skills as `/flipcash-design:<skill>`. Every worktree of this repo loads that install, and
+`--scope project` would rewrite the tracked `.claude/settings.json`.
 
 ---
 
@@ -73,6 +74,7 @@ from [`code-payments/flipcash-design`](https://github.com/code-payments/flipcash
 
 - **Understand the context.** Before editing, read the callers and neighbors of what you change, and check module boundaries. If the right fix needs a refactor beyond the task, say so in the report instead of doing it.
 - **Done means the Before Committing checklist passes** ([code-style.md](.claude/docs/code-style.md#before-committing)).
+  A change that touches UI, motion or haptics is also done only after `/flipcash-design:critique` runs on it and each finding is fixed or answered with a reason.
 - **Ask only when the answer would change what you build.** Otherwise pick the most reasonable reading, name it in the report, and keep going.
 
 ### End-of-run report

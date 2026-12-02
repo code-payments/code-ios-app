@@ -260,16 +260,21 @@ final class ConversationController {
         markRead([id])
     }
 
-    /// ``markRead(_:source:)`` for each of `ids`, clearing their delivered pushes in one pass.
+    /// ``markRead(_:source:)`` for each of `ids`, sending their pointers together and clearing their
+    /// delivered pushes in one pass.
     private func markRead(_ ids: [ConversationID]) {
+        var moved: [ConversationID] = []
         for id in ids {
             chatMarkedUnread?.clear(id)
             guard let conversation = conversation(withID: id),
                   hasUnreadMessages(conversation),
-                  let newest = conversation.lastMessage?.id
+                  let newest = conversation.lastMessage?.id,
+                  canAdvancePointer(id),
+                  moveSelfReadPointer(to: newest, in: id)
             else { continue }
-            advanceReadPointer(to: newest, in: id)
+            moved.append(id)
         }
+        syncReadPointers(in: moved)
         // A push can outlive its unread state, such as one for a chat read on another device.
         clearDeliveredNotifications(Set(ids))
     }
@@ -589,6 +594,10 @@ final class ConversationController {
     /// Whether the app was backgrounded while `feedLoadTask` was in flight. Its requests went out
     /// before suspension, so it answers with what the server held then.
     @ObservationIgnored private var feedLoadInterrupted = false
+    /// Which chats' held feed heads a transcript sync may plan against.
+    @ObservationIgnored private var heldHeads = HeldHeadTrust()
+    /// The held-head generation when `start()` began the launch, kept until the launch finishes.
+    @ObservationIgnored private var launchHeadGeneration: UInt64?
     /// Whether `prepareForForeground()` already re-read the store for this return to the foreground,
     /// so `handleForeground()` doesn't read it a second time.
     @ObservationIgnored private var reloadedForForeground = false
@@ -800,9 +809,7 @@ final class ConversationController {
 
     private func applyCache(_ cache: ConversationCache) {
         hasAppliedCache = true
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
+        withTransaction(Self.transaction(for: .cache)) {
             // Memberships seed ahead of the feed guard: they live in their own table, and a group
             // the user has joined must not sit blurred behind its own gate for as long as the group
             // feed takes to land — or for the whole session, offline.
@@ -830,6 +837,7 @@ final class ConversationController {
         extensionStoreWriteToken = ChatStoreWriteNotification.observe { [weak self] in
             Task { @MainActor in self?.handleExtensionStoreWrite() }
         }
+        launchHeadGeneration = heldHeads.generation
         startTask = Task {
             await hydrateFromDatabase(loading: cache, unlessApplied: true)
             // stop() cancels before clearing `startTask`, so this also holds once a new start() has begun.
@@ -837,6 +845,10 @@ final class ConversationController {
             restorePendingMedia()
             await openStream()
             await loadFeed()
+            // A cancelled launch was stopped, and the field may already belong to the next one.
+            if !Task.isCancelled {
+                launchHeadGeneration = nil
+            }
         }
     }
 
@@ -918,13 +930,15 @@ final class ConversationController {
         logger.info("Stream reconnected, catching up the missed window", metadata: [
             "visibleConversation": visibleConversationID.map { "\($0)" } ?? "none",
         ])
-        // Refresh the feed (unread + head truth) and reconcile the open transcript from the event-log
-        // cursor via GetDelta — not a blind newest-page reload. Both are @MainActor (store mutations
-        // stay serial) but their network calls run off-main, so overlap them rather than awaiting in
-        // series.
+        // Events sent while the stream was down may sit past every held head.
+        heldHeads.drop()
+        // Refresh the feed (unread + head truth) and reconcile the open transcript as a reconnect sync
+        // plans it: GetDelta from the event-log cursor, then the reactions it missed. Both are
+        // @MainActor (store mutations stay serial) but their network calls run off-main, so overlap
+        // them rather than awaiting in series.
         async let feed: Void = loadFeed()
         if let visibleConversationID {
-            await catchUp(conversationID: visibleConversationID)
+            await syncTranscript(for: visibleConversationID, trigger: .reconnect)
         }
         await feed
         // Lobby updates sit outside the event log, so a reconnect can only reread them.
@@ -1074,7 +1088,8 @@ final class ConversationController {
     /// Brings an opened or resumed chat's transcript to the server's head with the calls
     /// ``ChatTranscriptSync/plan(trigger:cursor:feedHead:)`` asks for: none for a chat stored up to
     /// its feed head, a delta from the cursor for one behind it, the newest page for one never
-    /// loaded. The held head counts only while the event stream is delivering pings. A catch-up
+    /// loaded. The held head counts only while the event stream is delivering pings, and only once a
+    /// feed read begun after the last background or reconnect has seated it. A catch-up
     /// already running is waited out first, and the plan starts from where it left the cursor.
     /// `onReachedHead` runs once the transcript is at the head, before the reaction refresh. Returns
     /// whether it reached the head.
@@ -1099,7 +1114,8 @@ final class ConversationController {
         // here while its history is already on disk.
         store.setAppliedCursor(storedCursor(for: conversationID), for: conversationID)
         // A stream that has gone quiet may have missed events past the held head.
-        let feedHead = streamIsHealthy ? conversation(withID: conversationID)?.latestEventSequence ?? 0 : 0
+        let headCounts = streamIsHealthy && heldHeads.counts(conversationID)
+        let feedHead = headCounts ? conversation(withID: conversationID)?.latestEventSequence ?? 0 : 0
         let plan = ChatTranscriptSync.plan(
             trigger: trigger,
             cursor: store.appliedCursor(for: conversationID),
@@ -1134,7 +1150,8 @@ final class ConversationController {
     }
 
     /// Foreground hook (`AppDelegate` `.active`): brings the feed and every lagging conversation up to
-    /// date, independent of stream health, and reconciles the open chat.
+    /// date, independent of stream health, and reconciles the open chat unless the launch is still
+    /// running with no background or reconnect since it began.
     ///
     /// `ensureConnected()` no-ops when the stream still *looks* healthy, and `catchUpOpenChat()` only
     /// reconciles the chat that's currently visible - so a resume with a quietly-dead stream, or with
@@ -1152,7 +1169,11 @@ final class ConversationController {
             reloadFromDatabase()
         }
         reloadedForForeground = false
-        catchUpOpenChat()
+        // The launch's first activation follows no background or reconnect its feed read could have
+        // missed, and a chat a cold link opened has just synced, so it only joins the feed read.
+        if launchHeadGeneration != heldHeads.generation {
+            catchUpOpenChat()
+        }
         // Joining a load that was in flight across a suspension would leave the feed as it was
         // before the app went away, so wait that one out and fetch again.
         let interrupted = feedLoadInterrupted ? feedLoadTask : nil
@@ -1169,10 +1190,12 @@ final class ConversationController {
     }
 
     /// Background hook (`AppDelegate` `.background`): marks a feed load still in flight as stale, so
-    /// the next `handleForeground()` fetches again instead of joining it.
+    /// the next `handleForeground()` fetches again instead of joining it, and stops the held feed
+    /// heads counting until a feed read seats them again.
     func handleBackground() {
         feedLoadInterrupted = feedLoadTask != nil
         reloadedForForeground = false
+        heldHeads.drop()
     }
 
     /// Will-enter-foreground hook (`AppDelegate`): seats what the notification extension wrote while
@@ -1180,9 +1203,7 @@ final class ConversationController {
     /// in its new place rather than moving once the app is on screen. Disk only; the network work
     /// stays in `handleForeground()`.
     func prepareForForeground() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
+        withTransaction(Self.transaction(for: .foreground)) {
             reloadFromDatabase()
         }
         reloadedForForeground = true
@@ -1375,6 +1396,7 @@ final class ConversationController {
     func stop() {
         startTask?.cancel()
         startTask = nil
+        launchHeadGeneration = nil
         feedLoadTask?.cancel()
         feedLoadTask = nil
         feedLoadInterrupted = false
@@ -1532,6 +1554,7 @@ final class ConversationController {
         // Before any fetch starts: a join that lands while the feeds are in flight is newer than
         // the group snapshot, and the apply below must not read its absence as a departure.
         let groupFeedMark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         let fetches = sources.map { source in
             Task { [self] in
                 let feed = await fetchFeed(source)
@@ -1541,7 +1564,9 @@ final class ConversationController {
                 }
                 if arrivals.isClosed {
                     guard let feed else { return }
-                    withTransaction(Self.unanimated) { applyFeed(feed, from: source, groupFeedMark: groupFeedMark) }
+                    withTransaction(Self.transaction(for: .feed)) {
+                        applyFeed(feed, from: source, groupFeedMark: groupFeedMark, headGeneration: headGeneration)
+                    }
                     await backfillMessages(for: feed.conversations)
                 } else {
                     arrivals.arrive(source, feed)
@@ -1558,19 +1583,36 @@ final class ConversationController {
         let landedConversations: [Conversation] = landed.values.flatMap(\.conversations)
         await resolveUnreadCounts(in: landedConversations)
 
-        withTransaction(Self.unanimated) {
+        withTransaction(Self.transaction(for: .feed)) {
             for (source, feed) in landed {
-                applyFeed(feed, from: source, groupFeedMark: groupFeedMark)
+                applyFeed(feed, from: source, groupFeedMark: groupFeedMark, headGeneration: headGeneration)
             }
             watermarkStamps.release()
         }
         return landedConversations
     }
 
-    private static var unanimated: Transaction {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        return transaction
+    /// A change to the listed chats, by where it comes from.
+    enum ListApply {
+        /// The disk cache's first paint, which has no earlier list to move from.
+        case cache
+        /// The notification extension's writes, seated before the app is on screen.
+        case foreground
+        /// A feed read applied while the list is on screen.
+        case feed
+    }
+
+    /// The transaction a change to the listed chats applies under.
+    static func transaction(for apply: ListApply) -> Transaction {
+        switch apply {
+        case .cache, .foreground:
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            return transaction
+        case .feed:
+            // Matches Android's animateItem: a chat the feed moves slides to its new row.
+            return Transaction(animation: .default)
+        }
     }
 
     /// Resolves the unread count of every chat in `conversations` that can't show one yet, so the
@@ -1606,11 +1648,12 @@ final class ConversationController {
         }
     }
 
-    private func applyFeed(_ feed: FolderedFeed, from source: FeedArrivals.Source, groupFeedMark: UInt64) {
+    private func applyFeed(_ feed: FolderedFeed, from source: FeedArrivals.Source, groupFeedMark: UInt64, headGeneration: UInt64) {
         switch source {
         case .dm(let type): applyFeed(feed, type: type, requestedAt: groupFeedMark)
         case .groups:       applyGroupFeed(feed, requestedAt: groupFeedMark)
         }
+        heldHeads.record(feed.conversations.map(\.id), readAt: headGeneration)
     }
 
     /// Loads the group feed, returning the groups the server reported — empty if the load failed or
@@ -1623,8 +1666,10 @@ final class ConversationController {
     @discardableResult
     func loadGroupFeed() async -> [Conversation] {
         let mark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         guard let feed = await fetchGroupFeed() else { return [] }
         applyGroupFeed(feed, requestedAt: mark)
+        heldHeads.record(feed.conversations.map(\.id), readAt: headGeneration)
         return feed.conversations
     }
 
@@ -1720,8 +1765,10 @@ final class ConversationController {
     @discardableResult
     func loadFeed(type: ConversationType) async -> [Conversation] {
         let mark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         guard let feed = await fetchFeed(type: type) else { return [] }
         applyFeed(feed, type: type, requestedAt: mark)
+        heldHeads.record(feed.conversations.map(\.id), readAt: headGeneration)
         return feed.conversations
     }
 
@@ -2232,6 +2279,7 @@ final class ConversationController {
     /// the groups it omits.
     private func reloadArchivedGroups() async {
         let mark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         let groups: [Conversation]
         do {
             groups = try await fetching.getGroupChatFeed(owner: owner, folder: .archived)
@@ -2241,6 +2289,7 @@ final class ConversationController {
             return
         }
         mergeGroups(groups, requestedAt: mark, operation: "merge-archived-groups")
+        heldHeads.record(groups.map(\.id), readAt: headGeneration)
     }
 
     /// Upserts `groups` and records them as joined, dropping none: for a read that may omit groups
@@ -3876,9 +3925,18 @@ final class ConversationController {
         // A pointer advance is denied to a non-member even when the fetch isn't, and a chat the user
         // cannot read has nothing to mark.
         guard canAdvancePointer(conversationID) else { return false }
+        if moveSelfReadPointer(to: messageID, in: conversationID) {
+            syncReadPointer(in: conversationID)
+        }
+        return true
+    }
+
+    /// Moves the local READ pointer to `messageID` and reports the receipts it crossed, leaving the
+    /// send to the caller. Returns false when the pointer already sits at or past `messageID`.
+    private func moveSelfReadPointer(to messageID: MessageID, in conversationID: ConversationID) -> Bool {
         // A chat not in the feed yet has no member row to hold the pointer, only the unsynced entry.
         let previous = readThrough(for: conversationID)
-        if let previous, messageID <= previous { return true }
+        if let previous, messageID <= previous { return false }
         // The pointer only moves forward, so the window it just crossed holds exactly the messages the
         // reader is seeing for the first time. The reporter keeps only the inbound ones.
         let crossed = (try? database.messages(conversationID: conversationID, after: previous, through: messageID)) ?? []
@@ -3888,7 +3946,6 @@ final class ConversationController {
         store.advanceSelfReadPointer(to: messageID, unreadSeq: target?.unreadSeq, in: conversationID, selfUserID: selfUserID)
         receipts.reportRead(crossed, chatType: conversation?.type)
         persistConversation(conversationID)
-        syncReadPointer(in: conversationID)
         return true
     }
 
@@ -3899,8 +3956,9 @@ final class ConversationController {
     }
 
     /// Sends `AdvancePointer` for the local pointer until the server holds it, one call in flight per
-    /// chat. A call that lands while an older one is in flight is carried by the loop, so a burst of
-    /// advances sends the newest id rather than every step.
+    /// chat, counting a batch that carries the chat. A call that lands while an older one is in flight
+    /// is carried by the loop, or sent once the batch returns, so a burst of advances sends the newest
+    /// id rather than every step.
     private func syncReadPointer(in conversationID: ConversationID) {
         guard readPointerSyncTasks[conversationID] == nil,
               store.unsyncedSelfReadPointers[conversationID] != nil else { return }
@@ -3916,14 +3974,80 @@ final class ConversationController {
                 try await messaging.markRead(owner: owner, conversationID: conversationID, messageID: target)
                 store.didSyncSelfReadPointer(target, in: conversationID)
             } catch {
-                logger.error("Failed to advance read pointer", metadata: [
-                    "conversationID": "\(conversationID)",
-                    "error": "\(error)",
-                ])
-                ErrorReporting.captureError(error, reason: "Failed to advance read pointer")
+                reportReadPointerFailure(error, in: conversationID)
                 return
             }
         }
+    }
+
+    /// The most advances one `BatchAdvancePointer` carries; the server rejects more.
+    private static let pointerBatchLimit = 100
+
+    /// Sends the unsynced READ pointers of `conversationIDs` in as few calls as it can. A single chat
+    /// goes through ``syncReadPointer(in:)``; more go out as `BatchAdvancePointer` calls of up to 100.
+    /// A chat with a call already in flight is left to that call.
+    private func syncReadPointers(in conversationIDs: [ConversationID]) {
+        var seen: Set<ConversationID> = []
+        let pending = conversationIDs.filter { id in
+            seen.insert(id).inserted
+                && readPointerSyncTasks[id] == nil
+                && store.unsyncedSelfReadPointers[id] != nil
+        }
+        switch pending.count {
+        case 0:
+            return
+        case 1:
+            syncReadPointer(in: pending[0])
+        default:
+            for chunk in pending.chunked(into: Self.pointerBatchLimit) {
+                let task = Task<Void, Never> { [weak self] in
+                    await self?.sendUnsyncedReadPointers(in: chunk)
+                }
+                for id in chunk { readPointerSyncTasks[id] = task }
+            }
+        }
+    }
+
+    /// Sends one `BatchAdvancePointer` for the unsynced READ pointers of `conversationIDs`, then
+    /// handles each entry's result the way ``sendUnsyncedReadPointer(in:)`` handles its one call.
+    private func sendUnsyncedReadPointers(in conversationIDs: [ConversationID]) async {
+        // Read at send time, so each chat goes out once, at its newest pointer.
+        let advances = conversationIDs.compactMap { id in
+            store.unsyncedSelfReadPointers[id].map { PointerAdvance(conversationID: id, kind: .read, messageID: $0) }
+        }
+        // The server takes 1-100 advances, so an empty batch is never sent.
+        var results: [Result<Void, any Error>] = []
+        if !advances.isEmpty, !Task.isCancelled {
+            results = await advancePointers(advances)
+        }
+        for id in conversationIDs { readPointerSyncTasks[id] = nil }
+        for (advance, result) in zip(advances, results) {
+            switch result {
+            case .success:
+                store.didSyncSelfReadPointer(advance.messageID, in: advance.conversationID)
+                // An advance made while the batch was in flight goes out on its own.
+                if !Task.isCancelled { syncReadPointer(in: advance.conversationID) }
+            case .failure(let error):
+                reportReadPointerFailure(error, in: advance.conversationID)
+            }
+        }
+    }
+
+    /// Each advance's result in request order; a batch that fails as a whole fails every advance.
+    private func advancePointers(_ advances: [PointerAdvance]) async -> [Result<Void, any Error>] {
+        do {
+            return try await messaging.advancePointers(owner: owner, advances: advances).map { $0.mapError { $0 } }
+        } catch {
+            return advances.map { _ in .failure(error) }
+        }
+    }
+
+    private func reportReadPointerFailure(_ error: any Error, in conversationID: ConversationID) {
+        logger.error("Failed to advance read pointer", metadata: [
+            "conversationID": "\(conversationID)",
+            "error": "\(error)",
+        ])
+        ErrorReporting.captureError(error, reason: "Failed to advance read pointer")
     }
 
     /// Re-sends every READ pointer the server is behind on, after a feed load has shown which those
@@ -3931,10 +4055,9 @@ final class ConversationController {
     /// Receipts are not reported again; they went out with the local advance. Android's
     /// `MessagingDelegate.reportReadPointer` does the same.
     private func resendUnsyncedReadPointers() {
-        for conversationID in store.unsyncedSelfReadPointers.keys where canAdvancePointer(conversationID) {
-            persistConversation(conversationID)
-            syncReadPointer(in: conversationID)
-        }
+        let unsynced = store.unsyncedSelfReadPointers.keys.filter { canAdvancePointer($0) }
+        for conversationID in unsynced { persistConversation(conversationID) }
+        syncReadPointers(in: unsynced)
     }
 
     // MARK: - Outgoing typing
