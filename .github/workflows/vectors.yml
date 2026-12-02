@@ -8,6 +8,7 @@ name: Cross-platform vector gate
 # Two jobs, each under one name on every event so either can be a required check:
 #
 #   "Vectors"                   -- the two vector packages. About 5 minutes.
+#                                  Skipped when no file they build from changed.
 #   "Flipcash build and tests"  -- builds the app and runs all of FlipcashTests.
 #                                  Off pull_request it also runs the UI smoke test,
 #                                  which reports but does not gate.
@@ -34,9 +35,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # ---------------------------------------------------------------- changes --
+  # Whether "Vectors" has anything new to test: the two vector packages, the
+  # local packages they depend on (FlipcashCore, FlipcashAPI), any package
+  # manifest or pin, or this file. A job skipped by its `if:` counts as passing,
+  # so "Vectors" can still be a required check; see package-resolved.yml.
+  changes:
+    name: Vector inputs changed
+    runs-on: ubuntu-latest
+    outputs:
+      vectors: ${{ steps.diff.outputs.vectors }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Diff against the base
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          PATHS: '^(CrossPlatformVectors|FlipcashCoreVectors|FlipcashCore|FlipcashAPI)/|(^|/)Package\.(swift|resolved)$|^\.github/workflows/vectors\.yml$'
+        run: |
+          set -euo pipefail
+          # A new branch push has an all-zero `before`, workflow_dispatch has no
+          # base, and a base that is not reachable can't be diffed: run.
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "vectors=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE" HEAD | grep -qE "$PATHS"; then
+            echo "vectors=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "vectors=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # ---------------------------------------------------------------- vectors --
   vectors:
     name: Vectors
+    needs: changes
+    if: needs.changes.outputs.vectors == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
