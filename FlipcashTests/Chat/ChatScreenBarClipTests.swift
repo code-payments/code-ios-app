@@ -25,6 +25,11 @@ struct ChatScreenBarClipTests {
     private let strip: CGFloat = 50
     private let row: CGFloat = 50
 
+    /// Each test starts from the fresh-install guess, whatever an earlier screen measured.
+    init() {
+        ChatScreenViewController.openingBarHeight = 80
+    }
+
     /// A screen on a live window, since the clip's animated path is taken only in one.
     private func makeScreen() -> (ChatScreenViewController, UIView, UIWindow) {
         let bar = UIView()
