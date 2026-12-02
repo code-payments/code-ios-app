@@ -31,6 +31,9 @@ final class PaymentRequests {
     typealias GetChatPage = @MainActor @Sendable (ConversationID, GroupPaymentRequest.Section, Int) async throws -> [GroupPaymentRequest]
     typealias GetRequest = @MainActor @Sendable (PaymentRequestID) async throws -> (request: GroupPaymentRequest, paymentIntentID: Data?, callerPayer: GroupPaymentRequest.Payer?)
     typealias OpeningSeal = @MainActor @Sendable (ConversationID) async -> ChatSeal?
+    /// A chat's seal opened from the chat key kept on this device, on the calling thread and with no
+    /// network call; nil when none opens that way.
+    typealias StoredSeal = @Sendable (ConversationID) -> ChatSeal?
     typealias Create = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Split) async throws -> GroupPaymentRequest
     typealias CreateCollection = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest
     typealias GetPaymentIntentID = @MainActor @Sendable (PaymentRequestID) async throws -> Data
@@ -51,6 +54,9 @@ final class PaymentRequests {
     static let payersPageSize = 100
     /// How often an on-screen chat or details sheet refetches.
     static let pollInterval: Duration = .seconds(45)
+    /// The longest a chat's open waits for its stored requests before painting without them, the cap
+    /// every platform shares.
+    static let prePaintReadCap: Duration = .milliseconds(250)
 
     /// How long an on-screen poll waits before its `attempt`th retry of a read that left something
     /// loading: 2 s doubling, never past ``pollInterval``.
@@ -77,6 +83,7 @@ final class PaymentRequests {
     @ObservationIgnored private let getChatPage: GetChatPage
     @ObservationIgnored private let getRequest: GetRequest
     @ObservationIgnored private let openingSeal: OpeningSeal
+    @ObservationIgnored private let storedSeal: StoredSeal
     @ObservationIgnored private let createRequest: Create
     @ObservationIgnored private let createCollectionRequest: CreateCollection
     @ObservationIgnored private let getPaymentIntentID: GetPaymentIntentID
@@ -87,6 +94,7 @@ final class PaymentRequests {
     @ObservationIgnored private let markPaidShare: MarkPaid
     @ObservationIgnored private let getPage: GetPage
     @ObservationIgnored private let database: Database?
+    @ObservationIgnored private let readCap: Duration
     @ObservationIgnored private var inFlight: Set<PaymentRequestID> = []
     @ObservationIgnored private var sealReads: Set<ConversationID> = []
     /// Requests whose last read failed short of a server answer, with the chat each was read for,
@@ -99,6 +107,7 @@ final class PaymentRequests {
         getChatPage: @escaping GetChatPage,
         getRequest: @escaping GetRequest,
         openingSeal: @escaping OpeningSeal = { _ in nil },
+        storedSeal: @escaping StoredSeal = { _ in nil },
         create: @escaping Create = { _, _, _ in throw Unconfigured() },
         createCollection: @escaping CreateCollection = { _, _, _ in throw Unconfigured() },
         getPaymentIntentID: @escaping GetPaymentIntentID = { _ in throw Unconfigured() },
@@ -107,12 +116,15 @@ final class PaymentRequests {
         close: @escaping Close = { _ in throw Unconfigured() },
         markPaid: @escaping MarkPaid = { _, _ in throw Unconfigured() },
         getPage: @escaping GetPage = { _, _, _, _ in throw Unconfigured() },
-        database: Database? = nil
+        database: Database? = nil,
+        prePaintReadCap: Duration = PaymentRequests.prePaintReadCap
     ) {
         self.database = database
+        self.readCap = prePaintReadCap
         self.getChatPage = getChatPage
         self.getRequest = getRequest
         self.openingSeal = openingSeal
+        self.storedSeal = storedSeal
         self.createRequest = create
         self.createCollectionRequest = createCollection
         self.getPaymentIntentID = getPaymentIntentID
@@ -259,14 +271,35 @@ final class PaymentRequests {
         }
     }
 
-    /// Reads `conversationID`'s stored requests into the store before returning, so a transcript
-    /// painted next draws their cards and rows.
+    /// Reads `conversationID`'s stored requests into the store before returning, with the seal the
+    /// chat key kept on the device opens when their text is encrypted, so a transcript painted next
+    /// draws their cards and rows. A read that outlasts the open's cap lands when it finishes instead.
     func hydrateNow(_ conversationID: ConversationID) {
         guard let database else { return }
-        do {
-            merge(try database.paymentRequests(in: conversationID))
-        } catch {
-            logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
+        let wantsSeal = seals[conversationID] == nil
+        let holdsEncrypted = requests.values.contains { $0.chatID == conversationID && $0.hasEncryptedText }
+        let storedSeal = storedSeal
+        let read: @Sendable () -> StoredChatRead = {
+            let stored: [GroupPaymentRequest]
+            do {
+                stored = try database.paymentRequests(in: conversationID)
+            } catch {
+                logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
+                stored = []
+            }
+            let needsSeal = wantsSeal && (holdsEncrypted || stored.contains { $0.hasEncryptedText })
+            return StoredChatRead(requests: stored, seal: needsSeal ? storedSeal(conversationID) : nil)
+        }
+        let onTime = waitAtMost(readCap, for: read) { [weak self] late in
+            self?.apply(late, to: conversationID)
+        }
+        if let onTime { apply(onTime, to: conversationID) }
+    }
+
+    private func apply(_ read: StoredChatRead, to conversationID: ConversationID) {
+        merge(read.requests)
+        if seals[conversationID] == nil, let seal = read.seal {
+            seals[conversationID] = seal
         }
     }
 
@@ -501,10 +534,16 @@ final class PaymentRequests {
 }
 
 private extension GroupPaymentRequest {
-    var hasEncryptedText: Bool {
+    nonisolated var hasEncryptedText: Bool {
         if case .encrypted = split?.text { return true }
         return false
     }
+}
+
+/// A chat's stored requests and, when their text is encrypted, the seal its kept chat key opens.
+private nonisolated struct StoredChatRead: Sendable {
+    let requests: [GroupPaymentRequest]
+    let seal: ChatSeal?
 }
 
 /// How a payment-request widget draws in the transcript.

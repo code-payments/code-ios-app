@@ -24,6 +24,53 @@ nonisolated func withDeadline<T: Sendable>(
     }
 }
 
+/// Blocks the caller for at most `cap` while `work` runs on another thread, returning its value if it
+/// finishes in time; otherwise returns nil and hands the value to `late` on the main actor.
+nonisolated func waitAtMost<T: Sendable>(
+    _ cap: Duration,
+    for work: @escaping @Sendable () -> T,
+    late: @escaping @MainActor @Sendable (T) -> Void
+) -> T? {
+    // One locked step settles who takes the value, so a value landing as the wait gives up goes to
+    // exactly one of the caller and `late`.
+    let state = OSAllocatedUnfairLock(initialState: CappedWait<T>.waiting)
+    let finished = DispatchSemaphore(value: 0)
+    DispatchQueue.global(qos: .userInteractive).async {
+        let value = work()
+        let isAbandoned = state.withLock { state in
+            switch state {
+            case .waiting:
+                state = .finished(value)
+                return false
+            case .finished, .abandoned:
+                return true
+            }
+        }
+        if isAbandoned {
+            Task { @MainActor in late(value) }
+        } else {
+            finished.signal()
+        }
+    }
+    _ = finished.wait(timeout: .now() + .nanoseconds(Int(cap / .nanoseconds(1))))
+    return state.withLock { state in
+        switch state {
+        case .finished(let value):
+            return value
+        case .waiting, .abandoned:
+            state = .abandoned
+            return nil
+        }
+    }
+}
+
+/// Where a ``waitAtMost(_:for:late:)`` stands: its work still running, finished in time, or given up on.
+private nonisolated enum CappedWait<T: Sendable>: Sendable {
+    case waiting
+    case finished(T)
+    case abandoned
+}
+
 // MARK: - DeadlineRace -
 
 /// Resumes one continuation with whichever of an operation, its deadline or the caller's

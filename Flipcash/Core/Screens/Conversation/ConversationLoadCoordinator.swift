@@ -127,8 +127,14 @@ final class ConversationLoadCoordinator {
         }
 
         // Read ahead of the first paint, and outside the observation scope, so stored request
-        // cards and rows draw with it instead of filling in and pushing the messages.
-        paymentRequests?.hydrateNow(conversationID)
+        // cards and rows draw with it instead of filling in and pushing the messages. A DM draws no
+        // request widget, so its open skips the read rather than block on it.
+        switch controller.conversation(withID: conversationID)?.type {
+        case .contactDm, .tipDm:
+            break
+        case .group, nil:
+            paymentRequests?.hydrateNow(conversationID)
+        }
 
         // First paint is synchronous so an open never flashes an empty transcript; every later
         // change maps off the main thread.
@@ -336,6 +342,15 @@ final class ConversationLoadCoordinator {
         if let paymentRequests {
             requestTimelines = paymentRequests.timelines(in: conversationID)
             let copy = PaymentRequestCopy(session.displayCurrency)
+            // A request belongs to a group, so a DM's request widget is unsupported without a read. A
+            // chat whose record hasn't landed yet reads it as a group would.
+            let drawsRequestWidgets: Bool
+            switch conversation?.type {
+            case .contactDm, .tipDm:
+                drawsRequestWidgets = false
+            case .group, nil:
+                drawsRequestWidgets = true
+            }
             for message in window {
                 if let id = message.paymentRequestID {
                     if message.date > openedAt, refetchedPayments.insert(message.id.value).inserted {
@@ -346,6 +361,10 @@ final class ConversationLoadCoordinator {
                     }
                 }
                 guard case .widget(.paymentRequest(let id)) = message.content else { continue }
+                guard drawsRequestWidgets else {
+                    paymentRequestCards[message.id.value] = .unsupported
+                    continue
+                }
                 let state = paymentRequests.cardState(for: id, in: conversationID, sentBy: message.senderID, copy: copy, now: capabilityClock)
                 paymentRequestCards[message.id.value] = state
                 if state == .loading, paymentRequests.request(id) == nil {

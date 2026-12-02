@@ -247,6 +247,71 @@ struct ChatListLaunchSyncTests {
         controller.stop()
     }
 
+    @Test("a chat opened by a cold link syncs once before a later activation resumes it")
+    func coldLinkBeforeFirstActivation() async throws {
+        let id = ConversationID.test(1)
+        let conversation = tipDm(1, activity: 100, last: message(1))
+        let database = try cached([conversation])
+        try database.persistMessages([message(1)], cursor: 1, conversationID: id)
+        let mock = MockConversations()
+        mock.feed = [conversation]
+        mock.streamIsHealthy = false
+        mock.deltaHead = 2
+        mock.deltaBatches = [.init(messages: [message(2)], checkpoint: 2)]
+        // The launch's feed read stays in flight until the group feed is released.
+        mock.holdGroupFeed()
+        defer { mock.releaseGroupFeed() }
+        let controller = makeController(
+            mock, database: database, timing: .init(feedCap: .seconds(60), unreadCap: .seconds(60))
+        )
+        defer { controller.stop() }
+
+        controller.start()
+        try await waitUntil { mock.groupFeedCalls == 1 }
+        controller.visibleConversationID = id
+        #expect(await controller.syncTranscript(for: id, trigger: .open))
+        #expect(controller.messages(for: id).last?.id.value == 2)
+
+        controller.handleForeground()
+        // Queued on the main actor behind the activation's own work, so a sync it began runs first.
+        #expect(await Task { await controller.syncTranscript(for: id, trigger: .resume) }.value)
+        #expect(mock.deltaAfterSequences == [1, 2])
+        #expect(mock.reactionSummaryRequests.count == 2)
+
+        mock.releaseGroupFeed()
+        await controller.loadFeed()
+        // Lets the launch, resumed by the same feed read, finish ahead of the next activation.
+        await Task.yield()
+        controller.handleForeground()
+        try await waitUntil { mock.reactionSummaryRequests.count == 3 }
+        #expect(mock.deltaAfterSequences == [1, 2, 2])
+    }
+
+    @Test("an activation after a background during the launch resumes the open chat")
+    func activationAfterBackgroundDuringLaunch() async throws {
+        let id = ConversationID.test(1)
+        let conversation = tipDm(1, activity: 100, last: message(1))
+        let database = try cached([conversation])
+        try database.persistMessages([message(1)], cursor: 1, conversationID: id)
+        let mock = MockConversations()
+        mock.feed = [conversation]
+        mock.streamIsHealthy = false
+        mock.holdGroupFeed()
+        defer { mock.releaseGroupFeed() }
+        let controller = makeController(
+            mock, database: database, timing: .init(feedCap: .seconds(60), unreadCap: .seconds(60))
+        )
+        defer { controller.stop() }
+
+        controller.start()
+        try await waitUntil { mock.groupFeedCalls == 1 }
+        controller.visibleConversationID = id
+        controller.handleBackground()
+        controller.handleForeground()
+        try await waitUntil { mock.reactionSummaryRequests.count == 1 }
+        #expect(mock.deltaAfterSequences == [1])
+    }
+
     @Test("a resume moves a chat the extension wrote to before any feed answers")
     func resumeReordersFromExtensionWrites() async throws {
         let db = try cached([tipDm(1, activity: 200), tipDm(2, activity: 100)])
