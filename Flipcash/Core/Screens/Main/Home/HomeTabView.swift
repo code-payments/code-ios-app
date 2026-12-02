@@ -450,6 +450,7 @@ struct HomeTabView: View {
         // list's bottom scroll edge effect is drawn over that inset, so the blur behind the
         // capsules would go too.
         .background(TabBarFade(isFaded: isChatSelecting))
+        .background(TabBarHide(isHidden: isTabBarHidden || drawsLeadingBar, isForPush: hasPushedScreen))
         .overlay { nativeLeadingBar }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { windowBottomInset = $0 }
     }
@@ -1046,19 +1047,107 @@ private struct TabBarFade: UIViewControllerRepresentable {
     }
 }
 
+/// Hides the system tab bar in the SwiftUI update that pushed a screen, so the pushed screen's first
+/// layout already has the bar's safe area gone.
+@available(iOS 26, *)
+private struct TabBarHide: UIViewControllerRepresentable {
+    let isHidden: Bool
+    /// Whether the hide is for a screen being pushed, which waits for the push to begin.
+    let isForPush: Bool
+
+    func makeUIViewController(context: Context) -> Probe {
+        Probe()
+    }
+
+    func updateUIViewController(_ probe: Probe, context: Context) {
+        // `.toolbar(.hidden, for: .tabBar)` reaches the bar a main-queue turn later, which on a cold
+        // launch has been ~470 ms: a deep-linked chat drew its first frames 49 pt short. Showing the
+        // bar again, and a hide SwiftUI animates, stay with the modifier.
+        guard isHidden, context.transaction.animation == nil, let tabs = probe.resolvedTabBarController, !tabs.isTabBarHidden else {
+            probe.cancelPendingHide()
+            return
+        }
+        // A row tap's update runs a frame before the stack pushes, and hiding then showed the list
+        // without its bar for that frame.
+        if isForPush, let stack = tabs.selectedNavigationController, !stack.isPushing {
+            probe.hide(tabs, whenPushBegins: stack)
+        } else {
+            probe.cancelPendingHide()
+            Probe.hide(tabs)
+        }
+    }
+
+    static func dismantleUIViewController(_ probe: Probe, coordinator: ()) {
+        probe.cancelPendingHide()
+    }
+
+    final class Probe: UIViewController {
+        private var pending: CFRunLoopObserver?
+
+        static func hide(_ tabs: UITabBarController) {
+            UIView.performWithoutAnimation { tabs.setTabBarHidden(true, animated: false) }
+        }
+
+        /// Hides the bar in the run-loop pass the push begins in, before that pass's layout is committed.
+        func hide(_ tabs: UITabBarController, whenPushBegins stack: UINavigationController) {
+            guard pending == nil else { return }
+            // Ordered ahead of Core Animation's commit observer, so the hide lands in the push's first frame.
+            let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self, weak tabs, weak stack] _, _ in
+                guard let self, let tabs, let stack else { self?.cancelPendingHide(); return }
+                guard stack.isPushing || tabs.isTabBarHidden else { return }
+                self.cancelPendingHide()
+                if !tabs.isTabBarHidden { Self.hide(tabs) }
+            }
+            pending = observer
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        }
+
+        func cancelPendingHide() {
+            guard let pending else { return }
+            CFRunLoopObserverInvalidate(pending)
+            self.pending = nil
+        }
+    }
+}
+
+private extension UITabBarController {
+    /// The navigation stack SwiftUI builds inside the selected tab.
+    var selectedNavigationController: UINavigationController? {
+        var queue = selectedViewController.map { [$0] } ?? []
+        while let next = queue.first {
+            queue.removeFirst()
+            if let stack = next as? UINavigationController { return stack }
+            queue.append(contentsOf: next.children)
+        }
+        return nil
+    }
+}
+
+private extension UINavigationController {
+    /// Whether a screen is pushed on the root, or a transition to one is under way.
+    var isPushing: Bool {
+        viewControllers.count > 1 || transitionCoordinator != nil
+    }
+}
+
 private extension UIViewController {
 
     /// This controller is attached alongside the `TabView` rather than inside
     /// a tab, so `tabBarController` is nil — the bar has to be found from the
     /// window instead.
     var resolvedTabBar: UITabBar? {
-        if let bar = tabBarController?.tabBar { return bar }
+        resolvedTabBarController?.tabBar
+    }
+
+    /// The `UITabBarController` SwiftUI builds for the `TabView`, found from the window.
+    var resolvedTabBarController: UITabBarController? {
+        if let tabs = tabBarController { return tabs }
         guard let root = view.window?.rootViewController else { return nil }
 
         var queue: [UIViewController] = [root]
         while let next = queue.first {
             queue.removeFirst()
-            if let tabs = next as? UITabBarController { return tabs.tabBar }
+            if let tabs = next as? UITabBarController { return tabs }
             queue.append(contentsOf: next.children)
             if let presented = next.presentedViewController { queue.append(presented) }
         }
