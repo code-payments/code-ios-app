@@ -64,11 +64,13 @@ struct ConversationPaymentRequestFirstPaintTests {
     }
 
     /// Opens a group whose store already holds `stored` and `persisted`, the way a relaunch finds it,
-    /// with `heldSeal` loaded beforehand the way the chat list row loads it.
+    /// with `heldSeal` loaded beforehand the way the chat list row loads it, and `storedSeal` as the
+    /// seal the chat key kept on the device opens.
     private func open(
         stored: [GroupPaymentRequest],
         persisted: [ConversationMessage],
         heldSeal: ChatSeal? = nil,
+        storedSeal: @escaping PaymentRequests.StoredSeal = { _ in nil },
         database: Database
     ) async throws -> ConversationLoadCoordinator {
         let group = Conversation(
@@ -102,6 +104,7 @@ struct ConversationPaymentRequestFirstPaintTests {
             getChatPage: { _, _, _ in throw ErrorGetChatPaymentRequests.unknown },
             getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
             openingSeal: { _ in heldSeal },
+            storedSeal: storedSeal,
             database: database
         )
         if heldSeal != nil {
@@ -157,6 +160,33 @@ struct ConversationPaymentRequestFirstPaintTests {
         let drawn = cards(in: coordinator)
         #expect(drawn.count == 1)
         #expect(drawn.first?.card == nil)
+    }
+
+    @Test("A stored encrypted request's card is worded on the first paint from the chat key kept on the device")
+    func storedEncryptedRequest_cardDrawsOnFirstPaintFromStoredKey() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+        // A push or deep-link open: no chat list row loaded the seal, so only the kept envelope has it.
+        let owner = KeyPair.generate()!
+        let sealer = SharedCoreGroupKeySealer()
+        let envelope = try sealer.wrap(groupKey: Data(repeating: 9, count: 32), owner: owner, recipient: owner.publicKey, conversationID: .test(1))
+        try database.store(.own(envelope: envelope, wrappedBy: me), for: .test(1))
+        let groupKeys = GroupKeyEnvelopes(
+            sealer: sealer, owner: owner, selfUserID: me,
+            setEnvelope: { _, _ in throw CancellationError() },
+            getEnvelope: { _ in throw CancellationError() },
+            resolveKey: { _ in throw CancellationError() },
+            envelopeStore: database
+        )
+        let me = me
+
+        let coordinator = try await open(stored: [sealed], persisted: [widget], storedSeal: { id in
+            groupKeys.storedKey(for: id).map { ChatSeal(cipher: DefaultChatCipher.shared, groupKey: $0, conversationID: id, selfUserID: me) }
+        }, database: database)
+
+        #expect(cards(in: coordinator).first?.card?.title == "Dinner")
     }
 
     private func cards(in coordinator: ConversationLoadCoordinator) -> [ChatPaymentRequestContent] {

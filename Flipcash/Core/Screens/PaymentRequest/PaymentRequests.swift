@@ -31,6 +31,9 @@ final class PaymentRequests {
     typealias GetChatPage = @MainActor @Sendable (ConversationID, GroupPaymentRequest.Section, Int) async throws -> [GroupPaymentRequest]
     typealias GetRequest = @MainActor @Sendable (PaymentRequestID) async throws -> (request: GroupPaymentRequest, paymentIntentID: Data?, callerPayer: GroupPaymentRequest.Payer?)
     typealias OpeningSeal = @MainActor @Sendable (ConversationID) async -> ChatSeal?
+    /// A chat's seal opened from the chat key kept on this device, on the calling thread and with no
+    /// network call; nil when none opens that way.
+    typealias StoredSeal = @Sendable (ConversationID) -> ChatSeal?
     typealias Create = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Split) async throws -> GroupPaymentRequest
     typealias CreateCollection = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest
     typealias GetPaymentIntentID = @MainActor @Sendable (PaymentRequestID) async throws -> Data
@@ -77,6 +80,7 @@ final class PaymentRequests {
     @ObservationIgnored private let getChatPage: GetChatPage
     @ObservationIgnored private let getRequest: GetRequest
     @ObservationIgnored private let openingSeal: OpeningSeal
+    @ObservationIgnored private let storedSeal: StoredSeal
     @ObservationIgnored private let createRequest: Create
     @ObservationIgnored private let createCollectionRequest: CreateCollection
     @ObservationIgnored private let getPaymentIntentID: GetPaymentIntentID
@@ -99,6 +103,7 @@ final class PaymentRequests {
         getChatPage: @escaping GetChatPage,
         getRequest: @escaping GetRequest,
         openingSeal: @escaping OpeningSeal = { _ in nil },
+        storedSeal: @escaping StoredSeal = { _ in nil },
         create: @escaping Create = { _, _, _ in throw Unconfigured() },
         createCollection: @escaping CreateCollection = { _, _, _ in throw Unconfigured() },
         getPaymentIntentID: @escaping GetPaymentIntentID = { _ in throw Unconfigured() },
@@ -113,6 +118,7 @@ final class PaymentRequests {
         self.getChatPage = getChatPage
         self.getRequest = getRequest
         self.openingSeal = openingSeal
+        self.storedSeal = storedSeal
         self.createRequest = create
         self.createCollectionRequest = createCollection
         self.getPaymentIntentID = getPaymentIntentID
@@ -259,8 +265,9 @@ final class PaymentRequests {
         }
     }
 
-    /// Reads `conversationID`'s stored requests into the store before returning, so a transcript
-    /// painted next draws their cards and rows.
+    /// Reads `conversationID`'s stored requests into the store before returning, with the seal the
+    /// chat key kept on the device opens when their text is encrypted, so a transcript painted next
+    /// draws their cards and rows.
     func hydrateNow(_ conversationID: ConversationID) {
         guard let database else { return }
         do {
@@ -268,6 +275,12 @@ final class PaymentRequests {
         } catch {
             logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
         }
+        guard
+            seals[conversationID] == nil,
+            requests.values.contains(where: { $0.chatID == conversationID && $0.hasEncryptedText }),
+            let seal = storedSeal(conversationID)
+        else { return }
+        seals[conversationID] = seal
     }
 
     /// Reads the stored copy of `id` into the store, ahead of the network read.
