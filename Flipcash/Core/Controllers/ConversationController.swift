@@ -3823,6 +3823,10 @@ final class ConversationController {
             )
             // Before the chip is dropped, so the bubble still holding it fades its overlay out.
             chip.progress.finish()
+            logger.info("Sent conversation photo", metadata: [
+                "conversationID": "\(conversationID)",
+                "blobId": "\(photo.blobID)",
+            ])
             var confirmed = message
             confirmed.clientMessageID = clientMessageID
             let ok = persist(operation: "send-media-message", scope: .messages([confirmed.id], in: conversationID)) { try database.upsertConversationMessages([confirmed], conversationID: conversationID) }
