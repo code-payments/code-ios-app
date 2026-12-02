@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 import Testing
 import SharedCore
 import FlipcashCore
@@ -63,19 +64,21 @@ struct ConversationPaymentRequestFirstPaintTests {
         )
     }
 
-    /// Opens a group whose store already holds `stored` and `persisted`, the way a relaunch finds it,
-    /// with `heldSeal` loaded beforehand the way the chat list row loads it, and `storedSeal` as the
-    /// seal the chat key kept on the device opens. The open waits up to `readCap` for the stored read;
-    /// the default never runs out, so only a test that sets it races the read.
+    /// Opens a chat of `type` whose store already holds `stored` and `persisted`, the way a relaunch
+    /// finds it, with `heldSeal` loaded beforehand the way the chat list row loads it, and `storedSeal`
+    /// as the seal the chat key kept on the device opens. The open waits up to `readCap` for the stored
+    /// read; the default never runs out, so only a test that sets it races the read.
     private func open(
         stored: [GroupPaymentRequest],
         persisted: [ConversationMessage],
+        type: ConversationType = .group,
         heldSeal: ChatSeal? = nil,
         storedSeal: @escaping PaymentRequests.StoredSeal = { _ in nil },
+        getRequest: @escaping PaymentRequests.GetRequest = { _ in throw ErrorGetPaymentRequest.unknown },
         readCap: Duration = .seconds(60),
         database: Database
     ) async throws -> ConversationLoadCoordinator {
-        let group = Conversation(
+        let chat = Conversation(
             id: .test(1),
             members: [
                 ConversationMember(userID: creator, displayName: "Alex"),
@@ -83,11 +86,16 @@ struct ConversationPaymentRequestFirstPaintTests {
             ],
             lastMessage: nil,
             lastActivity: base,
-            type: .group,
+            type: type,
             title: "Group"
         )
         let mock = MockConversations()
-        mock.groupFeed = [group]
+        switch type {
+        case .group:
+            mock.groupFeed = [chat]
+        case .contactDm, .tipDm:
+            mock.feed = [chat]
+        }
         let controller = ConversationController(
             fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
             contactNaming: MockDMContactNaming(),
@@ -104,7 +112,7 @@ struct ConversationPaymentRequestFirstPaintTests {
         // A relaunched store: nothing held in memory, every network read failing.
         let paymentRequests = PaymentRequests(
             getChatPage: { _, _, _ in throw ErrorGetChatPaymentRequests.unknown },
-            getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
+            getRequest: getRequest,
             openingSeal: { _ in heldSeal },
             storedSeal: storedSeal,
             database: database,
@@ -214,6 +222,33 @@ struct ConversationPaymentRequestFirstPaintTests {
 
         gate.signal()
         try await waitUntil { cards(in: coordinator).first?.card?.title == "Dinner" }
+    }
+
+    @Test("A DM's request widget draws unsupported on the first paint, without reading the request")
+    func dmWidget_drawsUnsupportedWithoutRead() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        // A share payment's row reads its request too; that read landing means the open's reads have run.
+        let sentinel = PaymentRequestID(data: Data([2]))
+        let payment = ConversationMessage(
+            id: MessageID(value: 2), senderID: creator, content: .text("paid"),
+            paymentRequestID: sentinel, date: base.addingTimeInterval(60), unreadSeq: 0
+        )
+        let reads = OSAllocatedUnfairLock<[PaymentRequestID]>(initialState: [])
+
+        let coordinator = try await open(stored: [], persisted: [widget, payment], type: .contactDm, getRequest: { id in
+            reads.withLock { $0.append(id) }
+            throw ErrorGetPaymentRequest.denied
+        }, database: database)
+
+        let unsupported = coordinator.items.filter { item in
+            guard case .message(let row) = item, case .unavailable(.updateApp) = row.content else { return false }
+            return true
+        }
+        #expect(unsupported.count == 1)
+        try await waitUntil { reads.withLock { $0.contains(sentinel) } }
+        #expect(!reads.withLock { $0.contains(requestID) })
     }
 
     private func cards(in coordinator: ConversationLoadCoordinator) -> [ChatPaymentRequestContent] {

@@ -336,6 +336,15 @@ final class ConversationLoadCoordinator {
         if let paymentRequests {
             requestTimelines = paymentRequests.timelines(in: conversationID)
             let copy = PaymentRequestCopy(session.displayCurrency)
+            // A request belongs to a group, so a DM's request widget is unsupported without a read. A
+            // chat whose record hasn't landed yet reads it as a group would.
+            let drawsRequestWidgets: Bool
+            switch conversation?.type {
+            case .contactDm, .tipDm:
+                drawsRequestWidgets = false
+            case .group, nil:
+                drawsRequestWidgets = true
+            }
             for message in window {
                 if let id = message.paymentRequestID {
                     if message.date > openedAt, refetchedPayments.insert(message.id.value).inserted {
@@ -346,6 +355,10 @@ final class ConversationLoadCoordinator {
                     }
                 }
                 guard case .widget(.paymentRequest(let id)) = message.content else { continue }
+                guard drawsRequestWidgets else {
+                    paymentRequestCards[message.id.value] = .unsupported
+                    continue
+                }
                 let state = paymentRequests.cardState(for: id, in: conversationID, sentBy: message.senderID, copy: copy, now: capabilityClock)
                 paymentRequestCards[message.id.value] = state
                 if state == .loading, paymentRequests.request(id) == nil {
