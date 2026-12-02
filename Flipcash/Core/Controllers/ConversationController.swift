@@ -589,6 +589,8 @@ final class ConversationController {
     /// Whether the app was backgrounded while `feedLoadTask` was in flight. Its requests went out
     /// before suspension, so it answers with what the server held then.
     @ObservationIgnored private var feedLoadInterrupted = false
+    /// Which chats' held feed heads a transcript sync may plan against.
+    @ObservationIgnored private var heldHeads = HeldHeadTrust()
     /// Whether `prepareForForeground()` already re-read the store for this return to the foreground,
     /// so `handleForeground()` doesn't read it a second time.
     @ObservationIgnored private var reloadedForForeground = false
@@ -914,6 +916,8 @@ final class ConversationController {
         logger.info("Stream reconnected, catching up the missed window", metadata: [
             "visibleConversation": visibleConversationID.map { "\($0)" } ?? "none",
         ])
+        // Events sent while the stream was down may sit past every held head.
+        heldHeads.drop()
         // Refresh the feed (unread + head truth) and reconcile the open transcript as a reconnect sync
         // plans it: GetDelta from the event-log cursor, then the reactions it missed. Both are
         // @MainActor (store mutations stay serial) but their network calls run off-main, so overlap
@@ -1070,7 +1074,8 @@ final class ConversationController {
     /// Brings an opened or resumed chat's transcript to the server's head with the calls
     /// ``ChatTranscriptSync/plan(trigger:cursor:feedHead:)`` asks for: none for a chat stored up to
     /// its feed head, a delta from the cursor for one behind it, the newest page for one never
-    /// loaded. The held head counts only while the event stream is delivering pings. A catch-up
+    /// loaded. The held head counts only while the event stream is delivering pings, and only once a
+    /// feed read begun after the last background or reconnect has seated it. A catch-up
     /// already running is waited out first, and the plan starts from where it left the cursor.
     /// `onReachedHead` runs once the transcript is at the head, before the reaction refresh. Returns
     /// whether it reached the head.
@@ -1095,7 +1100,8 @@ final class ConversationController {
         // here while its history is already on disk.
         store.setAppliedCursor(storedCursor(for: conversationID), for: conversationID)
         // A stream that has gone quiet may have missed events past the held head.
-        let feedHead = streamIsHealthy ? conversation(withID: conversationID)?.latestEventSequence ?? 0 : 0
+        let headCounts = streamIsHealthy && heldHeads.counts(conversationID)
+        let feedHead = headCounts ? conversation(withID: conversationID)?.latestEventSequence ?? 0 : 0
         let plan = ChatTranscriptSync.plan(
             trigger: trigger,
             cursor: store.appliedCursor(for: conversationID),
@@ -1165,10 +1171,12 @@ final class ConversationController {
     }
 
     /// Background hook (`AppDelegate` `.background`): marks a feed load still in flight as stale, so
-    /// the next `handleForeground()` fetches again instead of joining it.
+    /// the next `handleForeground()` fetches again instead of joining it, and stops the held feed
+    /// heads counting until a feed read seats them again.
     func handleBackground() {
         feedLoadInterrupted = feedLoadTask != nil
         reloadedForForeground = false
+        heldHeads.drop()
     }
 
     /// Will-enter-foreground hook (`AppDelegate`): seats what the notification extension wrote while
@@ -1528,6 +1536,7 @@ final class ConversationController {
         // Before any fetch starts: a join that lands while the feeds are in flight is newer than
         // the group snapshot, and the apply below must not read its absence as a departure.
         let groupFeedMark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         let fetches = sources.map { source in
             Task { [self] in
                 let feed = await fetchFeed(source)
@@ -1537,7 +1546,9 @@ final class ConversationController {
                 }
                 if arrivals.isClosed {
                     guard let feed else { return }
-                    withTransaction(Self.unanimated) { applyFeed(feed, from: source, groupFeedMark: groupFeedMark) }
+                    withTransaction(Self.unanimated) {
+                        applyFeed(feed, from: source, groupFeedMark: groupFeedMark, headGeneration: headGeneration)
+                    }
                     await backfillMessages(for: feed.conversations)
                 } else {
                     arrivals.arrive(source, feed)
@@ -1556,7 +1567,7 @@ final class ConversationController {
 
         withTransaction(Self.unanimated) {
             for (source, feed) in landed {
-                applyFeed(feed, from: source, groupFeedMark: groupFeedMark)
+                applyFeed(feed, from: source, groupFeedMark: groupFeedMark, headGeneration: headGeneration)
             }
             watermarkStamps.release()
         }
@@ -1602,11 +1613,12 @@ final class ConversationController {
         }
     }
 
-    private func applyFeed(_ feed: FolderedFeed, from source: FeedArrivals.Source, groupFeedMark: UInt64) {
+    private func applyFeed(_ feed: FolderedFeed, from source: FeedArrivals.Source, groupFeedMark: UInt64, headGeneration: UInt64) {
         switch source {
         case .dm(let type): applyFeed(feed, type: type, requestedAt: groupFeedMark)
         case .groups:       applyGroupFeed(feed, requestedAt: groupFeedMark)
         }
+        heldHeads.record(feed.conversations.map(\.id), readAt: headGeneration)
     }
 
     /// Loads the group feed, returning the groups the server reported — empty if the load failed or
@@ -1619,8 +1631,10 @@ final class ConversationController {
     @discardableResult
     func loadGroupFeed() async -> [Conversation] {
         let mark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         guard let feed = await fetchGroupFeed() else { return [] }
         applyGroupFeed(feed, requestedAt: mark)
+        heldHeads.record(feed.conversations.map(\.id), readAt: headGeneration)
         return feed.conversations
     }
 
@@ -1716,8 +1730,10 @@ final class ConversationController {
     @discardableResult
     func loadFeed(type: ConversationType) async -> [Conversation] {
         let mark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         guard let feed = await fetchFeed(type: type) else { return [] }
         applyFeed(feed, type: type, requestedAt: mark)
+        heldHeads.record(feed.conversations.map(\.id), readAt: headGeneration)
         return feed.conversations
     }
 
@@ -2228,6 +2244,7 @@ final class ConversationController {
     /// the groups it omits.
     private func reloadArchivedGroups() async {
         let mark = store.groupFeedMark
+        let headGeneration = heldHeads.generation
         let groups: [Conversation]
         do {
             groups = try await fetching.getGroupChatFeed(owner: owner, folder: .archived)
@@ -2237,6 +2254,7 @@ final class ConversationController {
             return
         }
         mergeGroups(groups, requestedAt: mark, operation: "merge-archived-groups")
+        heldHeads.record(groups.map(\.id), readAt: headGeneration)
     }
 
     /// Upserts `groups` and records them as joined, dropping none: for a read that may omit groups
