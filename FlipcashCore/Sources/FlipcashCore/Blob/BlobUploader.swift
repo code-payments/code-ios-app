@@ -24,15 +24,18 @@ final class BlobUploader: Sendable {
     private let transport: BlobUploading
     private let pollInterval: Duration
     private let timeout: Duration
+    private let blobStatus: BlobStatusFeed
 
     init(
         reserving: BlobReserving,
         transport: BlobUploading,
+        blobStatus: BlobStatusFeed = BlobStatusFeed(),
         pollInterval: Duration = .seconds(2),
         timeout: Duration = .seconds(60)
     ) {
         self.reserving    = reserving
         self.transport    = transport
+        self.blobStatus   = blobStatus
         self.pollInterval = pollInterval
         self.timeout      = timeout
     }
@@ -140,13 +143,57 @@ final class BlobUploader: Sendable {
     /// How many finalization polls may be lost in transit back to back before the wait gives up.
     static let maxConsecutiveLostPolls = 3
 
-    /// Polls until the blob is finalized.
+    /// Waits until the blob is finalized, by whichever comes first: the event stream or a poll.
     ///
-    /// Returns immediately when it is already ready; a rejection is terminal. A poll lost in transit
-    /// is retried, since iOS drops the connection when it suspends the app mid-wait, but
+    /// Returns immediately when it is already ready; a rejection is terminal. Stream delivery is best
+    /// effort, so the polls run regardless and finalize a blob whose update never arrives. A poll lost
+    /// in transit is retried, since iOS drops the connection when it suspends the app mid-wait, but
     /// ``maxConsecutiveLostPolls`` in a row throw `ErrorBlob.network`. The `timeout` budget is
     /// counted in polls rather than wall time, so time spent suspended doesn't use it up.
     func awaitFinalization(blobID: BlobID, owner: KeyPair) async throws {
+        // Watch before the first poll so an update landing while it is in flight isn't missed.
+        let watch = blobStatus.watch(blobID, owner: owner.publicKey)
+        defer { blobStatus.end(watch) }
+
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                try await self.pollUntilFinal(blobID: blobID, owner: owner)
+                logger.info("Blob finalized", metadata: ["blobId": "\(blobID)", "source": "poll"])
+                return true
+            }
+            group.addTask {
+                try await Self.finalState(from: watch.updates, blobID: blobID)
+            }
+            // The stream side ends without a result when its watch closes; only a terminal state counts.
+            for try await finalized in group where finalized {
+                group.cancelAll()
+                return
+            }
+        }
+    }
+
+    /// Waits for a READY or REJECTED from the stream; false when the watch ends without one.
+    private static func finalState(from updates: AsyncStream<BlobState>, blobID: BlobID) async throws -> Bool {
+        for await state in updates {
+            switch state {
+            case .ready:
+                logger.info("Blob finalized", metadata: ["blobId": "\(blobID)", "source": "stream"])
+                return true
+            case .rejected(let reason):
+                logger.info("Blob rejected", metadata: [
+                    "blobId": "\(blobID)",
+                    "reason": "\(reason)",
+                    "source": "stream",
+                ])
+                throw ErrorBlob.rejected(reason)
+            case .pending, .processing:
+                continue
+            }
+        }
+        return false
+    }
+
+    private func pollUntilFinal(blobID: BlobID, owner: KeyPair) async throws {
         let maxPolls = max(1, Int((timeout / pollInterval).rounded(.up)))
         var polls = 0
         var lostInARow = 0

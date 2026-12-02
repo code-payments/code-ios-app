@@ -71,11 +71,14 @@ public class FlipClient: ObservableObject {
         self.emailService       = EmailService(client: client)
         self.profileService     = ProfileService(client: client)
 
+        // The event stream reports blob finalization here, so an upload's wait can end before its next poll.
+        let blobStatus          = BlobStatusFeed()
         let blobService         = BlobService(client: client)
         self.blobService        = blobService
         self.blobUploader       = BlobUploader(
             reserving: blobService,
-            transport: URLSessionBlobUploader()
+            transport: URLSessionBlobUploader(),
+            blobStatus: blobStatus
         )
 
         self.settingsService    = SettingsService(client: client)
@@ -89,7 +92,7 @@ public class FlipClient: ObservableObject {
         self.pollService        = PollService(client: client)
         self.communityService   = CommunityService(client: client)
         self.paymentRequestService = PaymentRequestService(client: client)
-        self.eventStreamer      = EventStreamer(service: EventStreamingService(client: client))
+        self.eventStreamer      = EventStreamer(service: EventStreamingService(client: client), blobStatus: blobStatus)
     }
 
     deinit {

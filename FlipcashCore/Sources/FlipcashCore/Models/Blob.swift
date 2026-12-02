@@ -146,7 +146,25 @@ public struct UploadPolicy: Sendable, Equatable {
     }
 }
 
+/// One blob's new status from the event stream, without its ephemeral download URL.
+struct BlobStatusUpdate: Sendable, Equatable {
+    let blobID: BlobID
+    let state: BlobState
+}
+
 // MARK: - Proto -
+
+extension BlobStatusUpdate {
+    /// The status of each blob in a stream `BlobUpdate`.
+    static func decode(_ update: Flipcash_Event_V1_BlobUpdate) -> [BlobStatusUpdate] {
+        update.blobs.blobs.map {
+            BlobStatusUpdate(
+                blobID: BlobID(data: $0.id.value),
+                state: BlobState(status: $0.status, rejection: $0.rejection)
+            )
+        }
+    }
+}
 
 extension BlobState {
     init(status: Flipcash_Blob_V1_BlobStatus, rejection: Flipcash_Blob_V1_RejectionMetadata) {

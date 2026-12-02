@@ -7,6 +7,8 @@ import Foundation
 import FlipcashAPI
 import GRPCCore
 
+private let logger = Logger(label: "flipcash.blob-service")
+
 final class BlobService: Sendable {
 
     private let service: Flipcash_Blob_V1_BlobStorage.Client<AppTransport>
@@ -165,6 +167,8 @@ extension BlobService: BlobReserving {
             request.context = accessContext.proto
         }
         request.auth    = owner.authFor(message: request)
+
+        logger.debug("Fetching blob", metadata: ["blobId": "\(blobID)"])
 
         do {
             let response = try await service.getBlobs(request, options: .unaryDefault)

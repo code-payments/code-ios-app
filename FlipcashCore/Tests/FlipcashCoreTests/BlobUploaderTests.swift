@@ -450,6 +450,135 @@ struct BlobUploaderTests {
         #expect(await reserving.pollCount == 7)
     }
 
+    // MARK: - Stream status -
+
+    @Test("B1: a READY from the stream ends the wait while a poll is still in flight", .timeLimit(.minutes(1)))
+    func streamReady_endsWait() async throws {
+        let feed = BlobStatusFeed()
+        let reserving = HoldingReserving()
+        let owner = try Self.owner()
+        var polls = reserving.polls.makeAsyncIterator()
+
+        let wait = Task { [uploader = Self.streamingUploader(reserving, feed: feed)] in
+            try await uploader.awaitFinalization(blobID: HoldingReserving.blobID, owner: owner)
+        }
+        _ = await polls.next()
+
+        #expect(feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .ready), owner: owner.publicKey))
+        try await wait.valueCancellingWithWaiter()
+
+        #expect(await reserving.pollCount == 1)
+        #expect(!feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .ready), owner: owner.publicKey))
+    }
+
+    @Test("B2: a REJECTED from the stream fails the wait with its reason", .timeLimit(.minutes(1)))
+    func streamRejection_failsWait() async throws {
+        let feed = BlobStatusFeed()
+        let reserving = HoldingReserving()
+        let owner = try Self.owner()
+        var polls = reserving.polls.makeAsyncIterator()
+
+        let wait = Task { [uploader = Self.streamingUploader(reserving, feed: feed)] in
+            try await uploader.awaitFinalization(blobID: HoldingReserving.blobID, owner: owner)
+        }
+        _ = await polls.next()
+
+        #expect(feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .rejected(.moderation)), owner: owner.publicKey))
+        await #expect(performing: { try await wait.valueCancellingWithWaiter() }, throws: { error in
+            guard case ErrorBlob.rejected(let reason) = error else { return false }
+            return reason == .moderation
+        })
+
+        #expect(await reserving.pollCount == 1)
+        #expect(!feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .ready), owner: owner.publicKey))
+    }
+
+    @Test("A PROCESSING from the stream leaves the wait running", .timeLimit(.minutes(1)))
+    func streamProcessing_keepsWaiting() async throws {
+        let feed = BlobStatusFeed()
+        let reserving = HoldingReserving()
+        let owner = try Self.owner()
+        var polls = reserving.polls.makeAsyncIterator()
+
+        let wait = Task { [uploader = Self.streamingUploader(reserving, feed: feed)] in
+            try await uploader.awaitFinalization(blobID: HoldingReserving.blobID, owner: owner)
+        }
+        _ = await polls.next()
+
+        #expect(feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .processing), owner: owner.publicKey))
+        #expect(feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .rejected(.tooLarge)), owner: owner.publicKey))
+
+        await #expect(performing: { try await wait.valueCancellingWithWaiter() }, throws: { error in
+            guard case ErrorBlob.rejected(let reason) = error else { return false }
+            return reason == .tooLarge
+        })
+    }
+
+    @Test("B3: with the stream silent, the poll still finalizes the blob", .timeLimit(.minutes(1)))
+    func silentStream_pollFinalizes() async throws {
+        let feed = BlobStatusFeed()
+        let reserving = HoldingReserving(answering: [.processing])
+        let owner = try Self.owner()
+        var polls = reserving.polls.makeAsyncIterator()
+
+        let wait = Task { [uploader = Self.streamingUploader(reserving, feed: feed)] in
+            try await uploader.awaitFinalization(blobID: HoldingReserving.blobID, owner: owner)
+        }
+        _ = await polls.next()
+        _ = await polls.next()
+
+        await reserving.release(with: .ready)
+        try await wait.valueCancellingWithWaiter()
+
+        #expect(await reserving.pollCount == 2)
+        #expect(!feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .ready), owner: owner.publicKey))
+    }
+
+    @Test("B5: an update for the same blob under another account doesn't end the wait", .timeLimit(.minutes(1)))
+    func otherOwnerUpdate_ignored() async throws {
+        let feed = BlobStatusFeed()
+        let reserving = HoldingReserving()
+        let owner = try Self.owner()
+        let other = try Self.owner()
+        var polls = reserving.polls.makeAsyncIterator()
+
+        let wait = Task { [uploader = Self.streamingUploader(reserving, feed: feed)] in
+            try await uploader.awaitFinalization(blobID: HoldingReserving.blobID, owner: owner)
+        }
+        _ = await polls.next()
+
+        #expect(!feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .ready), owner: other.publicKey))
+        #expect(feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .rejected(.corrupt)), owner: owner.publicKey))
+
+        await #expect(performing: { try await wait.valueCancellingWithWaiter() }, throws: { error in
+            guard case ErrorBlob.rejected(let reason) = error else { return false }
+            return reason == .corrupt
+        })
+    }
+
+    @Test("B6: an update for a blob nobody is waiting on is ignored and costs no poll", .timeLimit(.minutes(1)))
+    func unknownBlobUpdate_ignored() async throws {
+        let feed = BlobStatusFeed()
+        let reserving = HoldingReserving()
+        let owner = try Self.owner()
+        let unknown = BlobID(uuid: UUID(uuidString: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d")!)
+        var polls = reserving.polls.makeAsyncIterator()
+
+        let wait = Task { [uploader = Self.streamingUploader(reserving, feed: feed)] in
+            try await uploader.awaitFinalization(blobID: HoldingReserving.blobID, owner: owner)
+        }
+        _ = await polls.next()
+
+        #expect(!feed.deliver(BlobStatusUpdate(blobID: unknown, state: .ready), owner: owner.publicKey))
+        #expect(feed.deliver(BlobStatusUpdate(blobID: HoldingReserving.blobID, state: .rejected(.corrupt)), owner: owner.publicKey))
+
+        await #expect(performing: { try await wait.valueCancellingWithWaiter() }, throws: { error in
+            guard case ErrorBlob.rejected(let reason) = error else { return false }
+            return reason == .corrupt
+        })
+        #expect(await reserving.pollCount == 1)
+    }
+
     // MARK: - Fixtures -
 
     private static let fileBytes = Data(repeating: 0xAB, count: 4096)
@@ -485,6 +614,16 @@ struct BlobUploaderTests {
         BlobUploader(
             reserving: StubReserving(states: states),
             transport: transport,
+            pollInterval: .milliseconds(1),
+            timeout: .seconds(5)
+        )
+    }
+
+    private static func streamingUploader(_ reserving: HoldingReserving, feed: BlobStatusFeed) -> BlobUploader {
+        BlobUploader(
+            reserving: reserving,
+            transport: RecordingTransport(),
+            blobStatus: feed,
             pollInterval: .milliseconds(1),
             timeout: .seconds(5)
         )
@@ -662,6 +801,60 @@ private actor StubReserving: BlobReserving {
     }
 }
 
+/// Answers its first polls from `answering`, then holds each later poll until ``release(with:)``
+/// answers it or the wait is cancelled, so while a poll is held only the stream can end the wait.
+private actor HoldingReserving: BlobReserving {
+
+    static let blobID = StubReserving.blobID
+
+    /// Each poll's number, counted from 1, yielded as the poll starts.
+    nonisolated let polls: AsyncStream<Int>
+    private let pollsContinuation: AsyncStream<Int>.Continuation
+    private var answering: [BlobState]
+    private var held: CheckedContinuation<BlobState, any Error>?
+    private(set) var pollCount = 0
+
+    init(answering: [BlobState] = []) {
+        let (polls, pollsContinuation) = AsyncStream<Int>.makeStream()
+        self.polls = polls
+        self.pollsContinuation = pollsContinuation
+        self.answering = answering
+    }
+
+    func initiateExternalUpload(mimeType: String, sizeBytes: Int, encryptedFor: ConversationID?, owner: KeyPair) async throws -> ReservedUpload {
+        Issue.record("Only finalization is under test")
+        throw ErrorBlob.unknown
+    }
+
+    func completeExternalUpload(blobID: BlobID, owner: KeyPair) async throws -> BlobState {
+        .processing
+    }
+
+    func blobState(blobID: BlobID, owner: KeyPair) async throws -> BlobState {
+        pollCount += 1
+        pollsContinuation.yield(pollCount)
+        if !answering.isEmpty {
+            return answering.removeFirst()
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { held = $0 }
+        } onCancel: {
+            Task { await self.cancelHeld() }
+        }
+    }
+
+    /// Answers the held poll with `state`.
+    func release(with state: BlobState) {
+        held?.resume(returning: state)
+        held = nil
+    }
+
+    private func cancelHeld() {
+        held?.resume(throwing: CancellationError())
+        held = nil
+    }
+}
+
 private extension BlobUploader {
     /// What a real caller does: store the bytes, then wait for the server to
     /// finalize them.
@@ -669,5 +862,17 @@ private extension BlobUploader {
         let blobID = try await store(data, mimeType: "image/jpeg", owner: owner)
         try await awaitFinalization(blobID: blobID, owner: owner)
         return blobID
+    }
+}
+
+private extension Task where Failure == any Error {
+    /// The task's value, cancelling the task when the waiter is cancelled, so a test that runs out of
+    /// time ends instead of hanging on a wait nobody will finish.
+    func valueCancellingWithWaiter() async throws -> Success {
+        try await withTaskCancellationHandler {
+            try await value
+        } onCancel: {
+            cancel()
+        }
     }
 }

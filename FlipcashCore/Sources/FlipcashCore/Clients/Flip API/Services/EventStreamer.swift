@@ -54,6 +54,7 @@ public actor EventStreamer {
     private var connectionStateContinuation: AsyncStream<EventStreamConnectionState>.Continuation
 
     private let service: EventStreamingService
+    private let blobStatus: BlobStatusFeed
     /// The account the stream is opened and reopened for; nil while stopped.
     private(set) var owner: KeyPair?
 
@@ -74,8 +75,9 @@ public actor EventStreamer {
     /// The `FollowArchive` requests of the current stream and what the client wants across streams.
     private var followArchive = FollowArchiveTracker()
 
-    init(service: EventStreamingService) {
+    init(service: EventStreamingService, blobStatus: BlobStatusFeed = BlobStatusFeed()) {
         self.service = service
+        self.blobStatus = blobStatus
         let (stream, continuation) = AsyncStream<ConversationStreamEvent>.makeStream()
         self.events = stream
         self.continuation = continuation
@@ -218,7 +220,8 @@ public actor EventStreamer {
         logger.info("Opened event stream", metadata: ["generation": "\(generation)"])
     }
 
-    private func handleResponse(_ response: Flipcash_Event_V1_StreamEventsResponse, generation: UInt) {
+    /// Handles one response from the stream opened as `generation`, dropping it if that stream was replaced.
+    func handleResponse(_ response: Flipcash_Event_V1_StreamEventsResponse, generation: UInt) {
         guard generation == streamGeneration else { return }
 
         switch response.type {
@@ -238,8 +241,30 @@ public actor EventStreamer {
     }
 
     private func handleEvent(_ event: Flipcash_Event_V1_Event) {
-        for streamEvent in ConversationStreamEvent.decode(event) {
-            continuation.yield(streamEvent)
+        switch event.type {
+        case .chatUpdate:
+            for streamEvent in ConversationStreamEvent.decode(event) {
+                continuation.yield(streamEvent)
+            }
+        case .blobUpdate(let update):
+            handleBlobUpdate(update)
+        case .test, nil:
+            break
+        }
+    }
+
+    private func handleBlobUpdate(_ update: Flipcash_Event_V1_BlobUpdate) {
+        // `stop()` leaves the generation as it was, so a response already in flight passes the
+        // generation check; without an owner it belongs to no account's waits.
+        guard let owner else { return }
+
+        for status in BlobStatusUpdate.decode(update) {
+            let delivered = blobStatus.deliver(status, owner: owner.publicKey)
+            logger.info("Received a blob update", metadata: [
+                "blobId": "\(status.blobID)",
+                "state": "\(status.state)",
+                "delivered": "\(delivered)",
+            ])
         }
     }
 
