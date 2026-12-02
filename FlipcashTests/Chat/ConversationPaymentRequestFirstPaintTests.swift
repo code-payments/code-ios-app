@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 import Testing
 import SharedCore
 import FlipcashCore
@@ -29,12 +30,13 @@ struct ConversationPaymentRequestFirstPaintTests {
     }
 
     private func request(
+        id: PaymentRequestID? = nil,
         status: GroupPaymentRequest.Status = .open,
         closedAt: Date? = nil,
         text: GroupPaymentRequest.Text = .plaintext(title: "Dinner", description: "")
     ) -> GroupPaymentRequest {
         GroupPaymentRequest(
-            id: requestID,
+            id: id ?? requestID,
             creator: creator,
             createdAt: base,
             status: status,
@@ -63,15 +65,22 @@ struct ConversationPaymentRequestFirstPaintTests {
         )
     }
 
-    /// Opens a group whose store already holds `stored` and `persisted`, the way a relaunch finds it,
-    /// with `heldSeal` loaded beforehand the way the chat list row loads it.
+    /// Opens a chat of `type` whose store already holds `stored` and `persisted`, the way a relaunch
+    /// finds it, with `heldSeal` loaded beforehand the way the chat list row loads it, and `storedSeal`
+    /// as the seal the chat key kept on the device opens. The open waits up to `readCap` for the stored
+    /// read; the default never runs out, so only a test that sets it races the read.
     private func open(
         stored: [GroupPaymentRequest],
         persisted: [ConversationMessage],
+        type: ConversationType = .group,
         heldSeal: ChatSeal? = nil,
-        database: Database
+        storedSeal: @escaping PaymentRequests.StoredSeal = { _ in nil },
+        getRequest: @escaping PaymentRequests.GetRequest = { _ in throw ErrorGetPaymentRequest.unknown },
+        readCap: Duration = .seconds(60),
+        database: Database,
+        openTook: ((Duration) -> Void)? = nil
     ) async throws -> ConversationLoadCoordinator {
-        let group = Conversation(
+        let chat = Conversation(
             id: .test(1),
             members: [
                 ConversationMember(userID: creator, displayName: "Alex"),
@@ -79,11 +88,16 @@ struct ConversationPaymentRequestFirstPaintTests {
             ],
             lastMessage: nil,
             lastActivity: base,
-            type: .group,
+            type: type,
             title: "Group"
         )
         let mock = MockConversations()
-        mock.groupFeed = [group]
+        switch type {
+        case .group:
+            mock.groupFeed = [chat]
+        case .contactDm, .tipDm:
+            mock.feed = [chat]
+        }
         let controller = ConversationController(
             fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
             contactNaming: MockDMContactNaming(),
@@ -100,20 +114,25 @@ struct ConversationPaymentRequestFirstPaintTests {
         // A relaunched store: nothing held in memory, every network read failing.
         let paymentRequests = PaymentRequests(
             getChatPage: { _, _, _ in throw ErrorGetChatPaymentRequests.unknown },
-            getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
+            getRequest: getRequest,
             openingSeal: { _ in heldSeal },
-            database: database
+            storedSeal: storedSeal,
+            database: database,
+            prePaintReadCap: readCap
         )
         if heldSeal != nil {
             await paymentRequests.loadSeal(for: .test(1))
         }
-        return ConversationLoadCoordinator(
+        let started = ContinuousClock.now
+        let coordinator = ConversationLoadCoordinator(
             conversationID: .test(1),
             controller: controller,
             session: .mock,
             knownAuthors: directory,
             paymentRequests: paymentRequests
         )
+        openTook?(ContinuousClock.now - started)
+        return coordinator
     }
 
     @Test("A stored request's card is worded on the first paint")
@@ -157,6 +176,137 @@ struct ConversationPaymentRequestFirstPaintTests {
         let drawn = cards(in: coordinator)
         #expect(drawn.count == 1)
         #expect(drawn.first?.card == nil)
+    }
+
+    @Test("A stored encrypted request's card is worded on the first paint from the chat key kept on the device")
+    func storedEncryptedRequest_cardDrawsOnFirstPaintFromStoredKey() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+        // A push or deep-link open: no chat list row loaded the seal, so only the kept envelope has it.
+        let owner = KeyPair.generate()!
+        let sealer = SharedCoreGroupKeySealer()
+        let envelope = try sealer.wrap(groupKey: Data(repeating: 9, count: 32), owner: owner, recipient: owner.publicKey, conversationID: .test(1))
+        try database.store(.own(envelope: envelope, wrappedBy: me), for: .test(1))
+        let groupKeys = GroupKeyEnvelopes(
+            sealer: sealer, owner: owner, selfUserID: me,
+            setEnvelope: { _, _ in throw CancellationError() },
+            getEnvelope: { _ in throw CancellationError() },
+            resolveKey: { _ in throw CancellationError() },
+            envelopeStore: database
+        )
+        let me = me
+
+        let coordinator = try await open(stored: [sealed], persisted: [widget], storedSeal: { id in
+            groupKeys.storedKey(for: id).map { ChatSeal(cipher: DefaultChatCipher.shared, groupKey: $0, conversationID: id, selfUserID: me) }
+        }, database: database)
+
+        #expect(cards(in: coordinator).first?.card?.title == "Dinner")
+    }
+
+    @Test("A stored read that outlasts the cap paints a loading card, which the late read fills")
+    func stalledStoredRead_paintsLoadingThenFills() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let seal = seal(as: me)
+
+        // The read stalls until the gate opens; it gives up after 2 s so a wait on it fails, not hangs.
+        let coordinator = try await open(stored: [sealed], persisted: [widget], storedSeal: { _ in
+            _ = gate.wait(timeout: .now() + 2)
+            return seal
+        }, readCap: .zero, database: database)
+
+        let painted = cards(in: coordinator)
+        #expect(painted.count == 1)
+        #expect(painted.first?.card == nil)
+
+        gate.signal()
+        try await waitUntil { cards(in: coordinator).first?.card?.title == "Dinner" }
+    }
+
+    @Test("A SQLite read that outlasts the cap doesn't hold the first paint past it")
+    func slowSQLiteRead_firstPaintReturnsAtCap() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        // Enough rows that the real query and decode run well past the cap. The read shares the
+        // store's one reader connection with the paint's own reads, so this checks they aren't queued
+        // behind it.
+        let filler = (1...Self.slowReadRows).map { index in
+            request(id: PaymentRequestID(data: withUnsafeBytes(of: UInt32(index).bigEndian) { Data($0) } + Data([0xFF])))
+        }
+        try database.upsertPaymentRequests(filler)
+        let fullRead = try measure { _ = try database.paymentRequests(in: .test(1)) }
+        let cap = Duration.milliseconds(20)
+        try #require(fullRead > cap * 4, "the stored read must clearly outlast the cap; it took \(fullRead)")
+        var took = Duration.zero
+
+        let coordinator = try await open(
+            stored: [request()], persisted: [widget], readCap: cap, database: database,
+            openTook: { took = $0 }
+        )
+
+        #expect(took < cap + (fullRead - cap) / 2, "open took \(took); the read alone takes \(fullRead)")
+        #expect(cards(in: coordinator).first?.card == nil)
+        try await waitUntil(timeout: .seconds(30)) { cards(in: coordinator).first?.card?.title == "Dinner" }
+    }
+
+    private static let slowReadRows = 30_000
+
+    private func measure(_ work: () throws -> Void) rethrows -> Duration {
+        let started = ContinuousClock.now
+        try work()
+        return ContinuousClock.now - started
+    }
+
+    @Test("A DM's request widget draws unsupported on the first paint, without reading the request")
+    func dmWidget_drawsUnsupportedWithoutRead() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        // A share payment's row reads its request too; that read landing means the open's reads have run.
+        let sentinel = PaymentRequestID(data: Data([2]))
+        let payment = ConversationMessage(
+            id: MessageID(value: 2), senderID: creator, content: .text("paid"),
+            paymentRequestID: sentinel, date: base.addingTimeInterval(60), unreadSeq: 0
+        )
+        let reads = OSAllocatedUnfairLock<[PaymentRequestID]>(initialState: [])
+
+        let coordinator = try await open(stored: [], persisted: [widget, payment], type: .contactDm, getRequest: { id in
+            reads.withLock { $0.append(id) }
+            throw ErrorGetPaymentRequest.denied
+        }, database: database)
+
+        let unsupported = coordinator.items.filter { item in
+            guard case .message(let row) = item, case .unavailable(.updateApp) = row.content else { return false }
+            return true
+        }
+        #expect(unsupported.count == 1)
+        try await waitUntil { reads.withLock { $0.contains(sentinel) } }
+        #expect(!reads.withLock { $0.contains(requestID) })
+    }
+
+    @Test("A DM open skips the stored request read, whose result it never draws")
+    func dmOpen_skipsStoredRead() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        // Encrypted text makes the stored read open the seal, so a seal lookup means the read ran.
+        let encrypted = request(text: .encrypted(scheme: 1, nonce: Data([1]), ciphertext: Data([2])))
+        let sealLookups = OSAllocatedUnfairLock(initialState: 0)
+
+        _ = try await open(
+            stored: [encrypted], persisted: [widget], type: .contactDm,
+            storedSeal: { _ in sealLookups.withLock { $0 += 1 }; return nil },
+            database: database
+        )
+
+        #expect(sealLookups.withLock { $0 } == 0)
     }
 
     private func cards(in coordinator: ConversationLoadCoordinator) -> [ChatPaymentRequestContent] {
