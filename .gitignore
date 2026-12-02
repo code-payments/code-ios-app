@@ -53,6 +53,7 @@ Package.resolved
 
 # Claude
 .claude/worktrees
+.claude/settings.local.json
 # Maestro flow screenshots
 .maestro/screenshots/
 
