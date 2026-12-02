@@ -96,6 +96,87 @@ struct ChatTranscriptSyncTests {
         #expect(mock.reactionSummaryRequests.count == 1)
     }
 
+    @Test("backgrounding drops the held transcript head even when the stream still appears healthy")
+    func backgroundDropsHeldHead() async throws {
+        let mock = MockConversations()
+        let controller = try await makeLoadedController(mock, head: 40)
+        mock.deltaBatches = [.init(messages: [message(41)], checkpoint: 41)]
+        mock.deltaHead = 41
+
+        controller.handleBackground()
+
+        #expect(await controller.syncTranscript(for: id, trigger: .open))
+        #expect(controller.messages(for: id).last?.id.value == 41)
+        #expect(mock.deltaAfterSequences == [40])
+        #expect(mock.latestPageQueries.isEmpty)
+    }
+
+    @Test("a feed read begun before backgrounding cannot restore the old transcript head")
+    func interruptedFeedCannotRestoreHeldHead() async throws {
+        let mock = MockConversations()
+        mock.groupFeed = [Conversation(id: id, members: [], lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 40), type: .group, latestEventSequence: 40)]
+        mock.messages = (1...40).map(message)
+        let controller = makeController(mock)
+        await controller.loadFeed()
+        try #require(controller.messages(for: id).last?.id.value == 40)
+
+        let groupFeedCalls = mock.groupFeedCalls
+        mock.holdGroupFeed()
+        defer { mock.releaseGroupFeed() }
+        let oldFeed = Task { await controller.loadGroupFeed() }
+        try await waitUntil { mock.groupFeedCalls > groupFeedCalls }
+        controller.handleBackground()
+        mock.releaseGroupFeed()
+        _ = await oldFeed.value
+
+        mock.deltaBatches = [.init(messages: [message(41)], checkpoint: 41)]
+        mock.deltaHead = 41
+        #expect(await controller.syncTranscript(for: id, trigger: .open))
+        #expect(controller.messages(for: id).last?.id.value == 41)
+        #expect(mock.deltaAfterSequences == [40])
+    }
+
+    @Test("reconnecting drops the held transcript head while the refreshed feed is pending")
+    func reconnectDropsHeldHead() async throws {
+        let mock = MockConversations()
+        mock.groupFeed = [Conversation(id: id, members: [], lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 40), type: .group, latestEventSequence: 40)]
+        mock.messages = (1...40).map(message)
+        let controller = makeController(mock)
+        controller.start()
+        defer { controller.stop() }
+        try await waitUntil { mock.connectionStateStreamOpened }
+        mock.emitConnectionState(.live)
+        await controller.loadFeed()
+        try #require(controller.messages(for: id).last?.id.value == 40)
+
+        let groupFeedCalls = mock.groupFeedCalls
+        mock.holdGroupFeed()
+        defer { mock.releaseGroupFeed() }
+        mock.deltaBatches = [.init(messages: [message(41)], checkpoint: 41)]
+        mock.deltaHead = 41
+        mock.emitConnectionState(.disconnected)
+        mock.emitConnectionState(.live)
+        try await waitUntil { mock.groupFeedCalls > groupFeedCalls }
+
+        #expect(await controller.syncTranscript(for: id, trigger: .open))
+        #expect(controller.messages(for: id).last?.id.value == 41)
+        #expect(mock.deltaAfterSequences == [40])
+    }
+
+    @Test("a feed read begun after backgrounding seats the held transcript head again")
+    func feedAfterBackgroundRestoresHeldHead() async throws {
+        let mock = MockConversations()
+        let controller = try await makeLoadedController(mock, head: 40)
+
+        controller.handleBackground()
+        await controller.loadFeed()
+
+        #expect(await controller.syncTranscript(for: id, trigger: .open))
+        #expect(mock.deltaAfterSequences.isEmpty)
+        #expect(mock.latestPageQueries.isEmpty)
+        #expect(mock.reactionSummaryRequests.count == 1)
+    }
+
     @Test("an open before the feed cache lands plans from the stored cursor, not with a newest page")
     func openBeforeHydratePlansFromStoredCursor() async throws {
         let (database, url) = try Database.makeTemp()
