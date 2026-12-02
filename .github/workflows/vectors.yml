@@ -184,10 +184,8 @@ jobs:
         run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
 
       # Restored everywhere, saved only off pull_request: a multi-GB cache per PR
-      # push would evict the main-branch seed that every PR starts from. Checkout
-      # gives every source a new mtime, so the app and test targets rebuild anyway;
-      # what the cache saves is the built SwiftPM packages. Without it, the build
-      # reached FlipcashCore after 16.6 minutes instead of 1.3.
+      # push would evict the main-branch seed that every PR starts from. Without it,
+      # the build reached FlipcashCore after 16.6 minutes instead of 1.3.
       - name: Restore app DerivedData
         id: restore
         uses: actions/cache/restore@v4
@@ -206,6 +204,14 @@ jobs:
       - name: Drop build products restored from other packages
         if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
         run: find .derived/app -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
+
+      # Checkout gives every file a new mtime, and the build treats an input whose
+      # mtime differs from the one DerivedData recorded as changed, so the app and
+      # test targets would rebuild in full. This puts back the mtime the saved build
+      # saw on every file whose content is the same. A cache with no mtimes, or one
+      # the step above emptied, leaves every mtime as checked out.
+      - name: Restore source mtimes
+        run: python3 Scripts/source-mtimes.py restore .derived/app/source-mtimes.json
 
       - name: Pick a simulator
         id: sim
@@ -245,6 +251,10 @@ jobs:
             exit 1
           fi
           echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Record source mtimes
+        if: github.event_name != 'pull_request'
+        run: python3 Scripts/source-mtimes.py save .derived/app/source-mtimes.json
 
       - name: Save app DerivedData
         if: github.event_name != 'pull_request'
