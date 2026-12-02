@@ -64,19 +64,7 @@ nonisolated extension Database {
         let m = ConversationMemberTable()
 
         let memberRows = try reader.prepareRowIterator(m.table).map { row in
-            (
-                conversationId: row[m.conversationId],
-                member: ConversationMember(
-                    userID: row[m.userId],
-                    displayName: row[m.displayName],
-                    phoneE164: row[m.phoneE164],
-                    readPointer: row[m.readPointer].map(MessageID.init(value:)),
-                    readPointerTimestamp: row[m.readPointerTimestamp].map { Date(timeIntervalSinceReferenceDate: $0) },
-                    readPointerUnreadSeq: row[m.readPointerUnreadSeq],
-                    profilePicture: memberProfilePicture(from: row),
-                    username: row[m.username].flatMap(Username.init)
-                )
-            )
+            (conversationId: row[m.conversationId], member: conversationMember(from: row))
         }
         var membersByConversation: [Data: [ConversationMember]] = [:]
         for row in memberRows {
@@ -85,35 +73,19 @@ nonisolated extension Database {
 
         let rows = try reader.prepareRowIterator(c.table.order(c.lastActivity.desc))
         return try rows.map { row in
-            let id = row[c.id]
-            let lastMessage = try latestMessage(conversationId: id)
-            // The row's activity only moves when the app writes the conversation. The notification
-            // extension writes message rows alone while the app is closed, so a chat that received a
-            // push would otherwise launch with its new preview at its old position. The live stream
-            // advances activity to a message's date the same way.
-            let storedActivity = Date(timeIntervalSinceReferenceDate: row[c.lastActivity])
-            return Conversation(
-                id: ConversationID(data: id),
-                members: membersByConversation[id] ?? [],
-                lastMessage: lastMessage,
-                lastActivity: max(storedActivity, lastMessage?.date ?? storedActivity),
-                type: ConversationType(rawValue: row[c.type]) ?? .contactDm,
-                isHidden: row[c.isHidden],
-                title: row[c.title],
-                picture: conversationPicture(from: row),
-                rosterSummary: ConversationRosterSummary(
-                    memberCount: row[c.rosterMemberCount],
-                    version: row[c.rosterVersion]
-                ),
-                rules: conversationRules(from: row),
-                viewerState: conversationViewerState(from: row),
-                creator: row[c.creator],
-                useE2Ee: row[c.useE2Ee],
-                isPrivate: row[c.isPrivate],
-                coverPicture: conversationCoverPicture(from: row),
-                pinSummary: conversationPinSummary(from: row)
-            )
+            try conversation(from: row, members: membersByConversation[row[c.id]] ?? [])
         }
+    }
+
+    /// The stored copy of one conversation, as ``getConversations()`` loads it, or nil when it isn't stored.
+    public func conversation(withID id: ConversationID) throws -> Conversation? {
+        let c = ConversationTable()
+        let m = ConversationMemberTable()
+        guard let row = try reader.pluck(c.table.filter(c.id == id.data)) else { return nil }
+        let members = try reader.prepareRowIterator(m.table.filter(m.conversationId == id.data)).map { row in
+            conversationMember(from: row)
+        }
+        return try conversation(from: row, members: members)
     }
 
     /// The newest stored non-deleted message for a conversation, or nil when none is cached. Tombstones
@@ -1231,6 +1203,53 @@ nonisolated extension Database {
         let c = ConversationTable()
         guard let data = row[c.viewerState] else { return nil }
         return try? JSONDecoder().decode(ConversationViewerState.self, from: data)
+    }
+
+    /// A `conversation` row with `members`, and its newest visible stored message as the preview.
+    private func conversation(from row: RowIterator.Element, members: [ConversationMember]) throws -> Conversation {
+        let c = ConversationTable()
+        let id = row[c.id]
+        let lastMessage = try latestMessage(conversationId: id)
+        // The row's activity only moves when the app writes the conversation. The notification
+        // extension writes message rows alone while the app is closed, so a chat that received a
+        // push would otherwise launch with its new preview at its old position. The live stream
+        // advances activity to a message's date the same way.
+        let storedActivity = Date(timeIntervalSinceReferenceDate: row[c.lastActivity])
+        return Conversation(
+            id: ConversationID(data: id),
+            members: members,
+            lastMessage: lastMessage,
+            lastActivity: max(storedActivity, lastMessage?.date ?? storedActivity),
+            type: ConversationType(rawValue: row[c.type]) ?? .contactDm,
+            isHidden: row[c.isHidden],
+            title: row[c.title],
+            picture: conversationPicture(from: row),
+            rosterSummary: ConversationRosterSummary(
+                memberCount: row[c.rosterMemberCount],
+                version: row[c.rosterVersion]
+            ),
+            rules: conversationRules(from: row),
+            viewerState: conversationViewerState(from: row),
+            creator: row[c.creator],
+            useE2Ee: row[c.useE2Ee],
+            isPrivate: row[c.isPrivate],
+            coverPicture: conversationCoverPicture(from: row),
+            pinSummary: conversationPinSummary(from: row)
+        )
+    }
+
+    private func conversationMember(from row: RowIterator.Element) -> ConversationMember {
+        let m = ConversationMemberTable()
+        return ConversationMember(
+            userID: row[m.userId],
+            displayName: row[m.displayName],
+            phoneE164: row[m.phoneE164],
+            readPointer: row[m.readPointer].map(MessageID.init(value:)),
+            readPointerTimestamp: row[m.readPointerTimestamp].map { Date(timeIntervalSinceReferenceDate: $0) },
+            readPointerUnreadSeq: row[m.readPointerUnreadSeq],
+            profilePicture: memberProfilePicture(from: row),
+            username: row[m.username].flatMap(Username.init)
+        )
     }
 
     /// Returns nil unless both rendition columns are present — the pair is

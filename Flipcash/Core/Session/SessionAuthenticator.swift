@@ -932,7 +932,7 @@ final class SessionContainer {
         let chatClient = EncryptedChatClient(
             client: flipClient,
             storedConversation: { [database] conversationID in
-                try? database.getConversations().first { $0.id == conversationID }
+                try? database.conversation(withID: conversationID)
             },
             keyring: ChatKeyring(
                 owner: session.ownerKeyPair,
