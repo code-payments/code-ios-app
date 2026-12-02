@@ -282,6 +282,10 @@ extension EncryptedChatClient: ConversationMessaging {
         try await client.markRead(owner: owner, conversationID: conversationID, messageID: messageID)
     }
 
+    func advancePointers(owner: KeyPair, advances: [PointerAdvance]) async throws -> [Result<Void, ErrorAdvancePointer>] {
+        try await client.advancePointers(owner: owner, advances: advances)
+    }
+
     func notifyIsTyping(owner: KeyPair, conversationID: ConversationID, state: TypingState) async throws {
         try await client.notifyIsTyping(owner: owner, conversationID: conversationID, state: state)
     }

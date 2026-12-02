@@ -173,6 +173,26 @@ public actor GroupKeyEnvelopes {
         return key
     }
 
+    /// The key in the viewer's own envelope kept for `conversationID`, opened on the calling thread
+    /// with no network call, or nil for anything ``groupKey(for:creator:)`` must open instead.
+    ///
+    /// It neither holds the key nor removes an envelope that fails to open; the next
+    /// ``groupKey(for:creator:)`` does both.
+    public nonisolated func storedKey(for conversationID: ConversationID) -> Data? {
+        guard let envelopeStore, let material = try? envelopeStore.material(for: conversationID) else { return nil }
+        switch material {
+        case .own(let envelope, let wrappedBy) where wrappedBy == nil || wrappedBy == selfUserID:
+            return try? openSelfWrapped(envelope, in: conversationID)
+        case .own, .invite:
+            return nil
+        }
+    }
+
+    /// The key in `envelope`, which the viewer wrapped for themself.
+    private nonisolated func openSelfWrapped(_ envelope: ConversationKeyEnvelope, in conversationID: ConversationID) throws -> Data {
+        try sealer.unwrap(envelope, owner: owner, wrapper: owner.publicKey, conversationID: conversationID)
+    }
+
     /// A key from the envelope kept for `conversationID`, nil when none is kept or it doesn't open,
     /// in which case the caller fetches. One that fails a check is removed first.
     private func openStored(for conversationID: ConversationID, creator: UserID?) async -> Data? {
@@ -202,7 +222,7 @@ public actor GroupKeyEnvelopes {
         switch material {
         case .own(let envelope, let wrappedBy):
             if wrappedBy == nil || wrappedBy == selfUserID {
-                key = try distrusting { try sealer.unwrap(envelope, owner: owner, wrapper: owner.publicKey, conversationID: conversationID) }
+                key = try distrusting { try openSelfWrapped(envelope, in: conversationID) }
             } else if let wrappedBy, wrappedBy == creator {
                 let creatorKey = try await resolveKey(wrappedBy)
                 key = try distrusting { try sealer.unwrap(envelope, owner: owner, wrapper: creatorKey, conversationID: conversationID) }

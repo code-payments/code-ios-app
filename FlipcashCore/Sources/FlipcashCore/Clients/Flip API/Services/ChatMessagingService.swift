@@ -455,6 +455,44 @@ final class ChatMessagingService: Sendable {
         }
     }
 
+    /// Sends 1-100 pointer moves in one call and returns each move's result in request order.
+    func batchAdvancePointer(owner: KeyPair, advances: [PointerAdvance], completion: @Sendable @escaping (Result<[Result<Void, ErrorAdvancePointer>], ErrorBatchAdvancePointer>) -> Void) {
+        let request = Flipcash_Messaging_V1_BatchAdvancePointerRequest.with {
+            $0.advances = advances.map(\.proto)
+            $0.auth = owner.authFor(message: $0)
+        }
+
+        Task {
+            do {
+                let response = try await service.batchAdvancePointer(request, options: .unaryDefault)
+                let result = Self.batchAdvancePointerResult(response, advanceCount: advances.count)
+                await MainActor.run { completion(result) }
+            } catch let error as RPCError {
+                await MainActor.run { completion(.failure(.from(transportError: error))) }
+            } catch {
+                await MainActor.run { completion(.failure(.unknown)) }
+            }
+        }
+    }
+
+    /// The per-advance results of a batch, or the failure it reported; an OK whose result count
+    /// doesn't match the request is malformed and fails as unknown.
+    static func batchAdvancePointerResult(_ response: Flipcash_Messaging_V1_BatchAdvancePointerResponse, advanceCount: Int) -> Result<[Result<Void, ErrorAdvancePointer>], ErrorBatchAdvancePointer> {
+        let error = ErrorBatchAdvancePointer(rawValue: response.result.rawValue) ?? .unknown
+        switch error {
+        case .ok:
+            guard response.results.count == advanceCount else {
+                return .failure(.unknown)
+            }
+            return .success(response.results.map { result in
+                let error = ErrorAdvancePointer(rawValue: result.rawValue) ?? .unknown
+                return error == .ok ? .success(()) : .failure(error)
+            })
+        case .unknown, .transportFailure, .cancelled, .rejected:
+            return .failure(error)
+        }
+    }
+
     func notifyIsTyping(owner: KeyPair, conversationID: ConversationID, state: TypingState, completion: @Sendable @escaping (Result<Void, ErrorNotifyIsTyping>) -> Void) {
         let request = Flipcash_Messaging_V1_NotifyIsTypingRequest.with {
             $0.chatID = conversationID.proto
@@ -765,6 +803,15 @@ public enum ErrorAdvancePointer: Int, Error {
     case rejected = -4
 }
 
+/// The batch-level result of a BatchAdvancePointer call; per-advance failures are `ErrorAdvancePointer`.
+public enum ErrorBatchAdvancePointer: Int, Error {
+    case ok
+    case unknown          = -1
+    case transportFailure = -2
+    case cancelled = -3
+    case rejected = -4
+}
+
 public enum ErrorNotifyIsTyping: Int, Error {
     case ok
     case denied
@@ -864,6 +911,16 @@ extension ErrorAdvancePointer: ServerError, TransportClassifiableError {
         case .ok, .transportFailure: .suppressed
         case .cancelled: .info
         case .denied, .messageNotFound: .info
+        case .unknown, .rejected: .error
+        }
+    }
+}
+
+extension ErrorBatchAdvancePointer: ServerError, TransportClassifiableError {
+    public var reportingLevel: ErrorReportingLevel {
+        switch self {
+        case .ok, .transportFailure: .suppressed
+        case .cancelled: .info
         case .unknown, .rejected: .error
         }
     }

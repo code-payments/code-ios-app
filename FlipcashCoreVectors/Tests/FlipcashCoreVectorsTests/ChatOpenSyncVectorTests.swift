@@ -120,6 +120,21 @@ struct ChatOpenSyncFixture: Decodable {
                 ChatTranscriptSync.gap(storedNewest: storedNewest, pageOldest: vector.pageOldest) == gap,
                 "\(vector.name): gap"
             )
+
+            // The store hands over two rows, not the whole transcript: the newest row below the page
+            // that the held cursor reaches, and the newest row below the page at all. Both inputs have
+            // to land on one answer.
+            let below = vector.rows.filter { $0.id < vector.pageOldest }
+            let narrowed = [
+                below.filter { $0.eventSequence > 0 && $0.eventSequence <= vector.heldCursor }.max { $0.id < $1.id },
+                below.max { $0.id < $1.id },
+            ].compactMap { $0 }
+            let narrowedNewest = ChatTranscriptSync.storedNewest(
+                rows: narrowed.map { ChatTranscriptSync.StoredRow(id: $0.id, eventSequence: $0.eventSequence) },
+                heldCursor: vector.heldCursor,
+                pageOldest: vector.pageOldest
+            )
+            #expect(narrowedNewest == storedNewest, "\(vector.name): narrowed")
         }
     }
 

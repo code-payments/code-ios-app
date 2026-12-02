@@ -1210,6 +1210,7 @@ struct ConversationControllerTests {
         mock.emitConnectionState(.live)
 
         try await waitUntil { controller.messages(for: ConversationID.test(1)).map(\.id.value) == [1, 2] }
+        try await waitUntil(timeout: .seconds(5)) { mock.reactionSummaryRequests.count == 1 }
         // loadMessages seated the frontier to the newest loaded message's eventSequence (1), so the
         // reconnect catch-up resumes from there — not a from-zero full refetch.
         #expect(mock.deltaAfterSequences == [1])

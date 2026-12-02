@@ -170,6 +170,9 @@ protocol ConversationMessaging: AnyObject, Sendable {
     /// One page of the chat's pins, most recently pinned first, with sealed messages opened.
     func getPinnedMessages(owner: KeyPair, conversationID: ConversationID, pagingToken: Data?) async throws -> ConversationPinsPage
     func markRead(owner: KeyPair, conversationID: ConversationID, messageID: MessageID) async throws
+    /// Moves 1-100 pointers in one call, returning each move's result in request order. Throws
+    /// `ErrorBatchAdvancePointer` when the batch as a whole fails.
+    func advancePointers(owner: KeyPair, advances: [PointerAdvance]) async throws -> [Result<Void, ErrorAdvancePointer>]
     func notifyIsTyping(owner: KeyPair, conversationID: ConversationID, state: TypingState) async throws
 }
 

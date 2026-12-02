@@ -1,5 +1,5 @@
 {
-  "originHash" : "ca6c914d781a244d79d6f0956e57dfdcfb37652d675232479b03a320d3735400",
+  "originHash" : "1383ddebc15359cdd3afef7b463b1c84f0ac0b0c894d83b7283c77b430fcdd9a",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -87,8 +87,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/code-payments/flipcash2-client-protocol",
       "state" : {
-        "revision" : "f898a6c0df0a9e56b3278aff0784290ce63ec4bd",
-        "version" : "0.30.0"
+        "revision" : "b133a6122e9230bf821337783bd26a09b6b77e64",
+        "version" : "0.31.0"
       }
     },
     {
