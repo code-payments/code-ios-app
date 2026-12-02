@@ -798,9 +798,7 @@ final class ConversationController {
 
     private func applyCache(_ cache: ConversationCache) {
         hasAppliedCache = true
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
+        withTransaction(Self.transaction(for: .cache)) {
             // Memberships seed ahead of the feed guard: they live in their own table, and a group
             // the user has joined must not sit blurred behind its own gate for as long as the group
             // feed takes to land — or for the whole session, offline.
@@ -1176,9 +1174,7 @@ final class ConversationController {
     /// in its new place rather than moving once the app is on screen. Disk only; the network work
     /// stays in `handleForeground()`.
     func prepareForForeground() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
+        withTransaction(Self.transaction(for: .foreground)) {
             reloadFromDatabase()
         }
         reloadedForForeground = true
@@ -1537,7 +1533,7 @@ final class ConversationController {
                 }
                 if arrivals.isClosed {
                     guard let feed else { return }
-                    withTransaction(Self.unanimated) { applyFeed(feed, from: source, groupFeedMark: groupFeedMark) }
+                    withTransaction(Self.transaction(for: .feed)) { applyFeed(feed, from: source, groupFeedMark: groupFeedMark) }
                     await backfillMessages(for: feed.conversations)
                 } else {
                     arrivals.arrive(source, feed)
@@ -1554,7 +1550,7 @@ final class ConversationController {
         let landedConversations: [Conversation] = landed.values.flatMap(\.conversations)
         await resolveUnreadCounts(in: landedConversations)
 
-        withTransaction(Self.unanimated) {
+        withTransaction(Self.transaction(for: .feed)) {
             for (source, feed) in landed {
                 applyFeed(feed, from: source, groupFeedMark: groupFeedMark)
             }
@@ -1563,10 +1559,27 @@ final class ConversationController {
         return landedConversations
     }
 
-    private static var unanimated: Transaction {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        return transaction
+    /// A change to the listed chats, by where it comes from.
+    enum ListApply {
+        /// The disk cache's first paint, which has no earlier list to move from.
+        case cache
+        /// The notification extension's writes, seated before the app is on screen.
+        case foreground
+        /// A feed read applied while the list is on screen.
+        case feed
+    }
+
+    /// The transaction a change to the listed chats applies under.
+    static func transaction(for apply: ListApply) -> Transaction {
+        switch apply {
+        case .cache, .foreground:
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            return transaction
+        case .feed:
+            // Matches Android's animateItem: a chat the feed moves slides to its new row.
+            return Transaction(animation: .default)
+        }
     }
 
     /// Resolves the unread count of every chat in `conversations` that can't show one yet, so the
