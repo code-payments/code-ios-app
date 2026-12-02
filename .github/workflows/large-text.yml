@@ -77,6 +77,10 @@ jobs:
         if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
         run: find .derived/app -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
 
+      # See the step of the same name in vectors.yml.
+      - name: Restore source mtimes
+        run: python3 Scripts/source-mtimes.py restore .derived/app/source-mtimes.json
+
       # The runtime and device the job pins. When the runner image drops that runtime,
       # this fails and lists the ones it has: update the job's env and re-record.
       - name: Pick a simulator
