@@ -11,6 +11,7 @@ import UserNotifications
 import FlipcashCore
 import FlipcashStore
 import FlipcashUI
+import class SharedCore.DefaultChatCipher
 
 private let logger = Logger(label: "flipcash.session-auth")
 
@@ -1142,6 +1143,12 @@ final class SessionContainer {
             },
             openingSeal: { [conversationController] conversationID in
                 await conversationController.openingSeal(for: conversationID)
+            },
+            storedSeal: { [groupKeys, selfUserID = session.userID] conversationID in
+                // Built as ChatKeyring builds a group's seal.
+                groupKeys.storedKey(for: conversationID).map {
+                    ChatSeal(cipher: DefaultChatCipher.shared, groupKey: $0, conversationID: conversationID, selfUserID: selfUserID)
+                }
             },
             create: { [flipClient, owner = session.ownerKeyPair] key, conversationID, split in
                 try await flipClient.createPaymentRequest(owner: owner, idempotencyKey: key, chatID: conversationID, split: split)
