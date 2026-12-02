@@ -79,6 +79,7 @@ struct TransportClassificationTests {
     @Test func errorGetDelta() { assertClassifies(ErrorGetDelta.self) }
     @Test func errorGetCashMessageReturnStatus() { assertClassifies(ErrorGetCashMessageReturnStatus.self) }
     @Test func errorAdvancePointer() { assertClassifies(ErrorAdvancePointer.self) }
+    @Test func errorBatchAdvancePointer() { assertClassifies(ErrorBatchAdvancePointer.self) }
     @Test func errorNotifyIsTyping() { assertClassifies(ErrorNotifyIsTyping.self) }
     @Test("ENCRYPTION_REQUIRED maps positionally onto encryptionRequired for send and edit")
     func encryptionRequiredMapping() {

@@ -464,6 +464,13 @@ extension FlipClient {
         }
     }
 
+    /// Moves 1-100 delivered or read pointers in one call, returning each move's result in request order.
+    public func advancePointers(owner: KeyPair, advances: [PointerAdvance]) async throws -> [Result<Void, ErrorAdvancePointer>] {
+        try await withCheckedThrowingContinuation { c in
+            chatMessagingService.batchAdvancePointer(owner: owner, advances: advances) { c.resume(with: $0) }
+        }
+    }
+
     public func notifyIsTyping(owner: KeyPair, conversationID: ConversationID, state: TypingState) async throws {
         try await withCheckedThrowingContinuation { c in
             chatMessagingService.notifyIsTyping(owner: owner, conversationID: conversationID, state: state) { c.resume(with: $0) }
