@@ -74,6 +74,7 @@ skills as `/flipcash-design:<skill>`. Every worktree of this repo loads that ins
 
 - **Understand the context.** Before editing, read the callers and neighbors of what you change, and check module boundaries. If the right fix needs a refactor beyond the task, say so in the report instead of doing it.
 - **Done means the Before Committing checklist passes** ([code-style.md](.claude/docs/code-style.md#before-committing)).
+  A change that touches UI, motion or haptics is also done only after `/flipcash-design:critique` runs on it and each finding is fixed or answered with a reason.
 - **Ask only when the answer would change what you build.** Otherwise pick the most reasonable reading, name it in the report, and keep going.
 
 ### End-of-run report
