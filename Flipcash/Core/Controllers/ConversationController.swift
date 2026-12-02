@@ -914,13 +914,13 @@ final class ConversationController {
         logger.info("Stream reconnected, catching up the missed window", metadata: [
             "visibleConversation": visibleConversationID.map { "\($0)" } ?? "none",
         ])
-        // Refresh the feed (unread + head truth) and reconcile the open transcript from the event-log
-        // cursor via GetDelta — not a blind newest-page reload. Both are @MainActor (store mutations
-        // stay serial) but their network calls run off-main, so overlap them rather than awaiting in
-        // series.
+        // Refresh the feed (unread + head truth) and reconcile the open transcript as a reconnect sync
+        // plans it: GetDelta from the event-log cursor, then the reactions it missed. Both are
+        // @MainActor (store mutations stay serial) but their network calls run off-main, so overlap
+        // them rather than awaiting in series.
         async let feed: Void = loadFeed()
         if let visibleConversationID {
-            await catchUp(conversationID: visibleConversationID)
+            await syncTranscript(for: visibleConversationID, trigger: .reconnect)
         }
         await feed
         // Lobby updates sit outside the event log, so a reconnect can only reread them.
