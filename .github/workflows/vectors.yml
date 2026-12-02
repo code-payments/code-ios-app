@@ -182,14 +182,32 @@ jobs:
       # command, which on its own pushed this job past its timeout), while the test
       # runs do not, because -quiet there reduces a failure to "Test case ... failed"
       # with no assertion text to act on. CI never reads the index store.
+      #
+      # -testPlan AllTargets: without it the build also compiles the scheme's
+      # Sanitizers plan, a second, Thread Sanitizer copy of the whole app that no
+      # step runs. The test steps run the .xctestrun file this writes, which skips
+      # opening the project and resolving packages again in each of them. Restored
+      # DerivedData can hold older .xctestrun files and a Sanitizers build, so
+      # they're deleted first.
       - name: App build
+        id: build
         run: |
-          xcodebuild build-for-testing -scheme Flipcash \
+          set -euo pipefail
+          BUILD="$GITHUB_WORKSPACE/.derived/app/Build"
+          rm -rf "$BUILD"/Products/*.xctestrun "$BUILD/Products/Variant-TSan" "$BUILD/Intermediates.noindex/Variant-TSan"
+          xcodebuild build-for-testing -scheme Flipcash -testPlan AllTargets \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -skipMacroValidation \
             -quiet \
             COMPILER_INDEX_STORE_ENABLE=NO
+          shopt -s nullglob
+          runs=("$BUILD"/Products/Flipcash_AllTargets_*.xctestrun)
+          if [ "${#runs[@]}" -ne 1 ]; then
+            echo "::error::Expected one Flipcash_AllTargets .xctestrun in $BUILD/Products, found ${#runs[@]}"
+            exit 1
+          fi
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Save app DerivedData
         if: github.event_name != 'pull_request'
@@ -222,9 +240,8 @@ jobs:
         run: |
           skips=()
           for test in $QUARANTINED; do skips+=(-skip-testing:"$test"); done
-          xcodebuild test-without-building -scheme Flipcash \
+          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -parallel-testing-enabled NO \
             -only-testing:FlipcashTests \
             "${skips[@]}" \
@@ -240,9 +257,8 @@ jobs:
         run: |
           only=()
           for test in $QUARANTINED; do only+=(-only-testing:"$test"); done
-          xcodebuild test-without-building -scheme Flipcash \
+          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -parallel-testing-enabled NO \
             "${only[@]}" \
             -resultBundlePath "${{ runner.temp }}/Quarantined.xcresult"
@@ -261,9 +277,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 15
         run: |
-          xcodebuild test-without-building -scheme Flipcash \
+          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
             -only-testing:FlipcashUITests/MnemonicEntrySmokeTests \
             -resultBundlePath "${{ runner.temp }}/UISmoke.xcresult"
 
