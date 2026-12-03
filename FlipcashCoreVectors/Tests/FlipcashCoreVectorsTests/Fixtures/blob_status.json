@@ -1,0 +1,282 @@
+{
+  "algorithm": "blob-status",
+  "source": "flipcash2-protobuf-api 7c3c8eb: blob.v1 Blob, BlobStatus, RejectionMetadata; event.v1 BlobUpdate; messaging.v1 send waits for READY",
+  "note": "Each case is one Blob as it arrives in an event.v1 BlobUpdate or a GetBlobs response; the expected result holds for both. blob.status is the wire number, and 99 stands for a value the client's enum does not know. metadata null and rejection null mean the field is unset; metadata without downloadUrl means DownloadUrl is unset. expected.result: sent means the upload is final and the message goes out; failed means final and the chip shows a failure; uploading means not final, so the client keeps waiting on the stream and the poll. READY without metadata is documented as never sent by the server (Blob.metadata is set only when READY); the case pins that status alone decides. UNKNOWN and unrecognized as uploading is what both apps do; the proto does not say.",
+  "cases": [
+    {
+      "name": "ready with metadata",
+      "blob": {
+        "status": 3,
+        "statusName": "BLOB_STATUS_READY",
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "downloadUrl": "https://blobs.example/b1",
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": null
+      },
+      "expected": {
+        "result": "sent"
+      }
+    },
+    {
+      "name": "ready with metadata but no download url",
+      "blob": {
+        "status": 3,
+        "statusName": "BLOB_STATUS_READY",
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": null
+      },
+      "expected": {
+        "result": "sent"
+      }
+    },
+    {
+      "name": "ready without metadata",
+      "blob": {
+        "status": 3,
+        "statusName": "BLOB_STATUS_READY",
+        "metadata": null,
+        "rejection": null
+      },
+      "expected": {
+        "result": "sent"
+      }
+    },
+    {
+      "name": "ready with a stray rejection",
+      "blob": {
+        "status": 3,
+        "statusName": "BLOB_STATUS_READY",
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "downloadUrl": "https://blobs.example/b1",
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": {
+          "reason": 1,
+          "reasonName": "REJECTION_REASON_MODERATION"
+        }
+      },
+      "expected": {
+        "result": "sent"
+      }
+    },
+    {
+      "name": "rejected for moderation",
+      "blob": {
+        "status": 4,
+        "statusName": "BLOB_STATUS_REJECTED",
+        "metadata": null,
+        "rejection": {
+          "reason": 1,
+          "reasonName": "REJECTION_REASON_MODERATION"
+        }
+      },
+      "expected": {
+        "result": "failed"
+      }
+    },
+    {
+      "name": "rejected too large",
+      "blob": {
+        "status": 4,
+        "statusName": "BLOB_STATUS_REJECTED",
+        "metadata": null,
+        "rejection": {
+          "reason": 4,
+          "reasonName": "REJECTION_REASON_TOO_LARGE"
+        }
+      },
+      "expected": {
+        "result": "failed"
+      }
+    },
+    {
+      "name": "rejected without a reason",
+      "blob": {
+        "status": 4,
+        "statusName": "BLOB_STATUS_REJECTED",
+        "metadata": null,
+        "rejection": null
+      },
+      "expected": {
+        "result": "failed"
+      }
+    },
+    {
+      "name": "rejected with stray metadata",
+      "blob": {
+        "status": 4,
+        "statusName": "BLOB_STATUS_REJECTED",
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "downloadUrl": "https://blobs.example/b1",
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": {
+          "reason": 1,
+          "reasonName": "REJECTION_REASON_MODERATION"
+        }
+      },
+      "expected": {
+        "result": "failed"
+      }
+    },
+    {
+      "name": "processing",
+      "blob": {
+        "status": 2,
+        "statusName": "BLOB_STATUS_PROCESSING",
+        "metadata": null,
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    },
+    {
+      "name": "processing with stray metadata",
+      "blob": {
+        "status": 2,
+        "statusName": "BLOB_STATUS_PROCESSING",
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "downloadUrl": "https://blobs.example/b1",
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    },
+    {
+      "name": "pending",
+      "blob": {
+        "status": 1,
+        "statusName": "BLOB_STATUS_PENDING",
+        "metadata": null,
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    },
+    {
+      "name": "pending with stray metadata",
+      "blob": {
+        "status": 1,
+        "statusName": "BLOB_STATUS_PENDING",
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "downloadUrl": "https://blobs.example/b1",
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    },
+    {
+      "name": "unknown",
+      "blob": {
+        "status": 0,
+        "statusName": "BLOB_STATUS_UNKNOWN",
+        "metadata": null,
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    },
+    {
+      "name": "unknown with stray metadata",
+      "blob": {
+        "status": 0,
+        "statusName": "BLOB_STATUS_UNKNOWN",
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "downloadUrl": "https://blobs.example/b1",
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    },
+    {
+      "name": "unrecognized status",
+      "blob": {
+        "status": 99,
+        "statusName": null,
+        "metadata": null,
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    },
+    {
+      "name": "unrecognized status with stray metadata",
+      "blob": {
+        "status": 99,
+        "statusName": null,
+        "metadata": {
+          "mimeType": "image/jpeg",
+          "sizeBytes": 48213,
+          "downloadUrl": "https://blobs.example/b1",
+          "image": {
+            "width": 1080,
+            "height": 1440,
+            "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+          }
+        },
+        "rejection": null
+      },
+      "expected": {
+        "result": "uploading"
+      }
+    }
+  ]
+}
