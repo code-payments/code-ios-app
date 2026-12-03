@@ -502,6 +502,19 @@ public struct ConversationStore: Sendable {
         }
     }
 
+    /// Returns whether ``apply(_:)`` can change the store for this kind of event, so a caller
+    /// holding the store in observed state can skip the kinds that never do.
+    public static func canChange(from event: ConversationStreamEvent) -> Bool {
+        switch event {
+        case .typingChanged, .reactionsChanged, .lobbyChanged, .paymentRequestsChanged:
+            false
+        case .chatEvents, .metadataRefresh, .lastActivityChanged, .readPointersChanged, .rosterChanged,
+             .viewerStateChanged, .titleChanged, .descriptionChanged, .pictureChanged,
+             .coverPictureChanged, .rulesChanged, .pinsChanged:
+            true
+        }
+    }
+
     /// Drops a conversation from the feed entirely — used when the signed-in user leaves (or is
     /// removed from) a group chat. No-ops when the conversation isn't held.
     public mutating func remove(_ conversationID: ConversationID) {
