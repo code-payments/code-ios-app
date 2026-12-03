@@ -64,6 +64,7 @@ struct EditGroupNameScreen: View {
                     .font(.appDisplayMedium)
                     .foregroundStyle(Color.textMain)
                     .focused($isNameFocused)
+                    .hardwareKeyboardFocus($isNameFocused)
                     .submitLabel(.done)
                     .onSubmit(submit)
                     .padding(.top, 32)

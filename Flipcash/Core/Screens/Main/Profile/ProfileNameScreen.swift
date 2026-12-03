@@ -55,6 +55,7 @@ struct ProfileNameScreen: View {
                     .font(.appDisplayMedium)
                     .foregroundStyle(Color.textMain)
                     .focused($isNameFocused)
+                    .hardwareKeyboardFocus($isNameFocused)
                     .textContentType(.name)
                     .submitLabel(.next)
                     .onSubmit(submit)

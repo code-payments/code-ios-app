@@ -286,6 +286,7 @@ private struct DetailsStep: View {
                         .font(.appTextMedium)
                         .foregroundStyle(Color.textMain)
                         .focused($isFocused)
+                        .hardwareKeyboardFocus($isFocused, isMultiline: true, escapeDropsFocus: false)
                         .padding(.top, 16)
                         .accessibilityIdentifier("report-details")
                         .onChange(of: state.details) { _, new in

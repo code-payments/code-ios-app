@@ -1253,6 +1253,7 @@ struct ConversationComposer: View {
             // nothing. A multiline `TextField(axis:)` also surfaces as a text view wearing a
             // text-field automation type, so the query has to be identifier-based, not type-based.
             .accessibilityIdentifier("composer-message-field")
+            .hardwareReturn(isFocused: $isFocused, canSubmit: showsSubmit, submit: submit, onEscape: escape)
 
         // One row: `+`, the text, `$` until there is a draft, and send. Once the text wraps or takes
         // a newline the row stacks: the text spans the field and the controls drop to a row under
@@ -1423,6 +1424,29 @@ struct ConversationComposer: View {
 
     private var submitIcon: Icon {
         composer.isEditing ? .checkmark1 : .arrowUp
+    }
+
+    /// What Escape from a hardware keyboard undoes in the composer, innermost first.
+    nonisolated enum EscapeStep: Equatable {
+        case closeAttachPanel
+        case cancelEdit
+        case dropFocus
+    }
+
+    /// The step Escape takes: it closes the attach panel, else cancels the edit, else drops focus.
+    /// None of them clears the draft.
+    nonisolated static func escapeStep(isAttachPanelOpen: Bool, isEditing: Bool) -> EscapeStep {
+        if isAttachPanelOpen { return .closeAttachPanel }
+        if isEditing { return .cancelEdit }
+        return .dropFocus
+    }
+
+    private func escape() {
+        switch Self.escapeStep(isAttachPanelOpen: model.attachPanel.isOpen, isEditing: composer.isEditing) {
+        case .closeAttachPanel: model.attachPanel.animate { $0.dismiss() }
+        case .cancelEdit:       composer.endEditing()
+        case .dropFocus:        isFocused = false
+        }
     }
 
     private func submit() {
