@@ -946,12 +946,18 @@ final class SessionContainer {
                 }
             )
         )
+        #if DEBUG
+        // The client itself unless the process was launched with `--typing-benchmark`.
+        let streaming = ChatTypingBenchmark.streaming(wrapping: chatClient)
+        #else
+        let streaming: any ConversationEventStreaming = chatClient
+        #endif
         let conversationController = ConversationController(
             fetching: chatClient,
             membership: flipClient,
             viewerSettings: chatClient,
             messaging: chatClient,
-            streaming: chatClient,
+            streaming: streaming,
             contactNaming: contactSyncController,
             database: database,
             owner: session.ownerKeyPair,

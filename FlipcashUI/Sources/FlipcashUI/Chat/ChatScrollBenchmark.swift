@@ -214,33 +214,16 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
     // MARK: - Reporting
 
     private func frameStats(_ intervals: [CFTimeInterval]) -> [String: String] {
-        guard !intervals.isEmpty else { return ["frames": "0"] }
-        let sorted = intervals.sorted()
-        // The device's own cadence, not a hardcoded 60Hz — the simulator and ProMotion both differ.
-        let budget = 1.0 / Double(view.window?.screen.maximumFramesPerSecond ?? 60)
-        let overBudget = intervals.filter { $0 > budget * 1.5 }.count
-        return [
-            "frames": "\(intervals.count)",
-            "budgetMs": Self.milliseconds(budget),
-            "p50Ms": Self.milliseconds(sorted[sorted.count / 2]),
-            "p95Ms": Self.milliseconds(sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]),
-            "maxMs": Self.milliseconds(sorted[sorted.count - 1]),
-            "hitches": "\(overBudget)",
-            "hitchRate": String(format: "%.1f%%", Double(overBudget) / Double(intervals.count) * 100),
-        ]
+        ChatBenchmarkReport.frameStats(intervals, maximumFramesPerSecond: view.window?.screen.maximumFramesPerSecond ?? 60)
     }
 
     private func report(_ phase: String, _ fields: [String: String]) {
-        let body = fields.keys.sorted().map { "\($0)=\(fields[$0]!)" }.joined(separator: " ")
-        print("\(Self.marker) \(phase) \(body)")
+        ChatBenchmarkReport.log(benchmark: "scroll", phase: phase, fields)
     }
 
     private static func milliseconds(_ seconds: CFTimeInterval) -> String {
-        String(format: "%.2f", seconds * 1000)
+        ChatBenchmarkReport.milliseconds(seconds)
     }
-
-    /// Grepped out of the launch console; every line the benchmark prints carries it.
-    public static let marker = "[chat-scroll-benchmark]"
 
     // MARK: - Synthetic window
 
