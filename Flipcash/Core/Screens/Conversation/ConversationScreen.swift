@@ -501,7 +501,10 @@ struct ConversationScreen: View {
         gate: ConversationGatePresentation,
         pagesHistory: Bool
     ) -> ChatScreenRepresentable {
-        ChatScreenRepresentable(
+        #if DEBUG
+        ChatTypingBenchmarkProbe.count(.screenBody)
+        #endif
+        return ChatScreenRepresentable(
             items: transcriptItems,
             // Paging history for a chat the server hasn't created yet fetches
             // against an id it doesn't know and error-reports.
@@ -697,6 +700,17 @@ struct ConversationScreen: View {
     /// Framing, background, and the navigation bar's own contents.
     private func chrome(_ content: some View) -> some View {
         content
+        #if DEBUG
+        .task(id: conversationID) {
+            guard let conversationID else { return }
+            await ChatTypingBenchmark.runIfRequested(
+                controller: conversationController,
+                conversationID: conversationID,
+                selfUserID: conversationController.selfUserID,
+                members: { groupMembers.compactMap(\.userID) + attributedMembers.compactMap(\.userID) + unattributedSenders }
+            )
+        }
+        #endif
         .animation(.default, value: reactionToastText)
         .animation(.default, value: backChipTarget)
         .animation(.default, value: hostRequests.map(\.userID))

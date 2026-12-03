@@ -64,6 +64,8 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
     private var link: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
     private var intervals: [CFTimeInterval] = []
+    /// The shortest frame the display link was scheduled for: the cadence hitches are measured against.
+    private var frameDuration: CFTimeInterval = 0
     /// How far the paging mode has grown the window, in rows.
     private var pagedRows = 0
     /// Mirrors `MessageLoader.growthInterval` — the screen accepts at most one growth step per beat.
@@ -130,6 +132,7 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
     private func startScrollPass() {
         intervals.removeAll(keepingCapacity: true)
         lastTimestamp = 0
+        frameDuration = 0
         let link = CADisplayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -141,6 +144,8 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
             intervals.append(link.timestamp - lastTimestamp)
         }
         lastTimestamp = link.timestamp
+        let scheduled = link.targetTimestamp - link.timestamp
+        frameDuration = frameDuration > 0 ? min(frameDuration, scheduled) : scheduled
 
         let top = -scrollView.adjustedContentInset.top
         let delta = configuration.velocity * CGFloat(link.targetTimestamp - link.timestamp)
@@ -214,33 +219,16 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
     // MARK: - Reporting
 
     private func frameStats(_ intervals: [CFTimeInterval]) -> [String: String] {
-        guard !intervals.isEmpty else { return ["frames": "0"] }
-        let sorted = intervals.sorted()
-        // The device's own cadence, not a hardcoded 60Hz — the simulator and ProMotion both differ.
-        let budget = 1.0 / Double(view.window?.screen.maximumFramesPerSecond ?? 60)
-        let overBudget = intervals.filter { $0 > budget * 1.5 }.count
-        return [
-            "frames": "\(intervals.count)",
-            "budgetMs": Self.milliseconds(budget),
-            "p50Ms": Self.milliseconds(sorted[sorted.count / 2]),
-            "p95Ms": Self.milliseconds(sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]),
-            "maxMs": Self.milliseconds(sorted[sorted.count - 1]),
-            "hitches": "\(overBudget)",
-            "hitchRate": String(format: "%.1f%%", Double(overBudget) / Double(intervals.count) * 100),
-        ]
+        ChatBenchmarkReport.frameStats(intervals, frameDuration: frameDuration)
     }
 
     private func report(_ phase: String, _ fields: [String: String]) {
-        let body = fields.keys.sorted().map { "\($0)=\(fields[$0]!)" }.joined(separator: " ")
-        print("\(Self.marker) \(phase) \(body)")
+        ChatBenchmarkReport.log(benchmark: "scroll", phase: phase, fields)
     }
 
     private static func milliseconds(_ seconds: CFTimeInterval) -> String {
-        String(format: "%.2f", seconds * 1000)
+        ChatBenchmarkReport.milliseconds(seconds)
     }
-
-    /// Grepped out of the launch console; every line the benchmark prints carries it.
-    public static let marker = "[chat-scroll-benchmark]"
 
     // MARK: - Synthetic window
 

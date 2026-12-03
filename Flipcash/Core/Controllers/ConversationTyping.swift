@@ -43,7 +43,10 @@ final class ConversationTyping {
     @ObservationIgnored private let expiryClock: TypingExpiryClock
 
     /// OTHER members typing per conversation, each with when they started and their staleness deadline.
-    private var typists: [ConversationID: [UserID: Typist]] = [:]
+    /// Unobserved: a STILL heartbeat only moves a deadline, which no view reads.
+    @ObservationIgnored private var typists: [ConversationID: [UserID: Typist]] = [:]
+    /// The typists views read, oldest to newest; written only when someone starts or stops typing.
+    private var order: [ConversationID: [UserID]] = [:]
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
 
     /// The conversation the user is broadcasting typing in, or nil when not typing.
@@ -86,36 +89,40 @@ final class ConversationTyping {
 
     /// Returns whether another member is currently typing in the conversation.
     func isCounterpartTyping(in conversationID: ConversationID) -> Bool {
-        !(typists[conversationID]?.isEmpty ?? true)
+        !(order[conversationID]?.isEmpty ?? true)
     }
 
     /// Returns the other members typing in the conversation, oldest to newest by when they started.
     func typists(in conversationID: ConversationID) -> [UserID] {
-        guard let typists = typists[conversationID] else { return [] }
-        // Ties on the start instant fall back to the id, so the order never flips between reads.
-        return typists
-            .sorted { ($0.value.startedAt, $0.key.uuidString) < ($1.value.startedAt, $1.key.uuidString) }
-            .map(\.key)
+        order[conversationID] ?? []
     }
 
     /// Applies typing notifications from the live stream, ignoring the user's own.
     func apply(_ notifications: [TypingNotification], in conversationID: ConversationID) {
+        var joined = false
         for notification in notifications where notification.userID != selfUserID {
             switch notification.isActive {
             case true:
                 let now = expiryClock.now()
                 // A STILL heartbeat extends the deadline but keeps the typist's place in line.
-                let startedAt = typists[conversationID]?[notification.userID]?.startedAt ?? now
-                typists[conversationID, default: [:]][notification.userID] = Typist(
-                    startedAt: startedAt,
-                    deadline: now + incomingExpiry
-                )
+                if typists[conversationID]?[notification.userID] != nil {
+                    typists[conversationID]?[notification.userID]?.deadline = now + incomingExpiry
+                } else {
+                    typists[conversationID, default: [:]][notification.userID] = Typist(
+                        startedAt: now,
+                        deadline: now + incomingExpiry
+                    )
+                    joined = true
+                }
             case false:
                 // Lingers rather than leaving at once (see `defaultStoppedLinger`); someone who is
                 // not typing is never added back by it.
                 guard typists[conversationID]?[notification.userID] != nil else { continue }
                 typists[conversationID]?[notification.userID]?.deadline = expiryClock.now() + stoppedLinger
             }
+        }
+        if joined {
+            publishOrder(in: conversationID)
         }
         scheduleExpirySweep()
     }
@@ -133,6 +140,18 @@ final class ConversationTyping {
         typists[conversationID]?[userID] = nil
         if typists[conversationID]?.isEmpty == true {
             typists[conversationID] = nil
+        }
+        publishOrder(in: conversationID)
+    }
+
+    private func publishOrder(in conversationID: ConversationID) {
+        // Ties on the start instant fall back to the id, so the order never flips between reads.
+        let sorted = typists[conversationID]?
+            .sorted { ($0.value.startedAt, $0.key.uuidString) < ($1.value.startedAt, $1.key.uuidString) }
+            .map(\.key)
+        // An unchanged assignment would still notify observers.
+        if order[conversationID] != sorted {
+            order[conversationID] = sorted
         }
     }
 
@@ -269,6 +288,9 @@ final class ConversationTyping {
     /// best-effort STOPPED wherever counterparts may still see the user typing.
     func stop() {
         typists.removeAll()
+        if !order.isEmpty {
+            order.removeAll()
+        }
         expiryTask?.cancel()
         expiryTask = nil
         selfTypingTask?.cancel()

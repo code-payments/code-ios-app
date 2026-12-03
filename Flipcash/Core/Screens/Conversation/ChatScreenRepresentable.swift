@@ -279,6 +279,9 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
             screen.update(items: items)
             return
         }
+        #if DEBUG
+        ChatTypingBenchmarkProbe.representableDidUpdate(screen)
+        #endif
         // Re-supply the bar with current inputs; SwiftUI diffs it, so the composer's draft and
         // focus survive across updates.
         context.coordinator.barHost?.rootView = bar(coordinator: context.coordinator)

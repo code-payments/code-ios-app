@@ -190,6 +190,10 @@ final class ConversationLoadCoordinator {
     // Tracks exactly the inputs `map` reads; on the next change to any of them it re-maps off the
     // main thread and re-arms. An unchanged input set short-circuits before spawning any work.
     private func observeInputs() {
+        #if DEBUG
+        let benchmarkStart = ChatTypingBenchmarkProbe.now()
+        defer { ChatTypingBenchmarkProbe.inputsEvaluated(since: benchmarkStart) }
+        #endif
         let inputs = withObservationTracking {
             currentInputs()
         } onChange: { [weak self] in
@@ -202,6 +206,9 @@ final class ConversationLoadCoordinator {
     // for whatever the new set implies. Separate from `observeInputs` because the expiry timer
     // drives a re-map too, and it must not install a second observation arm to do it.
     private func refresh(with inputs: Inputs) {
+        #if DEBUG
+        ChatTypingBenchmarkProbe.count(inputs == lastInputs ? .inputsUnchanged : .inputsChanged)
+        #endif
         guard inputs != lastInputs else { return }
         lastInputs = inputs
         scheduleWindowExpiry(for: inputs)
