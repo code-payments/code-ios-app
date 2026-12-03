@@ -58,6 +58,7 @@ struct UsernameLookupScreen: View {
                     .font(.appDisplayMedium)
                     .foregroundStyle(Color.textMain)
                     .focused($isFocused)
+                    .hardwareKeyboardFocus($isFocused)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.next)

@@ -147,6 +147,7 @@ private struct CurrencySelectRecipientScreen: View {
     let sessionContainer: SessionContainer
 
     @State private var query = ""
+    @FocusState private var isSearchFocused: Bool
     @State private var confirming: ConfirmTarget?
     @State private var handoff = CurrencySendHandoff()
     /// Add More Cash tapped while the confirm sheet was up; routed once the sheet has dismissed.
@@ -248,6 +249,8 @@ private struct CurrencySelectRecipientScreen: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.search)
+            .focused($isSearchFocused)
+            .hardwareKeyboardFocus($isSearchFocused)
         }
         .padding(.horizontal, 14)
         .frame(height: 46)

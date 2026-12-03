@@ -42,6 +42,7 @@ struct EditBioScreen: View {
                     .foregroundStyle(Color.textMain)
                     .lineLimit(3...8)
                     .focused($isFocused)
+                    .hardwareKeyboardFocus($isFocused, isMultiline: true)
                     .disabled(model.state != .normal)
                     .accessibilityIdentifier("edit-bio-field")
                     .padding(.top, 20)

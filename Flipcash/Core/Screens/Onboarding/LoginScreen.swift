@@ -34,6 +34,7 @@ struct LoginScreen: View {
                     InputContainer(size: .custom(120)) {
                         TextEditor(text: $inputText)
                             .focused($isFocused)
+                            .hardwareKeyboardFocus($isFocused, isMultiline: true)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .scrollContentBackground(.hidden)

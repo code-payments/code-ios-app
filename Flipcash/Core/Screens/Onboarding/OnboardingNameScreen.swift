@@ -76,6 +76,7 @@ struct OnboardingNameScreen: View {
             .font(.appDisplayMedium)
             .foregroundStyle(Color.textMain)
             .focused($isNameFocused)
+            .hardwareKeyboardFocus($isNameFocused)
             .textContentType(.name)
             .submitLabel(.next)
             .onSubmit(viewModel.submit)

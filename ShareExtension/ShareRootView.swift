@@ -14,6 +14,7 @@ struct ShareRootView: View {
     let model: ShareModel
 
     @State private var limitHit = 0
+    @FocusState private var isSearchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -78,7 +79,7 @@ struct ShareRootView: View {
         .sensoryFeedback(.warning, trigger: limitHit)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !model.recipients.isEmpty {
-                ShareComposeBar(model: model)
+                ShareComposeBar(model: model, focusSearch: { isSearchFocused = true })
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -91,6 +92,7 @@ struct ShareRootView: View {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Search", text: $model.query)
                 .font(.appTextMessage)
+                .focused($isSearchFocused)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
             if !model.query.isEmpty {

@@ -14,6 +14,10 @@ import FlipcashUI
 struct ShareComposeBar: View {
 
     let model: ShareModel
+    /// Puts focus back in the search field, for Shift+Tab from the message.
+    let focusSearch: () -> Void
+
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         @Bindable var model = model
@@ -27,6 +31,16 @@ struct ShareComposeBar: View {
                 TextField("Add a message…", text: $model.text, axis: .vertical)
                     .font(.appTextMessage)
                     .lineLimit(1...5)
+                    .focused($isFocused)
+                    // Escape is left to the system, which closes the share sheet.
+                    .hardwareReturn(
+                        isFocused: $isFocused,
+                        canSubmit: model.canSend,
+                        submit: { model.send() },
+                        onMoveFocus: { forward in
+                            if !forward { focusSearch() }
+                        }
+                    )
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 20))

@@ -43,6 +43,7 @@ struct EditGroupDescriptionScreen: View {
                     .foregroundStyle(Color.textMain)
                     .lineLimit(3...8)
                     .focused($isFocused)
+                    .hardwareKeyboardFocus($isFocused, isMultiline: true)
                     .disabled(model.state != .normal)
                     .accessibilityIdentifier("edit-group-description-field")
                     .padding(.top, 20)

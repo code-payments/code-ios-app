@@ -19,6 +19,7 @@ struct WithdrawAddressScreen: View {
     let onNext: () -> Void
 
     @State private var pasteboardObserver = PasteboardObserver()
+    @FocusState private var isFocused: Bool
 
     private var canPaste: Bool {
         pasteboardObserver.hasStrings
@@ -39,6 +40,8 @@ struct WithdrawAddressScreen: View {
                     InputContainer(size: .regular) {
                         TextField("Enter Solana address", text: $enteredAddress)
                             .font(.appTextMedium)
+                            .focused($isFocused)
+                            .hardwareKeyboardFocus($isFocused)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .truncationMode(.middle)
                             .multilineTextAlignment(.leading)

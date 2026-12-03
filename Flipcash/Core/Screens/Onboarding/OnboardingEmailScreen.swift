@@ -51,6 +51,7 @@ struct OnboardingEmailScreen: View {
                             .multilineTextAlignment(.leading)
                             .padding([.leading, .trailing], 15)
                             .focused($isFocused)
+                            .hardwareKeyboardFocus($isFocused)
                     }
                 }
             } action: {

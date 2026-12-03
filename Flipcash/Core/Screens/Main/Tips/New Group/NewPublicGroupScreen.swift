@@ -205,6 +205,7 @@ struct NewPublicGroupScreen: View {
                 .font(.appBarButton)
                 .foregroundStyle(Color.textMain)
                 .focused($isTitleFocused)
+                .hardwareKeyboardFocus($isTitleFocused)
                 .submitLabel(.done)
                 .disabled(model.isCreating)
                 .accessibilityIdentifier("new-group-title-field")

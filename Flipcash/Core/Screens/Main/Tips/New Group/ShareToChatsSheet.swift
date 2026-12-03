@@ -506,6 +506,8 @@ struct ShareToChatsSheet: View {
                 .tint(Color.textMain)
                 .lineLimit(1...4)
                 .focused($isMessageFocused)
+                // Escape is left to the sheet, which it dismisses.
+                .hardwareReturn(isFocused: $isMessageFocused, canSubmit: !model.isSending && hasLink, submit: invite)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: BarMetrics.fieldMinHeight)
                 .disabled(model.isSending)
