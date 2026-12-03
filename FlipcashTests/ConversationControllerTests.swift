@@ -255,6 +255,66 @@ struct ConversationControllerTests {
         #expect(!controller.isCounterpartTyping(in: .test(1)))
     }
 
+    // MARK: - Events that change nothing views read -
+
+    @Test("a heartbeat from someone already typing leaves typist observers alone")
+    func heartbeat_existingTypist_doesNotInvalidateTypists() async throws {
+        let them = UUID()
+        let mock = MockConversations()
+        let clock = ManualTypingClock()
+        let controller = makeController(mock, incomingTypingExpiry: .milliseconds(500), typingExpiryClock: clock.clock)
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        typing(them, true, in: mock)
+        try await waitUntil { controller.isCounterpartTyping(in: .test(1)) }
+
+        clock.advance(by: .milliseconds(150))
+        try await confirmation("typists invalidated", expectedCount: 0) { invalidated in
+            withObservationTracking {
+                _ = controller.typists(in: .test(1))
+            } onChange: {
+                invalidated()
+            }
+            typing(them, true, in: mock)
+            // The sweep re-arming on the extended deadline shows the heartbeat was applied.
+            try await waitUntil { clock.nextDeadline == .milliseconds(650) }
+        }
+        #expect(controller.typists(in: .test(1)) == [them])
+    }
+
+    @Test("typing and reaction events leave the observed store alone; a store event still updates it")
+    func streamEvents_noOpKinds_doNotInvalidateStore() async throws {
+        let them = UUID()
+        let mock = MockConversations()
+        let controller = makeController(mock)
+        controller.start()
+        try await waitUntil { controller.hasResolvedFeed }
+        await controller.loadFeed()
+
+        try await confirmation("store invalidated", expectedCount: 0) { invalidated in
+            withObservationTracking {
+                _ = controller.store
+            } onChange: {
+                invalidated()
+            }
+            mock.emit(.reactionsChanged(conversationID: .test(1), updates: []))
+            typing(them, true, in: mock)
+            try await waitUntil { controller.isCounterpartTyping(in: .test(1)) }
+        }
+
+        try await confirmation("store invalidated") { invalidated in
+            withObservationTracking {
+                _ = controller.store
+            } onChange: {
+                invalidated()
+            }
+            mock.emit(.lastActivityChanged(conversationID: .test(1), date: Date()))
+            // Events apply in order, so the typist leaving means the activity event landed first.
+            typing(them, false, in: mock)
+            try await waitUntil { !controller.isCounterpartTyping(in: .test(1)) }
+        }
+    }
+
     // MARK: - STOPPED linger and arriving messages -
 
     private func typing(_ userID: UserID, _ active: Bool, in mock: MockConversations) {

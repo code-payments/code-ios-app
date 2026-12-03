@@ -864,7 +864,9 @@ final class ConversationController {
                 guard let self else { return }
                 // Before the apply, the only point the held state still says archived.
                 let leavingArchive = self.groupLeavingArchive(event)
-                let gap = self.store.apply(event)
+                // Any mutating call on the observed store notifies every reader, even one that
+                // changes nothing, and typing heartbeats arrive every few seconds per typist.
+                let gap = ConversationStore.canChange(from: event) ? self.store.apply(event) : .none
                 // Same turn as the store write, so the transcript's next push carries the dots
                 // leaving and the message arriving as one change.
                 self.clearTypistsWhoSent(event)
