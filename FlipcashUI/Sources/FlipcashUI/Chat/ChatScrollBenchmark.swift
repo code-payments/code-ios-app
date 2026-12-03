@@ -64,6 +64,8 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
     private var link: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
     private var intervals: [CFTimeInterval] = []
+    /// The shortest frame the display link was scheduled for: the cadence hitches are measured against.
+    private var frameDuration: CFTimeInterval = 0
     /// How far the paging mode has grown the window, in rows.
     private var pagedRows = 0
     /// Mirrors `MessageLoader.growthInterval` — the screen accepts at most one growth step per beat.
@@ -130,6 +132,7 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
     private func startScrollPass() {
         intervals.removeAll(keepingCapacity: true)
         lastTimestamp = 0
+        frameDuration = 0
         let link = CADisplayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -141,6 +144,8 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
             intervals.append(link.timestamp - lastTimestamp)
         }
         lastTimestamp = link.timestamp
+        let scheduled = link.targetTimestamp - link.timestamp
+        frameDuration = frameDuration > 0 ? min(frameDuration, scheduled) : scheduled
 
         let top = -scrollView.adjustedContentInset.top
         let delta = configuration.velocity * CGFloat(link.targetTimestamp - link.timestamp)
@@ -214,7 +219,7 @@ public final class ChatScrollBenchmarkViewController: UIViewController {
     // MARK: - Reporting
 
     private func frameStats(_ intervals: [CFTimeInterval]) -> [String: String] {
-        ChatBenchmarkReport.frameStats(intervals, maximumFramesPerSecond: view.window?.screen.maximumFramesPerSecond ?? 60)
+        ChatBenchmarkReport.frameStats(intervals, frameDuration: frameDuration)
     }
 
     private func report(_ phase: String, _ fields: [String: String]) {

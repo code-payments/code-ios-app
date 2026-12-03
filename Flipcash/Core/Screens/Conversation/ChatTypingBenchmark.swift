@@ -252,7 +252,7 @@ final class ChatTypingBenchmark {
         let probe = ChatTypingBenchmarkProbe.drain()
         var fields = ChatBenchmarkReport.frameStats(
             sampler.intervals,
-            maximumFramesPerSecond: Self.maximumFramesPerSecond(scrollView)
+            frameDuration: sampler.frameDuration
         )
         fields["seconds"] = String(format: "%.1f", seconds)
         fields["heartbeats"] = "\(beatTimes.count)"
@@ -311,6 +311,8 @@ private final class FrameSampler: NSObject {
 
     private(set) var intervals: [CFTimeInterval] = []
     private(set) var range: CGFloat = 0
+    /// The shortest frame the display link was scheduled for: the cadence hitches are measured against.
+    private(set) var frameDuration: CFTimeInterval = 0
     private var timestamps: [CFTimeInterval] = []
     private weak var scrollView: UIScrollView?
     private let velocity: CGFloat
@@ -349,6 +351,8 @@ private final class FrameSampler: NSObject {
             timestamps.append(link.timestamp)
         }
         lastTimestamp = link.timestamp
+        let scheduled = link.targetTimestamp - link.timestamp
+        frameDuration = frameDuration > 0 ? min(frameDuration, scheduled) : scheduled
         guard let scrollView else { return }
 
         let bottom = scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom

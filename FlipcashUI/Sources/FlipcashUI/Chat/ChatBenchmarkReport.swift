@@ -24,17 +24,19 @@ public enum ChatBenchmarkReport {
         for (key, value) in fields {
             metadata[key] = "\(value)"
         }
-        logger.info("Chat benchmark phase", metadata: metadata)
+        // Notice, not info: a phone's syslog relay drops info-level entries, so loupe can't read them.
+        logger.notice("Chat benchmark phase", metadata: metadata)
     }
 
-    /// Summarises display-link frame intervals against the screen's own frame budget.
+    /// Summarises display-link frame intervals against the frame duration the link ran at.
     ///
     /// A hitch is an interval longer than 1.5 budgets.
-    public static func frameStats(_ intervals: [CFTimeInterval], maximumFramesPerSecond: Int) -> [String: String] {
+    public static func frameStats(_ intervals: [CFTimeInterval], frameDuration: CFTimeInterval) -> [String: String] {
         guard !intervals.isEmpty else { return ["frames": "0"] }
         let sorted = intervals.sorted()
-        // The device's own cadence, not a hardcoded 60Hz — the simulator and ProMotion both differ.
-        let budget = 1.0 / Double(max(1, maximumFramesPerSecond))
+        // The link's own cadence, not the screen's maximum: an iPhone app without
+        // CADisableMinimumFrameDurationOnPhone runs at 60Hz on a 120Hz screen.
+        let budget = frameDuration > 0 ? frameDuration : 1.0 / 60
         let overBudget = intervals.filter { $0 > budget * 1.5 }.count
         return [
             "frames": "\(intervals.count)",
