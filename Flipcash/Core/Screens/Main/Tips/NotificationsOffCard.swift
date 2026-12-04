@@ -17,6 +17,8 @@ struct NotificationsOffCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var model = NotificationsCardModel()
+    // The status arrives asynchronously after launch; until then the card appears without motion.
+    @State private var hasKnownStatus = false
 
     private var cadence: NotificationsCardCadence {
         betaFlags.hasEnabled(.shortNotificationsCardCadence) ? .debug : .standard
@@ -41,8 +43,9 @@ struct NotificationsOffCard: View {
                 .transition(transition)
             }
         }
-        .animation(isVisible ? Self.entrance : Self.exit, value: isVisible)
+        .animation(hasKnownStatus ? (isVisible ? Self.entrance : Self.exit) : nil, value: isVisible)
         .onChange(of: status, initial: true) { _, status in
+            if status != .notDetermined { hasKnownStatus = true }
             model.observe(status)
         }
         .onChange(of: scenePhase) { _, phase in
