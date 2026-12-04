@@ -1,0 +1,280 @@
+//
+//  UsdcDepositScreen.swift
+//  Flipcash
+//
+
+import SwiftUI
+import FlipcashUI
+import FlipcashCore
+
+/// What a Deposit USDC screen is for, which sets its card and its way back.
+enum UsdcDepositPurpose: Equatable {
+    /// Paying a request the balances can't cover: the card shows the suggested deposit and the way
+    /// back returns to the request (1.3).
+    case request(UsdcDepositSuggestion, currency: CurrencyCode)
+    /// Adding money from the Money tab: no card, and the way back returns to Money (5.2).
+    case money
+}
+
+/// Deposit USDC on the group-money redesign: how to send USDC on Solana to the owner's deposit
+/// address, and, once the address is copied, that the app is waiting for it (1.3, 1.4, 5.2, 5.3).
+struct UsdcDepositScreen: View {
+
+    @Environment(\.dismiss) private var dismiss
+
+    private let address: String
+    private let purpose: UsdcDepositPurpose
+    private let isWaiting: Bool
+    private let onCopy: () -> Void
+    private let poll: (() -> Void)?
+
+    @State private var copyState: ButtonState = .normal
+    @State private var copyResetTask: Task<Void, Never>?
+
+    /// How often the screen checks for the deposit while it is open.
+    static let pollInterval: Duration = .seconds(5)
+
+    /// Creates the screen for `address`; `onCopy` runs on every copy of it, and `poll` every
+    /// ``pollInterval`` while the screen is open. `isWaiting` shows that a deposit is on its way.
+    init(address: String, purpose: UsdcDepositPurpose, isWaiting: Bool = false, onCopy: @escaping () -> Void = {}, poll: (() -> Void)? = nil) {
+        self.address = address
+        self.purpose = purpose
+        self.isWaiting = isWaiting
+        self.onCopy = onCopy
+        self.poll = poll
+    }
+
+    var body: some View {
+        Background(color: .backgroundMain) {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if case .request(let suggestion, let currency) = purpose {
+                            card(suggestion, currency: currency)
+                        }
+
+                        Text("In your wallet or exchange, choose Send, select USDC on Solana, and paste this address")
+                            .font(.appTextMedium)
+                            .foregroundStyle(Color.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Solana deposit address")
+                                .font(.appTextSmall)
+                                .foregroundStyle(Color.textSecondary)
+                            Button(action: copyAddress) {
+                                addressCard
+                            }
+                            .buttonStyle(.pressable)
+                            .accessibilityHint("Copies the address")
+                        }
+
+                        if isWaiting {
+                            waiting
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(20)
+                }
+                .softScrollEdge(for: [.top, .bottom])
+
+                VStack(spacing: Metrics.buttonGap) {
+                    Button(action: copyAddress) {
+                        ButtonStateLabel("Copy Deposit Address", state: copyState)
+                    }
+                    .buttonStyle(.filled)
+                    .disabled(!copyState.isNormal)
+                    .accessibilityIdentifier("usdc-deposit-copy-button")
+
+                    Button(backTitle) { dismiss() }
+                        .buttonStyle(.textLink)
+                        .accessibilityIdentifier("usdc-deposit-back-button")
+                }
+                .padding(.horizontal, 20)
+                .bottomEdgePaddingUnderTextLink()
+            }
+        }
+        .navigationTitle("Deposit USDC")
+        .toolbarTitleDisplayMode(.inline)
+        .task {
+            guard let poll else { return }
+            while !Task.isCancelled {
+                poll()
+                try? await Task.sleep(for: Self.pollInterval)
+            }
+        }
+    }
+
+    // MARK: - Parts -
+
+    private func card(_ suggestion: UsdcDepositSuggestion, currency: CurrencyCode) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(suggestion.cardLabel)
+                .font(.appTextSmall)
+                .foregroundStyle(Color.textSecondary)
+            Text(suggestion.cardAmount)
+                .font(.appDisplaySmall)
+                .foregroundStyle(Color.textMain)
+            if let includes = suggestion.includesLine(currency: currency) {
+                Text(includes)
+                    .font(.appTextCaption)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .depositCard()
+        .accessibilityElement(children: .combine)
+    }
+
+    private var addressCard: some View {
+        HStack(spacing: 12) {
+            Image(.Icons.solana)
+                .renderingMode(.template)
+                .resizable()
+                .frame(width: 18, height: 14)
+                .accessibilityHidden(true)
+            Text(address)
+                .font(.appTextMedium)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .foregroundStyle(Color.textMain)
+        .depositCard()
+    }
+
+    private var waiting: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Badge(decoration: .circle(.textWarning), text: "Waiting for Your Deposit")
+            // No push arrives for raw USDC, and the swap that credits it runs only in the
+            // foreground, so the copy can't promise a notification.
+            Text("Keep Flipcash open. Your deposit will show up here once it arrives.")
+                .font(.appTextSmall)
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("usdc-deposit-waiting")
+    }
+
+    private var backTitle: String {
+        switch purpose {
+        case .request: "Back to Request"
+        case .money: "Back to Money"
+        }
+    }
+
+    // MARK: - Actions -
+
+    private func copyAddress() {
+        UIPasteboard.general.string = address
+        Analytics.addMoneyAddressCopied(mint: .usdc)
+        withAnimation(.smooth(duration: 0.3)) {
+            onCopy()
+        }
+        copyState = .successText("Address Copied")
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copyState = .normal
+        }
+    }
+}
+
+extension UsdcDepositScreen {
+
+    /// The screen for the owner's USDC deposit address: the authority key, never the derived ATA
+    /// (see ``DepositScreen/usdcDeposit(session:)``). A copy arms the container's deposit wait, whose
+    /// bill restates the deposit in `billCurrency` at `usdRate`; the screen sweeps while open and
+    /// closes once the wait ends.
+    static func owner(
+        _ container: SessionContainer,
+        purpose: UsdcDepositPurpose,
+        billCurrency: CurrencyCode,
+        usdRate: Decimal
+    ) -> some View {
+        OwnerUsdcDepositScreen(container: container, purpose: purpose, billCurrency: billCurrency, usdRate: usdRate)
+    }
+}
+
+/// The owner's deposit screen, waiting while the deposit wait is armed. It closes after Put in
+/// Wallet, so the payer is back on the request (1.6) or on Money (5.5), and when a landed deposit
+/// can't be restated for the bill, which ends the wait with the server's "Added" row as its record.
+private struct OwnerUsdcDepositScreen: View {
+
+    let container: SessionContainer
+    let purpose: UsdcDepositPurpose
+    let billCurrency: CurrencyCode
+    let usdRate: Decimal
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let wait = container.depositWait
+        UsdcDepositScreen(
+            address: container.session.owner.authorityPublicKey.base58,
+            purpose: purpose,
+            isWaiting: wait.armed != nil,
+            onCopy: { wait.arm(currency: billCurrency, usdRate: usdRate) },
+            poll: { container.usdcSweepOperation.start() }
+        )
+        .depositReceiptHost(wait, onPutInWallet: { dismiss() })
+        .onChange(of: wait.armed) { old, new in
+            // A landed deposit sets the bill before it clears the wait; no bill means the restate
+            // failed.
+            if old != nil, new == nil, wait.receipt == nil { dismiss() }
+        }
+    }
+}
+
+private extension View {
+
+    /// The deposit screen's one card recipe, shared by the amount and the address: a
+    /// `backgroundRow` fill with `boxRadius` continuous corners and 16pt of padding.
+    func depositCard() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
+    }
+}
+
+// MARK: - Previews -
+
+private let previewAddress = "7dHbWXmci3dT8UFYWYZweBLXgycu7Y3iL6trKn1Y7ARj"
+
+private func previewSuggestion(_ currency: CurrencyCode, usdRate: Decimal) -> UsdcDepositSuggestion {
+    try! suggestUsdcDeposit(
+        amountMicros: 10_000_000,
+        currency: currency,
+        usdRate: usdRate,
+        selected: nil,
+        lastPaid: nil,
+        dollars: "usdf",
+        balances: []
+    )!
+}
+
+#Preview("Request, exact") {
+    NavigationStack {
+        UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.usd, usdRate: 1), currency: .usd))
+    }
+}
+
+#Preview("Request, buffered") {
+    NavigationStack {
+        UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.cad, usdRate: 1.38), currency: .cad))
+    }
+}
+
+#Preview("Money") {
+    NavigationStack {
+        UsdcDepositScreen(address: previewAddress, purpose: .money)
+    }
+}
+
+#Preview("Waiting") {
+    NavigationStack {
+        UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.cad, usdRate: 1.38), currency: .cad), isWaiting: true)
+    }
+}

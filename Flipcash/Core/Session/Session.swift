@@ -129,7 +129,16 @@ class Session {
     }
     
     var hasCoinbaseOnramp: Bool {
-        BetaFlags.shared.hasEnabled(.enableCoinbase) || userFlags?.hasCoinbase == true
+        Self.offersCoinbaseOnramp(flags: BetaFlags.shared, userHasCoinbase: userFlags?.hasCoinbase == true)
+    }
+
+    /// Whether the Coinbase onramp is offered: Enable Coinbase or the account's Coinbase access
+    /// turns it on, and in debug builds Force Onramp Off overrides both.
+    static func offersCoinbaseOnramp(flags: BetaFlags, userHasCoinbase: Bool) -> Bool {
+        #if DEBUG
+        if flags.hasEnabled(.forceOnrampOff) { return false }
+        #endif
+        return flags.hasEnabled(.enableCoinbase) || userHasCoinbase
     }
 
     var hasPreferredOnrampProvider: Bool {

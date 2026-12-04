@@ -16,6 +16,7 @@ struct PaymentRequestDetailsScreen: View {
     @Environment(Session.self) private var session
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(AppRouter.self) private var router
+    @Environment(ConversationController.self) private var conversationController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(VerificationCoordinator.self) private var verificationCoordinator
@@ -37,6 +38,13 @@ struct PaymentRequestDetailsScreen: View {
     @State private var isUpdating = false
     @State private var verificationViewModel: OnrampVerification?
     @State private var didPayOnOpen = false
+    /// The Select Payment Method tray, opened when Pay finds the balances short and Apple Pay isn't
+    /// offered (1.2).
+    @State private var paymentMethods: PaymentMethodOffer?
+    /// The tray's row, acted on once the tray is gone.
+    @State private var chosenMethod: ChosenPaymentMethod?
+    /// The Deposit USDC screen pushed from the tray (1.3).
+    @State private var requestDeposit: RequestDeposit?
 
     var body: some View {
         Group {
@@ -77,6 +85,17 @@ struct PaymentRequestDetailsScreen: View {
             VerifyInfoScreen(viewModel: viewModel)
         }
         .paymentRequestPaySheet(payFlow)
+        .tray(item: $paymentMethods, onDismiss: actOnChosenMethod) { offer in
+            SelectPaymentMethodSheet(
+                balanceLine: offer.deposit.suggestion.balanceLine(currency: offer.deposit.currency),
+                requesterName: offer.anotherWay?.recipientName
+            ) { choice in
+                switch choice {
+                case .deposit: chosenMethod = .deposit(offer.deposit)
+                case .payAnotherWay: chosenMethod = offer.anotherWay.map { .payAnotherWay($0) }
+                }
+            }
+        }
     }
 
     private var screen: some View {
@@ -95,6 +114,15 @@ struct PaymentRequestDetailsScreen: View {
             }
         }
         .background(Color.backgroundMain)
+        .navigationDestination(item: $requestDeposit) { deposit in
+            UsdcDepositScreen.owner(
+                sessionContainer,
+                purpose: .request(deposit.suggestion, currency: deposit.currency),
+                billCurrency: deposit.currency,
+                usdRate: deposit.usdRate
+            )
+        }
+        .depositReceiptHost(sessionContainer.depositWait)
         .navigationTitle("Request")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -277,6 +305,15 @@ struct PaymentRequestDetailsScreen: View {
         )
     }
 
+    /// The DM Pay Another Way opens with the requester, named as the chat names them; `nil` while
+    /// the requester isn't in the loaded roster, which leaves the row out.
+    private var payAnotherWayDM: PendingDM? {
+        guard let request = sessionContainer.paymentRequests.request(requestID),
+              let creator = request.creator,
+              let member = member(creator) else { return nil }
+        return PayAnotherWay.dm(for: request, recipientName: ConversationLoadCoordinator.attributionName(for: member))
+    }
+
     private func member(_ userID: UserID) -> ConversationMember? {
         guard let request = sessionContainer.paymentRequests.request(requestID), let chatID = request.chatID else { return nil }
         return sessionContainer.groupRosters
@@ -319,9 +356,34 @@ struct PaymentRequestDetailsScreen: View {
             switch preparation {
             case .ready, .noBalance, .fundedByTopUp:
                 break
+            case .needsDeposit(let suggestion):
+                guard let fx = payFlow.payment?.depositCurrency else { break }
+                paymentMethods = PaymentMethodOffer(
+                    deposit: RequestDeposit(suggestion: suggestion, currency: fx.currency, usdRate: fx.usdRate),
+                    anotherWay: payAnotherWayDM
+                )
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
             }
+        }
+    }
+
+    /// Runs the Select Payment Method row once its tray has closed, so a push never races the
+    /// tray's dismissal.
+    private func actOnChosenMethod() {
+        guard let chosen = chosenMethod else { return }
+        chosenMethod = nil
+        switch chosen {
+        case .deposit(let deposit):
+            requestDeposit = deposit
+        case .payAnotherWay(let dm):
+            router.push(PayAnotherWay.destination(
+                for: dm,
+                existingDM: conversationController.tipDMID(withUserID: dm.recipient),
+                drafts: sessionContainer.chatDrafts
+            ))
+            // Presented over the chat, the request steps aside so the DM pushed beneath it shows.
+            if !isPushed { dismiss() }
         }
     }
 
@@ -468,7 +530,7 @@ final class PaymentRequestPayFlow {
     /// The Request screen's button when no balance funds the collection, so the button adds the
     /// money itself (1.1, 2.1); nil when a balance funds any of it and Pay opens the sheet.
     func inPlaceTopUp(for requestID: PaymentRequestID) -> CollectionPaymentSheetContent.RequestTopUp? {
-        guard let payment, payment.requestID == requestID, payment.fundsCollection else { return nil }
+        guard let payment, payment.requestID == requestID, payment.fundsCollection, payment.offersOnramp else { return nil }
         return payment.fundingSheet?.requestTopUp
     }
 
@@ -489,7 +551,9 @@ final class PaymentRequestPayFlow {
     /// A payable share the viewer has nothing to pay with gets the "No Balance Yet" dialog instead of
     /// the sheet; a collection no balance funds opens nothing and returns
     /// ``PaymentRequestPayment/Preparation/fundedByTopUp``, for the Request screen's button to add
-    /// the money and pay; a closed request still reads "Request Closed". `requests` replaces the
+    /// the money and pay; one the balances can't cover with Apple Pay off returns
+    /// ``PaymentRequestPayment/Preparation/needsDeposit(_:)`` for the Request screen to offer a USDC
+    /// deposit; a closed request still reads "Request Closed". `requests` replaces the
     /// session's store and `payment` the payment the flow would build, for tests.
     @discardableResult
     func start(
@@ -532,7 +596,7 @@ final class PaymentRequestPayFlow {
         let payment = payment(for: requestID, sessionContainer: sessionContainer, requests: requests, injected: injected)
         let preparation = await payment.prepare()
         guard preparation == .ready else { return .prepared(preparation) }
-        guard payment.fundsCollection, payment.fundingSheet?.requestTopUp != nil else {
+        guard payment.fundsCollection, payment.offersOnramp, payment.fundingSheet?.requestTopUp != nil else {
             return .prepared(present(payment, sessionContainer: sessionContainer, router: router))
         }
         guard await verified() else { return .notVerified }
@@ -588,8 +652,12 @@ final class PaymentRequestPayFlow {
     }
 
     /// Opens the sheet for a payable share, or the "No Balance Yet" dialog when there's nothing to
-    /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1).
+    /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1),
+    /// and nor does one the balances can't cover while Apple Pay is off, which asks for a deposit (1.2).
     private func present(_ payment: PaymentRequestPayment, sessionContainer: SessionContainer, router: AppRouter) -> PaymentRequestPayment.Preparation {
+        if payment.fundsCollection, let suggestion = payment.depositSuggestion() {
+            return .needsDeposit(suggestion)
+        }
         if payment.fundsCollection, payment.fundingSheet?.requestTopUp != nil {
             return .fundedByTopUp
         }
@@ -982,4 +1050,28 @@ private final class VerificationGateResult {
         continuation?.resume(returning: verified)
         continuation = nil
     }
+}
+
+// MARK: - Select Payment Method -
+
+/// A deposit offered from Select Payment Method, in the request's currency at the rate the
+/// suggestion used.
+struct RequestDeposit: Hashable {
+    let suggestion: UsdcDepositSuggestion
+    let currency: CurrencyCode
+    let usdRate: Decimal
+}
+
+/// The Select Payment Method tray's content; a fresh identity per Pay tap.
+private struct PaymentMethodOffer: Identifiable {
+    let id = UUID()
+    let deposit: RequestDeposit
+    /// The DM Pay Another Way opens, or `nil` to leave the row out.
+    let anotherWay: PendingDM?
+}
+
+/// The Select Payment Method row tapped.
+private enum ChosenPaymentMethod {
+    case deposit(RequestDeposit)
+    case payAnotherWay(PendingDM)
 }

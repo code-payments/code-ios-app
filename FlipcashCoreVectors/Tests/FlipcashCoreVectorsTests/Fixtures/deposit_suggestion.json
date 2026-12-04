@@ -1,0 +1,1386 @@
+{
+  "algorithm": "deposit-suggestion",
+  "source": "docs/specs/payments/deposit-usdc-requests.md (Suggested deposit); To Discuss node 14317:3241; frames in sections 14317:2218, 14331:56, 14317:2064; 2026-12-04",
+  "note": "Request-currency values are integer fiat micros; USDC values are integer USDC micros. usd_rate is request-currency units per 1 USD. The plan is the collection_funding planner with min_top_up 0. Buffers and the USDC amount ceil; the planner rounds half-up to the micro. Strings are the en-US baseline and are written only for USD requests.",
+  "constants": {
+    "fx_buffer_bps": 10,
+    "price_buffer_bps": 100,
+    "house_sell_fee_bps": 100,
+    "usdc_minor_digits": 2
+  },
+  "cases": [
+    {
+      "name": "usd-no-balance",
+      "frames": "1.3, 1.5, 1.7",
+      "note": "Section 1: $10.00 USD request, nothing in the wallet.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 10000000,
+          "top_up_micros": 10000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 10000000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 1000,
+        "top_up_minor": 1000,
+        "add_minor": 1000,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 10000000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 10000000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 10000000,
+        "deposited_minor": 1000,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 10000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Needed to pay this request",
+        "card_amount": "$10.00 USDC",
+        "includes": null,
+        "deposited": "$10.00",
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "cad-no-balance",
+      "frames": "2.3",
+      "note": "Section 2: $10.00 CAD request at 1.4325 CAD per USD (0.6981 USDC per CAD). 10 / 1.4325 = 6.98080, x 1.001 = 6.98778, ceil 6.99. Frame 2.5 draws the bill as $10.02; 6.99 x 1.4325 = 10.013175 rounds half-even to 10.01, so 2.5 is treated as a mock error (spec Q9).",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate": "1.4325",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 10000000,
+          "top_up_micros": 10000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 10000000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 1000,
+        "top_up_minor": 1000,
+        "add_minor": 1000,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 10000000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 6990000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 10013175,
+        "deposited_minor": 1001,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 10000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$6.99 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "cad-fx-buffer-diverges",
+      "frames": null,
+      "note": "Q1 pinned: without the 0.1% buffer 100 / 1.4325 = 69.8080 ceils to 69.81; with it 69.8778 ceils to 69.88. The frame's own $10.00 example gives 6.99 either way.",
+      "input": {
+        "amount_micros": 100000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate": "1.4325",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 100000000,
+          "top_up_micros": 100000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 100000000,
+              "fee_micros": 0,
+              "delivered_micros": 100000000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 100000000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 10000,
+        "top_up_minor": 10000,
+        "add_minor": 10000,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 100000000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 69880000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 100103100,
+        "deposited_minor": 10010,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 100000000,
+              "fee_micros": 0,
+              "delivered_micros": 100000000,
+              "from_balance_micros": 100000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$69.88 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "usd-mixed-row-4",
+      "frames": "4.2, 4.3, 4.5, 4.7",
+      "note": "Section 4: $10.00 request, Dollars $2.04 and one community currency $3.96. spendable(3.96) = 3.92, shortfall 4.04. Buffer ceil(1% of 3.96 = 0.0396) = 0.04. Deposit 4.08. After it, Dollars 6.12 pays 6.12 and the community leg sells gross_up(3.88) = 3.92 with a 0.04 fee.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 2040000,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 3960000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 4039600,
+          "top_up_micros": 4040000,
+          "total_fee_micros": 39596,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 6080000,
+              "fee_micros": 0,
+              "delivered_micros": 6080000,
+              "from_balance_micros": 2040000,
+              "from_top_up_micros": 4040000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 3959596,
+              "fee_micros": 39596,
+              "delivered_micros": 3920000
+            }
+          ]
+        },
+        "have_minor": 600,
+        "amount_minor": 1000,
+        "top_up_minor": 404,
+        "add_minor": 400,
+        "conversion_fees_minor": 4,
+        "price_base_micros": 3960000,
+        "price_buffer_micros": 40000,
+        "local_deposit_micros": 4080000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 4080000,
+        "has_community_legs": true,
+        "float_would_differ": false,
+        "landed_micros": 4080000,
+        "deposited_minor": 408,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 39192,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 6120000,
+              "fee_micros": 0,
+              "delivered_micros": 6120000,
+              "from_balance_micros": 6120000,
+              "from_top_up_micros": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 3919192,
+              "fee_micros": 39192,
+              "delivered_micros": 3880000
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $6.00. Add $4.00 plus $0.04 of conversion fees to pay.",
+        "card_label": "Suggested deposit",
+        "card_amount": "$4.08 USDC",
+        "includes": "Includes $0.04 for conversion fees and $0.04 for potential price changes",
+        "deposited": "$4.08",
+        "swipe_fee": "plus ~$0.04 of conversion fees"
+      }
+    },
+    {
+      "name": "usd-price-buffer-base-diverges",
+      "frames": null,
+      "note": "Q2 pinned: the buffer is 1% of what the plan sells before the deposit (all of the $100.00 community balance, buffer $1.00), not after it (gross_up(98.00) = 98.9899, which would give $0.99). Shortfall 130 - 0.50 - 99.00 = 30.50.",
+      "input": {
+        "amount_micros": 130000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 500000,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 100000000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 30500000,
+          "top_up_micros": 30500000,
+          "total_fee_micros": 1000000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 31000000,
+              "fee_micros": 0,
+              "delivered_micros": 31000000,
+              "from_balance_micros": 500000,
+              "from_top_up_micros": 30500000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 100000000,
+              "fee_micros": 1000000,
+              "delivered_micros": 99000000
+            }
+          ]
+        },
+        "have_minor": 10050,
+        "amount_minor": 13000,
+        "top_up_minor": 3050,
+        "add_minor": 2950,
+        "conversion_fees_minor": 100,
+        "price_base_micros": 100000000,
+        "price_buffer_micros": 1000000,
+        "local_deposit_micros": 31500000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 31500000,
+        "has_community_legs": true,
+        "float_would_differ": false,
+        "landed_micros": 31500000,
+        "deposited_minor": 3150,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 989899,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 32000000,
+              "fee_micros": 0,
+              "delivered_micros": 32000000,
+              "from_balance_micros": 32000000,
+              "from_top_up_micros": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 98989899,
+              "fee_micros": 989899,
+              "delivered_micros": 98000000
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $100.50. Add $29.50 plus $1.00 of conversion fees to pay.",
+        "card_label": "Suggested deposit",
+        "card_amount": "$31.50 USDC",
+        "includes": "Includes $1.00 for conversion fees and $1.00 for potential price changes",
+        "deposited": "$31.50",
+        "swipe_fee": "plus ~$0.99 of conversion fees"
+      }
+    },
+    {
+      "name": "usd-dollars-only",
+      "frames": null,
+      "note": "Only Dollars, no conversion: the exact shortfall, no buffer.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 6000000,
+            "sell_fee_bps": 0
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 4000000,
+          "top_up_micros": 4000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 6000000,
+              "from_top_up_micros": 4000000
+            }
+          ]
+        },
+        "have_minor": 600,
+        "amount_minor": 1000,
+        "top_up_minor": 400,
+        "add_minor": 400,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 4000000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 4000000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 4000000,
+        "deposited_minor": 400,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 10000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $6.00. Add $4.00 to pay.",
+        "card_label": "Needed to pay this request",
+        "card_amount": "$4.00 USDC",
+        "includes": null,
+        "deposited": "$4.00",
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "usd-fees-only",
+      "frames": null,
+      "note": "The balance covers the face amount but not the fee.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 10050000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 50500,
+          "top_up_micros": 60000,
+          "total_fee_micros": 100404,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 60000,
+              "fee_micros": 0,
+              "delivered_micros": 60000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 60000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 10040404,
+              "fee_micros": 100404,
+              "delivered_micros": 9940000
+            }
+          ]
+        },
+        "have_minor": 1005,
+        "amount_minor": 1000,
+        "top_up_minor": 6,
+        "add_minor": 0,
+        "conversion_fees_minor": 6,
+        "price_base_micros": 10050000,
+        "price_buffer_micros": 110000,
+        "local_deposit_micros": 170000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 170000,
+        "has_community_legs": true,
+        "float_would_differ": false,
+        "landed_micros": 170000,
+        "deposited_minor": 17,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 99293,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 170000,
+              "fee_micros": 0,
+              "delivered_micros": 170000,
+              "from_balance_micros": 170000,
+              "from_top_up_micros": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 9929293,
+              "fee_micros": 99293,
+              "delivered_micros": 9830000
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $10.05. Add $0.06 of conversion fees to pay.",
+        "card_label": "Suggested deposit",
+        "card_amount": "$0.17 USDC",
+        "includes": "Includes $0.06 for conversion fees and $0.11 for potential price changes",
+        "deposited": "$0.17",
+        "swipe_fee": "plus ~$0.10 of conversion fees"
+      }
+    },
+    {
+      "name": "usd-two-community",
+      "frames": null,
+      "note": "Two community currencies drained, ascending by balance.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "bonk",
+            "name": "Bonk",
+            "kind": "community",
+            "fiat_micros": 1000000,
+            "sell_fee_bps": 100
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 2500000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 6535000,
+          "top_up_micros": 6540000,
+          "total_fee_micros": 34949,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 6540000,
+              "fee_micros": 0,
+              "delivered_micros": 6540000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 6540000
+            },
+            {
+              "source": "bonk",
+              "conversion": true,
+              "sold_micros": 1000000,
+              "fee_micros": 10000,
+              "delivered_micros": 990000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 2494949,
+              "fee_micros": 24949,
+              "delivered_micros": 2470000
+            }
+          ]
+        },
+        "have_minor": 350,
+        "amount_minor": 1000,
+        "top_up_minor": 654,
+        "add_minor": 650,
+        "conversion_fees_minor": 4,
+        "price_base_micros": 3500000,
+        "price_buffer_micros": 40000,
+        "local_deposit_micros": 6580000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 6580000,
+        "has_community_legs": true,
+        "float_would_differ": false,
+        "landed_micros": 6580000,
+        "deposited_minor": 658,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 34545,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 6580000,
+              "fee_micros": 0,
+              "delivered_micros": 6580000,
+              "from_balance_micros": 6580000,
+              "from_top_up_micros": 0
+            },
+            {
+              "source": "bonk",
+              "conversion": true,
+              "sold_micros": 1000000,
+              "fee_micros": 10000,
+              "delivered_micros": 990000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 2454545,
+              "fee_micros": 24545,
+              "delivered_micros": 2430000
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $3.50. Add $6.50 plus $0.04 of conversion fees to pay.",
+        "card_label": "Suggested deposit",
+        "card_amount": "$6.58 USDC",
+        "includes": "Includes $0.04 for conversion fees and $0.04 for potential price changes",
+        "deposited": "$6.58",
+        "swipe_fee": "plus ~$0.03 of conversion fees"
+      }
+    },
+    {
+      "name": "usd-dust-ignored",
+      "frames": null,
+      "note": "A balance under half a cent adds nothing and gets no buffer.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 4000,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 4000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 10000000,
+          "top_up_micros": 10000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 10000000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 1000,
+        "top_up_minor": 1000,
+        "add_minor": 1000,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 10000000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 10000000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 10000000,
+        "deposited_minor": 1000,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 10000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Needed to pay this request",
+        "card_amount": "$10.00 USDC",
+        "includes": null,
+        "deposited": "$10.00",
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "usd-sub-cent-shortfall",
+      "frames": null,
+      "note": "A shortfall of 0.0001 ceils to a whole cent; have floors to $9.99 so the line adds up and shows no fee.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 9999900,
+            "sell_fee_bps": 0
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 100,
+          "top_up_micros": 10000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 9999900,
+              "from_top_up_micros": 100
+            }
+          ]
+        },
+        "have_minor": 999,
+        "amount_minor": 1000,
+        "top_up_minor": 1,
+        "add_minor": 1,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 10000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 10000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 10000,
+        "deposited_minor": 1,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 10000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $9.99. Add $0.01 to pay.",
+        "card_label": "Needed to pay this request",
+        "card_amount": "$0.01 USDC",
+        "includes": null,
+        "deposited": "$0.01",
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "cad-mixed",
+      "frames": null,
+      "note": "CAD request partly funded by a community currency: the price buffer is in CAD, then the fx buffer applies to the whole local deposit.",
+      "input": {
+        "amount_micros": 20000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate": "1.4325",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 5000000,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 8000000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 7080000,
+          "top_up_micros": 7080000,
+          "total_fee_micros": 80000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 12080000,
+              "fee_micros": 0,
+              "delivered_micros": 12080000,
+              "from_balance_micros": 5000000,
+              "from_top_up_micros": 7080000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 8000000,
+              "fee_micros": 80000,
+              "delivered_micros": 7920000
+            }
+          ]
+        },
+        "have_minor": 1300,
+        "amount_minor": 2000,
+        "top_up_minor": 708,
+        "add_minor": 700,
+        "conversion_fees_minor": 8,
+        "price_base_micros": 8000000,
+        "price_buffer_micros": 80000,
+        "local_deposit_micros": 7160000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 5010000,
+        "has_community_legs": true,
+        "float_would_differ": false,
+        "landed_micros": 7176825,
+        "deposited_minor": 718,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 79022,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 12176825,
+              "fee_micros": 0,
+              "delivered_micros": 12176825,
+              "from_balance_micros": 12176825,
+              "from_top_up_micros": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 7902197,
+              "fee_micros": 79022,
+              "delivered_micros": 7823175
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$5.01 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "jpy-no-balance",
+      "frames": null,
+      "note": "Zero minor digits: the top-up ceils to a whole yen.",
+      "input": {
+        "amount_micros": 1000000000,
+        "currency": "JPY",
+        "minor_digits": 0,
+        "usd_rate": "155.2",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 1000000000,
+          "top_up_micros": 1000000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 1000000000,
+              "fee_micros": 0,
+              "delivered_micros": 1000000000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 1000000000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 1000,
+        "top_up_minor": 1000,
+        "add_minor": 1000,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 1000000000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 6450000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 1001040000,
+        "deposited_minor": 1001,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 1000000000,
+              "fee_micros": 0,
+              "delivered_micros": 1000000000,
+              "from_balance_micros": 1000000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$6.45 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "usd-selected-community",
+      "frames": null,
+      "note": "Row 4 balances with the community currency selected: the selected currency counts at full balance, so the shortfall is $4.00 and there is no conversion fee line. Its sale still moves with the price, so the 1% buffer (0.04) stays.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": "jeffy",
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 2040000,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 3960000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "jeffy",
+          "payable_without_top_up": false,
+          "shortfall_micros": 4000000,
+          "top_up_micros": 4000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "jeffy",
+              "conversion": false,
+              "sold_micros": 3960000,
+              "fee_micros": 0,
+              "delivered_micros": 3960000
+            },
+            {
+              "source": "dollars",
+              "conversion": true,
+              "sold_micros": 6040000,
+              "fee_micros": 0,
+              "delivered_micros": 6040000,
+              "from_balance_micros": 2040000,
+              "from_top_up_micros": 4000000
+            }
+          ]
+        },
+        "have_minor": 600,
+        "amount_minor": 1000,
+        "top_up_minor": 400,
+        "add_minor": 400,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 3960000,
+        "price_buffer_micros": 40000,
+        "local_deposit_micros": 4040000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 4040000,
+        "has_community_legs": true,
+        "float_would_differ": false,
+        "landed_micros": 4040000,
+        "deposited_minor": 404,
+        "after_deposit": {
+          "selected": "jeffy",
+          "total_fee_micros": 0,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "jeffy",
+              "conversion": false,
+              "sold_micros": 3960000,
+              "fee_micros": 0,
+              "delivered_micros": 3960000
+            },
+            {
+              "source": "dollars",
+              "conversion": true,
+              "sold_micros": 6040000,
+              "fee_micros": 0,
+              "delivered_micros": 6040000,
+              "from_balance_micros": 6040000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $6.00. Add $4.00 to pay.",
+        "card_label": "Suggested deposit",
+        "card_amount": "$4.04 USDC",
+        "includes": "Includes $0.04 for potential price changes",
+        "deposited": "$4.04",
+        "swipe_fee": "no conversion fees"
+      }
+    },
+    {
+      "name": "fx-exact-cent",
+      "frames": null,
+      "note": "Exact arithmetic: at 1.001 units per USD, 1.10 / 1.001 x 1.001 is exactly 1.10, so the deposit is 1.10 USDC. In doubles, ceil(1.1 x 100) is ceil(110.00000000000001) = 111, giving 1.11.",
+      "input": {
+        "amount_micros": 1100000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate": "1.001",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 1100000,
+          "top_up_micros": 1100000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 1100000,
+              "fee_micros": 0,
+              "delivered_micros": 1100000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 1100000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 110,
+        "top_up_minor": 110,
+        "add_minor": 110,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 1100000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 1100000,
+        "has_community_legs": false,
+        "float_would_differ": true,
+        "landed_micros": 1101100,
+        "deposited_minor": 110,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 1100000,
+              "fee_micros": 0,
+              "delivered_micros": 1100000,
+              "from_balance_micros": 1100000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$1.10 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "usd-price-buffer-exact-cent",
+      "frames": null,
+      "note": "Exact arithmetic: 1% of a $7.00 community sale is exactly $0.07. In doubles, 7.0 x 100 / 10000 x 100 is 7.000000000000001 and ceils to $0.08.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 7000000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "needed": true,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 3070000,
+          "top_up_micros": 3070000,
+          "total_fee_micros": 70000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 3070000,
+              "fee_micros": 0,
+              "delivered_micros": 3070000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 3070000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 7000000,
+              "fee_micros": 70000,
+              "delivered_micros": 6930000
+            }
+          ]
+        },
+        "have_minor": 700,
+        "amount_minor": 1000,
+        "top_up_minor": 307,
+        "add_minor": 300,
+        "conversion_fees_minor": 7,
+        "price_base_micros": 7000000,
+        "price_buffer_micros": 70000,
+        "local_deposit_micros": 3140000,
+        "fx_buffer_applied": false,
+        "usdc_micros": 3140000,
+        "has_community_legs": true,
+        "float_would_differ": true,
+        "landed_micros": 3140000,
+        "deposited_minor": 314,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 69293,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 3140000,
+              "fee_micros": 0,
+              "delivered_micros": 3140000,
+              "from_balance_micros": 3140000,
+              "from_top_up_micros": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 6929293,
+              "fee_micros": 69293,
+              "delivered_micros": 6860000
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": "You have $7.00. Add $3.00 plus $0.07 of conversion fees to pay.",
+        "card_label": "Suggested deposit",
+        "card_amount": "$3.14 USDC",
+        "includes": "Includes $0.07 for conversion fees and $0.07 for potential price changes",
+        "deposited": "$3.14",
+        "swipe_fee": "plus ~$0.07 of conversion fees"
+      }
+    },
+    {
+      "name": "usd-already-covered",
+      "frames": null,
+      "note": "Balance covers the request: no deposit is suggested.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "usd_rate": "1",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 12000000,
+            "sell_fee_bps": 0
+          }
+        ]
+      },
+      "expected": {
+        "needed": false,
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": true,
+          "shortfall_micros": 0,
+          "top_up_micros": 0,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 10000000,
+              "fee_micros": 0,
+              "delivered_micros": 10000000,
+              "from_balance_micros": 10000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": null
+    }
+  ]
+}

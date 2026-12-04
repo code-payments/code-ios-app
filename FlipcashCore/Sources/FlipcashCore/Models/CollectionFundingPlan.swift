@@ -200,7 +200,7 @@ public func planCollectionFunding(
 // MARK: - Legs -
 
 /// The legs that cover `amountMicros` from `balances`, in funding order, without Dollars splits.
-private func fundingLegs(
+func fundingLegs(
     amountMicros: Int64,
     balances: [CollectionFundingBalance],
     paying: String,

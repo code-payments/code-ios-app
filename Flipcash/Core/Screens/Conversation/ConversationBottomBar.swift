@@ -1158,8 +1158,9 @@ struct ConversationComposer: View {
     private static let cashJoinDelay: TimeInterval = 0.16
     /// The text's and chips' inset from the field's leading edge.
     private static let leadingInset: CGFloat = 14
-    /// The draft's type, shared by the field and the hidden measure of its one-line width.
-    private static let draftFont: AppFont = .default(size: 17, weight: .regular)
+    /// The draft's type, shared by the field, the hidden measure of its one-line width, and the
+    /// pending DM's composer so the swap to the started DM keeps the text in place.
+    static let draftFont: AppFont = .default(size: 17, weight: .regular)
     /// The stacked text's insets from the field's leading and trailing edges.
     private static let stackedHorizontalInset: CGFloat = 14
     /// The stacked text's inset from the field's top edge.

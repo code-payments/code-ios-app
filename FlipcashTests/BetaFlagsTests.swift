@@ -146,4 +146,16 @@ struct BetaFlagsTests {
 
         #expect(second.hasEnabled(.vibrateOnScan))
     }
+
+    @Test("Force Onramp Off hides the onramp over both Enable Coinbase and account access")
+    func forceOnrampOff_overridesEveryOnrampSource() {
+        let flags = BetaFlags()
+        flags.set(.enableCoinbase, enabled: true)
+        #expect(Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: true))
+
+        flags.set(.forceOnrampOff, enabled: true)
+
+        #expect(!Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: true))
+        #expect(!Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: false))
+    }
 }

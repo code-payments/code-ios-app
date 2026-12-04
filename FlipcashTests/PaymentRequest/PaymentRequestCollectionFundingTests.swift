@@ -250,6 +250,7 @@ struct PaymentRequestCollectionFundingTests {
         lastPaid: PublicKey? = nil,
         storesJeffyMetadata: Bool = false,
         fundsCollections: Bool = true,
+        onrampOffered: Bool = true,
         sendLimit: Decimal = 1000,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         clock: @escaping () -> Date = Date.init
@@ -297,6 +298,7 @@ struct PaymentRequestCollectionFundingTests {
             topUpper: topUpper,
             fundingStore: fundingStore,
             fundsCollections: { fundsCollections },
+            onrampOffered: { onrampOffered },
             submissionTimeout: submissionTimeout,
             deliveryInterval: .zero,
             clock: clock
@@ -325,6 +327,7 @@ struct PaymentRequestCollectionFundingTests {
             topUpper: topUpper,
             fundingStore: f.fundingStore,
             fundsCollections: { true },
+            onrampOffered: { true },
             deliveryInterval: .zero,
             clock: clock
         )
@@ -605,6 +608,69 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.payment.fundingPlan?.topUpMicros == 10_000_000)
         #expect(f.topUpper.orders.isEmpty)
         #expect(f.payer.payments.isEmpty)
+    }
+
+    // MARK: - Depositing USDC (Apple Pay off)
+
+    @Test("1.2: at a zero balance with Apple Pay off, Pay offers a $10.00 USDC deposit and orders nothing")
+    func zeroBalanceWithoutOnrampNeedsDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit(let suggestion) = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+        #expect(suggestion.usdcMicros == 10_000_000)
+        #expect(suggestion.cardLabel == "Needed to pay this request")
+        #expect(suggestion.balanceLine(currency: .usd) == nil)
+        #expect(!flow.isPaying)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("1.2: a short balance with Apple Pay off names what it has and what to add")
+    func shortBalanceWithoutOnrampNeedsDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit(let suggestion) = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+        #expect(suggestion.usdcMicros == 4_000_000)
+        #expect(suggestion.balanceLine(currency: .usd) == "You have $6.00. Add $4.00 to pay.")
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("With Apple Pay off the Request button never adds money in place")
+    func noInPlaceTopUpWithoutOnramp() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+        _ = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(flow.inPlaceTopUp(for: requestID) == nil)
+        let result = await tapTopUp(f, flow, micros: 10_000_000)
+        guard case .prepared(.needsDeposit) = result else {
+            Issue.record("Expected the deposit offer, got \(result)")
+            return
+        }
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("A covered balance with Apple Pay off opens the sheet as before")
+    func coveredBalanceWithoutOnrampIsReady() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 20_000_000, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+        #expect(f.payment.depositSuggestion() == nil)
     }
 
     @Test("A top-up adds the drawn amount, then pays once when the Dollars land, with no second confirmation")

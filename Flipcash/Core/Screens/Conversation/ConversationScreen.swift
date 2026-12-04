@@ -172,9 +172,9 @@ struct ConversationScreen: View {
     }
 
     /// Where the title starts: clear of the back button.
-    private static let titleLeadingInset: CGFloat = 72
+    static let titleLeadingInset: CGFloat = 72
     /// Where the title ends: the bar's trailing margin, since nothing sits on that side.
-    private static let titleTrailingInset: CGFloat = 16
+    static let titleTrailingInset: CGFloat = 16
 
     /// The synced contact for the counterpart, resolved live from the directory
     /// so a `dmChatID` stored after the first payment flows in. Falls back to
@@ -1180,9 +1180,13 @@ struct ConversationScreen: View {
         afterKeyboardLowered {
             Task {
                 // With no balance there is no sheet; the Request screen adds the money and pays, and
-                // shows Finishing Payment while it lands (1.1-1.3, 2.1).
-                if await requestPayFlow.start(id, sessionContainer: sessionContainer, router: router) == .fundedByTopUp {
+                // shows Finishing Payment while it lands (1.1-1.3, 2.1). Short with Apple Pay off, the
+                // Request screen offers a USDC deposit instead (1.2).
+                switch await requestPayFlow.start(id, sessionContainer: sessionContainer, router: router) {
+                case .fundedByTopUp, .needsDeposit:
                     paymentRequestDetails = PaymentRequestSelection(id: id, paysOnOpen: true)
+                case .ready, .nothingToPay, .closed, .failed, .noBalance:
+                    break
                 }
             }
         }
@@ -2442,7 +2446,8 @@ private struct ConversationTitleItem: View {
     }
 }
 
-private struct ConversationTitleLabel: View {
+/// A chat's avatar and name as its navigation bar shows them, laid out across `width`.
+struct ConversationTitleLabel: View {
 
     let title: String
     let subtitle: String?
