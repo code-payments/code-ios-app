@@ -91,7 +91,7 @@ struct AddMoneyProcessingScreen: View {
                 swapper: client,
                 ownerKeyPair: session.ownerKeyPair,
                 timer: session.addMoneyTimer,
-                onSweepCompleted: {}
+                onSweepCompleted: { _ in }
             )
 
             await viewModel.run(settlement: session, timer: session.addMoneyTimer) {

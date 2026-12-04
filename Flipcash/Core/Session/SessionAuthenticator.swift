@@ -703,6 +703,8 @@ final class SessionContainer {
     let coinbaseService: CoinbaseService
     let appRouter: AppRouter
     let usdcSweepOperation: UsdcSweepOperation
+    /// The USDC deposit the user is waiting on, and its "You deposited" bill.
+    let depositWait: DepositWait
     let quickActionsController: QuickActionsController
     let conversationController: ConversationController
     let blocklistController: BlocklistController
@@ -873,13 +875,16 @@ final class SessionContainer {
         // External USDC deposits land in the user's plain USDC ATA; this
         // operation sweeps them into USDF on every app-active transition.
         // Wired into AppDelegate.scenePhaseChanged(.active).
+        let depositWait = DepositWait()
+        self.depositWait = depositWait
         self.usdcSweepOperation = UsdcSweepOperation(
             accountFetcher: client,
             swapper: client,
             ownerKeyPair: owner,
             timer: session.addMoneyTimer,
-            onSweepCompleted: { [weak session] in
+            onSweepCompleted: { [weak session] sweptQuarks in
                 await session?.updatePostTransaction()
+                await depositWait.sweepLanded(usdcQuarks: sweptQuarks)
             }
         )
 

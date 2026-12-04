@@ -16,7 +16,7 @@ actor UsdcSweepOperation {
     private let swapper: any StatelessSwapping
     private let ownerKeyPair: KeyPair
     private let timer: AddMoneyTimer?
-    private let onSweepCompleted: @Sendable () async -> Void
+    private let onSweepCompleted: @Sendable (UInt64) async -> Void
     private let cancellation = SweepCancellation()
 
     private var isRunning = false
@@ -26,7 +26,7 @@ actor UsdcSweepOperation {
         swapper: any StatelessSwapping,
         ownerKeyPair: KeyPair,
         timer: AddMoneyTimer? = nil,
-        onSweepCompleted: @escaping @Sendable () async -> Void
+        onSweepCompleted: @escaping @Sendable (_ sweptQuarks: UInt64) async -> Void
     ) {
         self.accountFetcher = accountFetcher
         self.swapper = swapper
@@ -95,7 +95,7 @@ actor UsdcSweepOperation {
                 return
             }
 
-            await onSweepCompleted()
+            await onSweepCompleted(account.quarks)
         } catch {
             logger.error("USDC sweep failed", metadata: [
                 "error": "\(error)",

@@ -25,15 +25,21 @@ struct UsdcDepositScreen: View {
     private let address: String
     private let purpose: UsdcDepositPurpose
     private let onCopy: () -> Void
+    private let poll: (() -> Void)?
 
     @State private var copyState: ButtonState = .normal
     @State private var hasCopied = false
 
-    /// Creates the screen for `address`; `onCopy` runs on every copy of it.
-    init(address: String, purpose: UsdcDepositPurpose, onCopy: @escaping () -> Void = {}) {
+    /// How often the screen checks for the deposit while it is open.
+    static let pollInterval: Duration = .seconds(5)
+
+    /// Creates the screen for `address`; `onCopy` runs on every copy of it, and `poll` every
+    /// ``pollInterval`` while the screen is open.
+    init(address: String, purpose: UsdcDepositPurpose, onCopy: @escaping () -> Void = {}, poll: (() -> Void)? = nil) {
         self.address = address
         self.purpose = purpose
         self.onCopy = onCopy
+        self.poll = poll
     }
 
     var body: some View {
@@ -90,6 +96,13 @@ struct UsdcDepositScreen: View {
         }
         .navigationTitle("Deposit USDC")
         .toolbarTitleDisplayMode(.inline)
+        .task {
+            guard let poll else { return }
+            while !Task.isCancelled {
+                poll()
+                try? await Task.sleep(for: Self.pollInterval)
+            }
+        }
     }
 
     // MARK: - Parts -
@@ -154,8 +167,20 @@ struct UsdcDepositScreen: View {
 extension UsdcDepositScreen {
 
     /// The screen for the owner's USDC deposit address: the authority key, never the derived ATA
-    /// (see ``DepositScreen/usdcDeposit(session:)``).
-    static func owner(_ session: Session, purpose: UsdcDepositPurpose, onCopy: @escaping () -> Void = {}) -> UsdcDepositScreen {
-        UsdcDepositScreen(address: session.owner.authorityPublicKey.base58, purpose: purpose, onCopy: onCopy)
+    /// (see ``DepositScreen/usdcDeposit(session:)``). A copy arms the container's deposit wait, whose
+    /// bill restates the deposit in `billCurrency` at `usdRate`; the screen sweeps while open.
+    static func owner(
+        _ container: SessionContainer,
+        purpose: UsdcDepositPurpose,
+        billCurrency: CurrencyCode,
+        usdRate: Decimal
+    ) -> some View {
+        UsdcDepositScreen(
+            address: container.session.owner.authorityPublicKey.base58,
+            purpose: purpose,
+            onCopy: { container.depositWait.arm(currency: billCurrency, usdRate: usdRate) },
+            poll: { container.usdcSweepOperation.start() }
+        )
+        .depositReceiptHost(container.depositWait)
     }
 }
