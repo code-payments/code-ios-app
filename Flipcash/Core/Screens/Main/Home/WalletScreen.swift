@@ -81,15 +81,21 @@ private struct WalletScreenContent: View {
     @Namespace private var cardNamespace
 
     /// Rows of recent activity read for either layout, which each show their own share of them
-    /// (the rest lives on the full history).
+    /// (the rest lives on the full history). One more than the largest share, so a layout can
+    /// tell whether any history lies past the rows it lists.
     private static let recentFetchCount = max(
         WalletLayout.standard.recentActivityLimit,
         WalletLayout.money.recentActivityLimit
-    )
+    ) + 1
 
     /// The recent activity this layout lists.
     private var listedActivities: [Activity] {
         Array(recentActivities.prefix(layout.recentActivityLimit))
+    }
+
+    /// Whether history lies past the rows this layout lists.
+    private var hasMoreActivity: Bool {
+        recentActivities.count > layout.recentActivityLimit
     }
 
     /// The scroll view's visible height, between the bar and the tab bar, which Money's content
@@ -406,7 +412,7 @@ private struct WalletScreenContent: View {
     private var moneyRecentActivity: some View {
         let activities = listedActivities
         return VStack(spacing: 0) {
-            RecentActivitySection(activities: activities, title: MoneyHeaderContent.recentActivityTitle, rowStyle: .money) {
+            RecentActivitySection(activities: activities, title: MoneyHeaderContent.recentActivityTitle, rowStyle: .money, showMoreTitle: MoneyHeaderContent.seeMoreTitle, showMoreAccessibilityLabel: MoneyHeaderContent.seeMoreAccessibilityLabel, hasMore: hasMoreActivity) {
                 router.push(.activity)
             }
             if activities.isEmpty && !addMoneyRowState.isAwaitingHistory {
