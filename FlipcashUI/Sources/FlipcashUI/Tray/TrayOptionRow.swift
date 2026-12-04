@@ -40,7 +40,7 @@ public struct TrayOptionRow: View {
                     Image.icon(icon)
                         .iconSize(TrayMetrics.rowIconSize)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         // SF Pro until type tokens are decided (Phase 2).
                         .font(.system(size: TrayMetrics.scaled(TrayMetrics.rowTextSize, .body, dynamicTypeSize), weight: TrayMetrics.rowTextWeight))

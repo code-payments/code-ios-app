@@ -28,18 +28,20 @@ struct UsdcDepositScreen: View {
     private let poll: (() -> Void)?
 
     @State private var copyState: ButtonState = .normal
-    @State private var hasCopied = false
+    @State private var hasCopied: Bool
 
     /// How often the screen checks for the deposit while it is open.
     static let pollInterval: Duration = .seconds(5)
 
     /// Creates the screen for `address`; `onCopy` runs on every copy of it, and `poll` every
-    /// ``pollInterval`` while the screen is open.
-    init(address: String, purpose: UsdcDepositPurpose, onCopy: @escaping () -> Void = {}, poll: (() -> Void)? = nil) {
+    /// ``pollInterval`` while the screen is open. `isWaiting` opens it on the waiting state, for a
+    /// deposit already on its way from an earlier copy.
+    init(address: String, purpose: UsdcDepositPurpose, isWaiting: Bool = false, onCopy: @escaping () -> Void = {}, poll: (() -> Void)? = nil) {
         self.address = address
         self.purpose = purpose
         self.onCopy = onCopy
         self.poll = poll
+        _hasCopied = State(initialValue: isWaiting)
     }
 
     var body: some View {
@@ -78,7 +80,7 @@ struct UsdcDepositScreen: View {
                 }
                 .softScrollEdge(for: [.top, .bottom])
 
-                VStack(spacing: 0) {
+                VStack(spacing: Metrics.buttonGap) {
                     Button(action: copyAddress) {
                         ButtonStateLabel("Copy Deposit Address", state: copyState)
                     }
@@ -108,7 +110,7 @@ struct UsdcDepositScreen: View {
     // MARK: - Parts -
 
     private func card(_ suggestion: UsdcDepositSuggestion, currency: CurrencyCode) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(suggestion.cardLabel)
                 .font(.appTextSmall)
                 .foregroundStyle(Color.textSecondary)
@@ -180,6 +182,7 @@ extension UsdcDepositScreen {
         UsdcDepositScreen(
             address: container.session.owner.authorityPublicKey.base58,
             purpose: purpose,
+            isWaiting: container.depositWait.armed != nil,
             onCopy: { container.depositWait.arm(currency: billCurrency, usdRate: usdRate) },
             poll: { container.usdcSweepOperation.start() }
         )

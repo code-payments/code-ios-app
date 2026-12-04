@@ -39,6 +39,7 @@ struct PendingDMScreen: View {
                 }
                 composer
             }
+            .animation(.smooth(duration: 0.3), value: start.state)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -69,7 +70,7 @@ struct PendingDMScreen: View {
     private var composer: some View {
         HStack(alignment: .bottom, spacing: BarMetrics.controlSpacing) {
             TextField("Message", text: $text, axis: .vertical)
-                .font(.appTextLarge)
+                .font(ConversationComposer.draftFont)
                 .foregroundStyle(Color.textMain)
                 .tint(Color.textMain)
                 .lineLimit(1...7)
@@ -86,16 +87,25 @@ struct PendingDMScreen: View {
                 .accessibilityIdentifier("pending-dm-message-field")
 
             Button(action: send) {
-                Image.icon(.arrowUp)
-                    .iconSize(20)
-                    .foregroundStyle(Color.textAction)
-                    .frame(width: BarMetrics.accessorySize, height: BarMetrics.accessorySize)
-                    .background(Color.action, in: Circle())
+                Group {
+                    if isStarting {
+                        ProgressView()
+                            .tint(Color.textAction)
+                    } else {
+                        Image.icon(.arrowUp)
+                            .iconSize(20)
+                            .foregroundStyle(Color.textAction)
+                    }
+                }
+                .frame(width: BarMetrics.accessorySize, height: BarMetrics.accessorySize)
+                .background(Color.action, in: Circle())
+                // 44pt to hit, around the 34pt circle.
+                .contentShape(Circle().inset(by: -5))
             }
             .buttonStyle(.plain)
             .padding(.bottom, BarMetrics.fieldVerticalPadding)
             .disabled(!canSend)
-            .opacity(canSend ? 1 : 0.5)
+            .opacity(canSend || isStarting ? 1 : 0.5)
             .accessibilityLabel("Send")
             .accessibilityIdentifier("pending-dm-send-button")
         }
@@ -108,6 +118,8 @@ struct PendingDMScreen: View {
             Text("Not Delivered. Tap to retry")
                 .font(.appTextCaption)
                 .foregroundStyle(Color.textError)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -119,8 +131,12 @@ struct PendingDMScreen: View {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var isStarting: Bool {
+        start.state == .starting
+    }
+
     private var canSend: Bool {
-        !trimmedText.isEmpty && start.state != .starting
+        !trimmedText.isEmpty && !isStarting
     }
 
     // MARK: - Actions -
