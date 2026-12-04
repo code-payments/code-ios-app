@@ -46,7 +46,8 @@ public struct TrayOptionRow: View {
                         .font(.system(size: TrayMetrics.scaled(TrayMetrics.rowTextSize, .body, dynamicTypeSize), weight: TrayMetrics.rowTextWeight))
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: TrayMetrics.scaled(TrayMetrics.bodySize, .subheadline, dynamicTypeSize)))
+                            // ListRow's subtitle type.
+                            .font(.appTextSmall)
                             .foregroundStyle(Color.textSecondary)
                     }
                 }

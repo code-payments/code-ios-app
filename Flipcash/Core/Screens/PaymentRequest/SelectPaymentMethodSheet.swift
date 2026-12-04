@@ -61,3 +61,24 @@ struct SelectPaymentMethodSheet: View {
         dismiss()
     }
 }
+
+// MARK: - Previews -
+
+private func previewSheet(balanceLine: String?, requesterName: String?) -> some View {
+    SelectPaymentMethodSheet(balanceLine: balanceLine, requesterName: requesterName) { _ in }
+        .padding(8)
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .background(Color.backgroundMain)
+}
+
+#Preview("With balance") {
+    previewSheet(balanceLine: "You have $4.20. Add $5.80 to pay.", requesterName: "Ted")
+}
+
+#Preview("No balance line") {
+    previewSheet(balanceLine: nil, requesterName: "Ted")
+}
+
+#Preview("Long requester name") {
+    previewSheet(balanceLine: nil, requesterName: "Maximiliana Alexandrovna Featherstonehaugh-Worthington")
+}

@@ -32,43 +32,90 @@ struct PendingDMScreen: View {
     }
 
     var body: some View {
+        PendingDMContent(text: $text, isFocused: $isFocused, state: start.state, send: send)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    ConversationTitleLabel(
+                        title: start.dm.recipientName,
+                        subtitle: nil,
+                        contact: nil,
+                        conversationID: nil,
+                        imageData: sessionContainer.profileAvatars.data(for: start.dm.recipient),
+                        blurhash: nil,
+                        width: max(navBarWidth - ConversationScreen.titleLeadingInset - ConversationScreen.titleTrailingInset, 0)
+                    )
+                }
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { navBarWidth = proxy.size.width }
+                        .onChange(of: proxy.size.width) { _, width in navBarWidth = width }
+                }
+            }
+            .onAppear {
+                isOnScreen = true
+                isFocused = true
+            }
+            .onDisappear { isOnScreen = false }
+    }
+
+    private var trimmedText: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSend: Bool {
+        !trimmedText.isEmpty && start.state != .starting
+    }
+
+    // MARK: - Actions -
+
+    private func send() {
+        guard canSend else { return }
+        let message = trimmedText
+        let starter = SessionDMStarter(session: session, flipClient: container.flipClient)
+        Task {
+            guard let conversation = await start.start(using: starter) else { return }
+
+            // Seated before the swap so the DM's screen reads it from the store, the way a created
+            // group is.
+            conversationController.seatCreatedGroup(conversation)
+            Task {
+                await conversationController.send(
+                    message,
+                    to: conversation.id,
+                    restoringOnFailure: ChatDraft(text: message)
+                )
+            }
+            guard isOnScreen else { return }
+            router.replaceTopmostAny(AppRouter.Destination.tipConversationWithKeyboard(conversation.id))
+        }
+    }
+}
+
+/// The pending DM below its header: an empty transcript, the failure row once a start fails, and
+/// the composer. A copy of the composer in `ConversationBottomBar`, which needs a conversation's
+/// bar and composer models that don't exist until the DM starts.
+private struct PendingDMContent: View {
+
+    @Binding var text: String
+    var isFocused: FocusState<Bool>.Binding
+    let state: PendingDMStart.State
+    let send: () -> Void
+
+    var body: some View {
         Background(color: .backgroundMain) {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                if start.state == .failed {
+                if state == .failed {
                     failure
                         .transition(.opacity)
                 }
                 composer
             }
-            .animation(.smooth(duration: 0.3), value: start.state)
+            .animation(.smooth(duration: 0.3), value: state)
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                ConversationTitleLabel(
-                    title: start.dm.recipientName,
-                    subtitle: nil,
-                    contact: nil,
-                    conversationID: nil,
-                    imageData: sessionContainer.profileAvatars.data(for: start.dm.recipient),
-                    blurhash: nil,
-                    width: max(navBarWidth - ConversationScreen.titleLeadingInset - ConversationScreen.titleTrailingInset, 0)
-                )
-            }
-        }
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { navBarWidth = proxy.size.width }
-                    .onChange(of: proxy.size.width) { _, width in navBarWidth = width }
-            }
-        }
-        .onAppear {
-            isOnScreen = true
-            isFocused = true
-        }
-        .onDisappear { isOnScreen = false }
     }
 
     // MARK: - Parts -
@@ -80,7 +127,8 @@ struct PendingDMScreen: View {
                 .foregroundStyle(Color.textMain)
                 .tint(Color.textMain)
                 .lineLimit(1...7)
-                .focused($isFocused)
+                .focused(isFocused)
+                .disabled(isStarting)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: BarMetrics.fieldMinHeight)
                 .padding(.vertical, BarMetrics.fieldVerticalPadding)
@@ -127,7 +175,7 @@ struct PendingDMScreen: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.horizontal, BarMetrics.edgeInset)
         .accessibilityIdentifier("pending-dm-retry")
@@ -138,34 +186,32 @@ struct PendingDMScreen: View {
     }
 
     private var isStarting: Bool {
-        start.state == .starting
+        state == .starting
     }
 
     private var canSend: Bool {
         !trimmedText.isEmpty && !isStarting
     }
+}
 
-    // MARK: - Actions -
+// MARK: - Previews -
 
-    private func send() {
-        guard canSend else { return }
-        let message = trimmedText
-        let starter = SessionDMStarter(session: session, flipClient: container.flipClient)
-        Task {
-            guard let conversation = await start.start(using: starter) else { return }
+private struct PendingDMPreview: View {
 
-            // Seated before the swap so the DM's screen reads it from the store, the way a created
-            // group is.
-            conversationController.seatCreatedGroup(conversation)
-            Task {
-                await conversationController.send(
-                    message,
-                    to: conversation.id,
-                    restoringOnFailure: ChatDraft(text: message)
-                )
-            }
-            guard isOnScreen else { return }
-            router.replaceTopmostAny(AppRouter.Destination.tipConversationWithKeyboard(conversation.id))
+    let state: PendingDMStart.State
+
+    @State private var text = "Hey, can I send you the $10.00 another way?"
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        NavigationStack {
+            PendingDMContent(text: $text, isFocused: $isFocused, state: state, send: {})
+                .navigationTitle("Ted")
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
+
+#Preview("Draft") { PendingDMPreview(state: .idle) }
+#Preview("Starting") { PendingDMPreview(state: .starting) }
+#Preview("Not delivered") { PendingDMPreview(state: .failed) }
