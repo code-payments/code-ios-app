@@ -22,6 +22,8 @@ struct PendingDMScreen: View {
     @State private var text: String
     @State private var navBarWidth: CGFloat = UIApplication.shared.firstWindowScene?.coordinateSpace.bounds.width ?? 0
     @FocusState private var isFocused: Bool
+    /// False once the payer has left, so a late StartChat doesn't replace the screen now on top.
+    @State private var isOnScreen = false
 
     /// Creates the screen for `dm`, its composer holding `dm.draft`.
     init(dm: PendingDM) {
@@ -62,7 +64,11 @@ struct PendingDMScreen: View {
                     .onChange(of: proxy.size.width) { _, width in navBarWidth = width }
             }
         }
-        .onAppear { isFocused = true }
+        .onAppear {
+            isOnScreen = true
+            isFocused = true
+        }
+        .onDisappear { isOnScreen = false }
     }
 
     // MARK: - Parts -
@@ -158,6 +164,7 @@ struct PendingDMScreen: View {
                     restoringOnFailure: ChatDraft(text: message)
                 )
             }
+            guard isOnScreen else { return }
             router.replaceTopmostAny(AppRouter.Destination.tipConversationWithKeyboard(conversation.id))
         }
     }

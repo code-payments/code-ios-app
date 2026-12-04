@@ -122,10 +122,6 @@ struct PaymentRequestDetailsScreen: View {
                 usdRate: deposit.usdRate
             )
         }
-        // Put in Wallet returns to the request (1.6).
-        .onChange(of: sessionContainer.depositWait.receipt) { old, new in
-            if old != nil, new == nil { requestDeposit = nil }
-        }
         .depositReceiptHost(sessionContainer.depositWait)
         .navigationTitle("Request")
         .navigationBarTitleDisplayMode(.inline)
