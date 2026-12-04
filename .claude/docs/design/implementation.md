@@ -190,7 +190,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 ### Rules: the code and the evidence
 
 1. `MentionSuggestionList.swift:83-86` turns animation off with `.animation(nil, value:)` where it misled.
-2. No first-time long spring remains in the app: the notification-permission screen (0.8 s, bounce 0.4, 0.3 s delay) was removed on 2026-12-04. `ButtonPress.swift:24-28` is the whole budget for a button.
+2. The notification-permission screen (0.8 s, bounce 0.4, 0.3 s delay), the earlier example of a first-time moment, was removed on 2026-12-04. `ButtonPress.swift:24-28` is the whole budget for a button.
 3. `MentionSuggestionList.swift:86`.
 4. `.spring(duration:bounce:)`, `UIView.animate(springDuration:bounce:)` and `ChatSpring` share one physics (`dampingRatio = 1 - bounce`, `ChatMotion.swift:40`); `.spring(response:dampingFraction:)` and the `Animations.swift` presets are legacy. `MarketCapSlider.swift:119`, `ToastController.swift:141` (form only; its timing is an open decision).
 5. Curves are `.easeOut` or `.smooth` for a fade, `.easeInOut`, `.linear`, never `.easeIn` on an entrance. `YouScreen.swift:616` picks the spring by the gesture's outcome; `WalletScreen.swift:322` fades the deck on `.easeOut`.
