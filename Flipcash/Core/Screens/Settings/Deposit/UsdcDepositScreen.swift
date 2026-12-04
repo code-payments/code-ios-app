@@ -182,5 +182,22 @@ extension UsdcDepositScreen {
             poll: { container.usdcSweepOperation.start() }
         )
         .depositReceiptHost(container.depositWait)
+        .modifier(LeavesAfterReceipt(wait: container.depositWait))
+    }
+}
+
+/// Closes the deposit screen once its "You deposited" bill is put in the wallet, so the payer is
+/// back on the request (1.6) or on Money (5.5) rather than on a wait that has ended.
+private struct LeavesAfterReceipt: ViewModifier {
+
+    let wait: DepositWait
+
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: wait.receipt) { old, new in
+                if old != nil, new == nil { dismiss() }
+            }
     }
 }
