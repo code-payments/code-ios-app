@@ -353,8 +353,8 @@ private struct WalletScreenContent: View {
 
     // MARK: - Money layout
 
-    /// The Money screen: title and avatar, the balance and its appreciation, the
-    /// currencies held, Add Money and Withdraw, then recent activity. No card
+    /// The Money screen: title and avatar, the balance, the currencies held,
+    /// Add Money and Withdraw, then recent activity. No card
     /// stack, so a token opens from the currencies list, or straight to its page
     /// from a deep link.
     private var moneyContent: some View {
@@ -385,12 +385,7 @@ private struct WalletScreenContent: View {
             BalanceHeaderButton(balance: total)
                 .frame(height: 60)
                 .padding(.top, moneyBalanceTopPadding)
-        case .appreciation:
-            // The 4pt today's wallet keeps between its balance and the pill.
-            appreciationPill
-                .padding(.top, 4)
         case .currencyCount:
-            // 10pt under the pill's outline.
             currencyCountButton
                 .padding(.top, 10)
         case .actions:
@@ -401,7 +396,7 @@ private struct WalletScreenContent: View {
                 .padding(.top, 44)
                 // Takes whatever height the blocks above leave.
                 .frame(maxHeight: .infinity, alignment: .top)
-        case .balanceHeader, .addMoneyRow, .tokenCards, .tiles:
+        case .balanceHeader, .appreciation, .addMoneyRow, .tokenCards, .tiles:
             EmptyView()
         }
     }
@@ -590,7 +585,7 @@ private struct WalletScreenContent: View {
         }
     }
 
-    /// The net gain or loss across every balance, under the balance on both layouts.
+    /// The net gain or loss across every balance, shown in the standard wallet header.
     private var appreciationPill: some View {
         ValueAppreciation(amount: appreciation.amount, isPositive: appreciation.isPositive, style: .pill)
     }
