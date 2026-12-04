@@ -1,6 +1,6 @@
 {
   "algorithm": "XChaCha20-Poly1305-IETF",
-  "spec": "docs/specs/group-requests.md; proto/paymentrequest/v1/model.proto EncryptedPaymentRequestText",
+  "spec": "docs/specs/payments/group-requests.md; proto/paymentrequest/v1/model.proto EncryptedPaymentRequestText",
   "note": "Encrypt each `texts` case with chatKey and its nonce and compare to ciphertext byte for byte; decrypt it and compare the parsed title and description. Every `rejects` case must fail to decrypt.",
   "label": "flipcash-group-payment-request-e2ee-v1",
   "chatKey": "7df2c2ee8b67ac002be86863a18ce520470df690eec89285d52b1661e3c13159",
