@@ -262,6 +262,7 @@ final class ChatCashBillController {
         // Things may have moved during the wait: re-check what the decision checked.
         guard phase == .preparing(messageID: messageID) else { return }
         guard let state,
+              isEnabled(),
               openConversationID() == conversationID,
               !somethingOnTop(), isForeground(), !isBillShowing()
         else {

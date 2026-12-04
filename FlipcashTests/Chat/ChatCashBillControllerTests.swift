@@ -35,6 +35,7 @@ struct ChatCashBillControllerTests {
         var billShowing = false
         var open: ConversationID?
         var verified: VerifiedState? = .fresh()
+        var enabled = true
         var gate: CheckedContinuation<Void, Never>?
     }
 
@@ -42,7 +43,7 @@ struct ChatCashBillControllerTests {
         let controller = ChatCashBillController(selfUserID: me)
         let keyboard = FakeKeyboard(isUp: keyboardUp)
         controller.keyboard = keyboard
-        controller.isEnabled = { true }
+        controller.isEnabled = { probe.enabled }
         controller.openConversationID = { probe.open }
         controller.somethingOnTop = { probe.onTop }
         controller.isForeground = { probe.foreground }
@@ -195,6 +196,19 @@ struct ChatCashBillControllerTests {
 
         controller.handleLive([cash()], in: chat, storedThrough: nil)
         probe.onTop = true
+        await settle(probe)
+
+        #expect(probe.shown.isEmpty)
+        #expect(keyboard.lowered == 0)
+    }
+
+    @Test("The flag turning off while verified state is awaited drops the bill and leaves the keyboard alone")
+    func flagOffDuringPrepare() async {
+        let probe = Probe(); probe.open = chat
+        let (controller, keyboard) = make(keyboardUp: true, probe: probe)
+
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
+        probe.enabled = false
         await settle(probe)
 
         #expect(probe.shown.isEmpty)
