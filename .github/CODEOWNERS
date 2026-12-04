@@ -35,3 +35,6 @@
 # The review gate itself.
 /.github/CODEOWNERS @bmc08gt
 /.github/pull_request_template.md @bmc08gt
+
+# Workflows, branch-protection config and templates, reviewed alongside the cross-platform pipeline.
+/.github/ @bmc08gt
