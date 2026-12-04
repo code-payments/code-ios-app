@@ -1,0 +1,191 @@
+//
+//  AccessKeyBackupCoordinator.swift
+//  Flipcash
+//
+
+import Foundation
+import FlipcashCore
+
+/// Decides when the blocking Access Key backup prompt presents for the signed-in account, and
+/// holds every push ask while it is owed (spec A1–A3, B5).
+///
+/// The shell reports what is on screen, the session reports balance changes, and the root
+/// container presents the prompt while ``isPresenting`` is true. Every rule is in
+/// ``AccessKeyBackupPolicy`` and ``PushAskGate``.
+@MainActor
+@Observable
+final class AccessKeyBackupCoordinator {
+
+    /// The account's backup record; nil reads as backed up.
+    private(set) var record: AccessKeyBackupRecord?
+
+    /// Whether the root container shows the prompt.
+    private(set) var isPresenting = false
+
+    /// True from the prompt's completion until the next foreground, while push asks wait (B5).
+    private(set) var isAwaitingForegroundAfterPrompt = false
+
+    private var isGroupMoneyFlow = false
+    private var isForegroundArmed = false
+    private var surface: AccessKeyBackupPolicy.Surface = .unknown
+    private var settlingHolds = 0
+
+    @ObservationIgnored private var directPaymentHolds = 0
+    @ObservationIgnored private var directPaymentTailEnd: Date?
+    @ObservationIgnored private let owner: PublicKey
+    @ObservationIgnored private let store: any AccessKeyBackupStoring
+    @ObservationIgnored private let now: () -> Date
+
+    /// How long after a direct Apple Pay payment ends its balance refreshes still don't count.
+    static let directPaymentTail: TimeInterval = 10
+
+    /// Loads the account's record and runs the one-time upgrade migration (A1).
+    init(
+        owner: PublicKey,
+        store: any AccessKeyBackupStoring = KeychainAccessKeyBackupStore(),
+        startedInGroupMoney: Bool,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.owner = owner
+        self.store = store
+        self.now = now
+
+        let stored = store.record(for: owner)
+        let migrated = AccessKeyBackupPolicy.migrated(stored, startedInGroupMoney: startedInGroupMoney)
+        if let migrated, migrated != stored {
+            store.setRecord(migrated, for: owner)
+        }
+        record = migrated
+    }
+
+    // MARK: - Reads -
+
+    /// Whether the account is owed the prompt now (A2).
+    var isEligible: Bool {
+        AccessKeyBackupPolicy.isEligible(record, isGroupMoneyFlow: isGroupMoneyFlow)
+    }
+
+    /// Whether any push ask or the notifications card may show (B5).
+    var allowsPushAsk: Bool {
+        PushAskGate.allows(
+            isBackupPromptPending: isEligible || isPresenting,
+            isAwaitingForegroundAfterPrompt: isAwaitingForegroundAfterPrompt
+        )
+    }
+
+    /// Whether the Add Money processing screen may ask for push (B2).
+    var allowsAddMoneyPushAsk: Bool {
+        PushAskGate.allowsAddMoneyAsk(
+            owesGroupMoneyBackup: isGroupMoneyFlow && record?.needsBackup == true,
+            allowsPushAsk: allowsPushAsk
+        )
+    }
+
+    // MARK: - Inputs -
+
+    /// Records whether the shell is the Group Money UI, the only flow the prompt applies to.
+    func setGroupMoneyFlow(_ isGroupMoney: Bool) {
+        guard isGroupMoneyFlow != isGroupMoney else { return }
+        isGroupMoneyFlow = isGroupMoney
+        evaluate()
+    }
+
+    /// Records what the shell has on screen.
+    func updateSurface(isGroupsRootIdle: Bool, hasOpenPresentation: Bool) {
+        let updated = AccessKeyBackupPolicy.Surface(
+            isGroupsRootIdle: isGroupsRootIdle,
+            hasOpenPresentation: hasOpenPresentation,
+            isSettling: settlingHolds > 0
+        )
+        guard updated != surface else { return }
+        surface = updated
+        evaluate()
+    }
+
+    /// Latches funding from a balance update, outside a direct Apple Pay payment.
+    func balanceDidChange(holdsBalance: Bool) {
+        let updated = AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance, inDirectPayment: isInDirectPayment)
+        guard updated != record, let updated else { return }
+        store.setRecord(updated, for: owner)
+        record = updated
+        evaluate()
+    }
+
+    /// The app came to the foreground: the prompt may present over the restored screen, and push
+    /// asks held after a completed prompt are released.
+    func appDidBecomeActive() {
+        isAwaitingForegroundAfterPrompt = false
+        isForegroundArmed = true
+        evaluate()
+    }
+
+    /// A processing screen or a settling payment is showing; the prompt waits until it ends.
+    func beginSettling() {
+        settlingHolds += 1
+        surface.isSettling = true
+    }
+
+    /// Ends a hold from ``beginSettling()``.
+    func endSettling() {
+        settlingHolds = max(0, settlingHolds - 1)
+        surface.isSettling = settlingHolds > 0
+        evaluate()
+    }
+
+    /// A direct Apple Pay request payment started; its balance passes through without counting.
+    func beginDirectPayment() {
+        directPaymentHolds += 1
+    }
+
+    /// Ends a hold from ``beginDirectPayment()``, which keeps suppressing for ``directPaymentTail``.
+    func endDirectPayment() {
+        directPaymentHolds = max(0, directPaymentHolds - 1)
+        directPaymentTailEnd = now().addingTimeInterval(Self.directPaymentTail)
+    }
+
+    /// The Access Key was backed up; the flag is written at once so a kill during the success
+    /// state does not lose it.
+    func recordBackup(method: AccessKeyBackupMethod) {
+        guard record?.needsBackup == true else { return }
+        store.setRecord(.backedUp, for: owner)
+        record = .backedUp
+    }
+
+    /// The prompt finished its success state and leaves; push asks wait for the next foreground.
+    func promptDidFinish() {
+        guard isPresenting, record?.needsBackup != true else { return }
+        isPresenting = false
+        isForegroundArmed = false
+        isAwaitingForegroundAfterPrompt = true
+    }
+
+    #if DEBUG
+    /// Puts the account back to owing a backup, so the prompt can be exercised on a device.
+    func resetForTesting() {
+        AccountManager.debugResetAccessKeyBackupRecord(for: owner)
+        record = .required
+        isAwaitingForegroundAfterPrompt = false
+        evaluate()
+    }
+    #endif
+
+    // MARK: - Private -
+
+    private var isInDirectPayment: Bool {
+        if directPaymentHolds > 0 { return true }
+        guard let directPaymentTailEnd else { return false }
+        return now() < directPaymentTailEnd
+    }
+
+    private func evaluate() {
+        guard !isPresenting else { return }
+        // A foreground only counts for a prompt already owed; money that arrives later waits for
+        // the Groups root (row 2). The arm survives a settling payment or an open sheet.
+        if record != .requiredFunded {
+            isForegroundArmed = false
+        }
+        if AccessKeyBackupPolicy.shouldPresent(isEligible: isEligible, isForegroundArmed: isForegroundArmed, surface: surface) {
+            isPresenting = true
+        }
+    }
+}

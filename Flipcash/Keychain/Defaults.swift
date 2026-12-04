@@ -36,6 +36,10 @@ enum DefaultsKey: String {
     case updateToastShownVersion = "com.flipcash.update.toastShownVersion"
     case installChannel = "com.flipcash.update.installChannel"
     case latestTestFlightBuild = "com.flipcash.update.latestTestFlightBuild"
+
+    case firstMessagePushAskDone = "com.flipcash.push.firstMessageAskDone"
+    case pushDeniedAt = "com.flipcash.push.deniedAt"
+    case pushBarDismissedAt = "com.flipcash.push.barDismissedAt"
 }
 
 private let defaultsEncoder = JSONEncoder()
