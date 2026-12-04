@@ -1,0 +1,1314 @@
+{
+  "algorithm": "receive-bill-catch-up",
+  "source": "docs/specs/payments/receive-bill-catch-up.md; flipcash2-client-protocol event.v1 ServerPing.timestamp, messaging.v1 Message.ts",
+  "note": "Run each case's steps in order from the initial state (flag on, nothing stored, app in the foreground, no chat visible, unless initial says otherwise). expectedBills lists the message ids that raise a receive bill, in order. Default chat is c1. ts is server time in seconds.",
+  "cases": [
+    {
+      "name": "live payment with the chat open bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 150,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "gap payment delivered by reconnect catch-up bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "reconnect catch-up after the stream reopens and pings again still bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "ping": 300
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "payment sent before the chat was opened does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 90,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "payment synced by opening the chat does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "catchUp": {
+            "trigger": "open",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        },
+        {
+          "ping": 200
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "payment in an older page does not bill",
+      "initial": {
+        "stored": [
+          {
+            "id": 40,
+            "ts": 50,
+            "chat": "c1",
+            "kind": "text",
+            "from": "other"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "page": [
+            {
+              "id": 10,
+              "ts": 20,
+              "chat": "c1",
+              "kind": "cash",
+              "from": "other",
+              "toSelf": true
+            }
+          ]
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "no ping in this watch: reconnect catch-up does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "payment sent while backgrounded, resume catch-up, does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "background": true
+        },
+        {
+          "drop": true
+        },
+        {
+          "foreground": true
+        },
+        {
+          "catchUp": {
+            "trigger": "resume",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "payment sent while backgrounded, stale stream reconnects after foreground, does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "background": true
+        },
+        {
+          "foreground": true
+        },
+        {
+          "drop": true
+        },
+        {
+          "ping": 300
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "left the chat and came back during the outage: does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "leave": true
+        },
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 200
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "switched to another chat during the outage: neither chat bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "open": "c2"
+        },
+        {
+          "ping": 200
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              },
+              {
+                "id": 42,
+                "ts": 160,
+                "chat": "c2",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "payment after returning to the chat, then a second drop, bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "leave": true
+        },
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 200
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 250,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "sheet over the chat at catch-up: dropped, not queued",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "sheet": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        },
+        {
+          "sheet": false
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "sheet opened and closed during the outage: bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "sheet": true
+        },
+        {
+          "drop": true
+        },
+        {
+          "sheet": false
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "a bill already up suppresses the catch-up bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "live": {
+            "id": 40,
+            "ts": 120,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        40
+      ]
+    },
+    {
+      "name": "two payments in one catch-up: the highest id bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 43,
+                "ts": 160,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              },
+              {
+                "id": 42,
+                "ts": 155,
+                "chat": "c1",
+                "kind": "text",
+                "from": "other"
+              },
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        43
+      ]
+    },
+    {
+      "name": "stream replay of a payment catch-up already delivered does not bill again",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        },
+        {
+          "billDismissed": true
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 150,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "second catch-up over the same gap does not bill again",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        },
+        {
+          "billDismissed": true
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "catch-up of a payment the stream already delivered does not bill again",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 150,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        },
+        {
+          "billDismissed": true
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "live text newer than the gap lands first: the gap payment still bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "live": {
+            "id": 45,
+            "ts": 170,
+            "chat": "c1",
+            "kind": "text",
+            "from": "other"
+          }
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              },
+              {
+                "id": 45,
+                "ts": 170,
+                "chat": "c1",
+                "kind": "text",
+                "from": "other"
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "live payment lands before catch-up of an older gap payment: only the live one bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "live": {
+            "id": 45,
+            "ts": 170,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              },
+              {
+                "id": 45,
+                "ts": 170,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        45
+      ]
+    },
+    {
+      "name": "payment stored before the chat was opened does not bill",
+      "initial": {
+        "stored": [
+          {
+            "id": 41,
+            "ts": 90,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        ]
+      },
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 90,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "chat list refresh stores the gap payment before catch-up: still bills once",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "sideWrite": [
+            {
+              "id": 41,
+              "ts": 150,
+              "chat": "c1",
+              "kind": "cash",
+              "from": "other",
+              "toSelf": true
+            }
+          ]
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "push stored the gap payment and catch-up returns nothing: bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "sideWrite": [
+            {
+              "id": 41,
+              "ts": 150,
+              "chat": "c1",
+              "kind": "cash",
+              "from": "other",
+              "toSelf": true
+            }
+          ]
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": []
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "push stores the payment, then the stream delivers it: bills once",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "sideWrite": [
+            {
+              "id": 41,
+              "ts": 150,
+              "chat": "c1",
+              "kind": "cash",
+              "from": "other",
+              "toSelf": true
+            }
+          ]
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 150,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "payment recovered by an in-stream gap fill bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "catchUp": {
+            "trigger": "gapFill",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "another writer stores a payment, with no recovery catch-up or live event: does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "sideWrite": [
+            {
+              "id": 41,
+              "ts": 150,
+              "chat": "c1",
+              "kind": "cash",
+              "from": "other",
+              "toSelf": true
+            }
+          ]
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "self-sent payment does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "self",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "group payment with no share for this user does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": false
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "payment to another chat does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c2",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "same id in another chat seen first does not hide this chat's payment",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 140,
+            "chat": "c2",
+            "kind": "text",
+            "from": "other"
+          }
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "stream replays a billed payment after leaving and reopening: no second bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        },
+        {
+          "billDismissed": true
+        },
+        {
+          "leave": true
+        },
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 200
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 150,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "stream replays a payment stored before the chat was opened: no bill",
+      "initial": {
+        "stored": [
+          {
+            "id": 41,
+            "ts": 90,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        ]
+      },
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 90,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "flag off: catch-up does not bill",
+      "initial": {
+        "flag": false
+      },
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 150,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "payment at the anchor's exact time bills",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 100,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    }
+  ]
+}

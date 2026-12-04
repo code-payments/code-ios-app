@@ -240,6 +240,11 @@ extension CurrencyCode {
         return container.mapValues { $0.sorted { ($0.count, $0) < ($1.count, $1) } }
     }()
 
+    /// Builds the symbol table now, so the first amount formatted on the main thread doesn't pay for it.
+    public static func prewarmSymbols() {
+        _ = lookupTable.count
+    }
+
     public var currencySymbols: [String] {
         CurrencyCode.lookupTable[self] ?? []
     }

@@ -53,7 +53,7 @@ public enum InviteLinkText {
     }
 
     /// `text` with every invite link replaced by ``placeholder``; everything else is left as it is.
-    public static func redacting(_ text: String, detector: LinkDetector = LinkDetector()) -> String {
+    public static func redacting(_ text: String, detector: LinkDetector = .shared) -> String {
         let invites = detector.webLinks(in: text).filter { isInviteLink($0.url) }
         guard !invites.isEmpty else { return text }
         let result = NSMutableString(string: text)

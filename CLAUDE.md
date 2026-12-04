@@ -75,6 +75,7 @@ skills as `/flipcash-design:<skill>`. Every worktree of this repo loads that ins
 - **Understand the context.** Before editing, read the callers and neighbors of what you change, and check module boundaries. If the right fix needs a refactor beyond the task, say so in the report instead of doing it.
 - **Done means the Before Committing checklist passes** ([code-style.md](.claude/docs/code-style.md#before-committing)).
   A change that touches UI, motion or haptics is also done only after `/flipcash-design:critique` runs on it and each finding is fixed or answered with a reason.
+- **A bug fix adds a regression test** that fails before the fix and passes after it. If the bug only reproduces on a device, the report says so and names the Loupe check that stands in for the test.
 - **Ask only when the answer would change what you build.** Otherwise pick the most reasonable reading, name it in the report, and keep going.
 
 ### End-of-run report
@@ -83,6 +84,19 @@ End every long run with three headings, in this order:
 - **Blocked on me** — decisions left open, approvals needed, anything the user must run (e.g. `AllTargets`). Write "Nothing" if empty.
 - **Changed** — files and commits, one line each.
 - **Found** — bugs, risks, or doc drift noticed along the way that were out of scope.
+
+### Pipeline
+
+Cross-platform work is coordinated from `code-payments/flipcash-client-orchestrator`, whose
+`docs/pipeline.md` sets the stages a change passes before its PR opens: verify, then parity when
+the change exists on both apps, hotspot-check when it touches shared logic (key derivation, curve
+math, transaction and intent building, Ed25519, Base58, amount models), then review. A session here
+does not load that file, so a brief from its `/route` lists the stages to run. Without a brief,
+verify the change and review it before opening a PR. Review may be skipped only when the whole diff
+is copy, a flag flip or config, and the report says so.
+
+End the report with one line per stage entered, `stage: <from> → <to>`, naming the skip rule for
+any skipped stage, e.g. `stage: verify → open PR (review skipped: config-only)`.
 
 ### Keeping Context Small
 

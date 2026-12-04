@@ -32,11 +32,12 @@ final class ChatKeyboardHandle: ChatComposerKeyboard {
     func raise() { screen?.focusComposer() }
 }
 
-/// Shows the received bill over the open chat when cash to the user lands on the live stream.
+/// Shows the received bill over the open chat when cash to the user arrives while the user watches it.
 ///
-/// The decision is `ChatCashBill.billAmount(for:in:)`. This owns what surrounds it: waiting for
-/// the verified state the bill's give operation needs, keeping a second payment out while the first
-/// is being prepared or shown, and handing the keyboard back when the bill closes.
+/// `ChatCashBill.Watch` decides which payments are owed a bill and `ChatCashBill.billAmount(for:in:)`
+/// whether it can show now. This owns what surrounds them: feeding the watch the screen, app and
+/// stream events, waiting for the verified state the bill's give operation needs, keeping a second
+/// payment out while the first is being prepared or shown, and handing the keyboard back.
 @MainActor
 final class ChatCashBillController {
 
@@ -66,42 +67,81 @@ final class ChatCashBillController {
     var keyboard: (any ChatComposerKeyboard)?
 
     private var phase: Phase = .idle
+    private var watch: ChatCashBill.Watch
     /// The message that earned the bill, recorded synchronously so the chat's receive haptic, which
     /// fires on the same transcript update, can skip it.
     private(set) var billedMessageID: MessageID?
 
     init(selfUserID: UserID) {
         self.selfUserID = selfUserID
+        self.watch = ChatCashBill.Watch(selfUserID: selfUserID)
         #if DEBUG
         registerDebugTrigger()
         #endif
     }
+
+    /// The server time of the current watch's first ping, or `nil` before it.
+    var watchAnchor: Date? { watch.anchor }
 
     /// Whether `messageID` is showing, or about to show, the bill, so the chat skips its own buzz.
     func isBilling(_ messageID: MessageID) -> Bool {
         billedMessageID == messageID
     }
 
-    /// Considers a message that reached the client as a live stream event. Catch-up never comes here.
-    func handleLive(_ messages: [ConversationMessage], in conversationID: ConversationID, countedThrough: MessageID?) {
-        for message in messages {
-            let context = ChatCashBill.Context(
-                source: .live,
-                selfUserID: selfUserID,
-                messageConversationID: conversationID,
-                openConversationID: openConversationID(),
-                countedThrough: countedThrough,
-                flagEnabled: isEnabled(),
-                somethingOnTop: somethingOnTop() || !isForeground(),
-                billBusy: phase != .idle || isBillShowing()
-            )
-            guard let amount = ChatCashBill.billAmount(for: message, in: context) else { continue }
-            billedMessageID = message.id
-            phase = .preparing(messageID: message.id)
-            Task { await prepareAndShow(amount, messageID: message.id, in: conversationID) }
-            // First one wins: the rest of the batch is dropped.
-            return
+    /// The chat on screen changed; `nil` when no chat is visible.
+    func chatBecameVisible(_ conversationID: ConversationID?) {
+        watch.chatBecameVisible(conversationID)
+    }
+
+    /// The app went to the background.
+    func appEnteredBackground() {
+        watch.appEnteredBackground()
+    }
+
+    /// The app came back to the foreground. A return from inactive alone changes nothing.
+    func appEnteredForeground() {
+        watch.appEnteredForeground()
+    }
+
+    /// The event stream pinged with the server's time.
+    func streamPinged(at serverTime: Date) {
+        watch.streamPinged(at: serverTime)
+    }
+
+    /// Considers messages the live stream delivered and the store just wrote. `storedThrough` is the
+    /// newest message id the store held for the chat before the write.
+    func handleLive(_ messages: [ConversationMessage], in conversationID: ConversationID, storedThrough: MessageID?) {
+        // First one that can show wins: the rest of the batch is dropped.
+        for message in watch.owedLive(messages, in: conversationID, storedThrough: storedThrough) {
+            if offer(message, in: conversationID) { return }
         }
+    }
+
+    /// Considers what a reconnect or gap-fill catch-up left in the store for `conversationID`, once
+    /// it finished writing. `storedSince` reads the chat's stored messages dated at or after a time.
+    func handleRecoveryCatchUp(in conversationID: ConversationID, storedSince: (Date) -> [ConversationMessage]) {
+        guard watch.conversationID == conversationID, let anchor = watch.anchor,
+              let message = watch.owedAfterCatchUp(stored: storedSince(anchor), in: conversationID)
+        else { return }
+        offer(message, in: conversationID)
+    }
+
+    /// Starts the bill for an owed payment if one can show now; `false` when it is suppressed.
+    @discardableResult
+    private func offer(_ message: ConversationMessage, in conversationID: ConversationID) -> Bool {
+        let context = ChatCashBill.Context(
+            selfUserID: selfUserID,
+            messageConversationID: conversationID,
+            openConversationID: openConversationID(),
+            flagEnabled: isEnabled(),
+            somethingOnTop: somethingOnTop() || !isForeground(),
+            billBusy: phase != .idle || isBillShowing()
+        )
+        guard let amount = ChatCashBill.billAmount(for: message, in: context) else { return false }
+        billedMessageID = message.id
+        phase = .preparing(messageID: message.id)
+        Task { await prepareAndShow(amount, messageID: message.id, in: conversationID) }
+        return true
     }
 
     private func prepareAndShow(_ amount: ExchangedFiat, messageID: MessageID, in conversationID: ConversationID) async {
@@ -110,6 +150,7 @@ final class ChatCashBillController {
         // Things may have moved during the wait: re-check what the decision checked.
         guard phase == .preparing(messageID: messageID) else { return }
         guard let state,
+              isEnabled(),
               openConversationID() == conversationID,
               !somethingOnTop(), isForeground(), !isBillShowing()
         else {
@@ -169,7 +210,7 @@ final class ChatCashBillController {
             date: .now,
             unreadSeq: 0
         )
-        handleLive([message], in: conversationID, countedThrough: nil)
+        handleLive([message], in: conversationID, storedThrough: nil)
     }
     #endif
 }

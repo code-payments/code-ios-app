@@ -1,6 +1,6 @@
 {
   "algorithm": "viewer-amount",
-  "source": "docs/specs/single-display-currency.md; Android LocalFiat.forViewer (code/cash), iOS ExchangedFiat.forViewer (main), 2026-10-23",
+  "source": "docs/specs/payments/single-display-currency.md; Android LocalFiat.forViewer (code/cash), iOS ExchangedFiat.forViewer (main), 2026-10-23",
   "note": "Restate a fiat amount in the display currency. rates are units per 1 USD. mint is usdf or other; settledUsd is the USD value fixed at settlement, present for usdf. expected.viewer.amount is rounded half-even to the display currency's minor units. converted false means the amount is shown as it moved, with no flag or code.",
   "minorDigits": {
     "USD": 2,

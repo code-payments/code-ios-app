@@ -46,10 +46,30 @@ enum TabBarItemStyle {
         badged: TabBarProfilePhoto.ItemImages?,
         colorScheme: ColorScheme
     ) -> TabBarProfilePhoto.ItemImages {
+        // Read from the home view's body and from the bar probe on every pass. One entry per tab,
+        // layout and scheme, redrawn whenever a different profile or badge rendition is passed.
+        let key = ItemKey(tab: tab, layout: layout, colorScheme: colorScheme)
+        let prerendered = profile ?? badged
+        if let cached = itemCache[key],
+           cached.prerendered?.normal === prerendered?.normal,
+           cached.prerendered?.selected === prerendered?.selected {
+            return cached.images
+        }
+        let images = renderItemImages(for: tab, layout: layout, prerendered: prerendered, colorScheme: colorScheme)
+        itemCache[key] = (prerendered, images)
+        return images
+    }
+
+    private static func renderItemImages(
+        for tab: HomeTab,
+        layout: HomeTabLayout,
+        prerendered: TabBarProfilePhoto.ItemImages?,
+        colorScheme: ColorScheme
+    ) -> TabBarProfilePhoto.ItemImages {
         let title = layout.title(for: tab)
         let ink = ink(for: colorScheme)
         let dim = unselectedOpacity(for: colorScheme)
-        if let prerendered = profile ?? badged {
+        if let prerendered {
             return TabBarProfilePhoto.ItemImages(
                 normal: compose(prerendered.normal, glyphAlpha: 1, title: title, titleAlpha: dim, ink: ink),
                 selected: compose(prerendered.selected, glyphAlpha: 1, title: title, titleAlpha: 1, ink: ink)
@@ -61,10 +81,33 @@ enum TabBarItemStyle {
         )
     }
 
+    private struct ItemKey: Hashable {
+        let tab: HomeTab
+        let layout: HomeTabLayout
+        let colorScheme: ColorScheme
+    }
+
+    private static var itemCache: [ItemKey: (prerendered: TabBarProfilePhoto.ItemImages?, images: TabBarProfilePhoto.ItemImages)] = [:]
+
     /// The image the bar's Large Content Viewer shows for `tab` in `layout` at accessibility text
     /// sizes: the selected glyph over its title at the system viewer's sizes, as a template the
     /// viewer tints.
     static func largeContentImage(for tab: HomeTab, layout: HomeTabLayout = .standard) -> UIImage {
+        let key = LargeContentKey(tab: tab, layout: layout)
+        if let cached = largeContentCache[key] { return cached }
+        let image = renderLargeContentImage(for: tab, layout: layout)
+        largeContentCache[key] = image
+        return image
+    }
+
+    private struct LargeContentKey: Hashable {
+        let tab: HomeTab
+        let layout: HomeTabLayout
+    }
+
+    private static var largeContentCache: [LargeContentKey: UIImage] = [:]
+
+    private static func renderLargeContentImage(for tab: HomeTab, layout: HomeTabLayout) -> UIImage {
         // The viewer takes its text from the item's title, which the bar leaves nil so its drawn
         // titles can dim, and draws a supplied image at the image's own size, so both go in here.
         let glyph = UIImage.icon(layout.icon(for: tab, isSelected: true)).withTintColor(.black)

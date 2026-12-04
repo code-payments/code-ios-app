@@ -1,6 +1,6 @@
 {
   "algorithm": "collection-funding",
-  "source": "docs/specs/group-collections.md (Funding a payment); Developer Notes node 14024:474; frames in sections 13961:399, 13982:78, 13956:56, 13956:101, 13952:57, 13996:199, 13973:78, 14004:320, 14012:375; 2026-11-19",
+  "source": "docs/specs/payments/group-collections.md (Funding a payment); Developer Notes node 14024:474; frames in sections 13961:399, 13982:78, 13956:56, 13956:101, 13952:57, 13996:199, 13973:78, 14004:320, 14012:375; 2026-11-19",
   "note": "Amounts are integer fiat micros (1e-6 of the request currency's major unit). fee = round(x * bps / 10000), gross_up = round(n / (1 - bps / 10000)), both half-up on micros. A balance under dust_floor_micros (half the minor unit) never funds. Funding order: selected, Dollars, others by balance ascending then id. legs, and the modal fee, describe the plan after any top-up. Display strings are the en-US English baseline in USD; Android says Google Pay where these say Apple Pay.",
   "constants": {
     "dollars_fee_bps": 0,

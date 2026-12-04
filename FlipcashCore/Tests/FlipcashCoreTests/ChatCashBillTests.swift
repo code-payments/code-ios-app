@@ -36,19 +36,16 @@ struct ChatCashBillTests {
     }
 
     private func context(
-        source: ChatCashBill.Source = .live,
         in conversation: ConversationID? = nil,
         open: ConversationID?? = nil,
-        countedThrough: MessageID? = MessageID(value: 5),
         flag: Bool = true,
         onTop: Bool = false,
         busy: Bool = false
     ) -> ChatCashBill.Context {
         ChatCashBill.Context(
-            source: source, selfUserID: me,
+            selfUserID: me,
             messageConversationID: conversation ?? chatA,
             openConversationID: open ?? chatA,
-            countedThrough: countedThrough,
             flagEnabled: flag, somethingOnTop: onTop, billBusy: busy
         )
     }
@@ -125,24 +122,6 @@ struct ChatCashBillTests {
         #expect(amount(cash(receiver: me), context(open: .some(nil))) == nil)
     }
 
-    // 7
-    @Test("Catch-up, delta and initial-load deliveries show nothing")
-    func catchUp() {
-        #expect(amount(cash(receiver: me), context(source: .catchUp)) == nil)
-    }
-
-    @Test("A re-delivery at or below the stored watermark shows nothing")
-    func redelivery() {
-        #expect(amount(cash(id: 5, receiver: me), context(countedThrough: MessageID(value: 5))) == nil)
-        #expect(amount(cash(id: 4, receiver: me), context(countedThrough: MessageID(value: 5))) == nil)
-        #expect(amount(cash(id: 6, receiver: me), context(countedThrough: MessageID(value: 5))) == 20)
-    }
-
-    @Test("The first message in an empty chat has no watermark and still counts")
-    func emptyChatFirstMessage() {
-        #expect(amount(cash(receiver: me), context(countedThrough: nil)) == 20)
-    }
-
     // 8, 9
     @Test("Anything over the chat, or the chat inside a sheet, drops the payment")
     func somethingOnTop() {
@@ -176,5 +155,87 @@ struct ChatCashBillTests {
         for message in [tip, request, sendBack] {
             #expect(amount(message, context()) == 20)
         }
+    }
+
+    // MARK: - Watch
+
+    private func payment(_ id: UInt64, at seconds: TimeInterval, from sender: UUID? = nil) -> ConversationMessage {
+        ConversationMessage(
+            id: MessageID(value: id), senderID: sender ?? them,
+            content: .cash(ExchangedFiat(nativeAmount: .usd(20), rate: .oneToOne)),
+            cashAction: .sent, cashReceiverID: sender == me ? them : me,
+            date: Date(timeIntervalSince1970: seconds), unreadSeq: id
+        )
+    }
+
+    /// A watch on `chatA`, anchored at 100 s unless `anchor` is nil.
+    private func watching(anchor: TimeInterval? = 100) -> ChatCashBill.Watch {
+        var watch = ChatCashBill.Watch(selfUserID: me)
+        watch.chatBecameVisible(chatA)
+        if let anchor { watch.streamPinged(at: Date(timeIntervalSince1970: anchor)) }
+        return watch
+    }
+
+    private func ids(_ messages: [ConversationMessage]) -> [UInt64] { messages.map(\.id.value) }
+
+    @Test("A live payment new to the device is owed, and only once")
+    func liveNewPayment() {
+        var watch = watching(anchor: nil)
+        #expect(ids(watch.owedLive([payment(6, at: 50)], in: chatA, storedThrough: MessageID(value: 5))) == [6])
+        #expect(watch.owedLive([payment(6, at: 50)], in: chatA, storedThrough: MessageID(value: 6)).isEmpty)
+    }
+
+    @Test("A live payment another writer stored first is owed only after the anchor")
+    func liveStoredFirst() {
+        var anchored = watching()
+        #expect(ids(anchored.owedLive([payment(6, at: 100)], in: chatA, storedThrough: MessageID(value: 6))) == [6])
+
+        var unanchored = watching(anchor: nil)
+        #expect(unanchored.owedLive([payment(6, at: 100)], in: chatA, storedThrough: MessageID(value: 6)).isEmpty)
+
+        var early = watching()
+        #expect(early.owedLive([payment(6, at: 99)], in: chatA, storedThrough: MessageID(value: 6)).isEmpty)
+    }
+
+    @Test("Catch-up owes the newest unseen payment after the anchor and marks the rest seen")
+    func catchUpNewest() {
+        var watch = watching()
+        let stored = [payment(4, at: 90), payment(5, at: 100), payment(6, at: 101), payment(7, at: 102, from: me)]
+        #expect(watch.owedAfterCatchUp(stored: stored, in: chatA)?.id.value == 6)
+        #expect(watch.owedAfterCatchUp(stored: stored, in: chatA) == nil)
+        #expect(watch.owedLive([payment(5, at: 100)], in: chatA, storedThrough: MessageID(value: 7)).isEmpty)
+    }
+
+    @Test("Catch-up owes nothing without an anchor or in another chat")
+    func catchUpNeedsAnchoredWatch() {
+        var unanchored = watching(anchor: nil)
+        #expect(unanchored.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA) == nil)
+        var other = watching()
+        #expect(other.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatB) == nil)
+    }
+
+    @Test("Backgrounding ends the watch; coming back starts a new one that needs its own ping")
+    func backgroundEndsWatch() {
+        var watch = watching()
+        watch.appEnteredBackground()
+        watch.appEnteredForeground()
+        #expect(watch.conversationID == chatA)
+        #expect(watch.anchor == nil)
+        #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA) == nil)
+    }
+
+    @Test("Returning from inactive without a background keeps the watch and its anchor")
+    func inactiveKeepsWatch() {
+        var watch = watching()
+        watch.appEnteredForeground()
+        #expect(watch.anchor == Date(timeIntervalSince1970: 100))
+        #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA)?.id.value == 6)
+    }
+
+    @Test("Seen is keyed by chat, so the same id in another chat stays owed")
+    func seenIsPerChat() {
+        var watch = watching()
+        _ = watch.owedLive([payment(6, at: 200)], in: chatB, storedThrough: MessageID(value: 5))
+        #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA)?.id.value == 6)
     }
 }
