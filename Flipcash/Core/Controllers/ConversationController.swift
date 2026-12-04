@@ -637,6 +637,9 @@ final class ConversationController {
     /// Debounced live-gap catch-ups, one per conversation: a detected gap waits briefly (a late
     /// out-of-order event may close it) before spending a `GetDelta`.
     @ObservationIgnored private var gapCatchUpTasks: [ConversationID: Task<Void, Never>] = [:]
+    /// Chats whose pending gap catch-up fills a stream sequence gap, so it may offer a recovered
+    /// bill. A catch-up scheduled after a local write failure is not one of these.
+    @ObservationIgnored private var gapBillOffers: Set<ConversationID> = []
     /// The observation of the notification extension's store-write signal, held while started.
     @ObservationIgnored private var extensionStoreWriteToken: AnyObject?
     /// The debounced reload a burst of extension store writes coalesces into.
@@ -889,7 +892,7 @@ final class ConversationController {
                 self.groupRosters?.apply(event)
                 self.applyPaymentRequests(event)
                 if case .needsCatchUp(let conversationID, _) = gap {
-                    self.scheduleGapCatchUp(conversationID)
+                    self.scheduleGapCatchUp(conversationID, offersRecoveredBill: true)
                 }
                 if case .viewerStateChanged = event {
                     self.syncArchiveCache()
@@ -1307,13 +1310,18 @@ final class ConversationController {
 
     /// A live event exposed a gap. Debounce briefly — a late out-of-order event may close it before we
     /// spend a round trip — then reconcile from the (possibly already-advanced) cursor.
-    private func scheduleGapCatchUp(_ conversationID: ConversationID) {
+    ///
+    /// - Parameter offersRecoveredBill: true only for a stream sequence gap. A catch-up that repairs
+    ///   a local write failure must not bill a payment another writer stored.
+    private func scheduleGapCatchUp(_ conversationID: ConversationID, offersRecoveredBill: Bool = false) {
+        if offersRecoveredBill { gapBillOffers.insert(conversationID) }
         gapCatchUpTasks[conversationID]?.cancel()
         gapCatchUpTasks[conversationID] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             await self?.catchUp(conversationID: conversationID)
-            await self?.offerRecoveredBill(in: conversationID, trigger: .gapFill)
+            guard let self, gapBillOffers.remove(conversationID) != nil else { return }
+            await offerRecoveredBill(in: conversationID, trigger: .gapFill)
         }
     }
 
@@ -1457,6 +1465,7 @@ final class ConversationController {
         readPointerSyncTasks.removeAll()
         gapCatchUpTasks.values.forEach { $0.cancel() }
         gapCatchUpTasks.removeAll()
+        gapBillOffers.removeAll()
         // A waiting sync is resumed, never dropped, so the screen awaiting it can finish.
         for conversationID in Array(catchUpInFlight.keys) {
             endCatchUp(conversationID)

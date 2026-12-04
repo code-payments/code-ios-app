@@ -9,6 +9,23 @@ import FlipcashCore
 import FlipcashStore
 @testable import Flipcash
 
+/// Refuses every store write while `refuses` is set.
+nonisolated private final class SwitchableWriteGuard: StoreWriteGuard, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _refuses = false
+
+    var refuses: Bool {
+        get { lock.withLock { _refuses } }
+        set { lock.withLock { _refuses = newValue } }
+    }
+
+    func begin() throws {
+        if refuses { throw StoreWriteRefused() }
+    }
+
+    func end() {}
+}
+
 /// The receive bill through `ConversationController`'s real write paths: a payment another writer
 /// stored first and then delivered live, and payments a stream drop leaves to catch-up.
 @MainActor
@@ -50,10 +67,10 @@ struct ChatCashBillCatchUpTests {
         let bills: ChatCashBillController
         var shown: [Session.BillDescription] = []
 
-        init(chat: ConversationID, me: UserID, messages: [ConversationMessage]) throws {
+        init(chat: ConversationID, me: UserID, messages: [ConversationMessage], writeGuard: any StoreWriteGuard = .none) throws {
             mock.feed = [Conversation(id: chat, members: [], lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 100), latestEventSequence: 40)]
             mock.messages = messages
-            database = try Database.makeTemp().database
+            database = try Database.makeTemp(writeGuard: writeGuard).database
             controller = ConversationController(
                 fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
                 contactNaming: MockDMContactNaming(),
@@ -206,6 +223,31 @@ struct ChatCashBillCatchUpTests {
         harness.mock.emit(live(text(42)))
         try await waitUntil { harness.shown.count == 1 }
         #expect(harness.bills.billedMessageID?.value == 41)
+    }
+
+    @Test("a catch-up after my own send fails to store does not bill a payment the extension stored")
+    func sendWriteFailureCatchUpDoesNotBill() async throws {
+        let writes = SwitchableWriteGuard()
+        let harness = try Harness(chat: chat, me: me, messages: (1...40).map(text), writeGuard: writes)
+        try await harness.start(chat: chat, pingAt: pingTime)
+        defer { harness.controller.stop() }
+
+        // Stored after the anchor and never delivered live, so a recovered bill would pick it up.
+        try harness.storeAsExtension([payment(41)], cursor: 40, in: chat)
+
+        // The server confirms my send, but storing the confirmed copy fails, which schedules a catch-up.
+        harness.mock.sendResult = ConversationMessage(
+            id: MessageID(value: 42), senderID: me, content: .text("mine"),
+            date: Date(timeIntervalSince1970: 42), unreadSeq: 42, eventSequence: 42
+        )
+        let fetchesBefore = harness.mock.deltaAfterSequences.count
+        writes.refuses = true
+        await harness.controller.send("mine", to: chat)
+        writes.refuses = false
+
+        try await waitUntil { harness.mock.deltaAfterSequences.count > fetchesBefore }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.shown.isEmpty, "only a reconnect or a stream sequence gap offers a recovered bill")
     }
 
     @Test("a payment sent before the watch's first ping does not bill on reconnect")
