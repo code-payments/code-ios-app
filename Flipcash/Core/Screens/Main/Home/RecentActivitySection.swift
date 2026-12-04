@@ -17,9 +17,13 @@ struct RecentActivitySection: View {
     var title: String = "Recent"
     /// How each row reads: today's rows, or the Money screen's group-first rows.
     var rowStyle: ActivityRow.Style = .standard
-    /// The footer button's label. When set, the header is plain text and this button, shown only
-    /// once there are rows, opens the history; when nil, the header opens it.
+    /// The footer button's label. When set, the header is plain text and this button opens the
+    /// history; when nil, the header opens it.
     var showMoreTitle: String? = nil
+    /// What VoiceOver reads for the footer button, naming where it goes.
+    var showMoreAccessibilityLabel: String? = nil
+    /// Whether the history holds more than `activities`; the footer button shows only then.
+    var hasMore: Bool = false
     /// Opens the full history — cross-token on the wallet, per-token on currency info.
     let onShowAll: () -> Void
 
@@ -56,10 +60,13 @@ struct RecentActivitySection: View {
                     .accessibilityIdentifier("recent-activity-row")
             }
 
-            if let showMoreTitle, !activities.isEmpty {
+            if let showMoreTitle, hasMore {
                 Button(showMoreTitle, action: onShowAll)
                     .buttonStyle(.subtleCompact)
-                    .padding(.top, 16)
+                    // The last row's own 12pt padding already sits above this, so 16pt to the
+                    // row's visible content is less than 16pt of padding.
+                    .padding(.top, 7)
+                    .accessibilityLabel(showMoreAccessibilityLabel ?? showMoreTitle)
                     .accessibilityIdentifier("recent-activity-see-more")
             }
         }

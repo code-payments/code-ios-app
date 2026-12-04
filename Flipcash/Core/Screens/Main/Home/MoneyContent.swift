@@ -12,6 +12,7 @@ enum MoneyHeaderContent {
     static let withdrawTitle = String(localized: "Withdraw", comment: "Money tab button")
     static let recentActivityTitle = String(localized: "Recent Activity", comment: "Money tab section header")
     static let seeMoreTitle = String(localized: "See More", comment: "Money tab button under recent activity that opens the full activity list")
+    static let seeMoreAccessibilityLabel = String(localized: "See all activity", comment: "Money tab: VoiceOver label for the See More button under recent activity")
 
     /// The line under the balance that opens the currencies held: "1 currency",
     /// "54 currencies".
