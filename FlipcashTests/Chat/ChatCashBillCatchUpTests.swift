@@ -250,6 +250,89 @@ struct ChatCashBillCatchUpTests {
         #expect(harness.shown.isEmpty, "only a reconnect or a stream sequence gap offers a recovered bill")
     }
 
+    @Test("a live payment whose write fails bills once when the catch-up stores it")
+    func liveWriteFailureCatchUpBills() async throws {
+        let writes = SwitchableWriteGuard()
+        let harness = try Harness(chat: chat, me: me, messages: (1...40).map(text), writeGuard: writes)
+        try await harness.start(chat: chat, pingAt: pingTime)
+        defer { harness.controller.stop() }
+
+        harness.mock.deltaBatches = [.init(messages: [payment(41)], checkpoint: 41)]
+        harness.mock.deltaHead = 41
+        // The refused write schedules a catch-up, which parks on the gate until writes work again.
+        harness.mock.holdDelta()
+        let fetches = harness.mock.deltaAfterSequences.count
+        writes.refuses = true
+        harness.mock.emit(live(payment(41)))
+        try await waitUntil(timeout: .seconds(10)) { harness.mock.deltaAfterSequences.count == fetches + 1 }
+        #expect(harness.shown.isEmpty)
+        writes.refuses = false
+        harness.mock.releaseDelta()
+
+        try await waitUntil(timeout: .seconds(10)) { harness.shown.count == 1 }
+        #expect(harness.bills.billedMessageID?.value == 41)
+
+        harness.shown.removeAll()
+        harness.bills.billDidClose()
+        harness.mock.emit(live(payment(41)))
+        try await harness.settle(with: text(42), in: chat)
+        #expect(harness.shown.isEmpty)
+    }
+
+    @Test("a gap fill whose batch fails to store bills once when the retry stores it")
+    func gapFillWriteFailureRetryBills() async throws {
+        let writes = SwitchableWriteGuard()
+        let harness = try Harness(chat: chat, me: me, messages: (1...40).map(text), writeGuard: writes)
+        try await harness.start(chat: chat, pingAt: pingTime)
+        defer { harness.controller.stop() }
+
+        harness.mock.deltaBatches = [.init(messages: [payment(41), text(42)], checkpoint: 42)]
+        harness.mock.deltaHead = 42
+        harness.mock.holdDelta()
+        let fetches = harness.mock.deltaAfterSequences.count
+        harness.mock.emit(live(text(42)))
+
+        // The gap fill's fetch fails to store; its retry parks on the gate until writes work again.
+        try await waitUntil(timeout: .seconds(10)) { harness.mock.deltaAfterSequences.count == fetches + 1 }
+        writes.refuses = true
+        harness.mock.releaseDelta()
+        harness.mock.holdDelta()
+        try await waitUntil(timeout: .seconds(10)) { harness.mock.deltaAfterSequences.count == fetches + 2 }
+        #expect(harness.shown.isEmpty)
+        writes.refuses = false
+        harness.mock.releaseDelta()
+
+        try await waitUntil(timeout: .seconds(10)) { harness.shown.count == 1 }
+        #expect(harness.bills.billedMessageID?.value == 41)
+    }
+
+    @Test("a reconnect whose catch-up batch fails to store bills once when the retry stores it")
+    func reconnectWriteFailureRetryBills() async throws {
+        let writes = SwitchableWriteGuard()
+        let harness = try Harness(chat: chat, me: me, messages: (1...40).map(text), writeGuard: writes)
+        try await harness.start(chat: chat, pingAt: pingTime)
+        defer { harness.controller.stop() }
+
+        harness.mock.emitConnectionState(.disconnected)
+        harness.mock.deltaBatches = [.init(messages: [payment(41)], checkpoint: 41)]
+        harness.mock.deltaHead = 41
+        harness.mock.holdDelta()
+        let fetches = harness.mock.deltaAfterSequences.count
+        harness.mock.emitConnectionState(.live)
+
+        try await waitUntil(timeout: .seconds(10)) { harness.mock.deltaAfterSequences.count == fetches + 1 }
+        writes.refuses = true
+        harness.mock.releaseDelta()
+        harness.mock.holdDelta()
+        try await waitUntil(timeout: .seconds(10)) { harness.mock.deltaAfterSequences.count == fetches + 2 }
+        #expect(harness.shown.isEmpty)
+        writes.refuses = false
+        harness.mock.releaseDelta()
+
+        try await waitUntil(timeout: .seconds(10)) { harness.shown.count == 1 }
+        #expect(harness.bills.billedMessageID?.value == 41)
+    }
+
     @Test("a payment sent before the watch's first ping does not bill on reconnect")
     func reconnectWithoutPingDoesNotBill() async throws {
         let harness = try Harness(chat: chat, me: me, messages: (1...40).map(text))

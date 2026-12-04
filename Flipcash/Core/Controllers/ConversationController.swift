@@ -956,12 +956,17 @@ final class ConversationController {
         // them rather than awaiting in series.
         async let feed: Void = loadFeed()
         let openConversationID = visibleConversationID
+        var openReachedHead = true
         if let openConversationID {
-            await syncTranscript(for: openConversationID, trigger: .reconnect)
+            openReachedHead = await syncTranscript(for: openConversationID, trigger: .reconnect)
         }
         await feed
         if let openConversationID {
             await offerRecoveredBill(in: openConversationID, trigger: .reconnect)
+            // A batch that failed to store is left to a retry, which offers what it stores.
+            if !openReachedHead {
+                scheduleGapCatchUp(openConversationID, offersRecoveredBill: true)
+            }
         }
         // Lobby updates sit outside the event log, so a reconnect can only reread them.
         await hostedLobbies?.refresh(hosted: hostedPrivateGroupIDs)
@@ -1311,8 +1316,9 @@ final class ConversationController {
     /// A live event exposed a gap. Debounce briefly — a late out-of-order event may close it before we
     /// spend a round trip — then reconcile from the (possibly already-advanced) cursor.
     ///
-    /// - Parameter offersRecoveredBill: true only for a stream sequence gap. A catch-up that repairs
-    ///   a local write failure must not bill a payment another writer stored.
+    /// - Parameter offersRecoveredBill: true for a stream sequence gap, a live write that failed before
+    ///   the bill watch saw it, or a retry of a reconnect or gap-fill catch-up. A catch-up that repairs
+    ///   my own outgoing write must not bill a payment another writer stored.
     private func scheduleGapCatchUp(_ conversationID: ConversationID, offersRecoveredBill: Bool = false) {
         if offersRecoveredBill { gapBillOffers.insert(conversationID) }
         gapCatchUpTasks[conversationID]?.cancel()
@@ -1320,6 +1326,8 @@ final class ConversationController {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             await self?.catchUp(conversationID: conversationID)
+            // A batch that failed to store rescheduled this task; its replacement owns the offer.
+            guard !Task.isCancelled else { return }
             guard let self, gapBillOffers.remove(conversationID) != nil else { return }
             await offerRecoveredBill(in: conversationID, trigger: .gapFill)
         }
@@ -2456,7 +2464,8 @@ final class ConversationController {
                 )
             } else {
                 store.reseatCursor((try? database.catchupCursor(conversationID: conversationID)) ?? 0, for: conversationID)
-                scheduleGapCatchUp(conversationID)
+                // The bill watch decides only after a successful write, so the catch-up is its only chance.
+                scheduleGapCatchUp(conversationID, offersRecoveredBill: true)
             }
             if outcome != .unchanged {
                 refreshFeedPreview(for: conversationID)
