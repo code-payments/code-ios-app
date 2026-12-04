@@ -354,19 +354,24 @@ final class ConversationController {
     private func newestCountingAsUnread(in conversation: Conversation) -> ConversationMessage? {
         guard let latest = conversation.lastMessage else { return nil }
         if latest.countsAsUnread(for: selfUserID) { return latest }
-        _ = messageRevision   // observe: the message under the payment can land after the row draws
-        return (try? database.newestMessageCountingAsUnread(conversationID: conversation.id, for: selfUserID)) ?? nil
+        let revision = messageRevision   // observe: the message under the payment can land after the row draws
+        return try? unreadReads.newest(in: conversation.id, revision: revision) {
+            try database.newestMessageCountingAsUnread(conversationID: conversation.id, for: selfUserID)
+        }
     }
 
     /// The stored share payments to someone else between the viewer's READ watermark and `newest`.
     /// Only a group holds any, so a DM skips the read.
     private func sharePaymentsToOthers(in conversation: Conversation, through newest: ConversationMessage?) -> Int {
         guard conversation.type == .group, let newest else { return 0 }
-        _ = messageRevision
+        let revision = messageRevision
         let after = conversation.selfReadPointer(for: selfUserID) ?? MessageID(value: 0)
-        return (try? database.sharePaymentsToOthersCount(
-            conversationID: conversation.id, after: after, through: newest.id, for: selfUserID
-        )) ?? 0
+        let range = UnreadReadMemo.Range(conversationID: conversation.id, after: after, through: newest.id)
+        return (try? unreadReads.sharePaymentsToOthers(over: range, revision: revision) {
+            try database.sharePaymentsToOthersCount(
+                conversationID: conversation.id, after: after, through: newest.id, for: selfUserID
+            )
+        }) ?? 0
     }
 
     /// Fetches the READ watermark's message when ``unreadCount(for:)`` can't be known without it,
@@ -399,8 +404,11 @@ final class ConversationController {
 
     /// The `unreadSeq` of a message this device stores.
     private func storedUnreadSeq(of messageID: MessageID, in conversationID: ConversationID) -> UInt64? {
-        _ = messageRevision   // observe: the watermark's message can land after the row draws
-        return ((try? database.message(id: messageID, conversationID: conversationID)) ?? nil)?.unreadSeq
+        let revision = messageRevision   // observe: the watermark's message can land after the row draws
+        let key = ReadWatermarkStamps.Key(conversationID: conversationID, messageID: messageID)
+        return try? unreadReads.storedUnreadSeq(of: key, revision: revision) {
+            try database.message(id: messageID, conversationID: conversationID)?.unreadSeq
+        }
     }
 
     /// The conversation for an id, hydrating it from the server when the feed
@@ -642,6 +650,7 @@ final class ConversationController {
     @ObservationIgnored private var messageLoadsInFlight: Set<ConversationID> = []
     @ObservationIgnored private let receiptSettle = ReceiptSettleGate()
     @ObservationIgnored private let watermarkStamps = ReadWatermarkStamps()
+    @ObservationIgnored private let unreadReads = UnreadReadMemo()
 
     /// The session's chat drafts, wired by `SessionContainer` after construction — the controller
     /// is built before the container has finished assembling, and the tests build it without one.
