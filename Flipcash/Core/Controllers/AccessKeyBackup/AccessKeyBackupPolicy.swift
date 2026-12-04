@@ -29,7 +29,6 @@ nonisolated enum AccessKeyBackupMethod: String, Sendable {
     case screenshot
     case screenshotConfirmed = "screenshot_confirmed"
     case settings
-    case login
 }
 
 /// The Access Key backup rules (spec A1, A2), as pure functions so both apps can share the vectors.

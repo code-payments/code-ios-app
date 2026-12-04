@@ -54,7 +54,6 @@ struct AccessKeyBackupPolicyTests {
         #expect(AccessKeyBackupMethod.screenshot.rawValue == "screenshot")
         #expect(AccessKeyBackupMethod.screenshotConfirmed.rawValue == "screenshot_confirmed")
         #expect(AccessKeyBackupMethod.settings.rawValue == "settings")
-        #expect(AccessKeyBackupMethod.login.rawValue == "login")
     }
 
     // MARK: - A2 funding -
