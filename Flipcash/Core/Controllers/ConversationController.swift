@@ -958,7 +958,7 @@ final class ConversationController {
         }
         await feed
         if let openConversationID {
-            await offerRecoveredBill(in: openConversationID)
+            await offerRecoveredBill(in: openConversationID, trigger: .reconnect)
         }
         // Lobby updates sit outside the event log, so a reconnect can only reread them.
         await hostedLobbies?.refresh(hosted: hostedPrivateGroupIDs)
@@ -966,10 +966,10 @@ final class ConversationController {
 
     /// Hands the bill watch what a reconnect or gap-fill catch-up left stored for the chat, once no
     /// catch-up of it is still writing.
-    private func offerRecoveredBill(in conversationID: ConversationID) async {
+    private func offerRecoveredBill(in conversationID: ConversationID, trigger: ChatCashBillController.RecoveryTrigger) async {
         guard let chatCashBills else { return }
         await catchUpSettled(conversationID)
-        chatCashBills.handleRecoveryCatchUp(in: conversationID) { since in
+        chatCashBills.handleRecoveryCatchUp(in: conversationID, trigger: trigger) { since in
             do {
                 return try database.messages(conversationID: conversationID, since: since)
             } catch {
@@ -1313,7 +1313,7 @@ final class ConversationController {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             await self?.catchUp(conversationID: conversationID)
-            await self?.offerRecoveredBill(in: conversationID)
+            await self?.offerRecoveredBill(in: conversationID, trigger: .gapFill)
         }
     }
 

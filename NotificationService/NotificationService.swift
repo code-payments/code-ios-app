@@ -14,6 +14,12 @@ import FlipcashCore
 import FlipcashAPI
 import FlipcashStore
 
+/// The receive bill's trace of what a push wrote to the chat store.
+nonisolated private let receiveBillLog = os.Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? "com.flipcash.app.ios.NotificationService",
+    category: "flipcash.notification-service"
+)
+
 /// Rewrites contact pushes to use the user's local contact name, and renders
 /// "Sent You Cash" pushes as communication notifications carrying the sender's
 /// avatar.
@@ -511,7 +517,7 @@ final class NotificationService: UNNotificationServiceExtension {
             guard !messages.isEmpty else {
                 // The fetch came back empty but the push still carried a message. Write that one
                 // rather than nothing.
-                await persist(ChatStoreWrite(preview: merge(fetched: [], embedded: embedded), delta: delta), for: conversationID, account: account)
+                await persist(ChatStoreWrite(preview: merge(fetched: [], embedded: embedded), delta: delta), for: conversationID, isGroup: isGroup, account: account)
                 return deliver()
             }
             func items(_ branding: [PublicKey: MintBrandingInfo]) -> [ChatItem] {
@@ -534,7 +540,7 @@ final class NotificationService: UNNotificationServiceExtension {
             // roughly 100 ms of checkpoint — but after delivery there is nothing keeping the process
             // alive, and being suspended mid-write while holding the App Group store's lock is the
             // case iOS kills with `0xdead10cc`.
-            await persist(ChatStoreWrite(preview: merge(fetched: messages, embedded: embedded), delta: delta), for: conversationID, account: account)
+            await persist(ChatStoreWrite(preview: merge(fetched: messages, embedded: embedded), delta: delta), for: conversationID, isGroup: isGroup, account: account)
             deliver()
             // After `deliver()`, beside the branding, so neither delays the banner. Best-effort: iOS
             // may end the extension before the photo lands, which leaves nothing in the store. The
@@ -561,7 +567,7 @@ final class NotificationService: UNNotificationServiceExtension {
             // fetch on open. The store write does not fall back, because the embedded message needs
             // no transport: an offline device still lands the message the push carried.
             ExtensionReporting.capture(error, reason: "Notification preview prefetch failed")
-            await persist(ChatStoreWrite(preview: merge(fetched: [], embedded: embedded), delta: nil), for: conversationID, account: account)
+            await persist(ChatStoreWrite(preview: merge(fetched: [], embedded: embedded), delta: nil), for: conversationID, isGroup: isGroup, account: account)
             deliver()
         }
     }
@@ -753,6 +759,7 @@ final class NotificationService: UNNotificationServiceExtension {
     private static func persist(
         _ write: ChatStoreWrite,
         for conversationID: ConversationID,
+        isGroup: Bool,
         account: UserAccount
     ) async {
         // Nothing to write: no rows and no cursor to advance. Opening the store to write nothing
@@ -783,6 +790,9 @@ final class NotificationService: UNNotificationServiceExtension {
                 switch outcome {
                 case .wrote:
                     ExtensionReporting.breadcrumb("store write: \(outcome)")
+                    // The extension has no swift-log bootstrap, so this goes to the unified log
+                    // directly. Ids and the chat kind only: never amounts or message text.
+                    receiveBillLog.info("Receive bill push stored rows chatID=\(conversationID.description, privacy: .public) chatKind=\(isGroup ? "group" : "dm", privacy: .public) messageIDs=\(write.messages.map { "\($0.id)" }.joined(separator: ","), privacy: .public) cursor=\(write.cursor, privacy: .public)")
                     // A running app never sees this process's writes on its own; the signal is what
                     // tells it to re-read the store.
                     ChatStoreWriteNotification.post()

@@ -90,45 +90,116 @@ final class ChatCashBillController {
 
     /// The chat on screen changed; `nil` when no chat is visible.
     func chatBecameVisible(_ conversationID: ConversationID?) {
-        watch.chatBecameVisible(conversationID)
+        changeWatch(cause: "chatVisible") { $0.chatBecameVisible(conversationID) }
     }
 
     /// The app went to the background.
     func appEnteredBackground() {
-        watch.appEnteredBackground()
+        changeWatch(cause: "background") { $0.appEnteredBackground() }
     }
 
     /// The app came back to the foreground. A return from inactive alone changes nothing.
     func appEnteredForeground() {
-        watch.appEnteredForeground()
+        changeWatch(cause: "foreground") { $0.appEnteredForeground() }
     }
 
     /// The event stream pinged with the server's time.
     func streamPinged(at serverTime: Date) {
+        let hadAnchor = watch.anchor != nil
         watch.streamPinged(at: serverTime)
+        guard !hadAnchor, let conversationID = watch.conversationID, let anchor = watch.anchor else { return }
+        logger.info("Receive bill anchor set", metadata: [
+            "chatID": "\(conversationID)",
+            "chatKind": "\(chatKind(conversationID))",
+            "anchor": "\(Self.timestamp(anchor))",
+            "fromFirstPing": "true",
+        ])
     }
 
     /// Considers messages the live stream delivered and the store just wrote. `storedThrough` is the
     /// newest message id the store held for the chat before the write.
     func handleLive(_ messages: [ConversationMessage], in conversationID: ConversationID, storedThrough: MessageID?) {
         // First one that can show wins: the rest of the batch is dropped.
-        for message in watch.owedLive(messages, in: conversationID, storedThrough: storedThrough) {
-            if offer(message, in: conversationID) { return }
+        var billed = false
+        for decision in watch.decideLive(messages, in: conversationID, storedThrough: storedThrough) {
+            let verdict: String
+            if !decision.unseen {
+                verdict = "alreadySeen"
+            } else if !decision.new && !decision.afterAnchor {
+                verdict = "storedBeforeAnchor"
+            } else if !decision.paid {
+                verdict = "notPaid"
+            } else if billed {
+                verdict = "batchAlreadyBilled"
+            } else {
+                let outcome = offer(decision.message, in: conversationID)
+                billed = outcome == .billed
+                verdict = outcome.rawValue
+            }
+            logger.info("Receive bill live decision", metadata: [
+                "chatID": "\(conversationID)",
+                "chatKind": "\(chatKind(conversationID))",
+                "messageID": "\(decision.message.id)",
+                "messageTime": "\(Self.timestamp(decision.message.date))",
+                "storedThrough": "\(storedThrough.map { "\($0)" } ?? "none")",
+                "storedBefore": "\(!decision.new)",
+                "seen": "\(!decision.unseen)",
+                "afterAnchor": "\(decision.afterAnchor)",
+                "anchor": "\(watch.conversationID == conversationID ? Self.timestamp(watch.anchor) : "notWatched")",
+                "verdict": "\(verdict)",
+            ])
         }
+    }
+
+    /// What started a recovery catch-up.
+    enum RecoveryTrigger: String {
+        case reconnect
+        case gapFill
     }
 
     /// Considers what a reconnect or gap-fill catch-up left in the store for `conversationID`, once
     /// it finished writing. `storedSince` reads the chat's stored messages dated at or after a time.
-    func handleRecoveryCatchUp(in conversationID: ConversationID, storedSince: (Date) -> [ConversationMessage]) {
-        guard watch.conversationID == conversationID, let anchor = watch.anchor,
-              let message = watch.owedAfterCatchUp(stored: storedSince(anchor), in: conversationID)
-        else { return }
-        offer(message, in: conversationID)
+    func handleRecoveryCatchUp(
+        in conversationID: ConversationID,
+        trigger: RecoveryTrigger,
+        storedSince: (Date) -> [ConversationMessage]
+    ) {
+        guard watch.conversationID == conversationID, let anchor = watch.anchor else {
+            logger.info("Receive bill recovered decision skipped", metadata: [
+                "chatID": "\(conversationID)",
+                "chatKind": "\(chatKind(conversationID))",
+                "trigger": "\(trigger.rawValue)",
+                "watching": "\(watch.conversationID == conversationID)",
+                "anchor": "\(Self.timestamp(watch.anchor))",
+            ])
+            return
+        }
+        let decision = watch.decideAfterCatchUp(stored: storedSince(anchor), in: conversationID)
+        let outcome = decision.owed.map { offer($0, in: conversationID) }
+        logger.info("Receive bill recovered decision", metadata: [
+            "chatID": "\(conversationID)",
+            "chatKind": "\(chatKind(conversationID))",
+            "trigger": "\(trigger.rawValue)",
+            "anchor": "\(Self.timestamp(anchor))",
+            "candidateIDs": "\(decision.candidateIDs.map { "\($0)" }.joined(separator: ","))",
+            "billedID": "\(outcome == .billed ? decision.owed.map { "\($0.id)" } ?? "none" : "none")",
+            "owedID": "\(decision.owed.map { "\($0.id)" } ?? "none")",
+            "verdict": "\(outcome?.rawValue ?? "nothingOwed")",
+        ])
     }
 
-    /// Starts the bill for an owed payment if one can show now; `false` when it is suppressed.
-    @discardableResult
-    private func offer(_ message: ConversationMessage, in conversationID: ConversationID) -> Bool {
+    /// Whether an owed payment got the bill, or the first reason it was suppressed.
+    private enum OfferOutcome: String {
+        case billed
+        case suppressedFlagOff
+        case suppressedChatNotOpen
+        case suppressedSomethingOnTop
+        case suppressedBillBusy
+        case suppressedNotPaid
+    }
+
+    /// Starts the bill for an owed payment if one can show now.
+    private func offer(_ message: ConversationMessage, in conversationID: ConversationID) -> OfferOutcome {
         let context = ChatCashBill.Context(
             selfUserID: selfUserID,
             messageConversationID: conversationID,
@@ -137,11 +208,52 @@ final class ChatCashBillController {
             somethingOnTop: somethingOnTop() || !isForeground(),
             billBusy: phase != .idle || isBillShowing()
         )
-        guard let amount = ChatCashBill.billAmount(for: message, in: context) else { return false }
+        guard let amount = ChatCashBill.billAmount(for: message, in: context) else {
+            if !context.flagEnabled { return .suppressedFlagOff }
+            if context.openConversationID != conversationID { return .suppressedChatNotOpen }
+            if context.somethingOnTop { return .suppressedSomethingOnTop }
+            if context.billBusy { return .suppressedBillBusy }
+            return .suppressedNotPaid
+        }
         billedMessageID = message.id
         phase = .preparing(messageID: message.id)
         Task { await prepareAndShow(amount, messageID: message.id, in: conversationID) }
-        return true
+        return .billed
+    }
+
+    // MARK: - Decision log -
+
+    /// The kind of a chat, for telling a group from a DM in the log.
+    var conversationType: (ConversationID) -> ConversationType? = { _ in nil }
+
+    private func chatKind(_ conversationID: ConversationID) -> String {
+        conversationType(conversationID).map { "\($0)" } ?? "unknown"
+    }
+
+    private static func timestamp(_ date: Date?) -> String {
+        date?.ISO8601Format(.init(includingFractionalSeconds: true)) ?? "none"
+    }
+
+    /// Applies a screen or app change to the watch and logs the watch it ended and the one it started.
+    private func changeWatch(cause: String, _ change: (inout ChatCashBill.Watch) -> Void) {
+        let before = watch.conversationID
+        change(&watch)
+        let after = watch.conversationID
+        guard before != after else { return }
+        if let before {
+            logger.info("Receive bill watch ended", metadata: [
+                "chatID": "\(before)",
+                "chatKind": "\(chatKind(before))",
+                "cause": "\(cause)",
+            ])
+        }
+        if let after {
+            logger.info("Receive bill watch started", metadata: [
+                "chatID": "\(after)",
+                "chatKind": "\(chatKind(after))",
+                "cause": "\(cause)",
+            ])
+        }
     }
 
     private func prepareAndShow(_ amount: ExchangedFiat, messageID: MessageID, in conversationID: ConversationID) async {

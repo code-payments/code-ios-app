@@ -183,8 +183,9 @@ struct ReceiveBillCatchUpVectorTests {
                 try write(catchUp.messages)
                 switch catchUp.trigger {
                 case "reconnect", "gapFill":
+                    let trigger: ChatCashBillController.RecoveryTrigger = catchUp.trigger == "reconnect" ? .reconnect : .gapFill
                     for chat in [conversationID("c1"), conversationID("c2")] {
-                        bills.handleRecoveryCatchUp(in: chat) { since in
+                        bills.handleRecoveryCatchUp(in: chat, trigger: trigger) { since in
                             (try? self.database.messages(conversationID: chat, since: since)) ?? []
                         }
                     }
