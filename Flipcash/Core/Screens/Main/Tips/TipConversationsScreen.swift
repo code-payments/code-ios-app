@@ -339,16 +339,26 @@ struct TipConversationsScreen: View {
                 .accessibilityIdentifier("chat-search-button")
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            if showsGroupMoney {
-                ShellHeaderCrossfade(tab: .chat, alignment: .center) {
-                    NewChatButton()
-                } outgoing: { _ in
-                    ShellProfileAvatar()
-                }
+        if showsGroupMoney {
+            // The blue circle is the button's own fill, so the bar's glass stays off behind it.
+            if #available(iOS 26.0, *) {
+                ToolbarItem(placement: .topBarTrailing) { groupMoneyNewChatButton }
+                    .sharedBackgroundVisibility(.hidden)
             } else {
-                NewChatButton()
+                ToolbarItem(placement: .topBarTrailing) { groupMoneyNewChatButton }
             }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { NewChatButton() }
+        }
+    }
+
+    private var groupMoneyNewChatButton: some View {
+        ShellHeaderCrossfade(tab: .chat, alignment: .center) {
+            NewChatButton()
+                // A bar Button insets its label 6pt a side even with the glass hidden; plain drops it so the circle sits where the avatar does.
+                .buttonStyle(.plain)
+        } outgoing: { _ in
+            ShellProfileAvatar()
         }
     }
 
@@ -470,11 +480,24 @@ struct NewChatButton: View {
             router.push(ChatListComposeRoute.destination(showsGroupMoney: showsGroupMoney))
         } label: {
             // Bar items get their glass from the system on iOS 26, so this
-            // carries no button style of its own.
-            Self.glyph
+            // carries no button style of its own. Under Group Money the face is
+            // its own blue circle and the bar hides the glass.
+            if showsGroupMoney {
+                Self.blueGlyph
+            } else {
+                Self.glyph
+            }
         }
         .accessibilityLabel(showsGroupMoney ? "New group" : "New chat")
         .accessibilityIdentifier("new-chat-button")
+    }
+
+    /// The Group Money face: the glyph on a solid blue circle, sized to the 44pt glass item it
+    /// replaces (node 13729:670).
+    static var blueGlyph: some View {
+        glyph
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(Color.blue))
     }
 
     /// The button's face, which the Money tab's bar also draws while it fades in over Groups.
