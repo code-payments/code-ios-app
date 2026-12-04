@@ -264,4 +264,11 @@ struct AccessKeyBackupCoordinatorTests {
         coordinator.setGroupMoneyFlow(false)
         #expect(coordinator.allowsAddMoneyPushAsk)
     }
+
+    @Test("B2 row 21: an inline Add Money success's ask follows the Add Money rule; other flows ask")
+    func inlineAsk_byOrigin() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        #expect(!coordinator.allowsPushAsk(after: .addMoney))
+        #expect(coordinator.allowsPushAsk(after: .transaction))
+    }
 }

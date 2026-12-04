@@ -256,7 +256,8 @@ final class AddMoneyAmountViewModel {
                 setButtonState: { actionButtonState = $0 },
                 updatePostTransaction: { session.updatePostTransaction() },
                 finish: { dismiss() },
-                prompt: session.transactionNotificationPrompt
+                prompt: session.transactionNotificationPrompt,
+                origin: .addMoney
             )
         case .pending:
             onProceed(.init(amount: amount, method: .phantom, depositRef: depositRef, elapsed: inlineWindow))

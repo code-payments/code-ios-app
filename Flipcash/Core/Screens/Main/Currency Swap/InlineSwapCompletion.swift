@@ -165,13 +165,14 @@ enum InlineSuccess {
         setButtonState: (ButtonState) -> Void,
         updatePostTransaction: () -> Void,
         finish: () async -> Void,
-        prompt: TransactionNotificationPrompt
+        prompt: TransactionNotificationPrompt,
+        origin: TransactionNotificationPrompt.Origin = .transaction
     ) async {
         setButtonState(.success)
         try? await Task.sleep(for: hold)
         updatePostTransaction()
         await finish()
-        prompt.request()
+        prompt.request(origin)
     }
 }
 
@@ -184,18 +185,27 @@ enum InlineSuccess {
 @MainActor
 final class TransactionNotificationPrompt {
 
-    /// Whether a request is waiting to be presented.
-    private(set) var pending = false
-
-    /// Records that the flow just exited after an in-place success.
-    func request() {
-        pending = true
+    /// Which flow made the request, since Add Money has its own Access Key rule (spec B2).
+    enum Origin: Equatable {
+        case transaction
+        case addMoney
     }
 
-    /// Takes the waiting request, returning whether there was one.
-    func consume() -> Bool {
-        defer { pending = false }
-        return pending
+    /// The flow whose request is waiting to be presented, if any.
+    private(set) var origin: Origin?
+
+    /// Whether a request is waiting to be presented.
+    var pending: Bool { origin != nil }
+
+    /// Records that the flow just exited after an in-place success.
+    func request(_ origin: Origin = .transaction) {
+        self.origin = origin
+    }
+
+    /// Takes the waiting request, returning its origin if there was one.
+    func consume() -> Origin? {
+        defer { origin = nil }
+        return origin
     }
 }
 

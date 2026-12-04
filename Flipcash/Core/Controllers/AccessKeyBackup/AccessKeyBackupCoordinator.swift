@@ -81,6 +81,14 @@ final class AccessKeyBackupCoordinator {
         )
     }
 
+    /// Whether the ask held after an in-place success may present, by the flow that made it.
+    func allowsPushAsk(after origin: TransactionNotificationPrompt.Origin) -> Bool {
+        switch origin {
+        case .transaction: allowsPushAsk
+        case .addMoney: allowsAddMoneyPushAsk
+        }
+    }
+
     // MARK: - Inputs -
 
     /// Records whether the shell is the Group Money UI, the only flow the prompt applies to.
