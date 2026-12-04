@@ -282,6 +282,9 @@ extension BetaFlags {
         case chatCashBill
         case groupMoneyUI
         case leftAlignedTabBar
+        #if DEBUG
+        case forceOnrampOff
+        #endif
 
         var id: String {
             localizedTitle
@@ -299,6 +302,10 @@ extension BetaFlags {
                 return "Group Money UI"
             case .leftAlignedTabBar:
                 return "Left-Aligned Tab Bar"
+            #if DEBUG
+            case .forceOnrampOff:
+                return "Force Onramp Off"
+            #endif
             }
         }
 
@@ -314,6 +321,10 @@ extension BetaFlags {
                 return "If enabled, staff accounts and unlocked devices get Groups and Money in place of the home tabs."
             case .leftAlignedTabBar:
                 return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center. Needs Group Money UI on."
+            #if DEBUG
+            case .forceOnrampOff:
+                return "Debug builds only. If enabled, Apple Pay through Coinbase is never offered, even with Enable Coinbase on, so the USDC deposit paths show."
+            #endif
             }
         }
 
@@ -325,6 +336,9 @@ extension BetaFlags {
             case .chatCashBill:   return .publicBeta
             case .groupMoneyUI:   return .developer
             case .leftAlignedTabBar: return .developer
+            #if DEBUG
+            case .forceOnrampOff: return .developer
+            #endif
             }
         }
 
@@ -337,6 +351,9 @@ extension BetaFlags {
             case .chatCashBill:   return true
             case .groupMoneyUI:   return false
             case .leftAlignedTabBar: return false
+            #if DEBUG
+            case .forceOnrampOff: return false
+            #endif
             }
         }
 

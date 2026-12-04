@@ -65,6 +65,9 @@ extension AppRouter {
         /// USDC → USDF deposit address screen. Shows the user's authority
         /// pubkey — wallets derive the USDC ATA from it on send.
         case usdcDepositAddress
+        /// Deposit USDC from the Money tab's Add Money (5.2): no amount card, and the way back
+        /// returns to Money.
+        case moneyDeposit
 
         // Settings flow
         /// The Settings list, opened from the gear on the You tab.
@@ -189,7 +192,7 @@ extension AppRouter {
                  .currencyCreationSummary, .currencyCreationWizard,
                  .transactionHistory, .marketCapExplainer, .topCommunityChats, .currencySendAmount, .currencySendRecipient, .activity, .transactionDetails, .give,
                  .buyCurrency, .convertCurrency,
-                 .withdrawCurrency, .depositCurrency, .usdcDepositEducation, .usdcDepositAddress:
+                 .withdrawCurrency, .depositCurrency, .usdcDepositEducation, .usdcDepositAddress, .moneyDeposit:
                 return .balance
             case .settings, .accountInfo, .editProfile, .editBio, .editFeaturedGroups, .changeCoverPicture,
                  .changeDisplayName, .changeProfilePicture, .username,
@@ -233,6 +236,7 @@ extension AppRouter {
             case .depositCurrency:              "depositCurrency"
             case .usdcDepositEducation:         "usdcDepositEducation"
             case .usdcDepositAddress:           "usdcDepositAddress"
+            case .moneyDeposit:                 "moneyDeposit"
             case .settings:                     "settings"
             case .accountInfo:                  "accountInfo"
             case .editProfile:                  "editProfile"
@@ -330,7 +334,7 @@ extension AppRouter {
                 return isSetupStep ? "setup" : "settings"
             case .activity,
                  .discoverCurrencies, .walletCurrencies, .currencyCreationSummary, .currencyCreationWizard,
-                 .usdcDepositEducation, .usdcDepositAddress,
+                 .usdcDepositEducation, .usdcDepositAddress, .moneyDeposit,
                  .settings, .accountInfo, .editProfile, .editBio, .editFeaturedGroups, .changeCoverPicture,
                  .changeDisplayName, .changeProfilePicture,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,

@@ -303,18 +303,14 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Money actions
 
-    @Test("6.1 Add Money opens the sheet the wallet's Add Money opens today")
-    func addMoney_matchesToday() {
+    @Test("6.1 Add Money pushes Deposit USDC directly, with no Add Dollars With picker (Q5)")
+    func addMoney_pushesUsdcDeposit() {
         let router = AppRouter()
         router.activeTabStack = .balance
         MoneyAction.addMoney.perform(on: router)
 
-        let today = AppRouter()
-        today.activeTabStack = .balance
-        today.presentAddMoney(.general, source: .balance)
-
-        #expect(router.presentedSheet != nil)
-        #expect(router.presentedSheet == today.presentedSheet)
+        #expect(router[.balance] == Self.path(.moneyDeposit))
+        #expect(router.presentedSheet == nil)
     }
 
     @Test("6.2 Withdraw pushes the withdraw flow the wallet's Withdraw tile pushes today")
