@@ -14,6 +14,7 @@ struct NotificationsOffCard: View {
     @Environment(BetaFlags.self) private var betaFlags
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var model = NotificationsCardModel()
 
@@ -37,10 +38,10 @@ struct NotificationsOffCard: View {
                 )
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
-                .transition(.opacity)
+                .transition(transition)
             }
         }
-        .animation(.spring(duration: 0.3, bounce: 0), value: isVisible)
+        .animation(isVisible ? Self.entrance : Self.exit, value: isVisible)
         .onChange(of: status, initial: true) { _, status in
             model.observe(status)
         }
@@ -57,6 +58,16 @@ struct NotificationsOffCard: View {
             }
             model.refresh()
         }
+    }
+
+    /// Settles in from the list's top edge; bounce 0 because the list below tracks the inset.
+    private static let entrance: Animation = .spring(duration: 0.3, bounce: 0)
+    /// About 25% quicker than the entrance, as an exit is.
+    private static let exit: Animation = .spring(duration: 0.22, bounce: 0)
+
+    /// Scale and fade from the top edge; under Reduce Motion, the fade alone.
+    private var transition: AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.95, anchor: .top).combined(with: .opacity)
     }
 
     private func openNotificationSettings() {
