@@ -24,7 +24,6 @@ final class AccessKeyBackupPromptModel {
     /// Whether the static screenshot hint is replaced by "Took a Screenshot Instead?" (A6a).
     private(set) var showsScreenshotLink = false
 
-    @ObservationIgnored private var hasRefusedTap = false
     @ObservationIgnored private let dependencies: Dependencies
 
     /// What the prompt calls out to, injectable so the flow can be tested.
@@ -32,6 +31,9 @@ final class AccessKeyBackupPromptModel {
         var photosAccess: () -> PhotosAccess
         var requestPhotosAccess: () async -> PhotosAccess
         var writeImage: () async throws -> Void
+        /// Reads the persisted refused-tap marker, which survives iOS relaunching the app.
+        var hasRefusedTap: () -> Bool
+        var setRefusedTap: (Bool) -> Void
         var pause: (_ milliseconds: Int) async -> Void = { try? await Task.delay(milliseconds: $0) }
         var backedUp: (AccessKeyBackupMethod) -> Void
         var finished: () -> Void
@@ -71,10 +73,10 @@ final class AccessKeyBackupPromptModel {
         }
     }
 
-    /// The app returned to the foreground with the prompt showing.
+    /// The prompt appeared or the app returned to the foreground with it showing.
     func appDidBecomeActive() async {
         guard buttonState.isNormal else { return }
-        guard AccessKeySavePolicy.writesOnForeground(dependencies.photosAccess(), afterRefusedTap: hasRefusedTap) else { return }
+        guard AccessKeySavePolicy.writesOnForeground(dependencies.photosAccess(), afterRefusedTap: dependencies.hasRefusedTap()) else { return }
         await run(.write)
     }
 
@@ -90,10 +92,10 @@ final class AccessKeyBackupPromptModel {
             await write()
 
         case .stay:
-            hasRefusedTap = true
+            dependencies.setRefusedTap(true)
 
         case .failedToSave(let showsScreenshotLink):
-            hasRefusedTap = true
+            dependencies.setRefusedTap(true)
             if showsScreenshotLink {
                 self.showsScreenshotLink = true
             }
@@ -125,6 +127,7 @@ final class AccessKeyBackupPromptModel {
 
     private func succeed(method: AccessKeyBackupMethod) async {
         buttonState = .loading
+        dependencies.setRefusedTap(false)
         dependencies.backedUp(method)
         await dependencies.pause(150)
         buttonState = .success

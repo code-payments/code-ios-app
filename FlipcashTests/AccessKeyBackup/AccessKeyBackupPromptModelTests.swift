@@ -22,6 +22,8 @@ struct AccessKeyBackupPromptModelTests {
         var access: PhotosAccess
         var answer: PhotosAccess
         var writeFails = false
+        /// Stands in for the persisted marker, so a second model reads it as a relaunch would.
+        var refusedTap = false
         var requests = 0
         var writes = 0
         var methods: [AccessKeyBackupMethod] = []
@@ -44,6 +46,8 @@ struct AccessKeyBackupPromptModelTests {
                     self.writes += 1
                     if self.writeFails { throw WriteFailure() }
                 },
+                hasRefusedTap: { self.refusedTap },
+                setRefusedTap: { self.refusedTap = $0 },
                 pause: { _ in },
                 backedUp: { self.methods.append($0) },
                 finished: { self.finished += 1 }
@@ -125,12 +129,46 @@ struct AccessKeyBackupPromptModelTests {
         #expect(fake.finished == 0)
     }
 
-    @Test("A4 step 5: a foreground with no refused tap does not write")
+    @Test("Row 9: the relaunch iOS forces after the Settings change writes without a tap")
+    func row9Relaunch() async {
+        let fake = Fake(access: .denied)
+        await fake.model().saveTapped()
+        #expect(fake.refusedTap)
+
+        fake.access = .authorized
+        let relaunched = fake.model()
+        await relaunched.appDidBecomeActive()
+
+        #expect(fake.writes == 1)
+        #expect(fake.methods == [.photos])
+        #expect(fake.finished == 1)
+        #expect(!fake.refusedTap)
+    }
+
+    @Test("Row 8: Don't Allow on the native prompt sets the marker")
+    func row8SetsMarker() async {
+        let fake = Fake(access: .notDetermined, answer: .denied)
+        await fake.model().saveTapped()
+        #expect(fake.refusedTap)
+    }
+
+    @Test("Row 6: a foreground or relaunch with no refused tap does not write")
     func foregroundWithoutTap() async {
         let fake = Fake(access: .authorized)
         let model = fake.model()
         await model.appDidBecomeActive()
+        await fake.model().appDidBecomeActive()
         #expect(fake.writes == 0)
+    }
+
+    @Test("A4 step 5: a screenshot clears the marker")
+    func screenshotClearsMarker() async {
+        let fake = Fake(access: .denied)
+        let model = fake.model()
+        await model.saveTapped()
+        model.dialogItem = nil
+        await model.screenshotTaken()
+        #expect(!fake.refusedTap)
     }
 
     @Test("Row 12: a screenshot backs up and finishes")
@@ -189,6 +227,7 @@ struct AccessKeyBackupPromptModelTests {
         dialog.actions[0].action()
         while fake.finished == 0 { await Task.yield() }
         #expect(fake.methods == [.screenshotConfirmed])
+        #expect(!fake.refusedTap)
     }
 
     @Test("Row 14c: denied shows Failed to Save; the hint stays static")

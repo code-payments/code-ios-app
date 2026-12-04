@@ -32,7 +32,8 @@ final class AccessKeyBackupCoordinator {
 
     @ObservationIgnored private var directPaymentHolds = 0
     @ObservationIgnored private var directPaymentTailEnd: Date?
-    @ObservationIgnored private let owner: PublicKey
+    /// The signed-in account the record belongs to.
+    @ObservationIgnored let owner: PublicKey
     @ObservationIgnored private let store: any AccessKeyBackupStoring
     @ObservationIgnored private let now: () -> Date
 
@@ -171,6 +172,7 @@ final class AccessKeyBackupCoordinator {
     /// Puts the account back to owing a backup, so the prompt can be exercised on a device.
     func resetForTesting() {
         AccountManager.debugResetAccessKeyBackupRecord(for: owner)
+        AccessKeyRefusedTapMarker(owner: owner).set(false)
         record = .required
         isAwaitingForegroundAfterPrompt = false
         evaluate()

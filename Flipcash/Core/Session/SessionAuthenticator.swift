@@ -694,6 +694,8 @@ final class SessionAuthenticator {
         // another account's Coinbase orders.
         CoinbaseOrderEmail.unverifiedEmail = nil
 
+        AccessKeyRefusedTapMarker.clear()
+
         pendingOnboarding = nil
         state = .loggedOut
         requiresForceLogout = false

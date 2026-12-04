@@ -70,7 +70,8 @@ struct AccessKeyBackupPromptScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
             Task { await model.screenshotTaken() }
         }
-        .onChange(of: scenePhase) { _, phase in
+        // `initial` covers the cold launch iOS forces when the Photos setting changes.
+        .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active else { return }
             Task { await model.appDidBecomeActive() }
         }
@@ -110,7 +111,8 @@ extension AccessKeyBackupPromptModel.Dependencies {
 
     /// Photos and the coordinator, as the running app uses them.
     static func live(mnemonic: MnemonicPhrase, coordinator: AccessKeyBackupCoordinator) -> Self {
-        Self(
+        let marker = AccessKeyRefusedTapMarker(owner: coordinator.owner)
+        return Self(
             photosAccess: {
                 PhotosAccess(PHPhotoLibrary.authorizationStatus(for: .addOnly))
             },
@@ -125,6 +127,8 @@ extension AccessKeyBackupPromptModel.Dependencies {
                 #endif
                 try await PhotoLibrary.saveSecretRecoveryPhraseSnapshot(for: mnemonic)
             },
+            hasRefusedTap: { marker.isSet },
+            setRefusedTap: { marker.set($0) },
             backedUp: { [weak coordinator] method in
                 coordinator?.recordBackup(method: method)
             },
