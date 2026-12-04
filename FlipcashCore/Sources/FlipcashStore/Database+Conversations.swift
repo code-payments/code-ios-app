@@ -216,6 +216,15 @@ nonisolated extension Database {
         return try rows.map { conversationMessage(from: $0) }.compactMap { $0 }
     }
 
+    /// Every stored message dated at or after `since`, oldest-first by id, whatever wrote it.
+    public func messages(conversationID: ConversationID, since: Date) throws -> [ConversationMessage] {
+        let m = ConversationMessageTable()
+        let rows = try reader.prepareRowIterator(
+            m.table.filter(m.conversationId == conversationID.data && m.date >= since.timeIntervalSinceReferenceDate).order(m.id.asc)
+        )
+        return try rows.map { conversationMessage(from: $0) }.compactMap { $0 }
+    }
+
     /// Every message in the half-open id interval `(after, through]`, oldest-first — the window a
     /// read-pointer advance just crossed. A nil `after` means the pointer had never been set, so the
     /// whole stored history up to `through` counts as newly read. Stops at a history gap, since rows

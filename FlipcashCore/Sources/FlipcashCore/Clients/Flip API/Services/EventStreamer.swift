@@ -24,6 +24,8 @@ public enum EventStreamConnectionState: Sendable {
     /// updates flow from here on, and any before it went unsent, so re-read the archived groups.
     /// Reported again after a reconnect, whose re-sent follow is acknowledged anew.
     case followingArchive
+    /// A ping arrived carrying the server's time. Reported for every such ping, after `.live`.
+    case pinged(serverTime: Date)
 }
 
 /// Owns the single per-user bidirectional event stream (`event.v1 StreamEvents`)
@@ -300,6 +302,9 @@ public actor EventStreamer {
         // The same proof of life marks the connection delivering — once per
         // connection — so the consumer can refetch the window a drop left.
         reportConnection(live: true)
+        if ping.hasTimestamp {
+            connectionStateContinuation.yield(.pinged(serverTime: ping.timestamp.date))
+        }
 
         let timeout = pingTracker.receivedPing(updatedTimeout: Int(ping.pingDelay.seconds))
         schedulePingTimeout(seconds: timeout)

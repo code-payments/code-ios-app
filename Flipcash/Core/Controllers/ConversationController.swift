@@ -517,7 +517,10 @@ final class ConversationController {
     /// suppress foreground banners for the open chat; never drives a view, so
     /// it's excluded from observation.
     @ObservationIgnored var visibleConversationID: ConversationID? {
-        didSet { updateArchiveFollow() }
+        didSet {
+            updateArchiveFollow()
+            chatCashBills?.chatBecameVisible(visibleConversationID)
+        }
     }
 
     /// Whether the Archived screen is on screen, set by it while visible. With
@@ -610,6 +613,8 @@ final class ConversationController {
     @ObservationIgnored private var hasAppliedCache = false
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var connectionStateTask: Task<Void, Never>?
+    /// The latest reconnect refetch; each waits for the one before it.
+    @ObservationIgnored private var reconnectRefetchTask: Task<Void, Never>?
     /// Whether the event stream has been seen `.live` at least once. The first
     /// `.live` is the initial connection (the feed/transcript are already loaded
     /// by `start()` and the screen), so it's skipped; every `.live` after it is a
@@ -911,10 +916,18 @@ final class ConversationController {
                 switch state {
                 case .live:
                     if self.hasSeenStreamLive {
-                        await self.refetchAfterReconnect()
+                        // Not awaited, so the pings behind it reach the bill watch when they arrive:
+                        // a ping read late could anchor a watch that began after it.
+                        let previous = self.reconnectRefetchTask
+                        self.reconnectRefetchTask = Task {
+                            await previous?.value
+                            await self.refetchAfterReconnect()
+                        }
                     } else {
                         self.hasSeenStreamLive = true
                     }
+                case .pinged(let serverTime):
+                    self.chatCashBills?.streamPinged(at: serverTime)
                 case .followingArchive:
                     self.archiveFollow.noteFollowAcknowledged()
                     // The stream carries archived groups from here, so the groups read now can't
@@ -939,12 +952,35 @@ final class ConversationController {
         // @MainActor (store mutations stay serial) but their network calls run off-main, so overlap
         // them rather than awaiting in series.
         async let feed: Void = loadFeed()
-        if let visibleConversationID {
-            await syncTranscript(for: visibleConversationID, trigger: .reconnect)
+        let openConversationID = visibleConversationID
+        if let openConversationID {
+            await syncTranscript(for: openConversationID, trigger: .reconnect)
         }
         await feed
+        if let openConversationID {
+            await offerRecoveredBill(in: openConversationID)
+        }
         // Lobby updates sit outside the event log, so a reconnect can only reread them.
         await hostedLobbies?.refresh(hosted: hostedPrivateGroupIDs)
+    }
+
+    /// Hands the bill watch what a reconnect or gap-fill catch-up left stored for the chat, once no
+    /// catch-up of it is still writing.
+    private func offerRecoveredBill(in conversationID: ConversationID) async {
+        guard let chatCashBills else { return }
+        await catchUpSettled(conversationID)
+        chatCashBills.handleRecoveryCatchUp(in: conversationID) { since in
+            do {
+                return try database.messages(conversationID: conversationID, since: since)
+            } catch {
+                logger.error("Failed to read stored messages for the receive bill", metadata: [
+                    "conversationID": "\(conversationID)",
+                    "error": "\(error)",
+                ])
+                ErrorReporting.captureError(error, reason: "Failed to read stored messages for the receive bill")
+                return []
+            }
+        }
     }
 
     // MARK: - Event-log catch-up
@@ -1167,6 +1203,7 @@ final class ConversationController {
     /// or reorder what was just reloaded. `catchUpInFlight` folds a foreground refresh that overlaps
     /// a reconnect's own catch-up of the same conversation into one more run after it.
     func handleForeground() {
+        chatCashBills?.appEnteredForeground()
         if !reloadedForForeground {
             reloadFromDatabase()
         }
@@ -1195,6 +1232,7 @@ final class ConversationController {
     /// the next `handleForeground()` fetches again instead of joining it, and stops the held feed
     /// heads counting until a feed read seats them again.
     func handleBackground() {
+        chatCashBills?.appEnteredBackground()
         feedLoadInterrupted = feedLoadTask != nil
         reloadedForForeground = false
         heldHeads.drop()
@@ -1275,6 +1313,7 @@ final class ConversationController {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             await self?.catchUp(conversationID: conversationID)
+            await self?.offerRecoveredBill(in: conversationID)
         }
     }
 
@@ -1412,6 +1451,8 @@ final class ConversationController {
         streamTask = nil
         connectionStateTask?.cancel()
         connectionStateTask = nil
+        reconnectRefetchTask?.cancel()
+        reconnectRefetchTask = nil
         readPointerSyncTasks.values.forEach { $0.cancel() }
         readPointerSyncTasks.removeAll()
         gapCatchUpTasks.values.forEach { $0.cancel() }
@@ -2397,7 +2438,7 @@ final class ConversationController {
             if outcome.succeeded {
                 commitReconciled(pairs, in: conversationID)
                 receipts.countReceived(reconciled, countedThrough: countedThrough, delivery: .live)
-                chatCashBills?.handleLive(reconciled, in: conversationID, countedThrough: countedThrough)
+                chatCashBills?.handleLive(reconciled, in: conversationID, storedThrough: countedThrough)
                 photoPrefetcher?.handleLive(
                     reconciled,
                     in: conversationID,

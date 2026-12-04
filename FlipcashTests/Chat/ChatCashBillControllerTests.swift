@@ -86,7 +86,7 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat
         let (controller, _) = make(keyboardUp: false, probe: probe)
 
-        controller.handleLive([cash()], in: chat, countedThrough: MessageID(value: 1))
+        controller.handleLive([cash()], in: chat, storedThrough: MessageID(value: 1))
         await settle(probe)
 
         let bill = try #require(probe.shown.first)
@@ -102,7 +102,7 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat
         let (controller, keyboard) = make(keyboardUp: true, probe: probe)
 
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         await settle(probe)
         #expect(keyboard.lowered == 1)
         #expect(!keyboard.isUp)
@@ -117,7 +117,7 @@ struct ChatCashBillControllerTests {
     func closeRestoresOnce() async {
         let probe = Probe(); probe.open = chat
         let (controller, keyboard) = make(keyboardUp: true, probe: probe)
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         await settle(probe)
 
         closeBill(probe, controller)
@@ -131,7 +131,7 @@ struct ChatCashBillControllerTests {
     func keyboardDownStaysDown() async {
         let probe = Probe(); probe.open = chat
         let (controller, keyboard) = make(keyboardUp: false, probe: probe)
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         await settle(probe)
         closeBill(probe, controller)
 
@@ -144,7 +144,7 @@ struct ChatCashBillControllerTests {
     func backgroundedDoesNotRestore() async {
         let probe = Probe(); probe.open = chat
         let (controller, keyboard) = make(keyboardUp: true, probe: probe)
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         await settle(probe)
 
         probe.foreground = false
@@ -161,12 +161,12 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat
         let (controller, _) = make(keyboardUp: false, probe: probe)
 
-        controller.handleLive([cash(id: 10)], in: chat, countedThrough: nil)
+        controller.handleLive([cash(id: 10)], in: chat, storedThrough: nil)
         // Still waiting on verified state: the bill is not up yet.
-        controller.handleLive([cash(id: 11)], in: chat, countedThrough: MessageID(value: 10))
+        controller.handleLive([cash(id: 11)], in: chat, storedThrough: MessageID(value: 10))
         await settle(probe)
         // Showing.
-        controller.handleLive([cash(id: 12)], in: chat, countedThrough: MessageID(value: 11))
+        controller.handleLive([cash(id: 12)], in: chat, storedThrough: MessageID(value: 11))
         await settle(probe)
         #expect(probe.shown.count == 1)
 
@@ -181,7 +181,7 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat; probe.onTop = true
         let (controller, keyboard) = make(keyboardUp: true, probe: probe)
 
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         await settle(probe)
 
         #expect(probe.shown.isEmpty)
@@ -193,7 +193,7 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat
         let (controller, keyboard) = make(keyboardUp: true, probe: probe)
 
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         probe.onTop = true
         await settle(probe)
 
@@ -206,7 +206,7 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat; probe.verified = nil
         let (controller, _) = make(keyboardUp: false, probe: probe)
 
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         await settle(probe)
 
         #expect(probe.shown.isEmpty)
@@ -217,16 +217,16 @@ struct ChatCashBillControllerTests {
     func notQualifying() async {
         let probe = Probe(); probe.open = otherChat
         let (controller, _) = make(keyboardUp: false, probe: probe)
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         #expect(probe.gate == nil)
 
         probe.open = nil
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         #expect(probe.gate == nil)
 
         probe.open = chat
         controller.isEnabled = { false }
-        controller.handleLive([cash()], in: chat, countedThrough: nil)
+        controller.handleLive([cash()], in: chat, storedThrough: nil)
         #expect(probe.gate == nil)
         #expect(probe.shown.isEmpty)
     }
@@ -237,7 +237,7 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat
         let (controller, _) = make(keyboardUp: false, probe: probe)
 
-        controller.handleLive([cash(id: 10)], in: chat, countedThrough: nil)
+        controller.handleLive([cash(id: 10)], in: chat, storedThrough: nil)
 
         #expect(controller.isBilling(MessageID(value: 10)))
         #expect(!controller.isBilling(MessageID(value: 11)))
@@ -249,7 +249,7 @@ struct ChatCashBillControllerTests {
         let probe = Probe(); probe.open = chat; probe.onTop = true
         let (controller, _) = make(keyboardUp: false, probe: probe)
 
-        controller.handleLive([cash(id: 10)], in: chat, countedThrough: nil)
+        controller.handleLive([cash(id: 10)], in: chat, storedThrough: nil)
 
         #expect(!controller.isBilling(MessageID(value: 10)))
     }
