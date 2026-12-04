@@ -1180,9 +1180,13 @@ struct ConversationScreen: View {
         afterKeyboardLowered {
             Task {
                 // With no balance there is no sheet; the Request screen adds the money and pays, and
-                // shows Finishing Payment while it lands (1.1-1.3, 2.1).
-                if await requestPayFlow.start(id, sessionContainer: sessionContainer, router: router) == .fundedByTopUp {
+                // shows Finishing Payment while it lands (1.1-1.3, 2.1). Short with Apple Pay off, the
+                // Request screen offers a USDC deposit instead (1.2).
+                switch await requestPayFlow.start(id, sessionContainer: sessionContainer, router: router) {
+                case .fundedByTopUp, .needsDeposit:
                     paymentRequestDetails = PaymentRequestSelection(id: id, paysOnOpen: true)
+                case .ready, .nothingToPay, .closed, .failed, .noBalance:
+                    break
                 }
             }
         }

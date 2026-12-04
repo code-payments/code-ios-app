@@ -43,6 +43,9 @@ final class PaymentRequestPayment {
         /// No balance funds the collection, so no sheet opened: the Request screen's button adds
         /// the money with Apple Pay and pays instead (1.1, 2.1).
         case fundedByTopUp
+        /// The balances can't cover the collection and Apple Pay isn't offered, so no sheet opened:
+        /// the Request screen offers a USDC deposit instead (1.2).
+        case needsDeposit(UsdcDepositSuggestion)
     }
 
     /// What the viewer pays: an unpaid share of a split, or a collection's fixed amount in the
@@ -99,6 +102,7 @@ final class PaymentRequestPayment {
     @ObservationIgnored private let fundingStore: CollectionFundingStore
     @ObservationIgnored private let fundingExecutor: CollectionFundingExecutor
     @ObservationIgnored private let fundsCollections: () -> Bool
+    @ObservationIgnored private let onrampOffered: () -> Bool
     @ObservationIgnored private let topUpper: any CollectionTopUpping
     @ObservationIgnored private let submissionTimeout: Duration
     @ObservationIgnored private var intentID: Data?
@@ -115,6 +119,7 @@ final class PaymentRequestPayment {
         topUpper: (any CollectionTopUpping)? = nil,
         fundingStore: CollectionFundingStore? = nil,
         fundsCollections: (() -> Bool)? = nil,
+        onrampOffered: (() -> Bool)? = nil,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         deliveryInterval: Duration = CollectionFundingExecutor.deliveryInterval,
         clock: @escaping () -> Date = Date.init
@@ -143,6 +148,7 @@ final class PaymentRequestPayment {
         self.fundsCollections = fundsCollections ?? {
             BetaFlags.shared.showsGroupMoneyUI(isStaff: BetaFlags.shared.staffStanding(of: session))
         }
+        self.onrampOffered = onrampOffered ?? { session.hasCoinbaseOnramp }
         self.selectedBalance = sessionContainer.ratesController.resolveInitialBalance(mint: nil, session: session)
     }
 
@@ -199,8 +205,18 @@ final class PaymentRequestPayment {
         request?.collection != nil && fundsCollections()
     }
 
-    /// How the payment would be funded from the balances held now, or nil when it can't be planned.
-    var fundingPlan: CollectionFundingPlan? {
+    /// What the planner reads for this collection: the amount in the request's currency, the rate to
+    /// it, and every balance restated in it.
+    private struct FundingInputs {
+        let fiat: FiatAmount
+        let rate: Rate
+        let selected: String?
+        let lastPaid: String?
+        let balances: [CollectionFundingBalance]
+    }
+
+    /// The planner's inputs from the balances held now, or nil when the collection can't be planned.
+    private var fundingInputs: FundingInputs? {
         guard fundsCollection, let request, let payable,
               let fiat = payableFiat(payable, of: request),
               let rate = ratesController.rate(for: fiat.currency) else { return nil }
@@ -230,15 +246,53 @@ final class PaymentRequestPayment {
         }
         let selected = pickedCurrency.map(\.base58).flatMap(named)
         let lastPaid = fundingStore.lastPaidCurrency.flatMap(named)
+        return FundingInputs(fiat: fiat, rate: rate, selected: selected, lastPaid: lastPaid, balances: inputs)
+    }
+
+    /// How the payment would be funded from the balances held now, or nil when it can't be planned.
+    var fundingPlan: CollectionFundingPlan? {
+        guard let inputs = fundingInputs else { return nil }
+        let minorDigits = inputs.fiat.currency.maximumFractionDigits
         return try? planCollectionFunding(
-            amountMicros: Self.micros(fiat.value),
-            minorDigits: fiat.currency.maximumFractionDigits,
-            minimumTopUpMicros: Self.minimumTopUpMicros(rate: rate, minorDigits: fiat.currency.maximumFractionDigits),
-            selected: selected,
-            lastPaid: lastPaid,
-            dollars: dollars,
-            balances: inputs
+            amountMicros: Self.micros(inputs.fiat.value),
+            minorDigits: minorDigits,
+            minimumTopUpMicros: Self.minimumTopUpMicros(rate: inputs.rate, minorDigits: minorDigits),
+            selected: inputs.selected,
+            lastPaid: inputs.lastPaid,
+            dollars: PublicKey.usdf.base58,
+            balances: inputs.balances
         )
+    }
+
+    /// Whether Apple Pay can add money here: the onramp is on for this viewer.
+    var offersOnramp: Bool { onrampOffered() }
+
+    /// The USDC deposit that would let the balances held now pay this collection, or nil when they
+    /// already cover it, the onramp is offered instead, or the request isn't a collection.
+    func depositSuggestion() -> UsdcDepositSuggestion? {
+        guard !offersOnramp, let inputs = fundingInputs else { return nil }
+        let currency = inputs.fiat.currency
+        do {
+            return try suggestUsdcDeposit(
+                amountMicros: Self.micros(inputs.fiat.value),
+                currency: currency,
+                usdRate: currency == .usd ? 1 : inputs.rate.fx,
+                selected: inputs.selected,
+                lastPaid: inputs.lastPaid,
+                dollars: PublicKey.usdf.base58,
+                balances: inputs.balances
+            )
+        } catch {
+            ErrorReporting.captureError(error, reason: "USDC deposit suggestion failed", metadata: ["currency": currency.rawValue])
+            return nil
+        }
+    }
+
+    /// The request's currency and its rate per US dollar, for restating a landed deposit.
+    var depositCurrency: (currency: CurrencyCode, usdRate: Decimal)? {
+        guard let inputs = fundingInputs else { return nil }
+        let currency = inputs.fiat.currency
+        return (currency, currency == .usd ? 1 : inputs.rate.fx)
     }
 
     /// The plan as the sheet's fee line and Payment Details draw it.
@@ -452,7 +506,7 @@ final class PaymentRequestPayment {
         case .nothingToPay where hasPaidCollection:
             // ALREADY_PAID: the attempt whose outcome was unknown landed, so don't pay again.
             return .success
-        case .nothingToPay, .closed, .failed, .noBalance, .fundedByTopUp: return .failed
+        case .nothingToPay, .closed, .failed, .noBalance, .fundedByTopUp, .needsDeposit: return .failed
         }
     }
 

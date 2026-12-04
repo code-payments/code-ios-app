@@ -37,6 +37,9 @@ struct PaymentRequestDetailsScreen: View {
     @State private var isUpdating = false
     @State private var verificationViewModel: OnrampVerification?
     @State private var didPayOnOpen = false
+    /// The deposit the Select Payment Method tray offers, set when Pay finds the balances short and
+    /// Apple Pay isn't offered (1.2).
+    @State private var depositSuggestion: UsdcDepositSuggestion?
 
     var body: some View {
         Group {
@@ -319,6 +322,8 @@ struct PaymentRequestDetailsScreen: View {
             switch preparation {
             case .ready, .noBalance, .fundedByTopUp:
                 break
+            case .needsDeposit(let suggestion):
+                depositSuggestion = suggestion
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
             }
@@ -468,7 +473,7 @@ final class PaymentRequestPayFlow {
     /// The Request screen's button when no balance funds the collection, so the button adds the
     /// money itself (1.1, 2.1); nil when a balance funds any of it and Pay opens the sheet.
     func inPlaceTopUp(for requestID: PaymentRequestID) -> CollectionPaymentSheetContent.RequestTopUp? {
-        guard let payment, payment.requestID == requestID, payment.fundsCollection else { return nil }
+        guard let payment, payment.requestID == requestID, payment.fundsCollection, payment.offersOnramp else { return nil }
         return payment.fundingSheet?.requestTopUp
     }
 
@@ -489,7 +494,9 @@ final class PaymentRequestPayFlow {
     /// A payable share the viewer has nothing to pay with gets the "No Balance Yet" dialog instead of
     /// the sheet; a collection no balance funds opens nothing and returns
     /// ``PaymentRequestPayment/Preparation/fundedByTopUp``, for the Request screen's button to add
-    /// the money and pay; a closed request still reads "Request Closed". `requests` replaces the
+    /// the money and pay; one the balances can't cover with Apple Pay off returns
+    /// ``PaymentRequestPayment/Preparation/needsDeposit(_:)`` for the Request screen to offer a USDC
+    /// deposit; a closed request still reads "Request Closed". `requests` replaces the
     /// session's store and `payment` the payment the flow would build, for tests.
     @discardableResult
     func start(
@@ -532,7 +539,7 @@ final class PaymentRequestPayFlow {
         let payment = payment(for: requestID, sessionContainer: sessionContainer, requests: requests, injected: injected)
         let preparation = await payment.prepare()
         guard preparation == .ready else { return .prepared(preparation) }
-        guard payment.fundsCollection, payment.fundingSheet?.requestTopUp != nil else {
+        guard payment.fundsCollection, payment.offersOnramp, payment.fundingSheet?.requestTopUp != nil else {
             return .prepared(present(payment, sessionContainer: sessionContainer, router: router))
         }
         guard await verified() else { return .notVerified }
@@ -588,8 +595,12 @@ final class PaymentRequestPayFlow {
     }
 
     /// Opens the sheet for a payable share, or the "No Balance Yet" dialog when there's nothing to
-    /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1).
+    /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1),
+    /// and nor does one the balances can't cover while Apple Pay is off, which asks for a deposit (1.2).
     private func present(_ payment: PaymentRequestPayment, sessionContainer: SessionContainer, router: AppRouter) -> PaymentRequestPayment.Preparation {
+        if payment.fundsCollection, let suggestion = payment.depositSuggestion() {
+            return .needsDeposit(suggestion)
+        }
         if payment.fundsCollection, payment.fundingSheet?.requestTopUp != nil {
             return .fundedByTopUp
         }
