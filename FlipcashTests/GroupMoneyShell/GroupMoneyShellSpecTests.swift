@@ -851,6 +851,39 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Currencies as the card stack
 
+    @Test("8.13a flag on: the Recent Activity header is plain text, and See More sits under the rows")
+    func moneyActivity_seeMoreUnderRows() async throws {
+        let (window, _) = try await Self.hostedMoney(activities: 2)
+        defer { window.isHidden = true }
+
+        #expect(try await Self.activityRowCount(in: window) == 2)
+        let header = try await Self.frame(ofHeader: MoneyHeaderContent.recentActivityTitle, in: window)
+        let seeMore = try await Self.frame(identified: "recent-activity-see-more", in: window)
+        #expect(seeMore.minY > header.maxY, "header \(header), See More \(seeMore)")
+        let headerButton = Self.elements(in: window).first {
+            $0.accessibilityLabel == MoneyHeaderContent.recentActivityTitle && $0.accessibilityTraits.contains(.button)
+        }
+        #expect(headerButton == nil, "the header still reads as a button")
+    }
+
+    @Test("8.13b flag on: with no activity, there is no See More")
+    func moneyActivity_noSeeMoreWhenEmpty() async throws {
+        let (window, _) = try await Self.hostedMoney(activities: 0)
+        defer { window.isHidden = true }
+
+        _ = try await Self.frame(of: "No activity yet", in: window)
+        #expect(Self.element(identified: "recent-activity-see-more", in: window) == nil)
+    }
+
+    @Test("8.13c flag off: today's wallet keeps its tappable header and has no See More")
+    func standardActivity_noSeeMore() async throws {
+        let (window, _) = try await Self.hostedMoney(activities: 6, showsGroupMoney: false)
+        defer { window.isHidden = true }
+
+        #expect(try await Self.activityRowCount(in: window) == 3)
+        #expect(Self.element(identified: "recent-activity-see-more", in: window) == nil)
+    }
+
     @Test("8.14 flag on: the currencies screen shows each currency held as a card in today's stack")
     func currencies_showCardStack() async throws {
         let (window, container) = try await Self.hostedCurrencies()
