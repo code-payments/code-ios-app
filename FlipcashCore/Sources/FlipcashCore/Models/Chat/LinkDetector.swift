@@ -32,6 +32,9 @@ public struct LinkDetector {
 
     private let detector: NSDataDetector?
 
+    /// One detector reused across calls and threads, which `NSRegularExpression` documents as safe for concurrent matching.
+    public nonisolated(unsafe) static let shared = LinkDetector()
+
     public init() {
         detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
     }

@@ -32,6 +32,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             SensitiveKeyRedactor(),
             PatternRedactor(),
         ])
+        // Started before Container() so the symbol table is built off main before the first rows format amounts.
+        Task.detached(priority: .userInitiated) { CurrencyCode.prewarmSymbols() }
         self.container = Container()
         super.init()
     }
