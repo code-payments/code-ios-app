@@ -517,7 +517,10 @@ final class ConversationController {
     /// suppress foreground banners for the open chat; never drives a view, so
     /// it's excluded from observation.
     @ObservationIgnored var visibleConversationID: ConversationID? {
-        didSet { updateArchiveFollow() }
+        didSet {
+            updateArchiveFollow()
+            chatCashBills?.chatBecameVisible(visibleConversationID)
+        }
     }
 
     /// Whether the Archived screen is on screen, set by it while visible. With
@@ -610,6 +613,8 @@ final class ConversationController {
     @ObservationIgnored private var hasAppliedCache = false
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var connectionStateTask: Task<Void, Never>?
+    /// The latest reconnect refetch; each waits for the one before it.
+    @ObservationIgnored private var reconnectRefetchTask: Task<Void, Never>?
     /// Whether the event stream has been seen `.live` at least once. The first
     /// `.live` is the initial connection (the feed/transcript are already loaded
     /// by `start()` and the screen), so it's skipped; every `.live` after it is a
@@ -632,6 +637,9 @@ final class ConversationController {
     /// Debounced live-gap catch-ups, one per conversation: a detected gap waits briefly (a late
     /// out-of-order event may close it) before spending a `GetDelta`.
     @ObservationIgnored private var gapCatchUpTasks: [ConversationID: Task<Void, Never>] = [:]
+    /// Chats whose pending gap catch-up fills a stream sequence gap, so it may offer a recovered
+    /// bill. A catch-up scheduled after a local write failure is not one of these.
+    @ObservationIgnored private var gapBillOffers: Set<ConversationID> = []
     /// The observation of the notification extension's store-write signal, held while started.
     @ObservationIgnored private var extensionStoreWriteToken: AnyObject?
     /// The debounced reload a burst of extension store writes coalesces into.
@@ -884,7 +892,7 @@ final class ConversationController {
                 self.groupRosters?.apply(event)
                 self.applyPaymentRequests(event)
                 if case .needsCatchUp(let conversationID, _) = gap {
-                    self.scheduleGapCatchUp(conversationID)
+                    self.scheduleGapCatchUp(conversationID, offersRecoveredBill: true)
                 }
                 if case .viewerStateChanged = event {
                     self.syncArchiveCache()
@@ -911,10 +919,18 @@ final class ConversationController {
                 switch state {
                 case .live:
                     if self.hasSeenStreamLive {
-                        await self.refetchAfterReconnect()
+                        // Not awaited, so the pings behind it reach the bill watch when they arrive:
+                        // a ping read late could anchor a watch that began after it.
+                        let previous = self.reconnectRefetchTask
+                        self.reconnectRefetchTask = Task {
+                            await previous?.value
+                            await self.refetchAfterReconnect()
+                        }
                     } else {
                         self.hasSeenStreamLive = true
                     }
+                case .pinged(let serverTime):
+                    self.chatCashBills?.streamPinged(at: serverTime)
                 case .followingArchive:
                     self.archiveFollow.noteFollowAcknowledged()
                     // The stream carries archived groups from here, so the groups read now can't
@@ -939,12 +955,40 @@ final class ConversationController {
         // @MainActor (store mutations stay serial) but their network calls run off-main, so overlap
         // them rather than awaiting in series.
         async let feed: Void = loadFeed()
-        if let visibleConversationID {
-            await syncTranscript(for: visibleConversationID, trigger: .reconnect)
+        let openConversationID = visibleConversationID
+        var openReachedHead = true
+        if let openConversationID {
+            openReachedHead = await syncTranscript(for: openConversationID, trigger: .reconnect)
         }
         await feed
+        if let openConversationID {
+            await offerRecoveredBill(in: openConversationID)
+            // A batch that failed to store is left to a retry, which offers what it stores.
+            if !openReachedHead {
+                scheduleGapCatchUp(openConversationID, offersRecoveredBill: true)
+            }
+        }
         // Lobby updates sit outside the event log, so a reconnect can only reread them.
         await hostedLobbies?.refresh(hosted: hostedPrivateGroupIDs)
+    }
+
+    /// Hands the bill watch what a reconnect or gap-fill catch-up left stored for the chat, once no
+    /// catch-up of it is still writing.
+    private func offerRecoveredBill(in conversationID: ConversationID) async {
+        guard let chatCashBills else { return }
+        await catchUpSettled(conversationID)
+        chatCashBills.handleRecoveryCatchUp(in: conversationID) { since in
+            do {
+                return try database.messages(conversationID: conversationID, since: since)
+            } catch {
+                logger.error("Failed to read stored messages for the receive bill", metadata: [
+                    "conversationID": "\(conversationID)",
+                    "error": "\(error)",
+                ])
+                ErrorReporting.captureError(error, reason: "Failed to read stored messages for the receive bill")
+                return []
+            }
+        }
     }
 
     // MARK: - Event-log catch-up
@@ -1167,6 +1211,7 @@ final class ConversationController {
     /// or reorder what was just reloaded. `catchUpInFlight` folds a foreground refresh that overlaps
     /// a reconnect's own catch-up of the same conversation into one more run after it.
     func handleForeground() {
+        chatCashBills?.appEnteredForeground()
         if !reloadedForForeground {
             reloadFromDatabase()
         }
@@ -1195,6 +1240,7 @@ final class ConversationController {
     /// the next `handleForeground()` fetches again instead of joining it, and stops the held feed
     /// heads counting until a feed read seats them again.
     func handleBackground() {
+        chatCashBills?.appEnteredBackground()
         feedLoadInterrupted = feedLoadTask != nil
         reloadedForForeground = false
         heldHeads.drop()
@@ -1269,12 +1315,21 @@ final class ConversationController {
 
     /// A live event exposed a gap. Debounce briefly — a late out-of-order event may close it before we
     /// spend a round trip — then reconcile from the (possibly already-advanced) cursor.
-    private func scheduleGapCatchUp(_ conversationID: ConversationID) {
+    ///
+    /// - Parameter offersRecoveredBill: true for a stream sequence gap, a live write that failed before
+    ///   the bill watch saw it, or a retry of a reconnect or gap-fill catch-up. A catch-up that repairs
+    ///   my own outgoing write must not bill a payment another writer stored.
+    private func scheduleGapCatchUp(_ conversationID: ConversationID, offersRecoveredBill: Bool = false) {
+        if offersRecoveredBill { gapBillOffers.insert(conversationID) }
         gapCatchUpTasks[conversationID]?.cancel()
         gapCatchUpTasks[conversationID] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             await self?.catchUp(conversationID: conversationID)
+            // A batch that failed to store rescheduled this task; its replacement owns the offer.
+            guard !Task.isCancelled else { return }
+            guard let self, gapBillOffers.remove(conversationID) != nil else { return }
+            await offerRecoveredBill(in: conversationID)
         }
     }
 
@@ -1412,10 +1467,13 @@ final class ConversationController {
         streamTask = nil
         connectionStateTask?.cancel()
         connectionStateTask = nil
+        reconnectRefetchTask?.cancel()
+        reconnectRefetchTask = nil
         readPointerSyncTasks.values.forEach { $0.cancel() }
         readPointerSyncTasks.removeAll()
         gapCatchUpTasks.values.forEach { $0.cancel() }
         gapCatchUpTasks.removeAll()
+        gapBillOffers.removeAll()
         // A waiting sync is resumed, never dropped, so the screen awaiting it can finish.
         for conversationID in Array(catchUpInFlight.keys) {
             endCatchUp(conversationID)
@@ -2397,7 +2455,7 @@ final class ConversationController {
             if outcome.succeeded {
                 commitReconciled(pairs, in: conversationID)
                 receipts.countReceived(reconciled, countedThrough: countedThrough, delivery: .live)
-                chatCashBills?.handleLive(reconciled, in: conversationID, countedThrough: countedThrough)
+                chatCashBills?.handleLive(reconciled, in: conversationID, storedThrough: countedThrough)
                 photoPrefetcher?.handleLive(
                     reconciled,
                     in: conversationID,
@@ -2406,7 +2464,8 @@ final class ConversationController {
                 )
             } else {
                 store.reseatCursor((try? database.catchupCursor(conversationID: conversationID)) ?? 0, for: conversationID)
-                scheduleGapCatchUp(conversationID)
+                // The bill watch decides only after a successful write, so the catch-up is its only chance.
+                scheduleGapCatchUp(conversationID, offersRecoveredBill: true)
             }
             if outcome != .unchanged {
                 refreshFeedPreview(for: conversationID)

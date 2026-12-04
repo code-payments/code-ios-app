@@ -35,26 +35,127 @@ extension ConversationMessage {
 }
 
 /// Whether a payment that arrived in a chat earns the received bill over it.
+///
+/// `Watch` decides which payments are owed a bill, once each; `billAmount(for:in:)` then checks
+/// whether the bill can show right now. A suppressed bill is dropped, not queued.
 public enum ChatCashBill {
 
-    /// How the message reached the client. Only a live stream event can show a bill; a catch-up
-    /// batch, delta, history page or initial load is replayed history.
-    public enum Source: Equatable, Sendable {
-        case live
-        case catchUp
+    /// Which received payments are owed a bill, following the receive-bill catch-up spec.
+    ///
+    /// A watch is one unbroken stretch where a chat is visible and the app is in the foreground;
+    /// backgrounding ends it, inactive (Control Center, the app switcher) does not. Its anchor is the
+    /// server time of the first stream ping during the watch. Seen holds every message already
+    /// decided, for the life of the process, so no payment bills twice.
+    public struct Watch: Sendable {
+
+        private struct Key: Hashable, Sendable {
+            let conversationID: ConversationID
+            let messageID: MessageID
+        }
+
+        private let selfUserID: UserID
+        private var visibleConversationID: ConversationID?
+        private var inForeground = true
+        /// The chat being watched, if any.
+        public private(set) var conversationID: ConversationID?
+        /// The server time of the first ping in this watch; `nil` until it arrives.
+        public private(set) var anchor: Date?
+        private var seen: Set<Key> = []
+
+        public init(selfUserID: UserID) {
+            self.selfUserID = selfUserID
+        }
+
+        /// The chat on screen changed. Opening a chat starts a new watch; leaving ends it.
+        public mutating func chatBecameVisible(_ conversationID: ConversationID?) {
+            guard conversationID != visibleConversationID else { return }
+            visibleConversationID = conversationID
+            startWatch()
+        }
+
+        /// The app went to the background, which ends the watch.
+        public mutating func appEnteredBackground() {
+            inForeground = false
+            endWatch()
+        }
+
+        /// The app came back from the background, which starts a new watch on the visible chat.
+        public mutating func appEnteredForeground() {
+            guard !inForeground else { return }
+            inForeground = true
+            startWatch()
+        }
+
+        /// The stream pinged with the server's time. The first ping in a watch sets its anchor.
+        public mutating func streamPinged(at serverTime: Date) {
+            guard conversationID != nil, anchor == nil else { return }
+            anchor = serverTime
+        }
+
+        /// The payments to the user, in delivery order, that a live delivery owes a bill.
+        ///
+        /// Every delivered message joins seen. One is owed if it was not seen before, pays the user,
+        /// and either was new to the device (`id` above `storedThrough`, the newest id stored before
+        /// the write) or reached the watched chat at or after the anchor.
+        public mutating func owedLive(
+            _ messages: [ConversationMessage],
+            in conversationID: ConversationID,
+            storedThrough: MessageID?
+        ) -> [ConversationMessage] {
+            messages.filter { message in
+                let unseen = seen.insert(Key(conversationID: conversationID, messageID: message.id)).inserted
+                let new = storedThrough.map { message.id > $0 } ?? true
+                return unseen && (new || isAfterAnchor(message, in: conversationID)) && isPaid(message)
+            }
+        }
+
+        /// The payment a reconnect or gap-fill catch-up owes a bill, if any.
+        ///
+        /// `stored` is what the store holds for `conversationID` after the catch-up wrote. Every
+        /// message in the watched chat at or after the anchor that is not in seen joins seen, and
+        /// the one with the highest id that pays the user is owed. Nothing is owed without an
+        /// anchored watch on this chat.
+        public mutating func owedAfterCatchUp(
+            stored: [ConversationMessage],
+            in conversationID: ConversationID
+        ) -> ConversationMessage? {
+            let undecided = stored.filter { message in
+                isAfterAnchor(message, in: conversationID)
+                    && !seen.contains(Key(conversationID: conversationID, messageID: message.id))
+            }
+            for message in undecided {
+                seen.insert(Key(conversationID: conversationID, messageID: message.id))
+            }
+            return undecided.filter(isPaid).max { $0.id < $1.id }
+        }
+
+        private func isAfterAnchor(_ message: ConversationMessage, in conversationID: ConversationID) -> Bool {
+            guard self.conversationID == conversationID, let anchor else { return false }
+            return message.date >= anchor
+        }
+
+        private func isPaid(_ message: ConversationMessage) -> Bool {
+            message.cashReceived(by: selfUserID) != nil
+        }
+
+        private mutating func startWatch() {
+            conversationID = inForeground ? visibleConversationID : nil
+            anchor = nil
+        }
+
+        private mutating func endWatch() {
+            conversationID = nil
+            anchor = nil
+        }
     }
 
-    /// The decision's inputs, gathered by the caller at the moment the message lands.
+    /// Whether a bill can show right now, gathered by the caller when a payment is owed one.
     public struct Context: Sendable {
-        public var source: Source
         public var selfUserID: UserID
         /// The conversation the message belongs to.
         public var messageConversationID: ConversationID
         /// The conversation on screen in the foreground, if any.
         public var openConversationID: ConversationID?
-        /// The newest message id the store held before this batch landed. A message at or below
-        /// it is a re-delivery of one already seen.
-        public var countedThrough: MessageID?
         public var flagEnabled: Bool
         /// A sheet, media viewer, dialog or another bill is over the chat, or the chat itself sits
         /// in a sheet.
@@ -63,20 +164,16 @@ public enum ChatCashBill {
         public var billBusy: Bool
 
         public init(
-            source: Source,
             selfUserID: UserID,
             messageConversationID: ConversationID,
             openConversationID: ConversationID?,
-            countedThrough: MessageID?,
             flagEnabled: Bool,
             somethingOnTop: Bool,
             billBusy: Bool
         ) {
-            self.source = source
             self.selfUserID = selfUserID
             self.messageConversationID = messageConversationID
             self.openConversationID = openConversationID
-            self.countedThrough = countedThrough
             self.flagEnabled = flagEnabled
             self.somethingOnTop = somethingOnTop
             self.billBusy = billBusy
@@ -87,12 +184,10 @@ public enum ChatCashBill {
     /// dropped payment is not queued: its bubble is in the transcript and that is all it gets.
     public static func billAmount(for message: ConversationMessage, in context: Context) -> ExchangedFiat? {
         guard context.flagEnabled,
-              context.source == .live,
               context.openConversationID == context.messageConversationID,
               !context.somethingOnTop,
               !context.billBusy
         else { return nil }
-        if let countedThrough = context.countedThrough, message.id <= countedThrough { return nil }
         return message.cashReceived(by: context.selfUserID)
     }
 }
