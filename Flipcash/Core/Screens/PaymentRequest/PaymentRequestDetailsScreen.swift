@@ -37,9 +37,13 @@ struct PaymentRequestDetailsScreen: View {
     @State private var isUpdating = false
     @State private var verificationViewModel: OnrampVerification?
     @State private var didPayOnOpen = false
-    /// The deposit the Select Payment Method tray offers, set when Pay finds the balances short and
-    /// Apple Pay isn't offered (1.2).
-    @State private var depositSuggestion: UsdcDepositSuggestion?
+    /// The Select Payment Method tray, opened when Pay finds the balances short and Apple Pay isn't
+    /// offered (1.2).
+    @State private var paymentMethods: PaymentMethodOffer?
+    /// The tray's row, acted on once the tray is gone.
+    @State private var chosenMethod: ChosenPaymentMethod?
+    /// The Deposit USDC screen pushed from the tray (1.3).
+    @State private var requestDeposit: RequestDeposit?
 
     var body: some View {
         Group {
@@ -80,6 +84,17 @@ struct PaymentRequestDetailsScreen: View {
             VerifyInfoScreen(viewModel: viewModel)
         }
         .paymentRequestPaySheet(payFlow)
+        .tray(item: $paymentMethods, onDismiss: actOnChosenMethod) { offer in
+            SelectPaymentMethodSheet(
+                balanceLine: offer.deposit.suggestion.balanceLine(currency: offer.deposit.currency),
+                requesterName: requesterName
+            ) { choice in
+                switch choice {
+                case .deposit: chosenMethod = .deposit(offer.deposit)
+                case .payAnotherWay: chosenMethod = .payAnotherWay
+                }
+            }
+        }
     }
 
     private var screen: some View {
@@ -98,6 +113,9 @@ struct PaymentRequestDetailsScreen: View {
             }
         }
         .background(Color.backgroundMain)
+        .navigationDestination(item: $requestDeposit) { deposit in
+            UsdcDepositScreen.owner(session, purpose: .request(deposit.suggestion, currency: deposit.currency))
+        }
         .navigationTitle("Request")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -280,6 +298,13 @@ struct PaymentRequestDetailsScreen: View {
         )
     }
 
+    /// The requester as the chat names them, for Pay Another Way's row.
+    private var requesterName: String {
+        guard let creator = sessionContainer.paymentRequests.request(requestID)?.creator,
+              let member = member(creator) else { return "the requester" }
+        return ConversationLoadCoordinator.attributionName(for: member)
+    }
+
     private func member(_ userID: UserID) -> ConversationMember? {
         guard let request = sessionContainer.paymentRequests.request(requestID), let chatID = request.chatID else { return nil }
         return sessionContainer.groupRosters
@@ -323,10 +348,26 @@ struct PaymentRequestDetailsScreen: View {
             case .ready, .noBalance, .fundedByTopUp:
                 break
             case .needsDeposit(let suggestion):
-                depositSuggestion = suggestion
+                guard let fx = payFlow.payment?.depositCurrency else { break }
+                paymentMethods = PaymentMethodOffer(
+                    deposit: RequestDeposit(suggestion: suggestion, currency: fx.currency, usdRate: fx.usdRate)
+                )
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
             }
+        }
+    }
+
+    /// Runs the Select Payment Method row once its tray has closed, so a push never races the
+    /// tray's dismissal.
+    private func actOnChosenMethod() {
+        guard let chosen = chosenMethod else { return }
+        chosenMethod = nil
+        switch chosen {
+        case .deposit(let deposit):
+            requestDeposit = deposit
+        case .payAnotherWay:
+            break
         }
     }
 
@@ -993,4 +1034,26 @@ private final class VerificationGateResult {
         continuation?.resume(returning: verified)
         continuation = nil
     }
+}
+
+// MARK: - Select Payment Method -
+
+/// A deposit offered from Select Payment Method, in the request's currency at the rate the
+/// suggestion used.
+struct RequestDeposit: Hashable {
+    let suggestion: UsdcDepositSuggestion
+    let currency: CurrencyCode
+    let usdRate: Decimal
+}
+
+/// The Select Payment Method tray's content; a fresh identity per Pay tap.
+private struct PaymentMethodOffer: Identifiable {
+    let id = UUID()
+    let deposit: RequestDeposit
+}
+
+/// The Select Payment Method row tapped.
+private enum ChosenPaymentMethod {
+    case deposit(RequestDeposit)
+    case payAnotherWay
 }

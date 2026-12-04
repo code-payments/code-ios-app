@@ -10,7 +10,7 @@ import Foundation
 ///
 /// Pinned by `test-vectors/deposit_suggestion.json`; Android's `suggestUsdcDeposit` computes the
 /// same values. Request-currency values are fiat micros; `usdcMicros` is USDC's own base unit.
-public struct UsdcDepositSuggestion: Equatable, Sendable {
+public struct UsdcDepositSuggestion: Hashable, Sendable {
 
     /// The face value of every non-dust balance, floored to the request currency's minor unit.
     public let haveMinor: Int64

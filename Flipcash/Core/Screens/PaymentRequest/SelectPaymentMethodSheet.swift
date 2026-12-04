@@ -1,0 +1,60 @@
+//
+//  SelectPaymentMethodSheet.swift
+//  Flipcash
+//
+
+import SwiftUI
+import FlipcashUI
+
+/// Select Payment Method (1.2): the ways to pay a collection the balances can't cover when Apple
+/// Pay isn't offered. A row records the choice and closes the tray; the presenter acts on it once
+/// the tray is gone.
+struct SelectPaymentMethodSheet: View {
+
+    /// The row tapped.
+    enum Choice {
+        /// Deposit USDC from a wallet or exchange (1.3).
+        case deposit
+        /// Message the requester privately to arrange payment (3.3).
+        case payAnotherWay
+    }
+
+    @Environment(\.dismiss) private var dismiss
+
+    /// What the payer has and what to add, over the rows; `nil` when they hold nothing.
+    let balanceLine: String?
+    /// The requester's name, as the chat shows it.
+    let requesterName: String
+    let choose: (Choice) -> Void
+
+    var body: some View {
+        Tray(
+            title: "Select Payment Method",
+            message: balanceLine,
+            actions: [
+                TrayAction("Cancel", role: .secondary) { dismiss() },
+            ]
+        ) {
+            VStack(spacing: TrayOptionRow.gap) {
+                TrayOptionRow("Deposit USDC", subtitle: "From a wallet or exchange", icon: .arrowWallDown) {
+                    pick(.deposit)
+                }
+                .accessibilityIdentifier("payment-method-deposit-usdc")
+
+                TrayOptionRow(
+                    "Pay Another Way",
+                    subtitle: "Message \(requesterName) privately to arrange payment",
+                    icon: .chatBubbles
+                ) {
+                    pick(.payAnotherWay)
+                }
+                .accessibilityIdentifier("payment-method-another-way")
+            }
+        }
+    }
+
+    private func pick(_ choice: Choice) {
+        choose(choice)
+        dismiss()
+    }
+}
