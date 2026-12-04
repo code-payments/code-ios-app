@@ -116,4 +116,93 @@ struct ConversationUnreadCountTests {
         #expect(controller.unreadCount(for: conversation) == 7)
         #expect(mock.singleMessageQueries == [MessageID(value: 8), MessageID(value: 8)])
     }
+
+    // MARK: - Memoized reads
+
+    /// Lets the main queue run what it holds, ending the current run-loop turn's memo.
+    private func endTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    @Test("A read is reused within a turn, and redone after a confirmed write")
+    func readIsReusedUntilAWrite() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let controller = makeController(MockConversations(), database: database)
+        let conversation = unreadDM()
+        #expect(controller.unreadCount(for: conversation) == nil)
+
+        // Stored behind the controller's back: the same turn still sees the read it already made.
+        try database.upsertConversationMessages([message(8, seq: 5)], conversationID: conversation.id)
+        #expect(controller.unreadCount(for: conversation) == nil)
+
+        controller.bumpMessageRevision()
+        #expect(controller.unreadCount(for: conversation) == 7)
+    }
+
+    @Test("A read is redone in the next turn")
+    func readIsRedoneNextTurn() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let controller = makeController(MockConversations(), database: database)
+        let conversation = unreadDM()
+        #expect(controller.unreadCount(for: conversation) == nil)
+
+        try database.upsertConversationMessages([message(8, seq: 5)], conversationID: conversation.id)
+        await endTurn()
+
+        #expect(controller.unreadCount(for: conversation) == 7)
+    }
+
+    @Test("A reused read still observes a confirmed write")
+    func reusedReadObservesWrites() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let controller = makeController(MockConversations(), database: database)
+        let conversation = unreadDM()
+        try database.upsertConversationMessages([message(8, seq: 5)], conversationID: conversation.id)
+        #expect(controller.unreadCount(for: conversation) == 7)
+
+        let changed = Flag()
+        withObservationTracking {
+            _ = controller.unreadCount(for: conversation)
+        } onChange: {
+            changed.set()
+        }
+        controller.bumpMessageRevision()
+
+        #expect(changed.isSet)
+    }
+
+    @Test("A reused unknown count still observes its watermark's fetch")
+    func reusedUnknownObservesStamp() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let mock = MockConversations()
+        mock.singleMessages = [MessageID(value: 8): message(8, seq: 5)]
+        let controller = makeController(mock, database: database)
+        let conversation = unreadDM()
+        #expect(controller.unreadCount(for: conversation) == nil)
+
+        let changed = Flag()
+        withObservationTracking {
+            _ = controller.unreadCount(for: conversation)
+        } onChange: {
+            changed.set()
+        }
+        await controller.resolveUnreadCount(for: conversation)
+
+        #expect(changed.isSet)
+        #expect(controller.unreadCount(for: conversation) == 7)
+    }
+}
+
+/// Set from an observation's `onChange`, which may run off the main actor.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
