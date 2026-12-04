@@ -15,7 +15,7 @@ import FlipcashUI
 /// avatar — so both layouts host every ``HomeTab`` and differ only in which of
 /// them the bar shows. That keeps `AppRouter.Stack.isTabHosted` and
 /// `HomeTab.pushStack` true for both, with nothing registered at runtime.
-enum HomeTabLayout: Equatable {
+enum HomeTabLayout: Hashable {
     case standard
     case groupMoney
 
