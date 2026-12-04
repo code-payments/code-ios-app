@@ -102,25 +102,10 @@ public enum ChatCashBill {
             in conversationID: ConversationID,
             storedThrough: MessageID?
         ) -> [ConversationMessage] {
-            decideLive(messages, in: conversationID, storedThrough: storedThrough)
-                .filter(\.owed)
-                .map(\.message)
-        }
-
-        /// The same judgement as `owedLive`, with each delivered message's inputs kept for logging.
-        public mutating func decideLive(
-            _ messages: [ConversationMessage],
-            in conversationID: ConversationID,
-            storedThrough: MessageID?
-        ) -> [LiveDecision] {
-            messages.map { message in
-                LiveDecision(
-                    message: message,
-                    unseen: seen.insert(Key(conversationID: conversationID, messageID: message.id)).inserted,
-                    new: storedThrough.map { message.id > $0 } ?? true,
-                    afterAnchor: isAfterAnchor(message, in: conversationID),
-                    paid: isPaid(message)
-                )
+            messages.filter { message in
+                let unseen = seen.insert(Key(conversationID: conversationID, messageID: message.id)).inserted
+                let new = storedThrough.map { message.id > $0 } ?? true
+                return unseen && (new || isAfterAnchor(message, in: conversationID)) && isPaid(message)
             }
         }
 
@@ -134,14 +119,6 @@ public enum ChatCashBill {
             stored: [ConversationMessage],
             in conversationID: ConversationID
         ) -> ConversationMessage? {
-            decideAfterCatchUp(stored: stored, in: conversationID).owed
-        }
-
-        /// The same judgement as `owedAfterCatchUp`, with the messages it considered kept for logging.
-        public mutating func decideAfterCatchUp(
-            stored: [ConversationMessage],
-            in conversationID: ConversationID
-        ) -> CatchUpDecision {
             let undecided = stored.filter { message in
                 isAfterAnchor(message, in: conversationID)
                     && !seen.contains(Key(conversationID: conversationID, messageID: message.id))
@@ -149,10 +126,7 @@ public enum ChatCashBill {
             for message in undecided {
                 seen.insert(Key(conversationID: conversationID, messageID: message.id))
             }
-            return CatchUpDecision(
-                candidateIDs: undecided.map(\.id),
-                owed: undecided.filter(isPaid).max { $0.id < $1.id }
-            )
+            return undecided.filter(isPaid).max { $0.id < $1.id }
         }
 
         private func isAfterAnchor(_ message: ConversationMessage, in conversationID: ConversationID) -> Bool {
@@ -173,29 +147,6 @@ public enum ChatCashBill {
             conversationID = nil
             anchor = nil
         }
-    }
-
-    /// How a live delivery judged one message.
-    public struct LiveDecision: Sendable {
-        public let message: ConversationMessage
-        /// Not in seen before this delivery.
-        public let unseen: Bool
-        /// Above the newest id the store held before the write.
-        public let new: Bool
-        /// In the watched chat and dated at or after its anchor.
-        public let afterAnchor: Bool
-        /// Pays the user.
-        public let paid: Bool
-
-        /// Whether the message is owed a bill.
-        public var owed: Bool { unseen && (new || afterAnchor) && paid }
-    }
-
-    /// What a catch-up judged: the messages it decided, and the one owed a bill, if any.
-    public struct CatchUpDecision: Sendable {
-        /// The anchored, unseen messages the catch-up decided, in stored order.
-        public let candidateIDs: [MessageID]
-        public let owed: ConversationMessage?
     }
 
     /// Whether a bill can show right now, gathered by the caller when a payment is owed one.

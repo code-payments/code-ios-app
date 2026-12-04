@@ -425,7 +425,6 @@ final class SessionAuthenticator {
         let ratesController = sessionContainer.ratesController
         let bills = ChatCashBillController(selfUserID: session.userID)
         bills.openConversationID = { [weak conversations] in conversations?.visibleConversationID }
-        bills.conversationType = { [weak conversations] id in conversations?.conversation(withID: id)?.type }
         bills.somethingOnTop = { [weak session, weak router] in
             // A dialog draws in its own window. Any view controller presented from the root is a
             // sheet, the media viewer, or this chat's own sheet; the router's list catches a sheet

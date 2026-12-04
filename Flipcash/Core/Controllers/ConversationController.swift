@@ -962,7 +962,7 @@ final class ConversationController {
         }
         await feed
         if let openConversationID {
-            await offerRecoveredBill(in: openConversationID, trigger: .reconnect)
+            await offerRecoveredBill(in: openConversationID)
             // A batch that failed to store is left to a retry, which offers what it stores.
             if !openReachedHead {
                 scheduleGapCatchUp(openConversationID, offersRecoveredBill: true)
@@ -974,10 +974,10 @@ final class ConversationController {
 
     /// Hands the bill watch what a reconnect or gap-fill catch-up left stored for the chat, once no
     /// catch-up of it is still writing.
-    private func offerRecoveredBill(in conversationID: ConversationID, trigger: ChatCashBillController.RecoveryTrigger) async {
+    private func offerRecoveredBill(in conversationID: ConversationID) async {
         guard let chatCashBills else { return }
         await catchUpSettled(conversationID)
-        chatCashBills.handleRecoveryCatchUp(in: conversationID, trigger: trigger) { since in
+        chatCashBills.handleRecoveryCatchUp(in: conversationID) { since in
             do {
                 return try database.messages(conversationID: conversationID, since: since)
             } catch {
@@ -1329,7 +1329,7 @@ final class ConversationController {
             // A batch that failed to store rescheduled this task; its replacement owns the offer.
             guard !Task.isCancelled else { return }
             guard let self, gapBillOffers.remove(conversationID) != nil else { return }
-            await offerRecoveredBill(in: conversationID, trigger: .gapFill)
+            await offerRecoveredBill(in: conversationID)
         }
     }
 
