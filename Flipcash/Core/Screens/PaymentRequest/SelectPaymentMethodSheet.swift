@@ -23,8 +23,9 @@ struct SelectPaymentMethodSheet: View {
 
     /// What the payer has and what to add, over the rows; `nil` when they hold nothing.
     let balanceLine: String?
-    /// The requester's name, as the chat shows it.
-    let requesterName: String
+    /// The requester's name, as the chat shows it; `nil` leaves out Pay Another Way, which can't
+    /// open a DM without knowing who to message.
+    let requesterName: String?
     let choose: (Choice) -> Void
 
     var body: some View {
@@ -41,14 +42,16 @@ struct SelectPaymentMethodSheet: View {
                 }
                 .accessibilityIdentifier("payment-method-deposit-usdc")
 
-                TrayOptionRow(
-                    "Pay Another Way",
-                    subtitle: "Message \(requesterName) privately to arrange payment",
-                    icon: .chatBubbles
-                ) {
-                    pick(.payAnotherWay)
+                if let requesterName {
+                    TrayOptionRow(
+                        "Pay Another Way",
+                        subtitle: "Message \(requesterName) privately to arrange payment",
+                        icon: .chatBubbles
+                    ) {
+                        pick(.payAnotherWay)
+                    }
+                    .accessibilityIdentifier("payment-method-another-way")
                 }
-                .accessibilityIdentifier("payment-method-another-way")
             }
         }
     }

@@ -292,6 +292,9 @@ struct DestinationView: View {
             ConversationScreen(context: .existing(conversationID), openKeyboard: true)
                 .id(conversationID)
 
+        case .pendingDM(let dm):
+            PendingDMScreen(dm: dm)
+
         case .chatMessage(let conversationID, let landing):
             // A message link: same screen, opened on the linked message.
             ConversationScreen(context: .existing(conversationID), landing: landing)

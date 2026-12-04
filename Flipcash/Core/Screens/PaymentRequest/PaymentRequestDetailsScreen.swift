@@ -16,6 +16,7 @@ struct PaymentRequestDetailsScreen: View {
     @Environment(Session.self) private var session
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(AppRouter.self) private var router
+    @Environment(ConversationController.self) private var conversationController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(VerificationCoordinator.self) private var verificationCoordinator
@@ -87,11 +88,11 @@ struct PaymentRequestDetailsScreen: View {
         .tray(item: $paymentMethods, onDismiss: actOnChosenMethod) { offer in
             SelectPaymentMethodSheet(
                 balanceLine: offer.deposit.suggestion.balanceLine(currency: offer.deposit.currency),
-                requesterName: requesterName
+                requesterName: offer.anotherWay?.recipientName
             ) { choice in
                 switch choice {
                 case .deposit: chosenMethod = .deposit(offer.deposit)
-                case .payAnotherWay: chosenMethod = .payAnotherWay
+                case .payAnotherWay: chosenMethod = offer.anotherWay.map { .payAnotherWay($0) }
                 }
             }
         }
@@ -308,11 +309,13 @@ struct PaymentRequestDetailsScreen: View {
         )
     }
 
-    /// The requester as the chat names them, for Pay Another Way's row.
-    private var requesterName: String {
-        guard let creator = sessionContainer.paymentRequests.request(requestID)?.creator,
-              let member = member(creator) else { return "the requester" }
-        return ConversationLoadCoordinator.attributionName(for: member)
+    /// The DM Pay Another Way opens with the requester, named as the chat names them; `nil` while
+    /// the requester isn't in the loaded roster, which leaves the row out.
+    private var payAnotherWayDM: PendingDM? {
+        guard let request = sessionContainer.paymentRequests.request(requestID),
+              let creator = request.creator,
+              let member = member(creator) else { return nil }
+        return PayAnotherWay.dm(for: request, recipientName: ConversationLoadCoordinator.attributionName(for: member))
     }
 
     private func member(_ userID: UserID) -> ConversationMember? {
@@ -360,7 +363,8 @@ struct PaymentRequestDetailsScreen: View {
             case .needsDeposit(let suggestion):
                 guard let fx = payFlow.payment?.depositCurrency else { break }
                 paymentMethods = PaymentMethodOffer(
-                    deposit: RequestDeposit(suggestion: suggestion, currency: fx.currency, usdRate: fx.usdRate)
+                    deposit: RequestDeposit(suggestion: suggestion, currency: fx.currency, usdRate: fx.usdRate),
+                    anotherWay: payAnotherWayDM
                 )
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
@@ -376,8 +380,14 @@ struct PaymentRequestDetailsScreen: View {
         switch chosen {
         case .deposit(let deposit):
             requestDeposit = deposit
-        case .payAnotherWay:
-            break
+        case .payAnotherWay(let dm):
+            router.push(PayAnotherWay.destination(
+                for: dm,
+                existingDM: conversationController.tipDMID(withUserID: dm.recipient),
+                drafts: sessionContainer.chatDrafts
+            ))
+            // Presented over the chat, the request steps aside so the DM pushed beneath it shows.
+            if !isPushed { dismiss() }
         }
     }
 
@@ -1060,10 +1070,12 @@ struct RequestDeposit: Hashable {
 private struct PaymentMethodOffer: Identifiable {
     let id = UUID()
     let deposit: RequestDeposit
+    /// The DM Pay Another Way opens, or `nil` to leave the row out.
+    let anotherWay: PendingDM?
 }
 
 /// The Select Payment Method row tapped.
 private enum ChosenPaymentMethod {
     case deposit(RequestDeposit)
-    case payAnotherWay
+    case payAnotherWay(PendingDM)
 }

@@ -132,6 +132,9 @@ extension AppRouter {
         /// trace shows "post-tip, keyboard up" distinctly, and so the ordinary
         /// tip-list / push-notification opens stay keyboard-closed untouched.
         case tipConversationWithKeyboard(ConversationID)
+        /// A DM with a request's creator that starts on the first send, its composer holding the
+        /// Pay Another Way draft. Swapped for `tipConversationWithKeyboard` once the DM exists.
+        case pendingDM(PendingDM)
         /// Same screen as `tipConversation`, opened on one message from a message link. A sibling
         /// case for the same reason as `tipConversationWithKeyboard`: the ordinary opens stay untouched.
         case chatMessage(ConversationID, MessageLanding)
@@ -201,7 +204,7 @@ extension AppRouter {
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw:
                 return .you
             case .profileName, .profilePhoto, .tipcard, .usernameLookup, .newChat, .newPublicGroup, .newPrivateGroup,
-                 .tipConversation, .tipConversationWithKeyboard, .chatMessage, .chatRequest, .userProfile, .chatProfile,
+                 .tipConversation, .tipConversationWithKeyboard, .pendingDM, .chatMessage, .chatRequest, .userProfile, .chatProfile,
                  .editGroup, .editGroupName, .editGroupPicture, .editGroupCover,
                  .editGroupDescription, .editGroupBalanceRequirement, .archivedChats, .chatSearch, .requests, .joinRequests, .inviteLinks, .groupMembers, .groupInvite,
                  .silencedMembers, .removedMembers:
@@ -265,6 +268,7 @@ extension AppRouter {
             case .newPrivateGroup:              "newPrivateGroup"
             case .tipConversation:              "tipConversation"
             case .tipConversationWithKeyboard:  "tipConversationWithKeyboard"
+            case .pendingDM:                    "pendingDM"
             case .chatMessage:                  "chatMessage"
             case .chatRequest:                  "chatRequest"
             case .userProfile:                  "userProfile"
@@ -328,6 +332,8 @@ extension AppRouter {
                 return "\(conversationID.description) \(role)"
             case .userProfile(let userID, _):
                 return userID.uuidString
+            case .pendingDM(let dm):
+                return dm.recipient.uuidString
             case .username(let username):
                 return username?.value
             case .setMinimumTip(let isSetupStep):
