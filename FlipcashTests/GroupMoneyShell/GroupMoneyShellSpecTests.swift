@@ -279,9 +279,9 @@ struct GroupMoneyShellSpecTests {
         #expect(!sections.contains(.tiles))
     }
 
-    @Test("5.5 flag on: title, balance, appreciation, currency count, the two buttons, then Recent Activity")
+    @Test("5.5 flag on: title, balance, currency count, the two buttons, then Recent Activity")
     func money_sectionOrder() {
-        #expect(WalletLayout.money.sections == [.title, .balance, .appreciation, .currencyCount, .actions, .recentActivity])
+        #expect(WalletLayout.money.sections == [.title, .balance, .currencyCount, .actions, .recentActivity])
     }
 
     @Test("5.6 flag off: today's wallet, section for section")
@@ -979,63 +979,42 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Appreciation on Money
 
-    @Test("8.21 flag on: Money shows the appreciation pill under the balance, above the currencies row and Add Money")
-    func moneyAppreciation_sitsUnderTheBalance() async throws {
+    @Test("8.21 flag on: the currency count sits directly below the balance on Money")
+    func money_currencyCountFollowsBalance() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings)
         defer { window.isHidden = true }
 
         let balance = try await Self.frame(identified: "balance-header", in: window)
-        let pill = try await Self.appreciationPill(in: window)
         let currencies = try await Self.frame(identified: "money-currencies-button", in: window)
         let addMoney = try await Self.frame(of: MoneyHeaderContent.addMoneyTitle, in: window)
 
-        #expect(balance.maxY <= pill.frame.minY, "balance \(balance), pill \(pill.frame)")
-        #expect(pill.frame.maxY <= currencies.minY, "pill \(pill.frame), currencies \(currencies)")
-        #expect(currencies.maxY <= addMoney.minY, "currencies \(currencies), Add Money \(addMoney)")
-        // Centred under the balance, as on today's wallet. The amount's frame leaves out the 4pt
-        // its outline pads it by on the leading side, so the measured centre sits 2pt right.
-        #expect(abs(pill.frame.midX - balance.midX) <= 3, "balance \(balance), pill \(pill.frame)")
+        #expect(Self.element(labelled: "from appreciation", in: window) == nil)
+        #expect(Self.element(labelled: "from depreciation", in: window) == nil)
+        #expect(balance.maxY <= currencies.minY, "balance \(balance), currencies \(currencies)")
+        #expect(currencies.maxY <= addMoney.minY)
     }
 
-    @Test("8.22 flag on: Money's pill reads what today's wallet's pill reads for the same balances")
-    func moneyAppreciation_readsAsTodaysWallet() async throws {
-        let (money, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings)
-        let moneyPill = try await Self.appreciationPill(in: money)
-        money.isHidden = true
+    @Test("8.22 flag off: the standard wallet shows a gain for holdings acquired at no cost")
+    func standardAppreciation_showsGain() async throws {
+        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings, showsGroupMoney: false)
+        defer { window.isHidden = true }
 
-        let (standard, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings, showsGroupMoney: false)
-        defer { standard.isHidden = true }
-        let standardPill = try await Self.appreciationPill(in: standard)
-
-        #expect(moneyPill.text == standardPill.text)
-        // Held at no cost, the holdings read as a gain rather than an empty pill.
-        #expect(moneyPill.text.hasPrefix("+"), "\(moneyPill.text)")
-        #expect(moneyPill.text.hasSuffix(" from appreciation"), "\(moneyPill.text)")
+        let pill = try await Self.appreciationPill(in: window)
+        #expect(pill.text.hasPrefix("+"))
+        #expect(pill.text.hasSuffix(" from appreciation"))
     }
 
-    @Test("8.23 flag on: a balance worth less than was paid reads as a depreciation on Money")
-    func moneyAppreciation_showsDepreciation() async throws {
+    @Test("8.23 flag off: a balance worth less than was paid shows depreciation in the standard wallet")
+    func standardAppreciation_showsDepreciation() async throws {
         let (window, _) = try await Self.hostedMoney(
             activities: 0,
-            holdings: [SessionContainer.Holding(mint: .usdf, quarks: 100_000_000, costBasis: 150)]
+            holdings: [SessionContainer.Holding(mint: .usdf, quarks: 100_000_000, costBasis: 150)],
+            showsGroupMoney: false
         )
         defer { window.isHidden = true }
 
         let pill = try await Self.appreciationPill(in: window)
         #expect(pill.text == "-\(FiatAmount(value: 50, currency: .usd).formatted()) from depreciation")
-    }
-
-    @Test("8.29 flag on: the currencies row sits 10pt under the pill's outline, and the pill stays 4pt under the balance")
-    func moneyAppreciation_currenciesRowSitsCloseUnderThePill() async throws {
-        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings)
-        defer { window.isHidden = true }
-
-        let balance = try await Self.frame(identified: "balance-header", in: window)
-        let outline = try await Self.appreciationPillOutline(in: window)
-        let currencies = try await Self.frame(identified: "money-currencies-button", in: window)
-
-        #expect(abs(outline.minY - balance.maxY - 4) <= 0.5, "balance \(balance), outline \(outline)")
-        #expect(abs(currencies.minY - outline.maxY - 10) <= 0.5, "outline \(outline), currencies \(currencies)")
     }
 
     @Test("8.30 flag off: today's wallet keeps its pill 4pt under the balance and 74pt over the card stack")
