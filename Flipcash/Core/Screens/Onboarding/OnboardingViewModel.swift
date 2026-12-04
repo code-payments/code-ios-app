@@ -8,7 +8,6 @@
 import SwiftUI
 import FlipcashUI
 import FlipcashCore
-import UserNotifications
 
 @Observable
 class OnboardingViewModel {
@@ -33,7 +32,6 @@ class OnboardingViewModel {
     /// step becomes the stack's first screen instead of stacking over the intro or login.
     @ObservationIgnored private var awaitingResumedRoot = false
     @ObservationIgnored private var resumedOwner: PublicKey?
-    @ObservationIgnored private let pushStatus: () async -> UNAuthorizationStatus
     @ObservationIgnored private let hasDisplayName: (InitializedAccount) async -> Bool
     @ObservationIgnored private let finishLogin: (InitializedAccount) -> Void
 
@@ -71,22 +69,18 @@ class OnboardingViewModel {
 
     // MARK: - Init -
 
-    /// The closures are seams for tests; the defaults read the real notification status and
-    /// profile, and open the session.
+    /// The closures are seams for tests; the defaults read the real profile and open the session.
     ///
     /// - Parameters:
-    ///   - pushStatus: the current notification authorization.
     ///   - hasDisplayName: whether the account's profile already has a display name.
     ///   - finishLogin: opens the session once onboarding is done.
     init(
         container: Container,
-        pushStatus: @escaping () async -> UNAuthorizationStatus = { await PushController.fetchStatus().authorizationStatus },
         hasDisplayName: ((InitializedAccount) async -> Bool)? = nil,
         finishLogin: ((InitializedAccount) -> Void)? = nil
     ) {
         self.container            = container
         self.sessionAuthenticator = container.sessionAuthenticator
-        self.pushStatus           = pushStatus
         self.hasDisplayName       = hasDisplayName ?? { [flipClient = container.flipClient, accountManager = container.accountManager] account in
             await Self.lookUpDisplayName(for: account, flipClient: flipClient, accountManager: accountManager)
         }
@@ -220,32 +214,17 @@ class OnboardingViewModel {
         try await Task.delay(milliseconds: 500)
 
         // Every new account needs a display name for tips and chat, so collect
-        // one now — before the push-permission prompt. (Phone verification is
-        // no longer part of onboarding; a phone can still be connected later.)
+        // one now. (Phone verification is no longer part of onboarding; a phone
+        // can still be connected later.)
         navigateToDisplayName()
 
         try await Task.delay(milliseconds: 500) // Delay deferred state change
     }
 
-    /// Advances past the display-name step: requests push permission when
-    /// undetermined, otherwise finishes login. Contacts access is requested
-    /// later, in-app. A Group Money account, new or resumed, has no push step and
-    /// goes home; any other resumed account keeps it.
+    /// Advances past the display-name step, the last step of onboarding, by finishing login.
+    /// Push permission is asked later, in-app, when it is first useful.
     private func advanceFromNameStep() async {
-        if isGroupMoneyFlow {
-            completeOnboardingAndLogin()
-            return
-        }
-
-        let pushStatus = await pushStatus()
-        switch pushStatus {
-        case .notDetermined:
-            navigateToPushNotifications()
-        case .authorized, .provisional, .denied, .ephemeral:
-            completeOnboardingAndLogin()
-        @unknown default:
-            navigateToPushNotifications()
-        }
+        completeOnboardingAndLogin()
     }
 
     private func showAccountCreationError() {
@@ -273,55 +252,6 @@ class OnboardingViewModel {
                 // Login failed silently
             }
         }
-    }
-
-    func allowPushNotificationsAction() {
-        Task {
-            do {
-                let granted = try await PushController.authorizeAndRegister()
-                if granted {
-                    completeOnboardingAndLogin()
-                } else {
-                    navigateToPushNotificationsDenied()
-                }
-            } catch {
-                completeOnboardingAndLogin()
-            }
-        }
-
-        Analytics.buttonTapped(name: .allowPush)
-    }
-
-    func skipPushNotificationsAction() {
-        dialogItem = .alert(
-            title: "Are You Sure?",
-            subtitle: "You won't receive updates when your balance changes"
-        ) {
-            .destructive("OK Allow") { [weak self] in
-                Task {
-                    _ = try? await PushController.authorizeAndRegister()
-                    self?.completeOnboardingAndLogin()
-                }
-
-                Analytics.buttonTapped(name: .allowPush)
-            };
-            .subtle("I'm Sure") { [weak self] in
-                self?.completeOnboardingAndLogin()
-
-                Analytics.buttonTapped(name: .skipPush)
-            }
-        }
-    }
-
-    func openNotificationSettingsAction() {
-        completeOnboardingAndLogin()
-        URL.openSettings()
-    }
-
-    func confirmSkipNotificationsAction() {
-        completeOnboardingAndLogin()
-
-        Analytics.buttonTapped(name: .skipPush)
     }
 
     // MARK: - Registration -
@@ -356,11 +286,10 @@ class OnboardingViewModel {
 
     /// Runs the onboarding steps still owed by an account that is already signed in: a launch
     /// after a kill mid-onboarding, or an interactive login (seed entry, account picker, deep
-    /// link). Asks for a display name only when the profile has none, then applies the same
-    /// push rule as a new account, so already-decided permissions finish straight away.
+    /// link). Asks for a display name only when the profile has none, then finishes login.
     ///
     /// An account whose Create took the Group Money steps resumes in them: the Group Money name
-    /// step and no push step. That comes from the record the Create tap wrote, not the gate as it
+    /// step. That comes from the record the Create tap wrote, not the gate as it
     /// reads now, so a flag change mid-sign-up can't switch flows.
     func resumeOnboarding(with account: InitializedAccount) async {
         // The task that calls this restarts when the intro swaps for the stack; one run is enough.
@@ -423,8 +352,7 @@ class OnboardingViewModel {
     ///
     /// A new account hides it on the access key and name steps only; a Group Money account hides
     /// it on phone entry, email and name. A resumed flow also hides
-    /// it on its first screen so it can't back out to the intro or login; a later push step may
-    /// return to the name step only when the name step is in this flow's path.
+    /// it on its first screen so it can't back out to the intro or login.
     func hidesBackButton(for step: OnboardingPath) -> Bool {
         guard isResumedFlow else {
             if isGroupMoneyFlow {
@@ -457,14 +385,6 @@ class OnboardingViewModel {
         } else {
             path.append(step)
         }
-    }
-
-    func navigateToPushNotifications() {
-        place(.pushNotifications)
-    }
-
-    func navigateToPushNotificationsDenied() {
-        path.append(.pushNotificationsDenied)
     }
 
     /// Phone entry, the first Group Money step. One view model serves phone entry and the code
@@ -524,8 +444,6 @@ nonisolated enum OnboardingPath {
     case accessKey
     case accessKeyHelp
     case displayName
-    case pushNotifications
-    case pushNotificationsDenied
     case enterPhoneNumber
     case confirmPhoneNumberCode
     case email
