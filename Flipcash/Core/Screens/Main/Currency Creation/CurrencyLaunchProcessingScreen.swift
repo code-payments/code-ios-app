@@ -13,6 +13,7 @@ struct CurrencyLaunchProcessingScreen: View {
     @Environment(Session.self) private var session
     @Environment(RatesController.self) private var ratesController
     @Environment(PushController.self) private var pushController
+    @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
     @Environment(\.dismissParentContainer) private var dismissParentContainer
 
     // MARK: - Init -
@@ -50,6 +51,7 @@ struct CurrencyLaunchProcessingScreen: View {
                 PrimaryActionButton(
                     viewModel: viewModel,
                     pushController: pushController,
+                    allowsPushAsk: accessKeyBackup.allowsPushAsk,
                     onReceive: { Task { await handleReceiveLaunchedCurrency() } },
                     onDismiss: { dismissParentContainer() }
                 )
@@ -61,6 +63,7 @@ struct CurrencyLaunchProcessingScreen: View {
         .toolbarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .interactiveDismissDisabled(true)
+        .holdsAccessKeyBackupPrompt()
         .task {
             await viewModel.startPolling(
                 client: client,
@@ -88,16 +91,20 @@ struct CurrencyLaunchProcessingScreen: View {
 private struct PrimaryActionButton: View {
     @Bindable var viewModel: CurrencyLaunchProcessingViewModel
     let pushController: PushController
+    /// False while the Access Key backup prompt is owed, which hides the notify button (spec B5).
+    let allowsPushAsk: Bool
     let onReceive: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         switch viewModel.displayState {
         case .processing:
-            NotifyPermissionButton(
-                actionTitle: viewModel.actionTitle,
-                pushController: pushController
-            )
+            if allowsPushAsk {
+                NotifyPermissionButton(
+                    actionTitle: viewModel.actionTitle,
+                    pushController: pushController
+                )
+            }
 
         case .success:
             Button(viewModel.actionTitle, action: onReceive)

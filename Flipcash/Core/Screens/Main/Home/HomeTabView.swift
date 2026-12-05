@@ -270,6 +270,10 @@ struct HomeTabView: View {
                     owner: sessionContainer.session.ownerKeyPair
                 )
             }
+            .modifier(AccessKeyBackupReporting(
+                isGroupsRootIdle: selection == .chat && !hasPushedScreen,
+                hasOpenPresentation: router.presentedSheet != nil || sessionContainer.session.isShowingBill || offBarTab != nil
+            ))
     }
 
     private var profilePicture: ProfilePicture? {
@@ -1083,5 +1087,28 @@ private extension UIViewController {
             if let presented = next.presentedViewController { queue.append(presented) }
         }
         return nil
+    }
+}
+
+/// Reports the shell's state and each app foreground to the Access Key backup coordinator,
+/// which decides when the prompt presents (spec A2).
+private struct AccessKeyBackupReporting: ViewModifier {
+
+    @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
+    @Environment(\.scenePhase) private var scenePhase
+
+    let isGroupsRootIdle: Bool
+    let hasOpenPresentation: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: [isGroupsRootIdle, hasOpenPresentation], initial: true) {
+                accessKeyBackup.updateSurface(isGroupsRootIdle: isGroupsRootIdle, hasOpenPresentation: hasOpenPresentation)
+            }
+            // `initial` counts a cold launch as a foreground, so a killed prompt comes back (row 6).
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                guard phase == .active else { return }
+                accessKeyBackup.appDidBecomeActive()
+            }
     }
 }

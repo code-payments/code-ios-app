@@ -176,6 +176,13 @@ struct TipConversationsScreen: View {
                     }
             }
         }
+        // Above the list rather than a row in it: the first row is the chips, which rest scrolled
+        // out of view.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isSelecting {
+                NotificationsOffCard()
+            }
+        }
         .tray(item: $muteTarget) { target in
             MuteChatSheet(conversationIDs: target.ids, isPresented: isPickingMuteDuration)
         }

@@ -297,6 +297,14 @@ class Session {
     private var updateableBalances: Updateable<[StoredBalance]>!
     private var updateableLimits: Updateable<Limits?>!
 
+    @ObservationIgnored private var balanceHoldingObserver: ((Bool) -> Void)?
+
+    /// Calls `observer` with whether any stored balance is above zero, now and after every balance update.
+    func observeBalanceHolding(_ observer: @escaping (Bool) -> Void) {
+        balanceHoldingObserver = observer
+        observer(holdsBalance)
+    }
+
     // MARK: - Init -
 
     /// `rebuiltUnits` are the store units this launch's open rebuilt empty.
@@ -317,6 +325,7 @@ class Session {
         } didSet: { [weak self] in
             self?.ensureValidTokenSelection()
             self?.updateStreamingMints()
+            if let self { self.balanceHoldingObserver?(self.holdsBalance) }
         }
 
         self.updateableLimits = Updateable { [weak self] in

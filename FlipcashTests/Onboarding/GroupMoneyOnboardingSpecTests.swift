@@ -10,7 +10,6 @@
 
 import Foundation
 import Testing
-import UserNotifications
 import FlipcashCore
 import FlipcashUI
 @testable import Flipcash
@@ -78,16 +77,13 @@ struct GroupMoneyOnboardingSpecTests {
 
     private struct RegistrationFailed: Error {}
 
-    private func makeHarness(
-        push: UNAuthorizationStatus = .notDetermined
-    ) -> Harness {
+    private func makeHarness() -> Harness {
         let container = Container()
         let remote = Remote()
         remote.install(on: container.sessionAuthenticator)
         let finished = Finished()
         let viewModel = OnboardingViewModel(
             container: container,
-            pushStatus: { push },
             hasDisplayName: { _ in false },
             finishLogin: { finished.accounts.append($0) }
         )
@@ -131,7 +127,7 @@ struct GroupMoneyOnboardingSpecTests {
 
     @Test("1.2 phone, code, email, name, then home; never the access key or notification permission")
     func stepOrder() async throws {
-        let harness = makeHarness(push: .notDetermined)
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
 
@@ -148,7 +144,7 @@ struct GroupMoneyOnboardingSpecTests {
 
         let name = try #require(harness.viewModel.nameViewModel)
         name.onComplete?()
-        await waitUntil { !harness.finished.accounts.isEmpty || harness.viewModel.path.last == .pushNotifications }
+        await waitUntil { !harness.finished.accounts.isEmpty }
 
         let owner = try #require(harness.registeredOwner)
         #expect(harness.finished.accounts.map(\.keyAccount.ownerPublicKey) == [owner])
@@ -157,9 +153,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(!harness.viewModel.path.contains(.accessKey))
     }
 
-    @Test("1.3 notifications already decided: the name step finishes onboarding and logs in")
-    func pushDecided_logsIn() async throws {
-        let harness = makeHarness(push: .authorized)
+    @Test("1.3 the name step finishes onboarding and logs in")
+    func nameStep_logsIn() async throws {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
         try await passPhoneAndEmail(harness)
@@ -172,9 +168,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(OnboardingProgress.isCompleted(owner: owner))
     }
 
-    @Test("1.7 a resumed account that did not start in Group Money keeps today's name words and notification step")
-    func resumedAccountKeepsPushStep() async throws {
-        let harness = makeHarness(push: .notDetermined)
+    @Test("1.7 a resumed account that did not start in Group Money keeps today's name words, then logs in (B1: no notification step)")
+    func resumedAccountKeepsStandardName() async throws {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
 
         await harness.viewModel.resumeOnboarding(with: Self.resumedAccount)
@@ -183,15 +179,15 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(!harness.viewModel.keepsNavigationBarRow(for: .displayName))
 
         try #require(harness.viewModel.nameViewModel).onComplete?()
-        await waitUntil { harness.viewModel.path.last == .pushNotifications }
+        await waitUntil { !harness.finished.accounts.isEmpty }
 
-        #expect(harness.viewModel.path == [.displayName, .pushNotifications])
-        #expect(harness.finished.accounts.isEmpty)
+        #expect(harness.viewModel.path == [.displayName])
+        #expect(harness.finished.accounts.count == 1)
     }
 
-    @Test("1.8 after a failed Create, a Log In keeps today's name words and notification step")
-    func failedCreateThenLogIn_keepsPushStep() async throws {
-        let harness = makeHarness(push: .notDetermined)
+    @Test("1.8 after a failed Create, a Log In keeps today's name words, then logs in (B1: no notification step)")
+    func failedCreateThenLogIn_keepsStandardName() async throws {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         harness.remote.registerError = RegistrationFailed()
         await tapCreate(harness)
@@ -200,10 +196,10 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(harness.viewModel.nameCopy == .standard)
 
         try #require(harness.viewModel.nameViewModel).onComplete?()
-        await waitUntil { harness.viewModel.path.last == .pushNotifications || !harness.finished.accounts.isEmpty }
+        await waitUntil { !harness.finished.accounts.isEmpty }
 
-        #expect(harness.viewModel.path == [.displayName, .pushNotifications])
-        #expect(harness.finished.accounts.isEmpty)
+        #expect(harness.viewModel.path == [.displayName])
+        #expect(harness.finished.accounts.count == 1)
     }
 
     @Test("1.9 a sign-up resumes after a relaunch in the Group Money name step, with no notification step")
@@ -219,7 +215,7 @@ struct GroupMoneyOnboardingSpecTests {
         // starts a new flow. The account is read first: a test Container clears the keychain.
         #expect(OnboardingProgress.launchRoute(for: owner) == .resumeOnboarding)
         let account = try Self.storedAccount(in: created)
-        let relaunched = makeHarness(push: .notDetermined)
+        let relaunched = makeHarness()
         await relaunched.viewModel.resumeOnboarding(with: account)
 
         #expect(relaunched.viewModel.path == [.displayName])
@@ -227,7 +223,7 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(relaunched.viewModel.keepsNavigationBarRow(for: .displayName))
 
         try #require(relaunched.viewModel.nameViewModel).onComplete?()
-        await waitUntil { !relaunched.finished.accounts.isEmpty || relaunched.viewModel.path.last == .pushNotifications }
+        await waitUntil { !relaunched.finished.accounts.isEmpty }
 
         #expect(relaunched.finished.accounts.map(\.keyAccount.ownerPublicKey) == [owner])
         #expect(relaunched.viewModel.path == [.displayName])
@@ -514,7 +510,7 @@ struct GroupMoneyOnboardingSpecTests {
 
     // MARK: - 9. Resume (accepted gap) -
 
-    /// Accepted for this beta: resume knows only name and push, so a new account that quits
+    /// Accepted for this beta: resume knows only the name step, so a new account that quits
     /// during phone or email relaunches into the name step and skips them.
     @Test("9.1 quitting before the name step relaunches into the name step, skipping phone and email")
     func resume_skipsPhoneAndEmail() async throws {
@@ -526,7 +522,6 @@ struct GroupMoneyOnboardingSpecTests {
 
         let relaunch = OnboardingViewModel(
             container: harness.container,
-            pushStatus: { .notDetermined },
             hasDisplayName: { _ in false },
             finishLogin: { _ in }
         )

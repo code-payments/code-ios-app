@@ -93,6 +93,7 @@ final class PaymentRequestPayment {
     @ObservationIgnored private let requests: PaymentRequests
     @ObservationIgnored private let session: Session
     @ObservationIgnored private let ratesController: RatesController
+    @ObservationIgnored private let accessKeyBackup: AccessKeyBackupCoordinator
     @ObservationIgnored private let payer: any RequestedPaying
     @ObservationIgnored private let resolver: any RecipientResolving
     @ObservationIgnored private let clock: () -> Date
@@ -123,6 +124,7 @@ final class PaymentRequestPayment {
         self.requests = requests ?? sessionContainer.paymentRequests
         self.session = session
         self.ratesController = sessionContainer.ratesController
+        self.accessKeyBackup = sessionContainer.accessKeyBackup
         self.payer = payer ?? session
         self.resolver = resolver ?? session
         self.clock = clock
@@ -461,6 +463,10 @@ final class PaymentRequestPayment {
     /// and the sheet shows the new short state. `finishing` runs as "Finishing Payment" starts.
     func addAndPay(topUpMicros: Int64, finishing: @escaping @MainActor () -> Void = {}) async -> Outcome {
         guard fundsCollection else { return .failed }
+        // The Apple Pay money passes straight through to the request, so it must not make the
+        // account owe an Access Key backup (spec A2).
+        accessKeyBackup.beginDirectPayment()
+        defer { accessKeyBackup.endDirectPayment() }
         return await joiningTopUpRun { [self] in await runAddAndPay(topUpMicros: topUpMicros, finishing: finishing) } ?? .failed
     }
 

@@ -7,6 +7,7 @@
 
 import SwiftUI
 import FlipcashUI
+import FlipcashCore
 
 struct ContainerScreen: View {
 
@@ -45,6 +46,10 @@ struct ContainerScreen: View {
                         // the tab view) so it inherits `SessionContainer`.
                         BillOverlayView()
                     }
+                    .modifier(AccessKeyBackupCover(
+                        coordinator: sessionContainer.accessKeyBackup,
+                        mnemonic: sessionContainer.session.keyAccount.mnemonic
+                    ))
                     .injectingEnvironment(from: sessionContainer)
                     .transition(.opacity)
                 }
@@ -53,5 +58,20 @@ struct ContainerScreen: View {
         .animation(.easeOut(duration: 0.3), value: sessionAuthenticator.state.intValue)
         .animation(.easeOut(duration: 0.3), value: sessionAuthenticator.requiresUpgrade)
         .animation(.easeOut(duration: 0.3), value: sessionAuthenticator.requiresForceLogout)
+    }
+}
+
+/// Covers the signed-in app with the blocking Access Key backup prompt while the coordinator
+/// presents it; only the coordinator dismisses it (spec A3).
+private struct AccessKeyBackupCover: ViewModifier {
+
+    let coordinator: AccessKeyBackupCoordinator
+    let mnemonic: MnemonicPhrase
+
+    func body(content: Content) -> some View {
+        let isPresenting = coordinator.isPresenting
+        content.fullScreenCover(isPresented: .constant(isPresenting)) {
+            AccessKeyBackupPromptScreen(mnemonic: mnemonic, coordinator: coordinator)
+        }
     }
 }

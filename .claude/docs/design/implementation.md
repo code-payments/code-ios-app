@@ -99,7 +99,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 4. `Screens/Settings/SettingsMyAccountScreen.swift:43-71` (icon, title, separator; nothing else).
 5. A FlipcashUI component that mirrors an Android spec value states that in its `///` doc; otherwise the rhythm binds components too. `Screens/Main/Home/WalletScreen.swift:549,557,582,590`.
 6. Space siblings with the stack's `spacing:`, never with `.padding(.bottom, n)` on each child. `Screens/Main/Home/WalletScreen.swift:589-611`.
-7. A `Spacer()` above the actions, 20 pt at the sides and top, and `.bottomEdgePadding()` for the bottom; a screen that ends in a `.textLink` takes `.bottomEdgePaddingUnderTextLink()`. Two buttons sit `Metrics.buttonGap` (12) apart. The 2026-11-19 revision replaced `.safeAreaInset` plus 20 pt bottom padding. `Screens/Main/DownloadAppScreen.swift:46-53`; `Screens/Settings/Withdraw/WithdrawIntroScreen.swift:36-42`; `Screens/Onboarding/NotificationPermissionScreen.swift:52-57`.
+7. A `Spacer()` above the actions, 20 pt at the sides and top, and `.bottomEdgePadding()` for the bottom; a screen that ends in a `.textLink` takes `.bottomEdgePaddingUnderTextLink()`. Two buttons sit `Metrics.buttonGap` (12) apart. The 2026-11-19 revision replaced `.safeAreaInset` plus 20 pt bottom padding. `Screens/Main/DownloadAppScreen.swift:46-53`; `Screens/Settings/Withdraw/WithdrawIntroScreen.swift:36-42`; `Screens/AccessKeyBackup/AccessKeyBackupPromptScreen.swift:62-63` (ends in a `.textLink`).
 8. `Screens/Main/Home/WalletScreen.swift:129-140`.
 9. `Screens/Settings/SettingsMyAccountScreen.swift:43`; `Screens/Settings/Withdraw/WithdrawIntroScreen.swift:31-34`.
 10. `Screens/Settings/SettingsRow.swift:38`.
@@ -190,7 +190,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 ### Rules: the code and the evidence
 
 1. `MentionSuggestionList.swift:83-86` turns animation off with `.animation(nil, value:)` where it misled.
-2. `NotificationPermissionScreen.swift:60` (0.8 s, bounce 0.4, 0.3 s delay); `ButtonPress.swift:24-28` is the whole budget for a button.
+2. The notification-permission screen (0.8 s, bounce 0.4, 0.3 s delay), the earlier example of a first-time moment, was removed on 2026-12-04. `ButtonPress.swift:24-28` is the whole budget for a button.
 3. `MentionSuggestionList.swift:86`.
 4. `.spring(duration:bounce:)`, `UIView.animate(springDuration:bounce:)` and `ChatSpring` share one physics (`dampingRatio = 1 - bounce`, `ChatMotion.swift:40`); `.spring(response:dampingFraction:)` and the `Animations.swift` presets are legacy. `MarketCapSlider.swift:119`, `ToastController.swift:141` (form only; its timing is an open decision).
 5. Curves are `.easeOut` or `.smooth` for a fade, `.easeInOut`, `.linear`, never `.easeIn` on an entrance. `YouScreen.swift:616` picks the spring by the gesture's outcome; `WalletScreen.swift:322` fades the deck on `.easeOut`.

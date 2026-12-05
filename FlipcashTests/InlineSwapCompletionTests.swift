@@ -134,12 +134,20 @@ struct InlineSwapCompletionTests {
     func requestHeldThenConsumedOnce() {
         let prompt = TransactionNotificationPrompt()
         #expect(!prompt.pending)
-        #expect(!prompt.consume())
+        #expect(prompt.consume() == nil)
         prompt.request()
         #expect(prompt.pending)
-        #expect(prompt.consume())
+        #expect(prompt.consume() == .transaction)
         #expect(!prompt.pending)
-        #expect(!prompt.consume())
+        #expect(prompt.consume() == nil)
+    }
+
+    @Test("B2: an Add Money request keeps its origin until consumed")
+    func addMoneyRequestKeepsOrigin() {
+        let prompt = TransactionNotificationPrompt()
+        prompt.request(.addMoney)
+        #expect(prompt.consume() == .addMoney)
+        #expect(prompt.consume() == nil)
     }
 
     @Test("A dismissing sheet is tracked until its onDismiss reports")

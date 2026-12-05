@@ -84,6 +84,8 @@ public enum SystemSymbol: String {
     case pencil = "pencil"
     case trash = "trash.fill"
     case exclamationBubble = "exclamationmark.bubble.fill"
+    /// The bare warning mark, for an inline warning that reads as an alert without a frame.
+    case exclamationmark = "exclamationmark"
 
     /// The two rows of the group edit list, matched to the glyphs Android uses for the same rows
     /// (`Icons.Outlined.Image` and `Icons.Outlined.TextFields`) so the screen reads the same on
