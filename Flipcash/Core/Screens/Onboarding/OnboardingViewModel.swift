@@ -132,7 +132,7 @@ class OnboardingViewModel {
         // from then on must resume in these steps. The owner is derived as registration does.
         let owner = DerivedKey.derive(using: .primary(), mnemonic: mnemonic).keyPair.publicKey
         OnboardingProgress.setStartedInGroupMoney(true, owner: owner)
-        // Gated accounts owe an Access Key backup; the prompt presents once money arrives (A1).
+        // A new account owes an Access Key backup; the prompt presents once money arrives (A1).
         AccountManager.setAccessKeyBackupRecord(.required, for: owner)
 
         do {

@@ -23,14 +23,15 @@ views only feed it inputs.
   base58, in `AccountManager`'s private Keychain extension. Missing entry reads as backed up.
   The record also persists the "funded at least once" latch, so a pending prompt survives a kill.
 - **Migration gap.** `OnboardingViewModel.completeOnboardingAndLogin` clears
-  `startedInGroupMoney` (`setStartedInGroupMoney(false)`), so a gated account that finished
+  `startedInGroupMoney` (`setStartedInGroupMoney(false)`), so a Group Money account that finished
   onboarding before this release has no trace left: rows 4 and 17a cannot pass. Implemented
   literally; raised with the orchestrator.
-- **The gate.** Eligibility and the B2 Add Money hold read only the stored record: only Group
-  Money creation and the A1 migration write `required`, so the record already says which
-  onboarding ran. The Groups-root surface is the `.chat` tab root in either shell. The flag is
-  still read by creation (`OnboardingViewModel`, the Group Money path) and the migration
-  (`startedInGroupMoney`), which depend on which onboarding ran.
+- **No flag.** `groupMoneyUI` is gone from main (#1383), so Group Money onboarding is the only
+  onboarding and there is one shell. Eligibility and the B2 Add Money hold read only the stored
+  record: only creation and the A1 migration write `required`. The Groups-root surface is the
+  `.chat` tab root with nothing pushed or presented. The A1 migration still reads the
+  `startedInGroupMoney` marker, which creation writes, to tell accounts made before Group Money
+  apart.
 - **Cover host.** `.fullScreenCover` on `ContainerScreen`'s logged-in `ZStack`. SwiftUI cannot
   present it while a router sheet is up, so an open sheet or bill holds the prompt until it closes.
 - **Row 3.** `PaymentRequestPayment.addAndPay` opens a direct-payment window on the coordinator;

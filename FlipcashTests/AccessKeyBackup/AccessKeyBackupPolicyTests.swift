@@ -23,13 +23,13 @@ struct AccessKeyBackupPolicyTests {
 
     // MARK: - A1 -
 
-    @Test("A1 row 17a: a gated account with nothing stored owes a backup after upgrade")
-    func migration_gatedUnbackedAccount_becomesRequired() {
+    @Test("A1 row 17a: an account that started in Group Money with nothing stored owes a backup after upgrade")
+    func migration_groupMoneyUnbackedAccount_becomesRequired() {
         #expect(Policy.migrated(nil, startedInGroupMoney: true) == .required)
     }
 
-    @Test("A1 row 17: a non-gated account with nothing stored is left alone")
-    func migration_nonGatedAccount_staysNil() {
+    @Test("A1 row 17: an account made before Group Money with nothing stored is left alone")
+    func migration_preGroupMoneyAccount_staysNil() {
         #expect(Policy.migrated(nil, startedInGroupMoney: false) == nil)
     }
 

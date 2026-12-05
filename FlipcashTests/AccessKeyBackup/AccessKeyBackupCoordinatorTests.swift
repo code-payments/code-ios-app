@@ -54,15 +54,15 @@ struct AccessKeyBackupCoordinatorTests {
 
     // MARK: - A1 -
 
-    @Test("A1 row 17a: the upgrade migration writes required for a gated account")
+    @Test("A1 row 17a: the upgrade migration writes required for an account that started in Group Money")
     func migration_writesRequired() {
         let (coordinator, store) = makeCoordinator(stored: nil)
         #expect(coordinator.record == .required)
         #expect(store.records[Self.owner] == .required)
     }
 
-    @Test("A1 row 17: the upgrade migration writes nothing for a non-gated account")
-    func migration_nonGated_writesNothing() {
+    @Test("A1 row 17: the upgrade migration writes nothing for an account made before Group Money")
+    func migration_preGroupMoney_writesNothing() {
         let (coordinator, store) = makeCoordinator(stored: nil, startedInGroupMoney: false)
         #expect(coordinator.record == nil)
         #expect(store.writes == 0)
