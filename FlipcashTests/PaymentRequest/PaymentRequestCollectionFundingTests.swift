@@ -678,6 +678,28 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.topUpper.orders.isEmpty)
     }
 
+    /// A top-up an earlier visit ordered is still on its way while the balance reads zero, so a
+    /// USDC offer here would fund the request a second time.
+    @Test("H4: a pending Coinbase order with Apple Pay off opens the sheet to resume it instead of offering a deposit")
+    func pendingTopUpWithoutOnrampResumesBeforeOfferingADeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        f.fundingStore.setPendingTopUp(
+            .init(
+                orderRef: "order-ref", amountUSD: 10, baselineUSD: 0,
+                placedAt: Date(), authorized: true, payingCurrency: nil, orderID: "order-id"
+            ),
+            for: requestID
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.showsFinishing)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
     @Test("A covered balance with Apple Pay off opens the sheet as before")
     func coveredBalanceWithoutOnrampIsReady() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 20_000_000, jeffy: nil, onrampOffered: false)

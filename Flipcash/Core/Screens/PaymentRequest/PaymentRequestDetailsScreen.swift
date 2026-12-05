@@ -651,6 +651,13 @@ final class PaymentRequestPayFlow {
     /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1),
     /// and nor does one the balances can't cover while Apple Pay is off, which asks for a deposit (1.2).
     private func present(_ payment: PaymentRequestPayment, sessionContainer: SessionContainer, router: AppRouter) async -> PaymentRequestPayment.Preparation {
+        // A top-up an earlier visit ordered is on its way while the balance may still read short.
+        // With Apple Pay off the Request button can't pick it up in place, so the sheet opens to
+        // resume it, ahead of any deposit offer that would fund the request a second time.
+        if payment.fundsCollection, !payment.offersOnramp, payment.hasPendingTopUp {
+            openSheet(payment)
+            return .ready
+        }
         if payment.fundsCollection, case .offer(let deposit) = await payment.depositQuote() {
             return .needsDeposit(deposit)
         }
