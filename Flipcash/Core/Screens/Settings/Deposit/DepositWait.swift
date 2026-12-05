@@ -19,6 +19,12 @@ final class DepositWait {
     struct Armed: Equatable {
         let currency: CurrencyCode
         let usdRate: Double
+        /// The owner whose deposit address was copied; another owner's sweep is not this wait's.
+        let owner: PublicKey
+        /// When this wait began. A sweep that started earlier read funds the payer had not been
+        /// told to send for this request, so it can't consume the wait. Copying again keeps the
+        /// first moment, so a sweep already in flight still counts.
+        let since: ContinuousClock.Instant
     }
 
     /// A deposit that landed but could not be restated for the bill. The screen offers a retry
@@ -38,6 +44,9 @@ final class DepositWait {
         let usdRate: Double
         /// The owner's Dollars quarks before the first sweep; a balance above it is the credit.
         let dollarsBefore: UInt64
+        let owner: PublicKey
+        /// The ``Armed/since`` of the wait this deposit came from.
+        let since: ContinuousClock.Instant
     }
 
     /// A landed deposit for the "You deposited" bill.
@@ -63,36 +72,51 @@ final class DepositWait {
 
     nonisolated init() {}
 
-    /// Starts waiting for a deposit, restated in `currency` at the wire rate `usdRate` once it lands.
-    func arm(currency: CurrencyCode, usdRate: Double) {
-        armed = Armed(currency: currency, usdRate: usdRate)
+    /// Starts waiting for `owner`'s deposit, restated in `currency` at the wire rate `usdRate` once
+    /// it lands. Arming again replaces the currency and rate and keeps the moment the wait began.
+    func arm(currency: CurrencyCode, usdRate: Double, owner: PublicKey, at now: ContinuousClock.Instant = .now) {
+        let since = armed.flatMap { $0.owner == owner ? $0.since : nil } ?? now
+        armed = Armed(currency: currency, usdRate: usdRate, owner: owner, since: since)
     }
 
-    /// Records a sweep of `usdcQuarks` made with `dollarsBefore` Dollars quarks in the wallet. With
-    /// a wait armed the deposit becomes ``pendingCredit``, and the bill waits for
-    /// ``balanceObserved(dollarsQuarks:)``. Sweeps that land while a credit is pending join it.
-    func sweepLanded(usdcQuarks: UInt64, dollarsBefore: UInt64) {
-        guard armed != nil || pendingCredit != nil else { return }
-        let currency = armed?.currency ?? pendingCredit?.currency
-        let usdRate = armed?.usdRate ?? pendingCredit?.usdRate
-        guard let currency, let usdRate else { return }
+    /// Records a finished sweep. It counts only for the owner that armed the wait, and only when it
+    /// started after the wait began; a sweep that was already reading the account then carried an
+    /// earlier deposit. A counted sweep becomes ``pendingCredit``, and the bill waits for
+    /// ``balanceObserved(owner:dollarsQuarks:)``. Sweeps that finish while a credit is pending join
+    /// it, so every transfer one wait covers is one bill for their sum.
+    func sweepLanded(_ report: UsdcSweepOperation.Report) {
+        let currency: CurrencyCode
+        let usdRate: Double
+        let since: ContinuousClock.Instant
+        if let armed {
+            guard armed.owner == report.owner, report.startedAt >= armed.since else { return }
+            (currency, usdRate, since) = (armed.currency, armed.usdRate, armed.since)
+        } else if let pendingCredit {
+            guard pendingCredit.owner == report.owner, report.startedAt >= pendingCredit.since else { return }
+            (currency, usdRate, since) = (pendingCredit.currency, pendingCredit.usdRate, pendingCredit.since)
+        } else {
+            return
+        }
         armed = nil
         // Sweeps ahead of one credit are one deposit to the payer, and the first one's balance
         // is the baseline the credit rises above.
-        let (total, overflow) = (pendingCredit?.usdcMicros ?? 0).addingReportingOverflow(usdcQuarks)
+        let (total, overflow) = (pendingCredit?.usdcMicros ?? 0).addingReportingOverflow(report.quarks)
         pendingCredit = PendingCredit(
-            usdcMicros: overflow ? usdcQuarks : total,
+            usdcMicros: overflow ? report.quarks : total,
             currency: currency,
             usdRate: usdRate,
-            dollarsBefore: pendingCredit?.dollarsBefore ?? dollarsBefore
+            dollarsBefore: pendingCredit?.dollarsBefore ?? report.dollarsBefore,
+            owner: report.owner,
+            since: since
         )
     }
 
-    /// Takes the Dollars balance read after a refresh. A balance above the one before the sweep
-    /// is the credit: it ends the wait with the bill. When the deposit can't be restated, the wait
-    /// ends with ``unrestated`` set so the screen can retry, never with the deposit dropped.
-    func balanceObserved(dollarsQuarks: UInt64) {
-        guard let pendingCredit, dollarsQuarks > pendingCredit.dollarsBefore else { return }
+    /// Takes `owner`'s Dollars balance read after a refresh. A balance above the one before the
+    /// sweep is the credit: it ends the wait with the bill. When the deposit can't be restated, the
+    /// wait ends with ``unrestated`` set so the screen can retry, never with the deposit dropped.
+    func balanceObserved(owner: PublicKey, dollarsQuarks: UInt64) {
+        guard let pendingCredit, pendingCredit.owner == owner,
+              dollarsQuarks > pendingCredit.dollarsBefore else { return }
         self.pendingCredit = nil
         // A deposit the bill couldn't restate yet and this one are one deposit to the payer.
         let (total, overflow) = (unrestated?.usdcMicros ?? 0).addingReportingOverflow(pendingCredit.usdcMicros)

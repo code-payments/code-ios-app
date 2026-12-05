@@ -12,16 +12,41 @@ import FlipcashCore
 @Suite("Deposit wait")
 struct DepositWaitTests {
 
+    private static let owner = PublicKey.generate()!
+    private static let otherOwner = PublicKey.generate()!
+
+    /// A sweep by `owner` that started `startedAt` and swept `quarks`, over a Dollars balance of
+    /// `before`.
+    private static func report(
+        _ quarks: UInt64,
+        before: UInt64 = 0,
+        owner: PublicKey = DepositWaitTests.owner,
+        startedAt: ContinuousClock.Instant = .now
+    ) -> UsdcSweepOperation.Report {
+        UsdcSweepOperation.Report(owner: owner, quarks: quarks, startedAt: startedAt, dollarsBefore: before)
+    }
+
+    /// Arms the wait for `owner`.
+    private static func arm(
+        _ wait: DepositWait,
+        _ currency: CurrencyCode,
+        rate: Double,
+        owner: PublicKey = DepositWaitTests.owner,
+        at now: ContinuousClock.Instant = .now
+    ) {
+        wait.arm(currency: currency, usdRate: rate, owner: owner, at: now)
+    }
+
     /// A sweep that lands and is credited: the Dollars rise above `before`.
     private static func land(_ wait: DepositWait, quarks: UInt64, before: UInt64 = 0, credited: UInt64? = nil) {
-        wait.sweepLanded(usdcQuarks: quarks, dollarsBefore: before)
-        wait.balanceObserved(dollarsQuarks: credited ?? before + quarks)
+        wait.sweepLanded(report(quarks, before: before))
+        wait.balanceObserved(owner: owner, dollarsQuarks: credited ?? before + quarks)
     }
 
     @Test("A landed deposit is restated in the armed currency (Q9: 6.99 USDC at 1.4325 CAD is $10.01)")
     func landedDepositShowsBillInRequestCurrency() throws {
         let wait = DepositWait()
-        wait.arm(currency: .cad, usdRate: 1.4325)
+        Self.arm(wait, .cad, rate: 1.4325)
 
         Self.land(wait, quarks: 6_990_000)
 
@@ -45,7 +70,7 @@ struct DepositWaitTests {
     @Test("The bill shows once: a second sweep after it adds no bill")
     func billShowsOnce() throws {
         let wait = DepositWait()
-        wait.arm(currency: .usd, usdRate: 1)
+        Self.arm(wait, .usd, rate: 1)
         Self.land(wait, quarks: 10_000_000)
         let first = try #require(wait.receipt)
         #expect(first.amount.value == 10)
@@ -59,8 +84,8 @@ struct DepositWaitTests {
     @Test("Copying again re-arms the wait with the newer currency")
     func rearmReplacesCurrency() {
         let wait = DepositWait()
-        wait.arm(currency: .usd, usdRate: 1)
-        wait.arm(currency: .cad, usdRate: 1.4325)
+        Self.arm(wait, .usd, rate: 1)
+        Self.arm(wait, .cad, rate: 1.4325)
 
         #expect(wait.armed?.currency == .cad)
     }
@@ -70,20 +95,20 @@ struct DepositWaitTests {
     @Test("A swept deposit shows no bill until the balance rises above what it was before the sweep")
     func billWaitsForTheCredit() throws {
         let wait = DepositWait()
-        wait.arm(currency: .usd, usdRate: 1)
+        Self.arm(wait, .usd, rate: 1)
 
-        wait.sweepLanded(usdcQuarks: 10_000_000, dollarsBefore: 4_000_000)
+        wait.sweepLanded(Self.report(10_000_000, before: 4_000_000))
 
         #expect(wait.receipt == nil)
         #expect(wait.pendingCredit?.usdcMicros == 10_000_000)
         #expect(wait.armed == nil)
 
         // The refresh still shows the old balance.
-        wait.balanceObserved(dollarsQuarks: 4_000_000)
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 4_000_000)
         #expect(wait.receipt == nil)
         #expect(wait.pendingCredit != nil)
 
-        wait.balanceObserved(dollarsQuarks: 14_000_000)
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 14_000_000)
         let receipt = try #require(wait.receipt)
         #expect(receipt.amount.value == 10)
         #expect(wait.pendingCredit == nil)
@@ -92,11 +117,11 @@ struct DepositWaitTests {
     @Test("Two sweeps ahead of one credit show one bill for their sum")
     func sweepsAheadOfTheCreditSum() throws {
         let wait = DepositWait()
-        wait.arm(currency: .usd, usdRate: 1)
+        Self.arm(wait, .usd, rate: 1)
 
-        wait.sweepLanded(usdcQuarks: 6_000_000, dollarsBefore: 1_000_000)
-        wait.sweepLanded(usdcQuarks: 4_000_000, dollarsBefore: 1_000_000)
-        wait.balanceObserved(dollarsQuarks: 11_000_000)
+        wait.sweepLanded(Self.report(6_000_000, before: 1_000_000))
+        wait.sweepLanded(Self.report(4_000_000, before: 1_000_000))
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 11_000_000)
 
         let receipt = try #require(wait.receipt)
         #expect(receipt.amount.value == 10)
@@ -106,12 +131,120 @@ struct DepositWaitTests {
     @Test("A balance observed with nothing pending shows no bill")
     func observationWithoutSweepShowsNothing() {
         let wait = DepositWait()
-        wait.arm(currency: .usd, usdRate: 1)
+        Self.arm(wait, .usd, rate: 1)
 
-        wait.balanceObserved(dollarsQuarks: 50_000_000)
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 50_000_000)
 
         #expect(wait.receipt == nil)
         #expect(wait.armed != nil)
+    }
+
+    // MARK: - Which sweep a wait owns -
+
+    @Test("A sweep that started before the wait was armed is not its deposit")
+    func sweepBeforeArmIsIgnored() {
+        let wait = DepositWait()
+        let clock = ContinuousClock()
+        let earlier = clock.now
+        let armedAt = earlier.advanced(by: .seconds(5))
+        Self.arm(wait, .usd, rate: 1, at: armedAt)
+
+        wait.sweepLanded(Self.report(10_000_000, startedAt: earlier))
+
+        #expect(wait.pendingCredit == nil)
+        #expect(wait.receipt == nil)
+        #expect(wait.armed?.since == armedAt)
+    }
+
+    @Test("A sweep from another owner is not this wait's deposit")
+    func sweepFromAnotherOwnerIsIgnored() {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+
+        wait.sweepLanded(Self.report(10_000_000, owner: Self.otherOwner))
+
+        #expect(wait.pendingCredit == nil)
+        #expect(wait.armed != nil)
+    }
+
+    @Test("A balance from another owner doesn't credit the pending deposit")
+    func balanceFromAnotherOwnerIsIgnored() {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(10_000_000))
+
+        wait.balanceObserved(owner: Self.otherOwner, dollarsQuarks: 50_000_000)
+
+        #expect(wait.receipt == nil)
+        #expect(wait.pendingCredit != nil)
+    }
+
+    @Test("Copying again keeps the first arm time, so a sweep begun between the copies counts")
+    func rearmKeepsTheFirstArmTime() {
+        let wait = DepositWait()
+        let first = ContinuousClock.now
+        Self.arm(wait, .usd, rate: 1, at: first)
+        Self.arm(wait, .cad, rate: 1.4325, at: first.advanced(by: .seconds(10)))
+
+        #expect(wait.armed?.since == first)
+
+        wait.sweepLanded(Self.report(10_000_000, startedAt: first.advanced(by: .seconds(5))))
+
+        #expect(wait.pendingCredit?.currency == .cad)
+    }
+
+    @Test("A wait armed by a different owner starts a new episode")
+    func differentOwnerRearmStartsANewEpisode() {
+        let wait = DepositWait()
+        let first = ContinuousClock.now
+        Self.arm(wait, .usd, rate: 1, at: first)
+
+        let later = first.advanced(by: .seconds(10))
+        Self.arm(wait, .usd, rate: 1, owner: Self.otherOwner, at: later)
+
+        #expect(wait.armed?.since == later)
+        #expect(wait.armed?.owner == Self.otherOwner)
+    }
+
+    @Test("After the bill, a new copy starts a new episode that older sweeps can't consume")
+    func newArmAfterTheBillIgnoresOlderSweeps() throws {
+        let wait = DepositWait()
+        let first = ContinuousClock.now
+        Self.arm(wait, .usd, rate: 1, at: first)
+        wait.sweepLanded(Self.report(10_000_000, startedAt: first.advanced(by: .seconds(1))))
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 10_000_000)
+        #expect(wait.receipt != nil)
+        wait.putInWallet()
+
+        let second = first.advanced(by: .seconds(60))
+        Self.arm(wait, .usd, rate: 1, at: second)
+        #expect(wait.armed?.since == second)
+
+        // A sweep that began before the second copy carried the first deposit.
+        wait.sweepLanded(Self.report(5_000_000, before: 10_000_000, startedAt: first.advanced(by: .seconds(30))))
+
+        #expect(wait.pendingCredit == nil)
+        #expect(wait.receipt == nil)
+    }
+
+    @Test("A later sweep from the same owner joins the pending credit")
+    func laterSweepJoinsThePendingCredit() throws {
+        let wait = DepositWait()
+        let first = ContinuousClock.now
+        Self.arm(wait, .usd, rate: 1, at: first)
+        wait.sweepLanded(Self.report(6_000_000, before: 1_000_000, startedAt: first.advanced(by: .seconds(1))))
+
+        // Another owner's sweep doesn't join; this owner's later one does.
+        wait.sweepLanded(Self.report(9_000_000, owner: Self.otherOwner, startedAt: first.advanced(by: .seconds(2))))
+        wait.sweepLanded(Self.report(4_000_000, before: 7_000_000, startedAt: first.advanced(by: .seconds(3))))
+
+        #expect(wait.pendingCredit?.usdcMicros == 10_000_000)
+        #expect(wait.pendingCredit?.dollarsBefore == 1_000_000)
+
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 11_000_000)
+
+        let receipt = try #require(wait.receipt)
+        #expect(receipt.amount.value == 10)
     }
 
     // MARK: - A deposit the bill can't restate -
@@ -119,7 +252,7 @@ struct DepositWaitTests {
     @Test("A landed deposit that overflows the restatement keeps its amount and shows no bill")
     func overflowKeepsTheDeposit() {
         let wait = DepositWait()
-        wait.arm(currency: .cad, usdRate: 1e300)
+        Self.arm(wait, .cad, rate: 1e300)
 
         Self.land(wait, quarks: 6_990_000)
 
@@ -131,7 +264,7 @@ struct DepositWaitTests {
     @Test("Retrying with a rate that restates shows the bill and clears the row")
     func retrySucceeds() throws {
         let wait = DepositWait()
-        wait.arm(currency: .cad, usdRate: 1e300)
+        Self.arm(wait, .cad, rate: 1e300)
         Self.land(wait, quarks: 6_990_000)
 
         wait.retryRestatement(usdRate: 1.4325)
@@ -144,7 +277,7 @@ struct DepositWaitTests {
     @Test("Retrying with a rate that still overflows keeps the row")
     func retryFailsAgain() {
         let wait = DepositWait()
-        wait.arm(currency: .cad, usdRate: 1e300)
+        Self.arm(wait, .cad, rate: 1e300)
         Self.land(wait, quarks: 6_990_000)
 
         wait.retryRestatement(usdRate: 1e300)

@@ -883,6 +883,7 @@ final class SessionContainer {
         // rise above what they were before the sweep.
         let depositCredit = DepositCreditObserver(
             wait: depositWait,
+            owner: owner.publicKey,
             refresh: { [weak session] in try await session?.fetchBalance() },
             dollarsBalance: { [weak session] in session?.balance(for: .usdf)?.quarks }
         )
@@ -895,7 +896,7 @@ final class SessionContainer {
             dollarsBalance: { [weak session] in await session?.balance(for: .usdf)?.quarks },
             onSweepCompleted: { [weak session] report in
                 await session?.updatePostTransaction()
-                await depositWait.sweepLanded(usdcQuarks: report.quarks, dollarsBefore: report.dollarsBefore)
+                await depositWait.sweepLanded(report)
                 await depositCredit.start()
             }
         )

@@ -250,7 +250,9 @@ private struct OwnerUsdcDepositScreen: View {
             address: container.session.owner.authorityPublicKey.base58,
             purpose: purpose,
             status: status(of: wait),
-            onCopy: { wait.arm(currency: billCurrency, usdRate: usdRate) },
+            onCopy: {
+                wait.arm(currency: billCurrency, usdRate: usdRate, owner: container.session.ownerKeyPair.publicKey)
+            },
             onRetry: { retry(wait) },
             poll: {
                 container.usdcSweepOperation.start()

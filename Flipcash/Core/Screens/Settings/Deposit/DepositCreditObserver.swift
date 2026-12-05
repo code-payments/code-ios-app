@@ -20,22 +20,25 @@ final class DepositCreditObserver {
     nonisolated static let maxAttempts = 20
 
     private let wait: DepositWait
+    private let owner: PublicKey
     private let refresh: @MainActor () async throws -> Void
     private let dollarsBalance: @MainActor () -> UInt64?
     private let interval: Duration
     private let maxAttempts: Int
     private var task: Task<Void, Never>?
 
-    /// Creates an observer for `wait`. `refresh` fetches the owner's balances and `dollarsBalance`
-    /// reads the Dollars quarks they left in the wallet.
+    /// Creates an observer for `owner`'s part of `wait`. `refresh` fetches the owner's balances and
+    /// `dollarsBalance` reads the Dollars quarks they left in the wallet.
     init(
         wait: DepositWait,
+        owner: PublicKey,
         refresh: @escaping @MainActor () async throws -> Void,
         dollarsBalance: @escaping @MainActor () -> UInt64?,
         interval: Duration = DepositCreditObserver.interval,
         maxAttempts: Int = DepositCreditObserver.maxAttempts
     ) {
         self.wait = wait
+        self.owner = owner
         self.refresh = refresh
         self.dollarsBalance = dollarsBalance
         self.interval = interval
@@ -70,7 +73,7 @@ final class DepositCreditObserver {
                     "error": "\(error)",
                 ])
             }
-            wait.balanceObserved(dollarsQuarks: dollarsBalance() ?? 0)
+            wait.balanceObserved(owner: owner, dollarsQuarks: dollarsBalance() ?? 0)
             guard wait.pendingCredit != nil else { return }
             if attempt < maxAttempts {
                 try? await Task.sleep(for: interval)
