@@ -87,7 +87,7 @@ struct PaymentRequestDetailsScreen: View {
         .paymentRequestPaySheet(payFlow)
         .tray(item: $paymentMethods, onDismiss: actOnChosenMethod) { offer in
             SelectPaymentMethodSheet(
-                balanceLine: offer.deposit.suggestion.balanceLine(currency: offer.deposit.currency),
+                balanceLine: offer.deposit.suggestion?.balanceLine(currency: offer.deposit.currency),
                 requesterName: offer.anotherWay?.recipientName
             ) { choice in
                 switch choice {
@@ -661,11 +661,11 @@ final class PaymentRequestPayFlow {
         }
         if payment.fundsCollection {
             let quote = await payment.depositQuote()
-            let funds: Bool
-            if case .offer = quote { funds = true } else { funds = payment.fundingSheet?.requestTopUp != nil }
+            let deposit = payment.depositOffer(for: quote)
+            let funds = deposit != nil || payment.fundingSheet?.requestTopUp != nil
             // Money added for a request over the known send limit could never pay it, so none is offered.
             if funds, payment.exceedsKnownSendLimit { return .overLimit }
-            if case .offer(let deposit) = quote { return .needsDeposit(deposit) }
+            if let deposit { return .needsDeposit(deposit) }
             if funds { return .fundedByTopUp }
         }
         let session = sessionContainer.session
@@ -1065,7 +1065,8 @@ private final class VerificationGateResult {
 /// suggestion used. The rate is the server's double, never a `Rate`, whose equality and coding drop
 /// it, so the wait that restates the deposit reads the same figure the card showed.
 struct RequestDeposit: Hashable {
-    let suggestion: UsdcDepositSuggestion
+    /// The amount to deposit, or `nil` when no quote could be made: the card is left out.
+    let suggestion: UsdcDepositSuggestion?
     let currency: CurrencyCode
     let usdRate: Double
 }

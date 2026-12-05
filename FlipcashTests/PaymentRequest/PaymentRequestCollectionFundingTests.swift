@@ -253,6 +253,7 @@ struct PaymentRequestCollectionFundingTests {
         onrampOffered: Bool = true,
         currency: CurrencyCode = .usd,
         wireRate: Double = 1,
+        holdsRate: Bool = true,
         sendLimit: Decimal? = 1000,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         clock: @escaping () -> Date = Date.init
@@ -279,7 +280,7 @@ struct PaymentRequestCollectionFundingTests {
         )
         var rates = [Rate(fx: 1.0, currency: .usd)]
         var verified: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = [.freshRate(currencyCode: "USD", rate: 1.0)]
-        if currency != .usd {
+        if currency != .usd, holdsRate {
             // The cache holds the rate as the database does, with no wire double, so a quote has to
             // read it from the verified proof.
             rates.append(Rate(fx: Decimal(wireRate), currency: currency))
@@ -636,7 +637,7 @@ struct PaymentRequestCollectionFundingTests {
             Issue.record("Expected needsDeposit, got \(result)")
             return
         }
-        let suggestion = deposit.suggestion
+        let suggestion = try #require(deposit.suggestion)
         #expect(deposit.currency == .usd)
         #expect(deposit.usdRate == 1)
         #expect(suggestion.usdcMicros == 10_000_000)
@@ -659,7 +660,7 @@ struct PaymentRequestCollectionFundingTests {
             Issue.record("Expected needsDeposit, got \(result)")
             return
         }
-        let suggestion = deposit.suggestion
+        let suggestion = try #require(deposit.suggestion)
         #expect(suggestion.usdcMicros == 4_000_000)
         #expect(suggestion.balanceLine(currency: .usd) == "You have $6.00. Add $4.00 to pay.")
         #expect(!flow.isPaying)
@@ -701,6 +702,67 @@ struct PaymentRequestCollectionFundingTests {
         #expect(flow.isPaying)
         #expect(f.payment.showsFinishing)
         #expect(f.topUpper.orders.isEmpty)
+    }
+
+    // MARK: - A quote that can't be made (M12)
+
+    /// With no usable rate the Request screen still opens Select Payment Method, so the payer keeps
+    /// the Deposit row and Pay Another Way; the deposit has no amount and its bill is USD 1:1.
+    private func expectUnquotedDeposit(_ result: PaymentRequestPayment.Preparation, sourceLocation: SourceLocation = #_sourceLocation) {
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected the unquoted deposit, got \(result)", sourceLocation: sourceLocation)
+            return
+        }
+        #expect(deposit.suggestion == nil, sourceLocation: sourceLocation)
+        #expect(deposit.currency == .usd, sourceLocation: sourceLocation)
+        #expect(deposit.usdRate == 1, sourceLocation: sourceLocation)
+    }
+
+    @Test("M12: a wire rate the exact math can't use still offers the deposit, with no amount and a USD bill")
+    func unusableRateOffersTheDepositWithoutAQuote() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 0
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("M12: with no rate held for the request's currency the deposit is still offered, with no quote")
+    func absentRateOffersTheDepositWithoutAQuote() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        #expect(await f.payment.depositQuote() == .unavailable)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+    }
+
+    @Test("M12: only an unavailable quote becomes the unquoted deposit")
+    func depositOfferFollowsTheQuote() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        guard case .offer(let quoted) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+        #expect(f.payment.depositOffer(for: .offer(quoted)) == quoted)
+        let unquoted = try #require(f.payment.depositOffer(for: .unavailable))
+        #expect(unquoted.suggestion == nil)
+        #expect(unquoted.currency == .usd)
+        #expect(unquoted.usdRate == 1)
+        #expect(f.payment.depositOffer(for: .covered) == nil)
+        #expect(f.payment.depositOffer(for: .notOffered) == nil)
     }
 
     // MARK: - The send limit gates funding (M5)
@@ -792,7 +854,7 @@ struct PaymentRequestCollectionFundingTests {
 
         #expect(deposit.currency == .cad)
         #expect(deposit.usdRate == 0.5)
-        #expect(deposit.suggestion.usdcMicros == 50_000)
+        #expect(deposit.suggestion?.usdcMicros == 50_000)
     }
 
     // MARK: - One quote snapshot (M6)

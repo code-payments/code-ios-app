@@ -45,7 +45,8 @@ final class PaymentRequestPayment {
         /// the money with Apple Pay and pays instead (1.1, 2.1).
         case fundedByTopUp
         /// The balances can't cover the collection and Apple Pay isn't offered, so no sheet opened:
-        /// the Request screen offers a USDC deposit instead (1.2).
+        /// the Request screen offers a USDC deposit instead (1.2). A deposit with no amount means no
+        /// quote could be made.
         case needsDeposit(RequestDeposit)
         /// Funding is needed, but the request is over the known per-transaction send limit, so no
         /// money is offered or ordered. Nothing was shown: the Request screen shows the limit
@@ -55,14 +56,14 @@ final class PaymentRequestPayment {
 
     /// What ``depositQuote()`` found.
     enum DepositQuoteResult: Equatable {
-        /// No quote applies: Apple Pay is offered, the request isn't a funded collection, or no
-        /// wire rate is held.
+        /// No quote applies: Apple Pay is offered, or the request isn't a funded collection.
         case notOffered
         /// The balances already cover the request.
         case covered
         /// The deposit that lets the balances pay it, with the rate it used.
         case offer(RequestDeposit)
-        /// The inputs gave no usable figure: a rate or amount out of range, or a plan that failed.
+        /// The inputs gave no usable figure: no rate held for the currency, a rate or amount out of
+        /// range, or a plan that failed. ``depositOffer(for:)`` still offers a deposit.
         case unavailable
     }
 
@@ -304,9 +305,10 @@ final class PaymentRequestPayment {
     /// the wire rate: the figures and the rate they used come back together, so the card and the
     /// wait that restates the deposit never read the rate twice.
     func depositQuote() async -> DepositQuoteResult {
-        guard !offersOnramp, let fiat = requestFiat,
-              let rate = ratesController.rate(for: fiat.currency),
-              let wire = await ratesController.wireRate(for: fiat.currency) else { return .notOffered }
+        guard !offersOnramp, let fiat = requestFiat else { return .notOffered }
+        // A request whose rate the app doesn't hold can't be quoted, but it can still be funded.
+        guard let rate = ratesController.rate(for: fiat.currency),
+              let wire = await ratesController.wireRate(for: fiat.currency) else { return .unavailable }
         let currency = fiat.currency
         guard let amountMicros = Self.microsIfRepresentable(fiat.value),
               let inputs = fundingInputs(fiat: fiat, rate: rate, usdRate: wire) else { return .unavailable }
@@ -331,6 +333,20 @@ final class PaymentRequestPayment {
         } catch {
             ErrorReporting.captureError(error, reason: "USDC deposit suggestion failed", metadata: ["currency": currency.rawValue])
             return .unavailable
+        }
+    }
+
+    /// The deposit Select Payment Method offers for `quote`, or `nil` when it offers none.
+    ///
+    /// An unavailable quote, one whose rate the app doesn't hold or can't use, still offers the
+    /// Deposit USDC row, so the payer isn't left without an action. That deposit has no amount, so
+    /// its card is left out, and its bill is USD 1:1. This is the only place that decides it. It
+    /// reads no rate and fetches nothing.
+    func depositOffer(for quote: DepositQuoteResult) -> RequestDeposit? {
+        switch quote {
+        case .offer(let deposit): deposit
+        case .unavailable: RequestDeposit(suggestion: nil, currency: .usd, usdRate: 1)
+        case .notOffered, .covered: nil
         }
     }
 

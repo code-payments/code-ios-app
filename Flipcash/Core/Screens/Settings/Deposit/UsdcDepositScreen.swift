@@ -10,8 +10,9 @@ import FlipcashCore
 /// What a Deposit USDC screen is for, which sets its card and its way back.
 enum UsdcDepositPurpose: Equatable {
     /// Paying a request the balances can't cover: the card shows the suggested deposit and the way
-    /// back returns to the request (1.3).
-    case request(UsdcDepositSuggestion, currency: CurrencyCode)
+    /// back returns to the request (1.3). With no suggestion no quote could be made, so there is no
+    /// card.
+    case request(UsdcDepositSuggestion?, currency: CurrencyCode)
     /// Adding money from the Money tab: no card, and the way back returns to Money (5.2).
     case money
 }
@@ -69,7 +70,7 @@ struct UsdcDepositScreen: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        if case .request(let suggestion, let currency) = purpose {
+                        if case .request(let suggestion?, let currency) = purpose {
                             card(suggestion, currency: currency)
                         }
 
@@ -308,7 +309,7 @@ private struct OwnerUsdcDepositScreen: View {
     private func copied(_ wait: DepositWait) {
         let owner = container.session.ownerKeyPair.publicKey
         wait.arm(currency: quote.currency, usdRate: quote.usdRate, owner: owner)
-        guard let requote, case .request(let suggestion, _) = quote.purpose else { return }
+        guard let requote, case .request(let suggestion?, _) = quote.purpose else { return }
         let held = RequestDeposit(suggestion: suggestion, currency: quote.currency, usdRate: quote.usdRate)
         Task {
             guard let fresh = await requote(held), wait.armed != nil else { return }
