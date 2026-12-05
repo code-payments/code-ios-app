@@ -30,6 +30,13 @@ enum PayAnotherWay {
         return PendingDM(recipient: recipient, recipientName: recipientName, rosterProof: rosterProof, draft: draft(amount: amount))
     }
 
+    /// The name Pay Another Way uses for the requester: as the chat names `member`, or the app's
+    /// generic fallback while the roster hasn't loaded them. The DM needs the creator's ID and the
+    /// request's chat, not a name, so a missing name doesn't take the option away.
+    static func recipientName(of member: ConversationMember?) -> String {
+        member.map(ConversationLoadCoordinator.attributionName(for:)) ?? ConversationController.fallbackCounterpartName
+    }
+
     /// Where `dm` opens: the DM that already exists with its recipient, with the draft put in a
     /// composer that holds nothing yet, or else a DM that starts on the first send.
     @MainActor

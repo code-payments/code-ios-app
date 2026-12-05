@@ -58,6 +58,16 @@ struct PayAnotherWayTests {
         #expect(PayAnotherWay.dm(for: collection(creator: .some(nil)), recipientName: "Ted") == nil)
     }
 
+    @Test("L17: a requester the roster hasn't loaded keeps Pay Another Way, under the app's fallback name")
+    func unloadedRequesterKeepsTheDM() throws {
+        let name = PayAnotherWay.recipientName(of: nil)
+        #expect(name == ConversationController.fallbackCounterpartName)
+        let built = try #require(PayAnotherWay.dm(for: collection(), recipientName: name))
+        #expect(built.recipient == requester)
+        #expect(built.rosterProof == chat)
+        #expect(built.recipientName == "Flipcash User")
+    }
+
     // MARK: - Destination -
 
     @Test("With no DM yet, the pending DM opens and nothing is started")

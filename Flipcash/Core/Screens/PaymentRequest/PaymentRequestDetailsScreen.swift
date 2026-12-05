@@ -302,13 +302,13 @@ struct PaymentRequestDetailsScreen: View {
         )
     }
 
-    /// The DM Pay Another Way opens with the requester, named as the chat names them; `nil` while
-    /// the requester isn't in the loaded roster, which leaves the row out.
+    /// The DM Pay Another Way opens with the requester, named as the chat names them, or by the
+    /// app's fallback name while the roster hasn't loaded them; `nil` only when the request lacks a
+    /// creator, a chat or a fixed amount.
     private var payAnotherWayDM: PendingDM? {
         guard let request = sessionContainer.paymentRequests.request(requestID),
-              let creator = request.creator,
-              let member = member(creator) else { return nil }
-        return PayAnotherWay.dm(for: request, recipientName: ConversationLoadCoordinator.attributionName(for: member))
+              let creator = request.creator else { return nil }
+        return PayAnotherWay.dm(for: request, recipientName: PayAnotherWay.recipientName(of: member(creator)))
     }
 
     private func member(_ userID: UserID) -> ConversationMember? {
