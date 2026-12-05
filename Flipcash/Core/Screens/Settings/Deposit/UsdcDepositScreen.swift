@@ -227,7 +227,24 @@ extension UsdcDepositScreen {
         billCurrency: CurrencyCode,
         usdRate: Double
     ) -> some View {
-        OwnerUsdcDepositScreen(container: container, purpose: purpose, billCurrency: billCurrency, usdRate: usdRate)
+        OwnerUsdcDepositScreen(
+            container: container,
+            quote: .init(purpose: purpose, currency: billCurrency, usdRate: usdRate),
+            requote: nil
+        )
+    }
+
+    /// The screen for the owner's USDC deposit address while paying a request. It shows `deposit`
+    /// until the address is copied. A copy reads the rate again through `requote`, which answers
+    /// with the deposit to use in its place when the rate moved, or `nil` to keep the one held. The
+    /// card then shows the new amount and the wait is armed at the new rate, so what the payer
+    /// sees is what the bill restates against.
+    static func owner(
+        _ container: SessionContainer,
+        deposit: RequestDeposit,
+        requote: @escaping (RequestDeposit) async -> RequestDeposit?
+    ) -> some View {
+        OwnerUsdcDepositScreen(container: container, quote: .init(deposit), requote: requote)
     }
 }
 
@@ -237,22 +254,45 @@ extension UsdcDepositScreen {
 /// restates it at a fresh rate.
 private struct OwnerUsdcDepositScreen: View {
 
-    let container: SessionContainer
-    let purpose: UsdcDepositPurpose
-    let billCurrency: CurrencyCode
-    let usdRate: Double
+    /// What the card shows and the wait is armed with: one snapshot, so the amount on screen and
+    /// the rate the bill restates at never come from two reads.
+    struct Quote: Equatable {
+        var purpose: UsdcDepositPurpose
+        var currency: CurrencyCode
+        var usdRate: Double
 
+        init(purpose: UsdcDepositPurpose, currency: CurrencyCode, usdRate: Double) {
+            (self.purpose, self.currency, self.usdRate) = (purpose, currency, usdRate)
+        }
+
+        init(_ deposit: RequestDeposit) {
+            self.init(
+                purpose: .request(deposit.suggestion, currency: deposit.currency),
+                currency: deposit.currency,
+                usdRate: deposit.usdRate
+            )
+        }
+    }
+
+    let container: SessionContainer
+    let requote: ((RequestDeposit) async -> RequestDeposit?)?
+
+    @State private var quote: Quote
     @Environment(\.dismiss) private var dismiss
+
+    init(container: SessionContainer, quote: Quote, requote: ((RequestDeposit) async -> RequestDeposit?)?) {
+        self.container = container
+        self.requote = requote
+        _quote = State(initialValue: quote)
+    }
 
     var body: some View {
         let wait = container.depositWait
         UsdcDepositScreen(
             address: container.session.owner.authorityPublicKey.base58,
-            purpose: purpose,
+            purpose: quote.purpose,
             status: status(of: wait),
-            onCopy: {
-                wait.arm(currency: billCurrency, usdRate: usdRate, owner: container.session.ownerKeyPair.publicKey)
-            },
+            onCopy: { copied(wait) },
             onRetry: { retry(wait) },
             poll: {
                 container.usdcSweepOperation.start()
@@ -260,6 +300,21 @@ private struct OwnerUsdcDepositScreen: View {
             }
         )
         .depositReceiptHost(wait, onPutInWallet: { dismiss() })
+    }
+
+    /// Arms the wait at the quote on the card, then reads the rate again. When the rate moved, the
+    /// card takes the new quote and the wait is armed again with it. The wait is left alone if it
+    /// finished meanwhile, so a landed deposit is never re-armed.
+    private func copied(_ wait: DepositWait) {
+        let owner = container.session.ownerKeyPair.publicKey
+        wait.arm(currency: quote.currency, usdRate: quote.usdRate, owner: owner)
+        guard let requote, case .request(let suggestion, _) = quote.purpose else { return }
+        let held = RequestDeposit(suggestion: suggestion, currency: quote.currency, usdRate: quote.usdRate)
+        Task {
+            guard let fresh = await requote(held), wait.armed != nil else { return }
+            quote = Quote(fresh)
+            wait.arm(currency: fresh.currency, usdRate: fresh.usdRate, owner: owner)
+        }
     }
 
     private func status(of wait: DepositWait) -> UsdcDepositStatus {

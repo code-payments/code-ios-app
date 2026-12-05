@@ -795,6 +795,36 @@ struct PaymentRequestCollectionFundingTests {
         #expect(deposit.suggestion.usdcMicros == 50_000)
     }
 
+    // MARK: - One quote snapshot (M6)
+
+    @Test("M6: at Copy the quote is read again and replaced only when the wire rate changed bit for bit")
+    func requoteAtCopyFollowsTheWireRate() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.4
+        )
+        guard case .offer(let held) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+
+        // Same rate: the held snapshot stands.
+        #expect(await f.payment.refreshedDepositQuote(after: held) == nil)
+
+        // One ulp away is a change, and the card's amount follows the new rate.
+        let ulp = held.usdRate.nextUp
+        await f.container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "CAD", rate: ulp)])
+        let afterUlp = try #require(await f.payment.refreshedDepositQuote(after: held))
+        #expect(afterUlp.usdRate.bitPattern == ulp.bitPattern)
+
+        // A rate that moved a long way is restated at the new rate.
+        await f.container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "CAD", rate: 2)])
+        let moved = try #require(await f.payment.refreshedDepositQuote(after: afterUlp))
+        #expect(moved.usdRate == 2)
+        #expect(moved.suggestion != held.suggestion)
+    }
+
     @Test("A top-up adds the drawn amount, then pays once when the Dollars land, with no second confirmation")
     func topUpThenPayOnce() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)

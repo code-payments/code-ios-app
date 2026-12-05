@@ -115,12 +115,9 @@ struct PaymentRequestDetailsScreen: View {
         }
         .background(Color.backgroundMain)
         .navigationDestination(item: $requestDeposit) { deposit in
-            UsdcDepositScreen.owner(
-                sessionContainer,
-                purpose: .request(deposit.suggestion, currency: deposit.currency),
-                billCurrency: deposit.currency,
-                usdRate: deposit.usdRate
-            )
+            UsdcDepositScreen.owner(sessionContainer, deposit: deposit) { held in
+                await payFlow.payment?.refreshedDepositQuote(after: held)
+            }
         }
         .depositReceiptHost(sessionContainer.depositWait)
         .navigationTitle("Request")

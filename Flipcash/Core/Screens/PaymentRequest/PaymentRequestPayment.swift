@@ -334,6 +334,17 @@ final class PaymentRequestPayment {
         }
     }
 
+    /// The quote to use in place of `held`, which is the one on the Deposit USDC card, once the
+    /// address is copied: `nil` while the wire rate the app holds is bit for bit the one `held` used,
+    /// or when no offer comes out of the new rate. This only re-reads the rate the app already holds;
+    /// it fetches nothing.
+    func refreshedDepositQuote(after held: RequestDeposit) async -> RequestDeposit? {
+        guard let fresh = await ratesController.wireRate(for: held.currency),
+              fresh.bitPattern != held.usdRate.bitPattern,
+              case .offer(let deposit) = await depositQuote() else { return nil }
+        return deposit
+    }
+
     /// The plan as the sheet's fee line and Payment Details draw it.
     var fundingSheet: CollectionPaymentSheetContent? {
         guard let plan = fundingPlan, let request, let payable,
