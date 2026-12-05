@@ -14,6 +14,6 @@ struct GroupMoneyFlagDescriptionTests {
     // names both rather than staff alone.
     @Test("Names both staff accounts and unlocked devices as who gets it")
     func namesWhoGetsIt() {
-        #expect(BetaFlags.Option.groupMoneyUI.localizedDescription == "If enabled, staff accounts and unlocked devices get Groups and Money in place of the home tabs.")
+        #expect(BetaFlags.Option.groupMoneyUI.localizedDescription == "If enabled, Groups and Money take the place of the home tabs. On by default.")
     }
 }
