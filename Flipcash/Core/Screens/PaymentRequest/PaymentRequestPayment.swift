@@ -8,6 +8,7 @@
 import Foundation
 import FlipcashCore
 import FlipcashStore
+import FlipcashUI
 
 nonisolated private let logger = Logger(label: "flipcash.payment-requests")
 
@@ -46,6 +47,10 @@ final class PaymentRequestPayment {
         /// The balances can't cover the collection and Apple Pay isn't offered, so no sheet opened:
         /// the Request screen offers a USDC deposit instead (1.2).
         case needsDeposit(RequestDeposit)
+        /// Funding is needed, but the request is over the known per-transaction send limit, so no
+        /// money is offered or ordered. Nothing was shown: the Request screen shows the limit
+        /// dialog (``sendLimitDialog(payAnotherWay:)``), with Pay Another Way when a DM can open.
+        case overLimit
     }
 
     /// What ``depositQuote()`` found.
@@ -549,7 +554,7 @@ final class PaymentRequestPayment {
         case .nothingToPay where hasPaidCollection:
             // ALREADY_PAID: the attempt whose outcome was unknown landed, so don't pay again.
             return .success
-        case .nothingToPay, .closed, .failed, .noBalance, .fundedByTopUp, .needsDeposit: return .failed
+        case .nothingToPay, .closed, .failed, .noBalance, .fundedByTopUp, .needsDeposit, .overLimit: return .failed
         }
     }
 
@@ -1079,11 +1084,31 @@ final class PaymentRequestPayment {
     private func exceedsSendLimit(_ fiat: FiatAmount) -> Bool {
         let sendLimit = session.sendLimitFor(currency: fiat.currency) ?? .zero
         guard fiat.value > sendLimit.nextTransaction.value else { return false }
-        session.dialogItem = .error(
+        session.dialogItem = Self.sendLimitDialog(payAnotherWay: nil)
+        return true
+    }
+
+    /// Whether the request's amount is over a send limit the app already holds. Unlike
+    /// `exceedsSendLimit`, which reads a missing limit as zero when a payment is about to go out,
+    /// this is false when no limit is known yet, so a limit that hasn't loaded never blocks the
+    /// offer of funding. Shows nothing.
+    var exceedsKnownSendLimit: Bool {
+        guard let fiat = requestFiat, let limit = session.sendLimitFor(currency: fiat.currency) else { return false }
+        return fiat.value > limit.nextTransaction.value
+    }
+
+    /// The "Transaction Limit Reached" dialog. With `payAnotherWay`, it also offers that, so a payer
+    /// who can't pay inside the app can still message the requester.
+    static func sendLimitDialog(payAnotherWay: (() -> Void)?) -> DialogItem {
+        .error(
             title: "Transaction Limit Reached",
             subtitle: "Flipcash is designed for small, every day transactions. Send limits reset daily"
-        )
-        return true
+        ) {
+            if let payAnotherWay {
+                DialogAction.standard("Pay Another Way", action: payAnotherWay)
+            }
+            DialogAction.okay(kind: payAnotherWay == nil ? .destructive : .subtle)
+        }
     }
 
     /// No frame draws this state; the copy says what the spec asks for.

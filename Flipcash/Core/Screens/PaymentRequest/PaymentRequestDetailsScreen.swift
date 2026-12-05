@@ -358,6 +358,10 @@ struct PaymentRequestDetailsScreen: View {
                 break
             case .needsDeposit(let deposit):
                 paymentMethods = PaymentMethodOffer(deposit: deposit, anotherWay: payAnotherWayDM)
+            case .overLimit:
+                present(PaymentRequestPayment.sendLimitDialog(payAnotherWay: payAnotherWayDM.map { dm in
+                    { chosenMethod = .payAnotherWay(dm); actOnChosenMethod() }
+                }))
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
             }
@@ -658,11 +662,14 @@ final class PaymentRequestPayFlow {
             openSheet(payment)
             return .ready
         }
-        if payment.fundsCollection, case .offer(let deposit) = await payment.depositQuote() {
-            return .needsDeposit(deposit)
-        }
-        if payment.fundsCollection, payment.fundingSheet?.requestTopUp != nil {
-            return .fundedByTopUp
+        if payment.fundsCollection {
+            let quote = await payment.depositQuote()
+            let funds: Bool
+            if case .offer = quote { funds = true } else { funds = payment.fundingSheet?.requestTopUp != nil }
+            // Money added for a request over the known send limit could never pay it, so none is offered.
+            if funds, payment.exceedsKnownSendLimit { return .overLimit }
+            if case .offer(let deposit) = quote { return .needsDeposit(deposit) }
+            if funds { return .fundedByTopUp }
         }
         let session = sessionContainer.session
         let rate = sessionContainer.ratesController.rateForBalanceCurrency()

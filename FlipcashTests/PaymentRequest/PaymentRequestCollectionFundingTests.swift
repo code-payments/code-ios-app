@@ -253,7 +253,7 @@ struct PaymentRequestCollectionFundingTests {
         onrampOffered: Bool = true,
         currency: CurrencyCode = .usd,
         wireRate: Double = 1,
-        sendLimit: Decimal = 1000,
+        sendLimit: Decimal? = 1000,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         clock: @escaping () -> Date = Date.init
     ) async throws -> Fixture {
@@ -264,15 +264,18 @@ struct PaymentRequestCollectionFundingTests {
         if let jeffy {
             holdings.append(SessionContainer.Holding(mint: Self.jeffyMint, quarks: jeffy))
         }
-        let limit = FiatAmount(value: sendLimit, currency: .usd)
-        let container = try SessionContainer.makeTest(
-            holdings: holdings,
-            mints: (dollars == nil ? [.usdf] : []) + (storesJeffyMetadata && jeffy == nil ? [Self.jeffyMint] : []),
-            limits: Limits(
+        let limits = sendLimit.map { value -> Limits in
+            let limit = FiatAmount(value: value, currency: .usd)
+            return Limits(
                 sinceDate: .now,
                 fetchDate: .now,
                 sendLimits: [.usd: SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)]
             )
+        }
+        let container = try SessionContainer.makeTest(
+            holdings: holdings,
+            mints: (dollars == nil ? [.usdf] : []) + (storesJeffyMetadata && jeffy == nil ? [Self.jeffyMint] : []),
+            limits: limits
         )
         var rates = [Rate(fx: 1.0, currency: .usd)]
         var verified: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = [.freshRate(currencyCode: "USD", rate: 1.0)]
@@ -698,6 +701,69 @@ struct PaymentRequestCollectionFundingTests {
         #expect(flow.isPaying)
         #expect(f.payment.showsFinishing)
         #expect(f.topUpper.orders.isEmpty)
+    }
+
+    // MARK: - The send limit gates funding (M5)
+
+    @Test("M5: a request over the known send limit offers no deposit and orders nothing")
+    func overSendLimitOffersNoDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .overLimit)
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("M5: with Apple Pay on, a request over the known send limit adds no money in place")
+    func overSendLimitWithOnrampIsOverLimit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .overLimit)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("M5: a request inside the send limit still offers the deposit")
+    func insideSendLimitStillOffersDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 10)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+    }
+
+    @Test("M5: with no limit known yet the deposit is still offered")
+    func unknownSendLimitStillOffersDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+    }
+
+    @Test("M5: the limit dialog offers Pay Another Way beside OK when a DM can open, and OK alone otherwise")
+    func sendLimitDialogActions() {
+        let plain = PaymentRequestPayment.sendLimitDialog(payAnotherWay: nil)
+        #expect(plain.title == "Transaction Limit Reached")
+        #expect(plain.actions.map(\.title) == ["OK"])
+
+        let withDM = PaymentRequestPayment.sendLimitDialog(payAnotherWay: {})
+        #expect(withDM.title == "Transaction Limit Reached")
+        #expect(withDM.actions.map(\.title) == ["Pay Another Way", "OK"])
     }
 
     @Test("A covered balance with Apple Pay off opens the sheet as before")
