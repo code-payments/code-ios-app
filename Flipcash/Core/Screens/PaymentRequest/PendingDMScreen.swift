@@ -59,6 +59,11 @@ struct PendingDMScreen: View {
                 isFocused = true
             }
             .onDisappear { isOnScreen = false }
+            // The field is disabled while the DM starts, which drops the keyboard; a failed start
+            // brings it back so the payer can edit the draft or tap Retry without tapping the field.
+            .onChange(of: start.state) { previous, state in
+                if previous == .starting, state == .failed { isFocused = true }
+            }
     }
 
     private var trimmedText: String {
