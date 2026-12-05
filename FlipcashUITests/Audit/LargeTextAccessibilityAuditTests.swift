@@ -112,40 +112,11 @@ final class LargeTextAuditSignedOutTests: LargeTextAuditTestCase {
     }
 }
 
-/// The signed-in tabs and Settings. Skips without `FLIPCASH_UI_TEST_ACCESS_KEY`. Navigation only:
-/// nothing here sends or changes the account.
-final class LargeTextAuditSignedInTests: LargeTextAuditTestCase {
-
-    override var requiresAuthentication: Bool { true }
-
-    func testTabsAndSettings() throws {
-        let bar = app.tabBars.firstMatch
-        XCTAssertTrue(bar.waitForExistence(timeout: 60), "Expected the tab bar after sign-in")
-
-        // Not Scan, which needs a camera the simulator doesn't have, and not the search tab,
-        // which opens the keyboard and collapses the bar.
-        for tab in ["Chat", "Wallet", "You"] {
-            let button = bar.buttons[tab].firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 10), "Expected the \(tab) tab")
-            waitAndTap(button)
-            XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 10), "Expected \(tab) to be selected")
-            try audit("\(tab) tab")
-        }
-
-        let settings = SettingsUIScreen(app: app)
-        settings.open(from: self)
-        XCTAssertTrue(settings.accessKeyRow.waitForExistence(timeout: 15), "Expected Settings")
-        try audit("Settings")
-    }
-}
-
-/// The redesign's Groups and Money tabs, with the Group Money shell turned on for this launch.
-/// Skips without `FLIPCASH_UI_TEST_ACCESS_KEY`, like ``LargeTextAuditSignedInTests``.
+/// The signed-in Groups and Money tabs, You and Settings. Skips without `FLIPCASH_UI_TEST_ACCESS_KEY`.
+/// Navigation only: nothing here sends or changes the account.
 final class LargeTextAuditGroupMoneyTests: LargeTextAuditTestCase {
 
     override var requiresAuthentication: Bool { true }
-
-    override var enabledBetaFlags: [String] { ["groupMoneyUI"] }
 
     override var additionalLaunchArguments: [String] {
         super.additionalLaunchArguments + ["--beta-access-granted"]
@@ -162,5 +133,14 @@ final class LargeTextAuditGroupMoneyTests: LargeTextAuditTestCase {
             XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 10), "Expected \(tab) to be selected")
             try audit("\(tab) tab")
         }
+
+        // You sits behind the Money avatar; Settings behind its gear.
+        let settings = SettingsUIScreen(app: app)
+        settings.openYouTab(from: self)
+        XCTAssertTrue(settings.gear.waitForExistence(timeout: 15), "Expected You")
+        try audit("You")
+        waitAndTap(settings.gear)
+        XCTAssertTrue(settings.accessKeyRow.waitForExistence(timeout: 15), "Expected Settings")
+        try audit("Settings")
     }
 }

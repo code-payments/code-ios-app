@@ -19,7 +19,7 @@ final class ProfileCardSmokeTests: BaseUITestCase {
     /// share sheet.
     func testShowProfileCard_opensAndCloses() throws {
         assertMainScreenReached()
-        waitAndTap(app.tabBars.buttons["You"].firstMatch)
+        SettingsUIScreen(app: app).openYouTab(from: self)
         waitAndTap(app.buttons["you-share"])
         waitAndTap(app.buttons["profile-card-tile"])
 

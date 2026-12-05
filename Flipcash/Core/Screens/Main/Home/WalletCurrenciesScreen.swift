@@ -8,7 +8,7 @@ import FlipcashUI
 import FlipcashCore
 
 /// Every currency the wallet holds, behind "N currencies" on the Money screen,
-/// as today's wallet draws them: a ``TokenCardStack``, where tapping a card
+/// as the wallet drew them: a ``TokenCardStack``, where tapping a card
 /// opens its page over the deck and closing puts it back.
 ///
 /// The system bar shows "Currencies" and the back button, as any pushed screen
@@ -42,7 +42,7 @@ struct WalletCurrenciesScreen: View {
     /// The bottom of the bar, from the top of the screen, as last measured while it showed.
     @State private var barBottom: CGFloat = 0
 
-    /// Shared with the page the card opens, as today's wallet shares its own.
+    /// Shared with the page the card opens, as the wallet shared its own.
     @Namespace private var cardNamespace
 
     /// The gap between the bar and the deck, which is also where its cards pile up as it scrolls.
@@ -127,7 +127,7 @@ struct WalletCurrenciesScreen: View {
             // Measured from the top of the screen, which the bar does not move.
             .ignoresSafeArea(.container, edges: .top)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
-            // Locked while the page is up, as on today's wallet.
+            // Locked while the page is up, as on the wallet.
             .scrollDisabled(deck.pageIsBuilt)
         }
     }

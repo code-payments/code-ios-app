@@ -25,7 +25,7 @@ enum MoneyHeaderContent {
 }
 
 /// What a control on the Money screen does, as a router call. Each one goes
-/// where the matching control on today's wallet goes.
+/// where the matching control on the wallet went before the Money screen.
 enum MoneyAction {
     /// The avatar: You, as tapping the You tab would.
     case profile

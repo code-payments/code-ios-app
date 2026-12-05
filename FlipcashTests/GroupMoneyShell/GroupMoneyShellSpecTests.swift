@@ -91,34 +91,11 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Tab set
 
-    @Test("3.1 the shell's layout follows the gate")
-    func layout_followsGate() {
-        #expect(HomeTabLayout(showsGroupMoney: true) == .groupMoney)
-        #expect(HomeTabLayout(showsGroupMoney: false) == .standard)
-    }
-
     @Test("3.2 flag on: the bar holds exactly Groups then Money")
     func groupMoney_barIsGroupsAndMoney() {
         let layout = HomeTabLayout.groupMoney
         #expect(layout.barTabs == [.chat, .wallet])
         #expect(layout.barTabs.map { layout.title(for: $0) } == ["Groups", "Money"])
-    }
-
-    @Test("3.3 flag on: the native bar has no search tab")
-    func groupMoney_hasNoSearchTab() {
-        #expect(HomeTabLayout.groupMoney.hasSearchTab == false)
-    }
-
-    @Test("3.4 flag off: today's four tabs, in today's order, with today's names and glyphs")
-    func standard_isTodaysBar() {
-        let layout = HomeTabLayout.standard
-        #expect(layout.barTabs == [.scan, .chat, .wallet, .tipCard])
-        #expect(layout.barTabs.map { layout.title(for: $0) } == ["Scan", "Chat", "Wallet", "You"])
-        #expect(layout.hasSearchTab)
-        for tab in HomeTab.allCases {
-            #expect(layout.icon(for: tab, isSelected: false) == tab.icon(isSelected: false))
-            #expect(layout.icon(for: tab, isSelected: true) == tab.icon(isSelected: true))
-        }
     }
 
     @Test("3.5 flag on: Groups wears a groups glyph rather than the chat bubble")
@@ -135,14 +112,6 @@ struct GroupMoneyShellSpecTests {
         #expect(!bar.contains(.tipCard))
     }
 
-    @Test("3.7 flag on: Groups has no search button on either bar; flag off keeps today's, on the legacy pill only")
-    func searchButton_followsLayout() {
-        #expect(HomeTabLayout.groupMoney.listShowsSearchButton(onSystemBar: true) == false)
-        #expect(HomeTabLayout.groupMoney.listShowsSearchButton(onSystemBar: false) == false)
-        #expect(HomeTabLayout.standard.listShowsSearchButton(onSystemBar: true) == false)
-        #expect(HomeTabLayout.standard.listShowsSearchButton(onSystemBar: false) == true)
-    }
-
     @Test("3.8 flag on: the system bar holds Groups and Money alone, centred at their width")
     func groupMoney_systemBarIsCentredWithoutSearch() async throws {
         guard #available(iOS 26, *) else { return }
@@ -154,15 +123,6 @@ struct GroupMoneyShellSpecTests {
         let items = frames.dropFirst().reduce(frames[0]) { $0.union($1) }
         #expect(abs(items.midX - bar.bounds.midX) <= 1, "items \(items) in bar \(bar.bounds)")
         #expect(items.width < bar.bounds.width * 0.75, "items \(items) in bar \(bar.bounds)")
-    }
-
-    @Test("3.9 flag off: the system bar keeps today's four tabs and its search tab")
-    func standard_systemBarKeepsSearch() async throws {
-        guard #available(iOS 26, *) else { return }
-        let (window, bar) = try await hostedTabBar(showsGroupMoney: false)
-        defer { window.isHidden = true }
-        #expect(bar.items?.count == 5)
-        #expect(bar.items?.last?.title == "Search")
     }
 
     // MARK: - Routing
@@ -188,10 +148,8 @@ struct GroupMoneyShellSpecTests {
 
     @Test("4.3 a search result lands in Groups")
     func searchResult_landsInGroups() {
-        let layout = HomeTabLayout.groupMoney
-        #expect(layout.searchResultTab == .chat)
-        #expect(layout.title(for: layout.searchResultTab) == "Groups")
-        #expect(layout.searchResultTab.pushStack == .tips)
+        #expect(HomeTabLayout.groupMoney.title(for: .chat) == "Groups")
+        #expect(HomeTab.chat.pushStack == .tips)
     }
 
     @Test("4.4 a scan deep link still resolves with Scan off the bar")
@@ -201,44 +159,26 @@ struct GroupMoneyShellSpecTests {
         let router = AppRouter()
         router.showTab(.scan)
         #expect(router.requestedTab == .scan)
-        #expect(HomeTabLayout.groupMoney.isReachable(.scan))
     }
 
     @Test("4.5 a You deep link still resolves with You off the bar")
     func youLink_resolves() {
         #expect(HomeTab(linkName: "you") == .tipCard)
-        #expect(HomeTabLayout.groupMoney.isReachable(.tipCard))
+        #expect(HomeTab.tipCard.pushStack?.isTabHosted == true)
     }
 
-    @Test("4.6 every tab-hosted stack has a reachable tab, in both layouts")
-    func tabHostedStacks_haveReachableTab() {
-        for layout in [HomeTabLayout.standard, .groupMoney] {
-            for stack in AppRouter.Stack.allCases where stack.isTabHosted {
-                let tab = HomeTab(hosting: stack)
-                #expect(tab != nil, "\(stack) is tab-hosted but no tab hosts it")
-                if let tab {
-                    #expect(layout.isReachable(tab), "\(stack) routes to \(tab), which \(layout) cannot show")
-                }
-            }
+    @Test("4.6 every tab-hosted stack has a tab that hosts it")
+    func tabHostedStacks_haveHostingTab() {
+        for stack in AppRouter.Stack.allCases where stack.isTabHosted {
+            #expect(HomeTab(hosting: stack) != nil, "\(stack) is tab-hosted but no tab hosts it")
         }
     }
 
-    @Test("4.7 every reachable tab's stack is tab-hosted, in both layouts")
-    func reachableTabs_areTabHosted() {
-        for layout in [HomeTabLayout.standard, .groupMoney] {
-            for tab in HomeTab.allCases where layout.isReachable(tab) {
-                if let stack = tab.pushStack {
-                    #expect(stack.isTabHosted, "\(tab) pushes onto \(stack), which the router treats as a sheet")
-                }
-            }
-        }
-    }
-
-    @Test("4.8 every tab today's router can request is reachable, in both layouts")
-    func everyTab_reachable() {
-        for layout in [HomeTabLayout.standard, .groupMoney] {
-            for tab in HomeTab.allCases {
-                #expect(layout.isReachable(tab), "\(layout) cannot show \(tab)")
+    @Test("4.7 every tab's stack is tab-hosted")
+    func tabs_areTabHosted() {
+        for tab in HomeTab.allCases {
+            if let stack = tab.pushStack {
+                #expect(stack.isTabHosted, "\(tab) pushes onto \(stack), which the router treats as a sheet")
             }
         }
     }
@@ -261,27 +201,9 @@ struct GroupMoneyShellSpecTests {
         #expect(MoneyHeaderContent.currencyCountText(2) == "2 currencies")
     }
 
-    @Test("5.4 flag on: no card stack, no tiles")
-    func money_dropsOldSections() {
-        let sections = WalletLayout.money.sections
-        #expect(!sections.contains(.tokenCards))
-        #expect(!sections.contains(.tiles))
-    }
-
-    @Test("5.5 flag on: title, balance, currency count, the two buttons, then Recent Activity")
+    @Test("5.5 title, balance, currency count, the two buttons, then Recent Activity")
     func money_sectionOrder() {
-        #expect(WalletLayout.money.sections == [.title, .balance, .currencyCount, .actions, .recentActivity])
-    }
-
-    @Test("5.6 flag off: today's wallet, section for section")
-    func standard_wallet() {
-        #expect(WalletLayout.standard.sections == [.balanceHeader, .appreciation, .addMoneyRow, .tokenCards, .recentActivity, .tiles])
-    }
-
-    @Test("5.7 the wallet layout follows the gate")
-    func walletLayout_followsGate() {
-        #expect(WalletLayout(showsGroupMoney: true) == .money)
-        #expect(WalletLayout(showsGroupMoney: false) == .standard)
+        #expect(WalletSection.allCases == [.title, .balance, .currencyCount, .actions, .recentActivity])
     }
 
     @Test("5.8 the buttons read Add Money and Withdraw")
@@ -772,14 +694,6 @@ struct GroupMoneyShellSpecTests {
         #expect(reading.overflow > 0, "\(reading.description)")
     }
 
-    @Test("8.13 flag off: today's wallet still previews three rows of recent activity")
-    func standardActivity_keepsThreeRows() async throws {
-        let (window, _) = try await Self.hostedMoney(activities: 6, showsGroupMoney: false)
-        defer { window.isHidden = true }
-
-        #expect(try await Self.activityRowCount(in: window) == 3)
-    }
-
     // MARK: - Currencies as the card stack
 
     @Test("8.13a flag on: the Recent Activity header is plain text, and See More sits under the rows")
@@ -831,15 +745,6 @@ struct GroupMoneyShellSpecTests {
         defer { window.isHidden = true }
 
         _ = try await Self.frame(of: "No activity yet", in: window)
-        #expect(Self.element(identified: "recent-activity-see-more", in: window) == nil)
-    }
-
-    @Test("8.13c flag off: today's wallet keeps its tappable header and has no See More")
-    func standardActivity_noSeeMore() async throws {
-        let (window, _) = try await Self.hostedMoney(activities: 6, showsGroupMoney: false)
-        defer { window.isHidden = true }
-
-        #expect(try await Self.activityRowCount(in: window) == 3)
         #expect(Self.element(identified: "recent-activity-see-more", in: window) == nil)
     }
 
@@ -921,18 +826,6 @@ struct GroupMoneyShellSpecTests {
         }
     }
 
-    @Test("8.17 flag off: today's wallet still opens a card from its stack and closes it back")
-    func standardWallet_cardStillOpensAndCloses() async throws {
-        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings, showsGroupMoney: false)
-        defer { window.isHidden = true }
-
-        try await Self.activate(identified: "currency-row", in: window)
-        let close = try await Self.waitForElement(identified: "currency-info-back", in: window)
-        _ = try #require(close).accessibilityActivate()
-        try await Self.waitForNoElement(identified: "currency-info-back", in: window)
-        #expect(try await Self.waitForElement(identified: "currency-row", in: window) != nil)
-    }
-
     // MARK: - Account switcher on Money's avatar
 
     @Test("8.18 flag on: holding Money's avatar opens the account switcher, as holding the You tab does")
@@ -984,45 +877,6 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.element(labelled: "from depreciation", in: window) == nil)
         #expect(balance.maxY <= currencies.minY, "balance \(balance), currencies \(currencies)")
         #expect(currencies.maxY <= addMoney.minY)
-    }
-
-    @Test("8.22 flag off: the standard wallet shows a gain for holdings acquired at no cost")
-    func standardAppreciation_showsGain() async throws {
-        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings, showsGroupMoney: false)
-        defer { window.isHidden = true }
-
-        let pill = try await Self.appreciationPill(in: window)
-        #expect(pill.text.hasPrefix("+"))
-        #expect(pill.text.hasSuffix(" from appreciation"))
-    }
-
-    @Test("8.23 flag off: a balance worth less than was paid shows depreciation in the standard wallet")
-    func standardAppreciation_showsDepreciation() async throws {
-        let (window, _) = try await Self.hostedMoney(
-            activities: 0,
-            holdings: [SessionContainer.Holding(mint: .usdf, quarks: 100_000_000, costBasis: 150)],
-            showsGroupMoney: false
-        )
-        defer { window.isHidden = true }
-
-        let pill = try await Self.appreciationPill(in: window)
-        #expect(pill.text == "-\(FiatAmount(value: 50, currency: .usd).formatted()) from depreciation")
-    }
-
-    @Test("8.30 flag off: today's wallet keeps its pill 4pt under the balance and 74pt over the card stack")
-    func standardAppreciation_keepsItsSpacing() async throws {
-        // One launchpad currency: a dollars card is taller than its slot in the stack and reaches
-        // above it, so the top card is only the stack's top when it is not dollars.
-        let launchpad = try #require(Self.currencyHoldings.last)
-        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: [launchpad], showsGroupMoney: false)
-        defer { window.isHidden = true }
-
-        let balance = try await Self.frame(identified: "balance-header", in: window)
-        let outline = try await Self.appreciationPillOutline(in: window)
-        let card = try await Self.frame(identified: "currency-row", in: window)
-
-        #expect(abs(outline.minY - balance.maxY - 4) <= 0.5, "balance \(balance), outline \(outline)")
-        #expect(abs(card.minY - outline.maxY - 74) <= 0.5, "outline \(outline), card \(card)")
     }
 
     // MARK: - Currencies bar through a card's page
@@ -1136,22 +990,6 @@ struct GroupMoneyShellSpecTests {
         let shares = Self.elements(in: window).filter { $0.accessibilityLabel == "Share" }
         let distinct = Set(shares.map(ObjectIdentifier.init))
         #expect(distinct.count == 1, "\(shares.map { "\(type(of: $0)) \($0.accessibilityFrame)" })")
-    }
-
-    @Test("8.28 flag off: today's wallet's card page still draws its own close and share, with no bar over them")
-    func standardWallet_pageKeepsItsOwnChrome() async throws {
-        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings, showsGroupMoney: false)
-        defer { window.isHidden = true }
-
-        try await Self.activate(identified: "currency-row", in: window)
-        let close = try #require(try await Self.waitForElement(identified: "currency-info-back", in: window))
-        try await Self.settle(window)
-        let bars = Self.visibleNavigationBars(in: window)
-        let barElements = bars.flatMap { Self.elements(in: $0) }
-        #expect(!barElements.contains { $0 === close }, "close in a bar")
-        let share = try #require(Self.element(labelled: "Share", in: window))
-        #expect(!barElements.contains { $0 === share }, "share in a bar")
-        #expect(bars.allSatisfy { !$0.convert($0.bounds, to: nil).intersects(close.accessibilityFrame) }, "a bar covers the close")
     }
 
     // MARK: - Currencies in Settings
@@ -1818,27 +1656,6 @@ extension GroupMoneyShellSpecTests {
     /// The on-screen frame of the element carrying `identifier`.
     fileprivate static func frame(identified identifier: String, in window: UIWindow) async throws -> CGRect {
         try await frame(in: window) { self.identifier(of: $0) == identifier }
-    }
-
-    /// The wallet's appreciation pill: its amount and label read as one line, and the frame
-    /// the two take together. The pill is two texts, the amount leading the label on its line.
-    fileprivate static func appreciationPill(in window: UIWindow) async throws -> (text: String, frame: CGRect) {
-        let labels: Set<String> = ["from appreciation", "from depreciation"]
-        let word = try await frame(in: window) { labels.contains($0.accessibilityLabel ?? "") }
-        let wordLabel = try #require(elements(in: window).first { $0.accessibilityFrame == word }?.accessibilityLabel)
-        let amount = try #require(
-            elements(in: window)
-                .filter { abs($0.accessibilityFrame.midY - word.midY) <= 1 && $0.accessibilityFrame.maxX <= word.minX }
-                .max { $0.accessibilityFrame.maxX < $1.accessibilityFrame.maxX },
-            "no amount beside \(wordLabel); on screen: \(elements(in: window).compactMap(\.accessibilityLabel))"
-        )
-        return ("\(amount.accessibilityLabel ?? "") \(wordLabel)", word.union(amount.accessibilityFrame))
-    }
-
-    /// The pill's outline as drawn: the texts' frame grown by the 3pt the outline pads the amount
-    /// by above and below, which the amount's own frame leaves out.
-    fileprivate static func appreciationPillOutline(in window: UIWindow) async throws -> CGRect {
-        try await appreciationPill(in: window).frame.insetBy(dx: 0, dy: -3)
     }
 
     /// The on-screen frame of the first element `matches` picks, once it has held the same

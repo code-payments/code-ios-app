@@ -33,16 +33,6 @@ struct TabBarItemImageCacheTests {
         #expect(darkAgain.normal === dark.normal)
     }
 
-    @Test("each layout keeps its own images")
-    func layout_keepsEach() {
-        let standard = TabBarItemStyle.itemImages(for: .chat, layout: .standard, profile: nil, badged: nil, colorScheme: .light)
-        let groupMoney = TabBarItemStyle.itemImages(for: .chat, layout: .groupMoney, profile: nil, badged: nil, colorScheme: .light)
-        let standardAgain = TabBarItemStyle.itemImages(for: .chat, layout: .standard, profile: nil, badged: nil, colorScheme: .light)
-
-        #expect(groupMoney.normal.pngData() != standard.normal.pngData())
-        #expect(standardAgain.normal === standard.normal)
-    }
-
     @Test("a new badge rendition redraws, and dropping it returns to the glyph")
     func newRendition_redraws() throws {
         let plain = TabBarItemStyle.itemImages(for: .chat, profile: nil, badged: nil, colorScheme: .light)

@@ -31,7 +31,7 @@ enum TabBarBadgedIcon {
     static func itemImages(
         for tab: HomeTab,
         count: Int,
-        layout: HomeTabLayout = .standard,
+        layout: HomeTabLayout = .groupMoney,
         colorScheme: ColorScheme = .dark
     ) -> TabBarProfilePhoto.ItemImages? {
         guard count > 0 else { return nil }

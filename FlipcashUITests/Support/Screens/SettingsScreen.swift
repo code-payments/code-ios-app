@@ -69,12 +69,13 @@ struct SettingsUIScreen {
 
     // MARK: - Actions
 
-    /// Opens the You tab.
+    /// Opens You: the Money tab, then its profile button.
     func openYouTab(from testCase: BaseUITestCase) {
-        testCase.waitAndTap(app.tabBars.buttons["You"].firstMatch)
+        testCase.waitAndTap(app.tabBars.buttons["Money"].firstMatch)
+        testCase.waitAndTap(app.buttons["money-profile-button"])
     }
 
-    /// Opens Settings: the You tab, then the gear.
+    /// Opens Settings: You, then the gear.
     func open(from testCase: BaseUITestCase) {
         openYouTab(from: testCase)
         testCase.waitAndTap(gear)

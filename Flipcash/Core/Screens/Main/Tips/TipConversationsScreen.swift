@@ -14,7 +14,7 @@ struct TipConversationsScreen: View {
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(AppRouter.self) private var router
 
-    /// Whether the toolbar offers Search. Off where the iOS 26 tab bar has its own search tab.
+    /// Whether the toolbar offers Search. Off where the screen is embedded.
     var showsSearchButton = true
 
     @State private var muteTarget: MuteTarget?

@@ -41,7 +41,7 @@ enum TabBarItemStyle {
     /// for its state, so only its title is drawn here.
     static func itemImages(
         for tab: HomeTab,
-        layout: HomeTabLayout = .standard,
+        layout: HomeTabLayout = .groupMoney,
         profile: TabBarProfilePhoto.ItemImages?,
         badged: TabBarProfilePhoto.ItemImages?,
         colorScheme: ColorScheme
@@ -92,7 +92,7 @@ enum TabBarItemStyle {
     /// The image the bar's Large Content Viewer shows for `tab` in `layout` at accessibility text
     /// sizes: the selected glyph over its title at the system viewer's sizes, as a template the
     /// viewer tints.
-    static func largeContentImage(for tab: HomeTab, layout: HomeTabLayout = .standard) -> UIImage {
+    static func largeContentImage(for tab: HomeTab, layout: HomeTabLayout = .groupMoney) -> UIImage {
         let key = LargeContentKey(tab: tab, layout: layout)
         if let cached = largeContentCache[key] { return cached }
         let image = renderLargeContentImage(for: tab, layout: layout)

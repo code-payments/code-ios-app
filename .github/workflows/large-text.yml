@@ -217,7 +217,6 @@ jobs:
           xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -only-testing:FlipcashUITests/LargeTextAuditSignedOutTests \
-            -only-testing:FlipcashUITests/LargeTextAuditSignedInTests \
             -only-testing:FlipcashUITests/LargeTextAuditGroupMoneyTests \
             -resultBundlePath "${{ runner.temp }}/LargeTextAudit.xcresult" \
             2>&1 | sed -l -E -e '/^[[:space:]]*t = /d' -e 's/login#e=[^[:space:]"]*/login#e=<redacted>/g'

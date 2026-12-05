@@ -33,8 +33,8 @@ final class CreateAccountSmokeTests: BaseUITestCase {
             "Expected to reach the main screen after account creation via Save to Photos"
         )
         XCTAssertTrue(
-            app.tabBars.buttons["Chat"].firstMatch.isSelected,
-            "Expected Chat to be the selected tab after onboarding"
+            app.tabBars.buttons["Groups"].firstMatch.isSelected,
+            "Expected Groups to be the selected tab after onboarding"
         )
     }
 
@@ -57,8 +57,8 @@ final class CreateAccountSmokeTests: BaseUITestCase {
             "Expected to reach the main screen after account creation via Wrote Down"
         )
         XCTAssertTrue(
-            app.tabBars.buttons["Chat"].firstMatch.isSelected,
-            "Expected Chat to be the selected tab after onboarding"
+            app.tabBars.buttons["Groups"].firstMatch.isSelected,
+            "Expected Groups to be the selected tab after onboarding"
         )
     }
 }
