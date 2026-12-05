@@ -232,20 +232,6 @@ struct PaymentRequestSpecTests {
         #expect(!paid.isOwed(by: viewer, at: now))
     }
 
-    @Test("27: dragging the stack up only pulls the front card a few points")
-    @MainActor
-    func upwardDragIsElastic() {
-        let cap = PaymentRequestStack.maxUpwardPull
-
-        #expect(PaymentRequestStack.upwardPull(40) == 0)
-        #expect(PaymentRequestStack.upwardPull(0) == 0)
-        let short = PaymentRequestStack.upwardPull(-10)
-        let long = PaymentRequestStack.upwardPull(-400)
-        #expect(short < 0 && short > -10)
-        #expect(long < short)
-        #expect(long > -cap)
-    }
-
     // MARK: - Viewer status -
 
     /// A $45 request in $5 shares: the creator's, the viewer's, then seven others, `othersPaid` of
@@ -286,10 +272,6 @@ struct PaymentRequestSpecTests {
         #expect(status.showsPaidBadge)
         #expect(line(status, r) == "✓ You paid $5 · $15 of $45")
         #expect(status.lead.map { String($0.characters) } == "✓ You paid $5")
-        #expect(
-            copy.deckAccessibilityLabel(front: r, title: "Dinner", viewerStatus: status, count: 1, now: now)
-                == "Dinner, you paid $5, $15 of $45 paid, 7 days left to pay"
-        )
     }
 
     @Test("30: viewer owes $5 on a request at $10 of $45")
@@ -314,10 +296,6 @@ struct PaymentRequestSpecTests {
         let status = PaymentRequestViewerStatus(request: r, viewer: UUID(), copy: copy)
         #expect(!status.showsPaidBadge)
         #expect(line(status, r) == "$15 of $45")
-        #expect(
-            copy.deckAccessibilityLabel(front: r, title: "Dinner", viewerStatus: status, count: 2, now: now)
-                == "2 requests, Dinner, $15 of $45 paid, 7 days left to pay"
-        )
     }
 
     @Test("33: the creator marks the viewer's share paid, and the refetched request shows it")

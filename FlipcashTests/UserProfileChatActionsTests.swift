@@ -23,17 +23,16 @@ struct UserProfileChatActionsTests {
 
     @Test(
         "Blocking from a chat-opened profile resets the stack, which can hold the blocked DM",
-        arguments: [UserProfileOrigin.directMessage, .groupMember(.test(1)), .mention, .scan, .usernameLookup]
+        arguments: [UserProfileOrigin.directMessage, .groupMember(.test(1)), .mention, .scan]
     )
     func chatOrigins_blockResetsStack(_ origin: UserProfileOrigin) {
         #expect(!origin.blockReturnsToOpener)
     }
 
-    @Test("A link, a scan, and a username search arrive already fetched; the rest fetch")
+    @Test("A link and a scan arrive already fetched; the rest fetch")
     func arrivesFetched_onlyAfterALookup() {
         #expect(UserProfileOrigin.deeplink.arrivesFetched)
         #expect(UserProfileOrigin.scan.arrivesFetched)
-        #expect(UserProfileOrigin.usernameLookup.arrivesFetched)
         #expect(!UserProfileOrigin.directMessage.arrivesFetched)
         #expect(!UserProfileOrigin.groupMember(.test(1)).arrivesFetched)
         #expect(!UserProfileOrigin.mention.arrivesFetched)
@@ -47,7 +46,6 @@ struct UserProfileChatActionsTests {
         #expect(!UserProfileOrigin.mention.returnsToExistingDM)
         #expect(!UserProfileOrigin.deeplink.returnsToExistingDM)
         #expect(!UserProfileOrigin.scan.returnsToExistingDM)
-        #expect(!UserProfileOrigin.usernameLookup.returnsToExistingDM)
         #expect(!UserProfileOrigin.transaction.returnsToExistingDM)
     }
 

@@ -169,9 +169,9 @@ struct AppRouterTests {
         let router = AppRouter()
         router.activeTabStack = .tips
         router.push(.newPrivateGroup)
-        router.push(.newPublicGroup)
+        router.push(.tipcard)
         router.pushForCollapse(.currencyInfo(.usdc))
-        #expect(router[.tips] == AppRouter.navigationPath(.newPrivateGroup, .newPublicGroup, .currencyInfo(.usdc)))
+        #expect(router[.tips] == AppRouter.navigationPath(.newPrivateGroup, .tipcard, .currencyInfo(.usdc)))
         router.collapseTopmostPath(toTop: .currencyInfo(.usdc))
         #expect(router[.tips] == AppRouter.navigationPath(.currencyInfo(.usdc)))
     }
@@ -180,11 +180,11 @@ struct AppRouterTests {
     func collapse_skippedAfterPop() {
         let router = AppRouter()
         router.activeTabStack = .tips
-        router.push(.newPublicGroup)
+        router.push(.tipcard)
         router.pushForCollapse(.currencyInfo(.usdc))
         router.pop(on: .tips)
         router.collapseTopmostPath(toTop: .currencyInfo(.usdc))
-        #expect(router[.tips] == AppRouter.navigationPath(.newPublicGroup))
+        #expect(router[.tips] == AppRouter.navigationPath(.tipcard))
     }
 
     @Test("setPath with identical path is a no-op")
