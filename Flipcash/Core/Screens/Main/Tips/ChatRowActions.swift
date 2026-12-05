@@ -389,32 +389,6 @@ extension DialogItem {
     }
 }
 
-// MARK: - "…" menu -
-
-/// The Chats title bar's "…", opposite `+` and drawn the same way: Select Chats and Read All.
-struct ChatListMoreMenu: View {
-
-    /// Whether any chat in the main list is unread; Read All is disabled otherwise.
-    let canReadAll: Bool
-    let onSelect: () -> Void
-    let onReadAll: () -> Void
-
-    var body: some View {
-        Menu {
-            Button("Select Chats", systemImage: "checkmark.circle", action: onSelect)
-            Button("Read All", systemImage: "checkmark.message", action: onReadAll)
-                .disabled(!canReadAll)
-        } label: {
-            // Bar items get their glass from the system on iOS 26, as `+` does.
-            Image(systemName: "ellipsis")
-                .font(.appTextLarge)
-                .foregroundStyle(Color.textMain)
-        }
-        .accessibilityLabel("More")
-        .accessibilityIdentifier("chat-more-button")
-    }
-}
-
 // MARK: - Unmute -
 
 extension ConversationController {

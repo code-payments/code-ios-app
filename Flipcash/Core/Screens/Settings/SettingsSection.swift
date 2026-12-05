@@ -14,16 +14,9 @@ enum SettingsSection: Hashable {
     case advanced
     case account
 
-    /// The sections Settings lists, top to bottom. Currencies shows only with the
-    /// Group Money shell, whose Money screen has no Create Your Own Currency or
-    /// Currency Leaderboard tile.
-    static func visible(showsGroupMoney: Bool) -> [SettingsSection] {
-        if showsGroupMoney {
-            [.security, .privacy, .currencies, .advanced, .account]
-        } else {
-            [.security, .privacy, .advanced, .account]
-        }
-    }
+    /// The sections Settings lists, top to bottom. Currencies carries Create Your Own
+    /// Currency and Currency Leaderboard, which the Money screen has no tile for.
+    static let visible: [SettingsSection] = [.security, .privacy, .currencies, .advanced, .account]
 }
 
 /// A row of the Currencies section, in the order the section lists them.

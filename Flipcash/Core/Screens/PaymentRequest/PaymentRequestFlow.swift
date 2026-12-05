@@ -105,10 +105,6 @@ enum PaymentRequestFlowKind: Equatable {
     case split
     /// A collection, under the Group Money flag: the amount and a confirm.
     case collection
-
-    init(showsGroupMoney: Bool) {
-        self = showsGroupMoney ? .collection : .split
-    }
 }
 
 /// Request Money in a private group, creating a split or a collection by its ``PaymentRequestFlowKind``.

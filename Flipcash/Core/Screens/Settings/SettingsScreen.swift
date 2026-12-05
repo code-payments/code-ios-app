@@ -39,7 +39,7 @@ struct SettingsScreen: View {
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(SettingsSection.visible(showsGroupMoney: showsGroupMoney), id: \.self) { section in
+                    ForEach(SettingsSection.visible, id: \.self) { section in
                         switch section {
                         case .security:   securitySection
                         case .privacy:    privacySection
@@ -201,11 +201,6 @@ struct SettingsScreen: View {
             .destructive()
             .lastInSection()
         }
-    }
-
-    /// Whether the Group Money shell is up, read the way the shell reads it.
-    private var showsGroupMoney: Bool {
-        betaFlags.showsGroupMoneyUI(isStaff: betaFlags.staffStanding(of: session))
     }
 
     private var cardState: SettingsVersionCardState {
