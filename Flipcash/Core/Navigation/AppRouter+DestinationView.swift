@@ -237,12 +237,6 @@ struct DestinationView: View {
         case .tipcard:
             TipcardScreen()
 
-        case .usernameLookup:
-            UsernameLookupScreen()
-
-        case .newPublicGroup:
-            NewPublicGroupScreen()
-
         case .newPrivateGroup:
             NewPublicGroupScreen(privacy: .private)
 

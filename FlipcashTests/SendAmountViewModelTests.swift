@@ -651,7 +651,6 @@ struct SendAmountViewModelTests {
         (.groupMember(.test(1)), .chat),
         (.mention, .chat),
         (.deeplink, .chat),
-        (.usernameLookup, .chat),
         (.transaction, .chat),
         (.joinRequest, .chat),
         (.communityLeader, .chat),
