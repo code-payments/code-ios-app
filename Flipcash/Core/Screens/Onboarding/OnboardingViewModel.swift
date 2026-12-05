@@ -64,8 +64,6 @@ class OnboardingViewModel {
     /// until it finishes: a second registration would mint a second account.
     private(set) var isCreatingAccount = false
 
-    @ObservationIgnored private let isGroupMoneyGateOpen: () -> Bool
-
     /// The name step's words for this flow.
     var nameCopy: OnboardingNameCopy {
         isGroupMoneyFlow ? .groupMoney : .standard
@@ -80,14 +78,11 @@ class OnboardingViewModel {
     ///   - pushStatus: the current notification authorization.
     ///   - hasDisplayName: whether the account's profile already has a display name.
     ///   - finishLogin: opens the session once onboarding is done.
-    ///   - isGroupMoneyGateOpen: whether a new account takes the Group Money steps. Defaults to
-    ///     ``BetaFlags/opensGroupMoneyOnboarding``.
     init(
         container: Container,
         pushStatus: @escaping () async -> UNAuthorizationStatus = { await PushController.fetchStatus().authorizationStatus },
         hasDisplayName: ((InitializedAccount) async -> Bool)? = nil,
-        finishLogin: ((InitializedAccount) -> Void)? = nil,
-        isGroupMoneyGateOpen: (() -> Bool)? = nil
+        finishLogin: ((InitializedAccount) -> Void)? = nil
     ) {
         self.container            = container
         self.sessionAuthenticator = container.sessionAuthenticator
@@ -97,9 +92,6 @@ class OnboardingViewModel {
         }
         self.finishLogin          = finishLogin ?? { [authenticator = container.sessionAuthenticator] account in
             authenticator.completeLogin(with: account)
-        }
-        self.isGroupMoneyGateOpen = isGroupMoneyGateOpen ?? { [betaFlags = container.betaFlags] in
-            betaFlags.opensGroupMoneyOnboarding
         }
     }
 
@@ -126,18 +118,14 @@ class OnboardingViewModel {
         nameViewModel = nil
         phoneViewModel = nil
         emailViewModel = nil
-        isGroupMoneyFlow = isGroupMoneyGateOpen()
+        isGroupMoneyFlow = true
 
-        if isGroupMoneyFlow {
-            // The access key step is skipped, so the account is registered here, behind the
-            // Create button's loading state, before the phone step can link a number to it.
-            isCreatingAccount = true
-            let mnemonic = inflightMnemonic
-            accountCreation = Task { [weak self] in
-                await self?.registerGroupMoneyAccount(mnemonic: mnemonic)
-            }
-        } else {
-            navigateToAccessKey()
+        // The access key step is skipped, so the account is registered here, behind the
+        // Create button's loading state, before the phone step can link a number to it.
+        isCreatingAccount = true
+        let mnemonic = inflightMnemonic
+        accountCreation = Task { [weak self] in
+            await self?.registerGroupMoneyAccount(mnemonic: mnemonic)
         }
 
         Analytics.buttonTapped(name: .createAccount)
@@ -427,10 +415,6 @@ class OnboardingViewModel {
 
     func navigateToLogin() {
         path = [.login]
-    }
-
-    func navigateToAccessKey() {
-        path = [.accessKey]
     }
 
     /// Whether `step` hides its back button, which also turns off swipe-back.

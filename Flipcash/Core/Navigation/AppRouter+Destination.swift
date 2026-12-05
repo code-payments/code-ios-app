@@ -23,7 +23,7 @@ extension AppRouter {
         case currencyInfoForDeposit(PublicKey)
         case discoverCurrencies
         /// Every currency the wallet holds, from "N currencies" on the Money
-        /// screen (``BetaFlags/Option/groupMoneyUI``).
+        /// screen.
         case walletCurrencies
         case currencyCreationSummary
         case currencyCreationWizard

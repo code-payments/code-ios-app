@@ -3,12 +3,11 @@
 //  FlipcashTests
 //
 //  Phase 2 of the Group Money redesign: New Group, the group-ready state, the
-//  Invite People sheet and the join preview, behind the same gate as the
-//  phase 1 shell (`BetaFlags.showsGroupMoneyUI(isStaff:)`). Frames: New Group
+//  Invite People sheet and the join preview, on the
+//  phase 1 shell. Frames: New Group
 //  (nodes 13729:462, 13729:552), group ready (13729:642, 13729:851), join
 //  preview (13729:1404). Written from the brief and the frames before the
-//  implementation: each item pins the shell-on outcome and today's outcome with
-//  the shell off. Invite People's frame (13729:672) is not built: the shell's
+//  implementation. Invite People's frame (13729:672) is not built: the shell's
 //  Invite People opens the share sheet Manage Invites' Share Link opens.
 //
 
@@ -30,21 +29,21 @@ struct GroupMoneyInviteSpecTests {
     // MARK: - 2. New Group (13729:462, 13729:552) -
 
     @Test("2.1 New Group is titled New Group with a plain name placeholder")
-    func newGroup_titleAndPlaceholder_shellOn() {
+    func newGroup_titleAndPlaceholder() {
         let layout = NewGroupFormLayout(privacy: .private)
         #expect(layout.title == "New Group")
         #expect(layout.namePlaceholder == "Group Name")
     }
 
     @Test("2.2 New Group has one card and no footnote or community sections")
-    func newGroup_noFootnote_shellOn() {
+    func newGroup_noFootnote() {
         let layout = NewGroupFormLayout(privacy: .private)
         #expect(layout.showsPrivacyFootnote == false)
         #expect(layout.showsCommunitySections == false)
     }
 
     @Test("2.4 the community form keeps its title and sections")
-    func newGroup_publicUnchanged_shellOff() {
+    func newGroup_publicUnchanged() {
         let layout = NewGroupFormLayout(privacy: .public)
         #expect(layout.title == "New Community Chat")
         #expect(layout.namePlaceholder == "Group Name (Required)")
@@ -64,7 +63,7 @@ struct GroupMoneyInviteSpecTests {
     }
 
     @Test("2.6 Create pill is grey while disabled and blue once enabled")
-    func newGroup_createPillColour_shellOn() {
+    func newGroup_createPillColour() {
         let layout = NewGroupFormLayout(privacy: .private)
         #expect(layout.createPill(isEnabled: false) == .grey)
         #expect(layout.createPill(isEnabled: true) == .blue)
@@ -112,14 +111,11 @@ struct GroupMoneyInviteSpecTests {
     }
 
     @Test("4.10 the router's Invite People sheet opens at its content's height, not full height")
-    func invite_routerSheetFitsContent_shellOn() async throws {
+    func invite_routerSheetFitsContent() async throws {
         let flags = BetaFlags()
-        let wasOn = flags.hasEnabled(.groupMoneyUI)
         let hadAccess = flags.accessGranted
-        flags.set(.groupMoneyUI, enabled: true)
         flags.setAccessGranted(true)
         defer {
-            flags.set(.groupMoneyUI, enabled: wasOn)
             flags.setAccessGranted(hadAccess)
         }
 
@@ -157,14 +153,11 @@ struct GroupMoneyInviteSpecTests {
     }
 
     @Test("4.11 the chat's Invite People opens the sheet Manage Invites' Share Link opens")
-    func invite_chatSheetIsManageInvitesSheet_shellOn() async throws {
+    func invite_chatSheetIsManageInvitesSheet() async throws {
         let flags = BetaFlags()
-        let wasOn = flags.hasEnabled(.groupMoneyUI)
         let hadAccess = flags.accessGranted
-        flags.set(.groupMoneyUI, enabled: true)
         flags.setAccessGranted(true)
         defer {
-            flags.set(.groupMoneyUI, enabled: wasOn)
             flags.setAccessGranted(hadAccess)
         }
 

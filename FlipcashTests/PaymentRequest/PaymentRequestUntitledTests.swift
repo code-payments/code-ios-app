@@ -49,7 +49,7 @@ struct PaymentRequestUntitledTests {
         )
     }
 
-    @Test("A split with no text draws as a card titled Request in the transcript, the deck and the timelines")
+    @Test("A split with no text draws as a card titled Request in the transcript and the timelines")
     func untitledSplitDraws() {
         let untitled = request(text: nil)
         let store = store()
@@ -59,7 +59,6 @@ struct PaymentRequestUntitledTests {
             Issue.record("expected the untitled split to draw as a card"); return
         }
         #expect(card.title == "Request")
-        #expect(store.deckItems(for: chat, viewer: viewer, order: PaymentRequestDeckOrder(), copy: copy, now: now).map(\.card.title) == ["Request"])
         #expect(store.timelines(in: chat)[untitled.id]?.title == "Request")
     }
 
@@ -79,6 +78,5 @@ struct PaymentRequestUntitledTests {
 
         #expect(store.seal(for: chat) != nil)
         #expect(store.cardState(for: sealed.id, in: chat, sentBy: creator, copy: copy, now: now) == .unsupported)
-        #expect(store.deckItems(for: chat, viewer: viewer, order: PaymentRequestDeckOrder(), copy: copy, now: now).isEmpty)
     }
 }

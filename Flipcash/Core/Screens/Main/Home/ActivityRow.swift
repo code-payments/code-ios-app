@@ -22,7 +22,7 @@ struct ActivityRow: View {
 
     let activity: Activity
     /// How the row reads. `.standard` everywhere today; `.money` on the Money
-    /// screen behind ``BetaFlags/Option/groupMoneyUI``.
+    /// screen.
     var style: Style = .standard
 
     /// The two ways a row reads.
