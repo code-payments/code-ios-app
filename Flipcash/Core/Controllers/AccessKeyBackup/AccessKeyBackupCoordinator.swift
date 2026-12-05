@@ -25,7 +25,6 @@ final class AccessKeyBackupCoordinator {
     /// True from the prompt's completion until the next foreground, while push asks wait (B5).
     private(set) var isAwaitingForegroundAfterPrompt = false
 
-    private var isGroupMoneyFlow = false
     private var isForegroundArmed = false
     private var surface: AccessKeyBackupPolicy.Surface = .unknown
     private var settlingHolds = 0
@@ -63,7 +62,7 @@ final class AccessKeyBackupCoordinator {
 
     /// Whether the account is owed the prompt now (A2).
     var isEligible: Bool {
-        AccessKeyBackupPolicy.isEligible(record, isGroupMoneyFlow: isGroupMoneyFlow)
+        AccessKeyBackupPolicy.isEligible(record)
     }
 
     /// Whether any push ask or the notifications card may show (B5).
@@ -77,7 +76,7 @@ final class AccessKeyBackupCoordinator {
     /// Whether the Add Money processing screen may ask for push (B2).
     var allowsAddMoneyPushAsk: Bool {
         PushAskGate.allowsAddMoneyAsk(
-            owesGroupMoneyBackup: isGroupMoneyFlow && record?.needsBackup == true,
+            owesBackup: record?.needsBackup == true,
             allowsPushAsk: allowsPushAsk
         )
     }
@@ -91,13 +90,6 @@ final class AccessKeyBackupCoordinator {
     }
 
     // MARK: - Inputs -
-
-    /// Records whether the shell is the Group Money UI, the only flow the prompt applies to.
-    func setGroupMoneyFlow(_ isGroupMoney: Bool) {
-        guard isGroupMoneyFlow != isGroupMoney else { return }
-        isGroupMoneyFlow = isGroupMoney
-        evaluate()
-    }
 
     /// Records what the shell has on screen.
     func updateSurface(isGroupsRootIdle: Bool, hasOpenPresentation: Bool) {

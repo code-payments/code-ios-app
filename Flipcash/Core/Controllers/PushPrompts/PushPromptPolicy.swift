@@ -17,9 +17,9 @@ nonisolated enum PushAskGate {
     }
 
     /// Whether the Add Money processing screen may ask (spec B2): not while the account owes a
-    /// backup in the Group Money flow, since this deposit is what makes the prompt due.
-    static func allowsAddMoneyAsk(owesGroupMoneyBackup: Bool, allowsPushAsk: Bool) -> Bool {
-        allowsPushAsk && !owesGroupMoneyBackup
+    /// backup, since this deposit is what makes the prompt due.
+    static func allowsAddMoneyAsk(owesBackup: Bool, allowsPushAsk: Bool) -> Bool {
+        allowsPushAsk && !owesBackup
     }
 }
 

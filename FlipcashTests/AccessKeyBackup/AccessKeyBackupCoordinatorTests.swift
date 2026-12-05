@@ -49,7 +49,6 @@ struct AccessKeyBackupCoordinatorTests {
             startedInGroupMoney: startedInGroupMoney,
             now: { clock.now }
         )
-        coordinator.setGroupMoneyFlow(true)
         return (coordinator, store)
     }
 
@@ -170,13 +169,14 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(!coordinator.isPresenting)
     }
 
-    @Test("A2 row 18: the legacy flow is never prompted")
-    func legacyFlow_neverPrompts() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
-        coordinator.setGroupMoneyFlow(false)
+    @Test("A2 rows 17, 18: an account made through the old onboarding is never prompted")
+    func oldOnboarding_neverPrompts() {
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false)
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false)
         coordinator.appDidBecomeActive()
+        coordinator.balanceDidChange(holdsBalance: true)
         #expect(!coordinator.isPresenting)
+        #expect(coordinator.allowsPushAsk)
     }
 
     // MARK: - A3 -
@@ -251,17 +251,16 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(coordinator.allowsPushAsk)
     }
 
-    @Test("B2 row 21: Add Money does not ask for push while a Group Money account owes a backup")
+    @Test("B2 row 21: Add Money does not ask for push while the account owes a backup")
     func addMoneyAsk_heldWhileOwed() {
         let (coordinator, _) = makeCoordinator(stored: .required)
         #expect(coordinator.allowsPushAsk)
         #expect(!coordinator.allowsAddMoneyPushAsk)
     }
 
-    @Test("B2: Add Money asks in the legacy flow")
-    func addMoneyAsk_legacyFlow() {
-        let (coordinator, _) = makeCoordinator(stored: .required)
-        coordinator.setGroupMoneyFlow(false)
+    @Test("B2: Add Money asks for an account made through the old onboarding")
+    func addMoneyAsk_oldOnboarding() {
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false)
         #expect(coordinator.allowsAddMoneyPushAsk)
     }
 

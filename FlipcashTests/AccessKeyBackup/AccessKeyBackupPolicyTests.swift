@@ -87,21 +87,16 @@ struct AccessKeyBackupPolicyTests {
 
     // MARK: - A2 eligibility -
 
-    @Test("A2 row 4: a funded, unbacked Group Money account is eligible")
-    func eligibility_fundedGroupMoney() {
-        #expect(Policy.isEligible(.requiredFunded, isGroupMoneyFlow: true))
+    @Test("A2 row 4: a funded, unbacked account is eligible")
+    func eligibility_funded() {
+        #expect(Policy.isEligible(.requiredFunded))
     }
 
-    @Test("A2 row 18: the legacy flow is never eligible")
-    func eligibility_legacyFlow() {
-        #expect(!Policy.isEligible(.requiredFunded, isGroupMoneyFlow: false))
-    }
-
-    @Test("A2: an unfunded, backed-up or unmigrated account is not eligible", arguments: [
+    @Test("A2 rows 17, 18: an unfunded or backed-up account, or one with no stored record, is not eligible", arguments: [
         AccessKeyBackupRecord?.none, .some(.required), .some(.backedUp),
     ])
     func eligibility_notOwed(_ record: AccessKeyBackupRecord?) {
-        #expect(!Policy.isEligible(record, isGroupMoneyFlow: true))
+        #expect(!Policy.isEligible(record))
     }
 
     // MARK: - A2 presentation point -

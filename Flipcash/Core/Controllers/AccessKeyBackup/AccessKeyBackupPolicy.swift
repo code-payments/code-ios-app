@@ -52,9 +52,10 @@ nonisolated enum AccessKeyBackupPolicy {
         return .requiredFunded
     }
 
-    /// Whether the account is owed the prompt: the Group Money flow, not backed up, and funded once.
-    static func isEligible(_ record: AccessKeyBackupRecord?, isGroupMoneyFlow: Bool) -> Bool {
-        isGroupMoneyFlow && record == .requiredFunded
+    /// Whether the account is owed the prompt: not backed up, and funded once. Only Group Money
+    /// creation and the A1 migration store a record that owes a backup, so the gate is not read.
+    static func isEligible(_ record: AccessKeyBackupRecord?) -> Bool {
+        record == .requiredFunded
     }
 
     /// What is on screen when the prompt asks whether it may present.

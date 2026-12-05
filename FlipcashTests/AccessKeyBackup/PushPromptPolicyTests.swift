@@ -31,11 +31,11 @@ struct PushPromptPolicyTests {
         #expect(PushAskGate.allows(isBackupPromptPending: false, isAwaitingForegroundAfterPrompt: false))
     }
 
-    @Test("B2 row 21: Add Money never asks while a Group Money backup is owed")
+    @Test("B2 row 21: Add Money never asks while a backup is owed")
     func gate_addMoney() {
-        #expect(!PushAskGate.allowsAddMoneyAsk(owesGroupMoneyBackup: true, allowsPushAsk: true))
-        #expect(!PushAskGate.allowsAddMoneyAsk(owesGroupMoneyBackup: false, allowsPushAsk: false))
-        #expect(PushAskGate.allowsAddMoneyAsk(owesGroupMoneyBackup: false, allowsPushAsk: true))
+        #expect(!PushAskGate.allowsAddMoneyAsk(owesBackup: true, allowsPushAsk: true))
+        #expect(!PushAskGate.allowsAddMoneyAsk(owesBackup: false, allowsPushAsk: false))
+        #expect(PushAskGate.allowsAddMoneyAsk(owesBackup: false, allowsPushAsk: true))
     }
 
     // MARK: - B4 -

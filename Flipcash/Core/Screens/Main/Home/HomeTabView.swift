@@ -271,8 +271,7 @@ struct HomeTabView: View {
                 )
             }
             .modifier(AccessKeyBackupReporting(
-                isGroupMoneyFlow: layout == .groupMoney,
-                isGroupsRootIdle: layout == .groupMoney && selection == .chat && !isSearchSelected && !hasPushedScreen,
+                isGroupsRootIdle: selection == .chat && !isSearchSelected && !hasPushedScreen,
                 hasOpenPresentation: router.presentedSheet != nil || sessionContainer.session.isShowingBill || offBarTab != nil
             ))
     }
@@ -1098,15 +1097,11 @@ private struct AccessKeyBackupReporting: ViewModifier {
     @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
     @Environment(\.scenePhase) private var scenePhase
 
-    let isGroupMoneyFlow: Bool
     let isGroupsRootIdle: Bool
     let hasOpenPresentation: Bool
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: isGroupMoneyFlow, initial: true) { _, isGroupMoney in
-                accessKeyBackup.setGroupMoneyFlow(isGroupMoney)
-            }
             .onChange(of: [isGroupsRootIdle, hasOpenPresentation], initial: true) {
                 accessKeyBackup.updateSurface(isGroupsRootIdle: isGroupsRootIdle, hasOpenPresentation: hasOpenPresentation)
             }

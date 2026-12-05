@@ -26,6 +26,11 @@ views only feed it inputs.
   `startedInGroupMoney` (`setStartedInGroupMoney(false)`), so a gated account that finished
   onboarding before this release has no trace left: rows 4 and 17a cannot pass. Implemented
   literally; raised with the orchestrator.
+- **The gate.** Eligibility and the B2 Add Money hold read only the stored record: only Group
+  Money creation and the A1 migration write `required`, so the record already says which
+  onboarding ran. The Groups-root surface is the `.chat` tab root in either shell. The flag is
+  still read by creation (`OnboardingViewModel`, the Group Money path) and the migration
+  (`startedInGroupMoney`), which depend on which onboarding ran.
 - **Cover host.** `.fullScreenCover` on `ContainerScreen`'s logged-in `ZStack`. SwiftUI cannot
   present it while a router sheet is up, so an open sheet or bill holds the prompt until it closes.
 - **Row 3.** `PaymentRequestPayment.addAndPay` opens a direct-payment window on the coordinator;
