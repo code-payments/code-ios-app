@@ -649,6 +649,7 @@ final class SessionAuthenticator {
             container.session.prepareForLogout()
             container.pushController.prepareForLogout()
             container.usdcSweepOperation.cancel()
+            container.depositCredit.stop()
             container.conversationController.stop()
             container.chatSpotlightIndexer.stop()
             QuickActionsController.clear()

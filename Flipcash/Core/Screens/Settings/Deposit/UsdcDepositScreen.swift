@@ -301,6 +301,9 @@ private struct OwnerUsdcDepositScreen: View {
             }
         )
         .depositReceiptHost(wait, onPutInWallet: { dismiss() })
+        // The user left the flow: stop refreshing. The deposit stays pending, and the next sweep
+        // or coming back to this screen starts the observer again.
+        .onDisappear { container.depositCredit.stop() }
     }
 
     /// Arms the wait at the quote on the card, then reads the rate again. When the rate moved, the

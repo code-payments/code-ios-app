@@ -21,6 +21,8 @@ struct DepositCreditObserverTests {
         var dollars: UInt64?
         private var upcoming: [UInt64?]
         private(set) var refreshes = 0
+        /// Runs after each refresh with the refresh count, so a test can act while a run is in flight.
+        var onRefresh: ((Int) -> Void)?
 
         init(start: UInt64?, upcoming: [UInt64?]) {
             dollars = start
@@ -29,6 +31,7 @@ struct DepositCreditObserverTests {
 
         func refresh() async throws {
             refreshes += 1
+            defer { onRefresh?(refreshes) }
             guard !upcoming.isEmpty else { return }
             guard let next = upcoming.removeFirst() else { throw RefreshFailed() }
             dollars = next
@@ -45,14 +48,14 @@ struct DepositCreditObserverTests {
         wait.sweepLanded(UsdcSweepOperation.Report(owner: owner, quarks: quarks, startedAt: .now, dollarsBefore: before))
     }
 
-    private static func observer(_ wait: DepositWait, _ balance: FakeBalance, attempts: Int = 5) -> DepositCreditObserver {
+    private static func observer(_ wait: DepositWait, _ balance: FakeBalance) -> DepositCreditObserver {
         DepositCreditObserver(
             wait: wait,
             owner: owner,
             refresh: { try await balance.refresh() },
             dollarsBalance: { balance.dollars },
             interval: .zero,
-            maxAttempts: attempts
+            slowInterval: .zero
         )
     }
 
@@ -88,25 +91,105 @@ struct DepositCreditObserverTests {
         #expect(wait.receipt != nil)
     }
 
-    @Test("A credit that never shows leaves the deposit pending and a later start picks it up")
-    func uncreditedDepositStaysPending() async throws {
+    @Test("A credit that shows late is still found, past the old attempt limit")
+    func keepsWaitingForALateCredit() async throws {
         let wait = DepositWait()
         Self.arm(wait)
-        let balance = FakeBalance(start: 5_000_000, upcoming: [5_000_000, 5_000_000])
-        let observer = Self.observer(wait, balance, attempts: 2)
+        let late = DepositCreditObserver.fastAttempts * 3
+        let balance = FakeBalance(
+            start: 5_000_000,
+            upcoming: Array(repeating: 5_000_000, count: late) + [15_000_000]
+        )
+        let observer = Self.observer(wait, balance)
 
         Self.sweep(wait, quarks: 10_000_000, before: 5_000_000)
         await observer.start()?.value
 
-        #expect(wait.receipt == nil)
-        #expect(wait.pendingCredit != nil)
+        #expect(balance.refreshes == late + 1)
+        #expect(wait.receipt != nil)
+        #expect(wait.pendingCredit == nil)
+    }
 
-        // The credit shows on the next refresh, after the first run gave up.
-        balance.dollars = 15_000_000
+    @Test("Failing refreshes never end the wait")
+    func failingRefreshesKeepTheWaitOpen() async throws {
+        let wait = DepositWait()
+        Self.arm(wait)
+        let failures = DepositCreditObserver.fastAttempts + 5
+        let balance = FakeBalance(
+            start: 0,
+            upcoming: Array(repeating: nil, count: failures) + [10_000_000]
+        )
+        let observer = Self.observer(wait, balance)
+
+        Self.sweep(wait, quarks: 10_000_000, before: 0)
         await observer.start()?.value
+
+        #expect(balance.refreshes == failures + 1)
+        #expect(wait.receipt != nil)
+    }
+
+    @Test("Leaving the flow stops the run and keeps the deposit pending")
+    func stopEndsTheRun() async throws {
+        let wait = DepositWait()
+        Self.arm(wait)
+        let balance = FakeBalance(start: 5_000_000, upcoming: Array(repeating: 5_000_000, count: 50))
+        let observer = Self.observer(wait, balance)
+        balance.onRefresh = { count in
+            if count == 3 { observer.stop() }
+        }
+
+        Self.sweep(wait, quarks: 10_000_000, before: 5_000_000)
+        await observer.start()?.value
+
+        #expect(balance.refreshes == 3)
+        #expect(wait.pendingCredit != nil)
+        #expect(wait.receipt == nil)
+        #expect(!observer.isRunning)
+        // A stopped observer has nothing to resume: the user left.
+        #expect(observer.resume() == nil)
+    }
+
+    @Test("Pausing for the background stops the run and the foreground continues it")
+    func pauseThenResume() async throws {
+        let wait = DepositWait()
+        Self.arm(wait)
+        // Two queued refreshes; after that a refresh leaves the balance as the test sets it.
+        let balance = FakeBalance(start: 5_000_000, upcoming: [5_000_000, 5_000_000])
+        let observer = Self.observer(wait, balance)
+        balance.onRefresh = { count in
+            if count == 2 { observer.pause() }
+        }
+
+        Self.sweep(wait, quarks: 10_000_000, before: 5_000_000)
+        await observer.start()?.value
+        #expect(balance.refreshes == 2)
+        #expect(!observer.isRunning)
+
+        balance.onRefresh = nil
+        balance.dollars = 15_000_000
+        await observer.resume()?.value
 
         #expect(wait.receipt != nil)
         #expect(wait.pendingCredit == nil)
+    }
+
+    @Test("The foreground resumes nothing when no run was paused")
+    func resumeWithoutPause() {
+        let wait = DepositWait()
+        let balance = FakeBalance(start: 0, upcoming: [])
+        let observer = Self.observer(wait, balance)
+
+        #expect(observer.resume() == nil)
+        #expect(balance.refreshes == 0)
+    }
+
+    @Test("The pause between refreshes slows after the fast attempts")
+    func backoff() {
+        let fast = Duration.seconds(3)
+        let slow = Duration.seconds(15)
+        #expect(DepositCreditObserver.delay(afterAttempt: 1, interval: fast, slowInterval: slow) == fast)
+        #expect(DepositCreditObserver.delay(afterAttempt: DepositCreditObserver.fastAttempts, interval: fast, slowInterval: slow) == fast)
+        #expect(DepositCreditObserver.delay(afterAttempt: DepositCreditObserver.fastAttempts + 1, interval: fast, slowInterval: slow) == slow)
     }
 
     @Test("Nothing runs when no credit is pending")
