@@ -29,22 +29,23 @@ private struct DepositReceiptHost: ViewModifier {
             .onDisappear { wait.removeHost(id) }
             // Acting from onDismiss lets the sheet finish leaving before a pop; both in one tick
             // can drop the pop.
-            .sheet(item: receipt, onDismiss: {
+            .tray(item: receipt, isDismissable: false, onDismiss: {
                 // Still set means the bill left because another host came in front.
                 if wait.receipt == nil { onPutInWallet?() }
             }) { receipt in
-                PartialSheet {
-                    ModalCashReceived(
-                        title: "You deposited",
-                        fiat: receipt.amount,
-                        currencyName: nil,
-                        currencyImageURL: nil,
-                        actionTitle: "Put in Wallet",
-                        dismissAction: wait.putInWallet
-                    )
+                Tray(
+                    title: "You deposited",
+                    icon: .central(.circleCheck),
+                    style: .success,
+                    actions: [TrayAction("Put in Wallet", action: wait.putInWallet)]
+                ) {
+                    Text(receipt.amount.formatted())
+                        .font(.appDisplayMedium)
+                        .foregroundStyle(Color.textMain)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .accessibilityIdentifier("deposit-receipt-amount")
                 }
-                .preferredColorScheme(.dark)
-                .interactiveDismissDisabled()
             }
     }
 
