@@ -223,8 +223,7 @@ struct PaymentRequestCollectionFundingTests {
                 server.intentReads += 1
                 return try server.intentResult.get()
             },
-            getPaidPayers: { _, _ in ([], 1) },
-            showsCollections: { true }
+            getPaidPayers: { _, _ in ([], 1) }
         )
     }
 
@@ -249,7 +248,6 @@ struct PaymentRequestCollectionFundingTests {
         jeffy: UInt64?,
         lastPaid: PublicKey? = nil,
         storesJeffyMetadata: Bool = false,
-        fundsCollections: Bool = true,
         onrampOffered: Bool = true,
         onrampSettled: Bool = true,
         currency: CurrencyCode = .usd,
@@ -312,7 +310,6 @@ struct PaymentRequestCollectionFundingTests {
             swapper: swapper,
             topUpper: topUpper,
             fundingStore: fundingStore,
-            fundsCollections: { fundsCollections },
             onrampOffered: { onrampOffered },
             onrampSettled: { onrampSettled },
             submissionTimeout: submissionTimeout,
@@ -342,7 +339,6 @@ struct PaymentRequestCollectionFundingTests {
             swapper: f.swapper,
             topUpper: topUpper,
             fundingStore: f.fundingStore,
-            fundsCollections: { true },
             onrampOffered: { true },
             deliveryInterval: .zero,
             clock: clock
@@ -2295,22 +2291,6 @@ struct PaymentRequestCollectionFundingTests {
         #expect(!f.payment.hasPaidFromTopUp)
     }
 
-    @Test("With Group Money off the Request button stays Pay and a tap orders nothing")
-    func requestScreenFlagOff() async throws {
-        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, fundsCollections: false)
-        let flow = PaymentRequestPayFlow()
-
-        let result = await tapTopUp(f, flow, micros: 10_000_000)
-
-        guard case .prepared = result else {
-            Issue.record("Expected the shipped Pay path, got \(result)")
-            return
-        }
-        #expect(flow.inPlaceTopUp(for: requestID) == nil)
-        #expect(f.topUpper.orders.isEmpty)
-        #expect(f.payer.payments.isEmpty)
-    }
-
     // MARK: - Pay from the chat
 
     /// The Request screen's button as `flow` runs it, showing `topUp`, or Pay when nil.
@@ -2373,32 +2353,5 @@ struct PaymentRequestCollectionFundingTests {
         #expect(sheetPage(f.payment) == .paid)
         #expect(f.topUpper.orders.map(\.amountUSD) == [10])
         #expect(f.payer.payments.count == 1)
-    }
-
-    @Test("With Group Money off a chat Pay at a zero balance keeps the shipped No Balance Yet and orders nothing")
-    func chatPayFlagOff() async throws {
-        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, fundsCollections: false)
-        let flow = PaymentRequestPayFlow()
-
-        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .noBalance)
-
-        #expect(!flow.isPaying)
-        #expect(f.container.session.dialogItem != nil)
-        #expect(f.topUpper.orders.isEmpty)
-        #expect(f.payer.payments.isEmpty)
-    }
-
-    @Test("With Group Money off a collection neither plans nor converts, and the sheet stays the shipped one")
-    func flagOff() async throws {
-        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 4_000_000, jeffy: Self.plentyOfJeffy, fundsCollections: false)
-
-        // The sheet's handle, pill chevron, picker and Payment Details page each switch on this.
-        #expect(!f.payment.fundsCollection)
-        #expect(f.payment.fundingPlan == nil)
-        #expect(f.payment.fundingSheet == nil)
-        #expect(CollectionPaySheetPage(wantsDetails: true, isFinishing: false, content: f.payment.fundingSheet) == .pay)
-        #expect(await f.payment.prepare() == .ready)
-        #expect(await f.payment.submit() == .failed)
-        #expect(f.swapper.submitted.isEmpty)
     }
 }

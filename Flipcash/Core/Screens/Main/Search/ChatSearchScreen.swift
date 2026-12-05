@@ -19,23 +19,6 @@ struct ChatSearchScreen: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
 
-    /// Where the search field lives.
-    enum Chrome {
-        /// Pushed onto the Chat tab, with its own field and buttons at the bottom.
-        case pushed
-        /// The iOS 26 search tab, whose field is the system one in the tab bar.
-        case tab
-    }
-
-    var chrome: Chrome = .pushed
-
-    /// Where a result opens. Nil pushes onto the stack this screen is on.
-    var navigate: ((AppRouter.Destination) -> Void)?
-
-    /// Whether this screen is the one in front. The search tab stays alive while other tabs show,
-    /// so leaving and returning to it is what counts as closing and reopening search.
-    var isActive = true
-
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var model: ChatSearchModel?
@@ -46,20 +29,13 @@ struct ChatSearchScreen: View {
     @FocusState private var isFieldFocused: Bool
 
     var body: some View {
-        switch chrome {
-        case .pushed:
-            screen {
-                SearchBar(
-                    query: queryBinding,
-                    isFocused: $isFieldFocused,
-                    onChats: { dismiss() },
-                    onClose: { dismiss() }
-                )
-            }
-        case .tab:
-            screen { EmptyView() }
-                .searchable(text: queryBinding, prompt: "Search")
-                .searchFocused($isFieldFocused)
+        screen {
+            SearchBar(
+                query: queryBinding,
+                isFocused: $isFieldFocused,
+                onChats: { dismiss() },
+                onClose: { dismiss() }
+            )
         }
     }
 
@@ -80,16 +56,12 @@ struct ChatSearchScreen: View {
             .animation(.easeInOut(duration: 0.2), value: model?.isIdle ?? true)
         }
         .toolbar(.hidden, for: .navigationBar)
-        .onChange(of: isActive) { _, active in
-            if active { Analytics.searchOpened() }
-            startFresh()
-        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { startFresh() }
         }
         .task {
             guard model == nil else { return }
-            if isActive { Analytics.searchOpened() }
+            Analytics.searchOpened()
             let model = makeModel()
             self.model = model
             await model.load()
@@ -175,11 +147,7 @@ struct ChatSearchScreen: View {
     /// back behind the keyboard.
     private func push(_ destination: AppRouter.Destination) {
         isFieldFocused = false
-        if let navigate {
-            navigate(destination)
-        } else {
-            router.push(destination)
-        }
+        router.push(destination)
     }
 
     private func open(_ conversation: Conversation) {
@@ -216,12 +184,8 @@ struct ChatSearchScreen: View {
     }
 
     private func showCurrency(_ mint: MintMetadata) {
-        // Pushed on the Chat tab (iOS < 26, and wherever the search tab isn't used), Search is the
-        // top of that stack; pop it so the Chat tab doesn't come back showing Search. The iOS 26
-        // search tab has its own stack the router doesn't track, and the tab switch leaves it.
-        if chrome == .pushed {
-            router.pop(on: .tips)
-        }
+        // Search is the top of the Chat tab's stack; pop it so the tab doesn't come back showing Search.
+        router.pop(on: .tips)
         Analytics.tokenInfoOpened(from: .openedFromSearch, mint: mint.address)
         router.navigate(to: .currencyInfo(mint.address))
     }

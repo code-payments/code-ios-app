@@ -194,8 +194,7 @@ struct OnboardingResumeTests {
             container: container,
             pushStatus: { .notDetermined },
             hasDisplayName: { _ in false },
-            finishLogin: { _ in },
-            isGroupMoneyGateOpen: { true }
+            finishLogin: { _ in }
         )
         defer {
             if let owner = viewModel.phoneViewModel?.owner.publicKey {

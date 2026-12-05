@@ -34,7 +34,7 @@ struct HomeTabBar: View {
     @Binding var selection: HomeTab
 
     /// Which tabs the pill holds, and what each is called and wears.
-    var layout: HomeTabLayout = .standard
+    var layout: HomeTabLayout = .groupMoney
 
     var size: Size = .regular
 

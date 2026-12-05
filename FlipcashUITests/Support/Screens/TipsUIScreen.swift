@@ -23,7 +23,7 @@ struct TipsUIScreen {
     // MARK: - Elements
 
     /// The Chat tab on the tab bar.
-    var tab: XCUIElement { app.tabBars.buttons["Chat"].firstMatch }
+    var tab: XCUIElement { app.tabBars.buttons["Groups"].firstMatch }
 
     /// The bar's new-chat button — its presence means the list has rendered,
     /// whether or not the account has a conversation. The bar draws no title,

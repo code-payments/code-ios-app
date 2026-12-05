@@ -141,9 +141,12 @@ final class BlockUnblockSmokeTests: BaseUITestCase {
     /// teardown assertion would mask the failure that brought us here.
     private func bestEffortUnblock(named name: String) {
         let settings = SettingsUIScreen(app: app)
-        let you = app.tabBars.buttons["You"].firstMatch
-        guard you.waitForExistence(timeout: 30) else { return }
-        you.tap()
+        let money = app.tabBars.buttons["Money"].firstMatch
+        guard money.waitForExistence(timeout: 30) else { return }
+        money.tap()
+        let profile = app.buttons["money-profile-button"]
+        guard profile.waitForExistence(timeout: 30) else { return }
+        profile.tap()
         guard settings.gear.waitForExistence(timeout: 30) else { return }
         settings.gear.tap()
         guard scrollTo(settings.blockedRow, in: settings.scrollView) else { return }

@@ -52,7 +52,7 @@ enum TabBarItemLocator {
     /// falls inside two. The nearer centre wins, which is the item the press
     /// looks like it is on.
     static func tab(at point: CGPoint, in bar: UITabBar, tabs: [HomeTab]) -> HomeTab? {
-        // A trailing search tab adds one frame past the shared tabs.
+        // The bar can hold frames past the shared tabs; only theirs count.
         let frames = Array(itemFrames(in: bar).prefix(tabs.count))
         guard frames.count == tabs.count else { return nil }
 

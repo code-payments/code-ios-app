@@ -12,19 +12,15 @@ import FlipcashUI
 enum ChatListFilter: Hashable {
     case all
     case unread
-    case groups
     case dms
 
-    /// The chips the row shows, in order: Groups outside the group-money UI, DMs under it.
-    static func chips(showsGroupMoney: Bool) -> [ChatListFilter] {
-        [.all, .unread, showsGroupMoney ? .dms : .groups]
-    }
+    /// The chips the row shows, in order.
+    static let chips: [ChatListFilter] = [.all, .unread, .dms]
 
     var title: String {
         switch self {
         case .all: "All"
         case .unread: "Unread"
-        case .groups: "Groups"
         case .dms: "DMs"
         }
     }
@@ -33,7 +29,6 @@ enum ChatListFilter: Hashable {
         switch self {
         case .all: projection.main
         case .unread: projection.unreadChip
-        case .groups: projection.groupsChip
         case .dms: projection.dmsChip
         }
     }
@@ -44,7 +39,6 @@ enum ChatListFilter: Hashable {
         let count: Int = switch self {
         case .all: 0
         case .unread: projection.unreadChipCount
-        case .groups: projection.groupsChipCount
         case .dms: projection.dmsChipCount
         }
         return count > 0 ? count : nil
@@ -56,7 +50,6 @@ enum ChatListFilter: Hashable {
         switch self {
         case .all: "All your chats are archived"
         case .unread: "No unread chats"
-        case .groups: "No groups"
         case .dms: "No DMs"
         }
     }
@@ -66,11 +59,10 @@ struct ChatListChips: View {
 
     @Binding var selection: ChatListFilter
     let projection: ChatListProjection<ConversationID>
-    let showsGroupMoney: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            ForEach(ChatListFilter.chips(showsGroupMoney: showsGroupMoney), id: \.self) { filter in
+            ForEach(ChatListFilter.chips, id: \.self) { filter in
                 Button {
                     selection = filter
                 } label: {

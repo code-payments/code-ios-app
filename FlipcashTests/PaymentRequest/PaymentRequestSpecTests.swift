@@ -162,70 +162,21 @@ struct PaymentRequestSpecTests {
         PaymentRequests(getChatPage: { _, _, _ in [] }, getRequest: { _ in throw ErrorGetPaymentRequest.unknown })
     }
 
-    private func deckItems(_ store: PaymentRequests, at now: Date) -> [PaymentRequestDeckItem] {
-        store.deckItems(for: chat, viewer: viewer, order: PaymentRequestDeckOrder(), copy: copy, now: now)
-    }
-
     private func timelineStatus(_ store: PaymentRequests, _ id: PaymentRequestID) -> String? {
         guard case .card(let card) = store.cardState(for: id, in: chat, sentBy: creator, copy: copy, now: now) else { return nil }
         return card.statusLine
     }
 
-    @Test("58: the last unpaid share is paid, so the request leaves the deck and the deck fades out")
-    func completingLeavesDeck() async throws {
+    @Test("58: the last unpaid share is paid, so the request's card reads Paid in full")
+    func completingReadsPaidInFull() {
         let store = emptyStore()
         store.ingest([request(id: 1, paid: 3)])
-        let before = deckItems(store, at: now)
-        #expect(before.count == 1)
-
-        let presence = PaymentRequestDeckPresence()
-        presence.update(before, completed: { _ in nil }, animates: true)
-        #expect(presence.isVisible)
-
         store.ingest([request(id: 1, paid: 4, status: .completed, closedAt: now, version: 2)])
-        let after = deckItems(store, at: now)
-        #expect(after.isEmpty)
-        #expect(timelineStatus(store, before[0].id) == "Paid in full")
-
-        // The completed card stays, its ring swept to full, before the deck fades out.
-        let completed = store.completedDeckItem(before[0].id, viewer: viewer, copy: copy, now: now)
-        #expect(completed?.card.fraction == 1)
-        presence.update(after, completed: { store.completedDeckItem($0, viewer: viewer, copy: copy, now: now) }, animates: true)
-        #expect(presence.held?.map(\.card.fraction) == [1])
-        #expect(presence.isVisible)
-
-        // Polled: the sweep's clock starts when its task first gets the main actor, which other
-        // suites in the same process can hold well past any fixed margin.
-        try await waitUntil(presence) { $0.held == nil }
-        #expect(!presence.isVisible)
+        #expect(timelineStatus(store, request(id: 1).id) == "Paid in full")
     }
 
-    @Test("58: under Reduce Motion the completed request leaves at once")
-    func completingLeavesWithoutMotion() {
-        let store = emptyStore()
-        store.ingest([request(id: 1, paid: 3)])
-        let presence = PaymentRequestDeckPresence()
-        presence.update(deckItems(store, at: now), completed: { _ in nil }, animates: true)
-        store.ingest([request(id: 1, paid: 4, status: .completed, closedAt: now, version: 2)])
-        presence.update(deckItems(store, at: now), completed: { store.completedDeckItem($0, viewer: viewer, copy: copy, now: now) }, animates: false)
-        #expect(presence.held == nil)
-        #expect(!presence.isVisible)
-    }
-
-    @Test("58: a closed or expired request leaves without holding its place")
-    func closedLeavesWithoutSweep() throws {
-        let store = emptyStore()
-        store.ingest([request(id: 1), request(id: 2, endsAt: now.addingTimeInterval(86_400))])
-        let previous = deckItems(store, at: now)
-        let live = Array(previous.dropFirst())
-        let held = try #require(PaymentRequestDeckPresence.holding(previous: previous, live: live, completed: { _ in nil }))
-        #expect(!held.sweeps)
-        #expect(held.items.map(\.id) == previous.map(\.id))
-        #expect(PaymentRequestDeckPresence.holding(previous: live, live: live, completed: { _ in nil }) == nil)
-    }
-
-    @Test("59: of OPEN, COMPLETED, CLOSED and EXPIRED, only the OPEN one is in the deck")
-    func onlyOpenInDeck() {
+    @Test("59: COMPLETED, CLOSED and EXPIRED requests keep their cards")
+    func endedKeepCards() {
         let store = emptyStore()
         let open = request(id: 1)
         let completed = request(id: 2, paid: 4, status: .completed, closedAt: now.addingTimeInterval(-3_600))
@@ -233,25 +184,18 @@ struct PaymentRequestSpecTests {
         let expired = request(id: 4, status: .expired, endsAt: now.addingTimeInterval(-3_600), closedAt: now.addingTimeInterval(-3_600))
         store.ingest([open, completed, closed, expired])
 
-        #expect(deckItems(store, at: now).map(\.id) == [open.id])
         #expect(timelineStatus(store, completed.id) == "Paid in full")
         #expect(timelineStatus(store, closed.id) != nil)
         #expect(timelineStatus(store, expired.id) == "Expired")
     }
 
-    @Test("60: the front card leaves at its ends_at and the other comes to the front")
-    func frontExpiresOnScreen() {
-        let store = emptyStore()
+    @Test("60: the next expiry is the soonest open request's ends_at")
+    func nextExpiryIsSoonest() {
         let endsAt = now.addingTimeInterval(90)
         let front = request(id: 1, endsAt: endsAt)
         let back = request(id: 2, endsAt: now.addingTimeInterval(86_400))
-        store.ingest([front, back])
 
-        #expect(deckItems(store, at: now).map(\.id) == [front.id, back.id])
-        // The deck wakes at ends_at itself, not at the next minute's refresh.
         #expect(GroupPaymentRequest.nextExpiry(of: [front, back], after: now) == endsAt)
-        #expect(deckItems(store, at: endsAt.addingTimeInterval(-1)).map(\.id) == [front.id, back.id])
-        #expect(deckItems(store, at: endsAt).map(\.id) == [back.id])
         #expect(GroupPaymentRequest.nextExpiry(of: [back], after: endsAt) == back.split?.endsAt)
     }
 
@@ -286,36 +230,6 @@ struct PaymentRequestSpecTests {
 
         #expect(owed.isOwed(by: viewer, at: now))
         #expect(!paid.isOwed(by: viewer, at: now))
-    }
-
-    @Test("24–25: every viewer gets the stack, and only a viewer who owes gets You owe and Pay")
-    @MainActor
-    func stackForEveryViewer() {
-        let store = PaymentRequests(getChatPage: { _, _, _ in [] }, getRequest: { _ in throw ErrorGetPaymentRequest.unknown })
-        store.ingest([request(id: 1, paid: 1)])
-        func front(for viewer: UUID) -> PaymentRequestDeckItem? {
-            store.deckItems(for: chat, viewer: viewer, order: PaymentRequestDeckOrder(), copy: copy, now: now).first
-        }
-
-        let owing = front(for: viewer)
-        #expect(owing?.owedShare != nil)
-        if case .owes = owing?.viewerStatus {} else { Issue.record("expected .owes, got \(String(describing: owing?.viewerStatus))") }
-
-        let asCreator = front(for: creator)
-        #expect(asCreator != nil)
-        #expect(asCreator?.owedShare == nil)
-        #expect(asCreator?.viewerStatus == .creator)
-
-        let outsider = front(for: UUID())
-        #expect(outsider != nil)
-        #expect(outsider?.owedShare == nil)
-        #expect(outsider?.viewerStatus == .noShare)
-
-        store.ingest([request(id: 1, paid: 2, version: 2)])
-        let paid = front(for: viewer)
-        #expect(paid != nil)
-        #expect(paid?.owedShare == nil)
-        if case .paid = paid?.viewerStatus {} else { Issue.record("expected .paid, got \(String(describing: paid?.viewerStatus))") }
     }
 
     @Test("27: dragging the stack up only pulls the front card a few points")
@@ -416,112 +330,6 @@ struct PaymentRequestSpecTests {
         #expect(line(status, after) == "✓ You paid $5 · $15 of $45")
     }
 
-    // MARK: - People -
-
-    private func people(count: Int) -> PaymentRequestPeople {
-        PaymentRequestPeople(members: [creator] + (1..<count).map { _ in UUID() }, creator: creator)
-    }
-
-    @Test("14: $20 per person, everyone selected in a 26-member group")
-    func everyone() {
-        let p = people(count: 26)
-        #expect(p.summaryValue == "Everyone, Including You")
-        #expect(p.summarySecondLine == "You'll be marked as paid")
-        #expect(paymentRequestSendButtonTitle == "Send Request")
-        let shares = p.shares(perPerson: .usd(20))
-        #expect(shares.count == 26)
-        #expect(shares.first?.userID == creator)
-        #expect(shares.allSatisfy { !$0.isPaid && $0.nativeAmount == 20 })
-    }
-
-    @Test("15: $20 per person, the creator and one other")
-    func creatorAndOne() {
-        var p = people(count: 3)
-        p.toggle(p.members[2])
-        #expect(p.summaryValue == "1 Person, Including You")
-        #expect(paymentRequestSendButtonTitle == "Send Request")
-        #expect(p.shares(perPerson: .usd(20)).map(\.nativeAmount) == [20, 20])
-    }
-
-    @Test("16: everyone except the creator")
-    func everyoneExceptYou() {
-        var p = people(count: 5)
-        p.toggle(creator)
-        #expect(p.summaryValue == "Everyone Except You")
-        #expect(p.summarySecondLine == nil)
-        #expect(p.shares(perPerson: .usd(20)).contains { $0.userID == creator } == false)
-    }
-
-    @Test("17: only the creator selected disables the button")
-    func onlyCreator() {
-        var p = people(count: 3)
-        p.toggle(p.members[1])
-        p.toggle(p.members[2])
-        #expect(!p.isValid)
-        #expect(p.summaryValue == "0 People, Including You")
-        #expect(p.summarySecondLine == "You'll be marked as paid")
-    }
-
-    @Test("nobody selected reads Choose People")
-    func nobodySelected() {
-        var p = people(count: 3)
-        for member in p.members where p.selected.contains(member) { p.toggle(member) }
-        #expect(p.selected.isEmpty)
-        #expect(p.summaryValue == "Choose People")
-        #expect(p.summarySecondLine == nil)
-    }
-
-    @Test("18: checking a 101st share is refused and leaves the selection as it was")
-    func hundredFirst() {
-        var p = people(count: 101)
-        #expect(p.summaryValue == "Choose People")
-        for member in p.members.prefix(100) {
-            let added = p.toggle(member)
-            #expect(added)
-        }
-        let before = p.selected
-        let overflow = p.toggle(p.members[100])
-        #expect(!overflow)
-        #expect(p.selected == before)
-    }
-
-    // MARK: - Amount per person -
-
-    @Test("49: $33.33 per person, the creator and two others")
-    func perPersonWithCreator() {
-        let p = people(count: 3)
-        let amount = FiatAmount.usd(Decimal(string: "33.33")!)
-        let shares = p.shares(perPerson: amount)
-        #expect(shares.map(\.nativeAmount) == [33.33, 33.33, 33.33])
-        #expect(shares.compactMap(\.userID) == p.members)
-        #expect(paymentRequestSendButtonTitle == "Send Request")
-    }
-
-    @Test("50: $20 per person, the creator deselected, one other")
-    func perPersonToOne() {
-        var p = people(count: 3)
-        p.toggle(creator)
-        p.toggle(p.members[2])
-        #expect(p.shares(perPerson: .usd(20)).map(\.nativeAmount) == [20])
-        #expect(paymentRequestSendButtonTitle == "Send Request")
-    }
-
-    @Test("51: unchecking the creator in a 26-member group keeps Send Request and drops a share")
-    func uncheckingCreator() {
-        var p = people(count: 26)
-        #expect(paymentRequestSendButtonTitle == "Send Request")
-        p.toggle(creator)
-        #expect(paymentRequestSendButtonTitle == "Send Request")
-        let shares = p.shares(perPerson: .usd(20))
-        #expect(shares.count == 25)
-        #expect(shares.allSatisfy { $0.nativeAmount == 20 })
-    }
-
-    @Test("Groups of 100 or fewer start with everyone selected")
-    func hundredStartsFull() {
-        #expect(people(count: 100).selected.count == 100)
-    }
-
     // MARK: - Widgets and details -
 
     @Test("19: a widget from another chat, or not from the creator, is unsupported")
@@ -558,223 +366,5 @@ struct PaymentRequestSpecTests {
         #expect(!closed.canClose)
         #expect(closed.rows.map(\.status) == ["✓ Paid", "✓ Paid", "Didn't pay", "Didn't pay"])
         #expect(closed.rows.allSatisfy { $0.action == .none })
-    }
-}
-
-@Suite("Group payment requests: create copy")
-@MainActor
-struct PaymentRequestCreateCopyTests {
-
-    private let now = Date(timeIntervalSince1970: 1_800_000_000)
-
-    @Test("The 4-week preset sits five minutes short of the server's limit")
-    func fourWeeks() {
-        #expect(PaymentRequestDeadline.fourWeeks.endsAt(sentAt: now) == now.addingTimeInterval(28 * 86_400 - 300))
-        #expect(PaymentRequestDeadline.oneWeek.summaryValue() == "7 Days To Pay")
-    }
-
-    @Test("the custom picker runs from an hour out to five minutes short of 28 days")
-    func customRange() {
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        let range = PaymentRequestDeadline.customRange(openedAt: now)
-        #expect(range.lowerBound == now.addingTimeInterval(60 * 60))
-        #expect(range.upperBound == now.addingTimeInterval(28 * 24 * 60 * 60 - 5 * 60))
-    }
-
-    @Test("a custom deadline reads in medium date and short time, year included")
-    func customSummary() throws {
-        let locale = Locale(identifier: "en_US")
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        let date = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 2, hour: 18)))
-        #expect(PaymentRequestDeadline.custom(date).summaryValue(locale: locale) == "Until Nov 2, 2026, 6:00\u{202F}PM")
-    }
-
-    @Test("The default title is the weekday followed by Request")
-    func defaultTitle() {
-        // 2027-01-15 08:00 UTC, a Friday from UTC−8 to UTC+15.
-        let friday = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(defaultPaymentRequestTitle(at: friday, locale: Locale(identifier: "en_US")) == "Friday Request")
-    }
-
-    @Test("61: the Name screen opens empty over the weekday default, and back keeps it")
-    func nameScreenDefault() {
-        // 2027-01-18 08:00 UTC, a Monday from UTC−8 to UTC+15.
-        let monday = Date(timeIntervalSince1970: 1_800_000_000 + 3 * 86_400)
-        let name = PaymentRequestName(defaultTitle: defaultPaymentRequestTitle(at: monday, locale: Locale(identifier: "en_US")))
-        #expect(name.fieldText.isEmpty)
-        #expect(name.placeholder == "Monday Request")
-        // Done is disabled while the field is empty.
-        #expect(PaymentRequestTitleValidator().validate(name.fieldText) == nil)
-        // Going back without Done saves nothing, so the default stands.
-        #expect(name.title == "Monday Request")
-    }
-
-    @Test("62: the Name screen opened after saving Rent reads Rent")
-    func nameScreenSaved() {
-        var name = PaymentRequestName(defaultTitle: "Monday Request")
-        name.save("Rent")
-        #expect(name.fieldText == "Rent")
-        #expect(name.title == "Rent")
-    }
-
-    @Test("Titles are trimmed and limited to 100 scalars")
-    func titleValidator() {
-        let validator = PaymentRequestTitleValidator()
-        #expect(validator.validate("  Dinner  ") == "Dinner")
-        #expect(validator.validate("   ") == nil)
-        #expect(validator.validate(String(repeating: "a", count: 100)) != nil)
-        #expect(validator.validate(String(repeating: "a", count: 101)) == nil)
-    }
-}
-
-@Suite("Group payment requests: Time To Pay sheet")
-@MainActor
-struct PaymentRequestDeadlinePickerTests {
-
-    private let locale = Locale(identifier: "en_US")
-    private let calendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        // A fixed offset, so the spec's wall-clock times hold across the November DST change.
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        calendar.firstWeekday = 1
-        return calendar
-    }()
-
-    private func date(_ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
-        calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))!
-    }
-
-    private func picker(_ deadline: PaymentRequestDeadline = .oneWeek, openedAt now: Date) -> PaymentRequestDeadlinePicker {
-        PaymentRequestDeadlinePicker(deadline: deadline, now: now, calendar: calendar, locale: locale)
-    }
-
-    @Test("34: the grid starts on the locale's first weekday and enables today through today + 28 days")
-    func grid() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        #expect(picker.gridDays.count == 35)
-        #expect(picker.gridDays.first == date(10, 25))
-        #expect(!picker.isEnabled(date(10, 25)))
-        #expect(picker.isEnabled(date(10, 26)))
-        #expect(picker.isEnabled(date(11, 23)))
-        #expect(!picker.isEnabled(date(11, 24)))
-        #expect(picker.selectedPreset == .oneWeek)
-        #expect(picker.selectedDay == date(11, 2))
-        #expect(picker.customDate == nil)
-        #expect(picker.rangeStart == date(10, 26))
-        #expect(picker.band(for: date(10, 25)) == nil)
-        #expect(picker.band(for: date(10, 26)) == RangeBand(fromCenter: true, toCenter: false, roundedLeading: false, roundedTrailing: false))
-        #expect(picker.band(for: date(10, 28)) == RangeBand(fromCenter: false, toCenter: false, roundedLeading: false, roundedTrailing: false))
-        #expect(picker.band(for: date(10, 31)) == RangeBand(fromCenter: false, toCenter: false, roundedLeading: false, roundedTrailing: true))
-        #expect(picker.band(for: date(11, 1)) == RangeBand(fromCenter: false, toCenter: false, roundedLeading: true, roundedTrailing: false))
-        #expect(picker.band(for: date(11, 2)) == RangeBand(fromCenter: false, toCenter: true, roundedLeading: false, roundedTrailing: false))
-        #expect(picker.band(for: date(11, 3)) == nil)
-        #expect(picker.closesValue == "≈ Mon, Nov 2")
-        #expect(picker.summaryLine == "1 Week · closes 7 days after you send")
-        #expect(picker.timeText(picker.timeRowDate) == "11:39\u{202F}AM")
-    }
-
-    @Test("35: tapping a day makes it custom at 6:00 PM")
-    func customDay() throws {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        picker.select(day: date(11, 5))
-        #expect(picker.selectedPreset == nil)
-        let custom = try #require(picker.customDate)
-        #expect(custom == date(11, 5, 18))
-        #expect(picker.timeText(custom) == "6:00\u{202F}PM")
-        #expect(picker.closesValue == "Thu, Nov 5, 6:00\u{202F}PM")
-        #expect(picker.summaryLine == "Custom · 10 days")
-        #expect(picker.band(for: date(11, 5))?.toCenter == true)
-        #expect(picker.band(for: date(11, 6)) == nil)
-    }
-
-    @Test("36: today's default time moves up to an hour from now")
-    func clampToday() {
-        let picker = picker(openedAt: date(10, 26, 17, 30))
-        picker.select(day: date(10, 26))
-        #expect(picker.customDate == date(10, 26, 18, 30))
-    }
-
-    @Test("37: the last day's default time moves down to 28 days less five minutes from now")
-    func clampLastDay() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        picker.select(day: date(11, 23))
-        #expect(picker.customDate == date(11, 23, 11, 34))
-    }
-
-    @Test("38: a chip after a custom day clears the custom date and highlights its day")
-    func chipAfterCustom() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        picker.select(day: date(11, 5))
-        picker.select(.twoWeeks)
-        #expect(picker.customDate == nil)
-        #expect(picker.selectedDay == date(11, 9))
-        #expect(picker.band(for: date(11, 9))?.toCenter == true)
-        #expect(picker.summaryLine == "2 Weeks · closes 14 days after you send")
-        #expect(picker.timeRowDate == date(11, 9, 11, 39))
-    }
-
-    @Test("41: changing a preset's time makes its closing day custom at that time")
-    func presetTime() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        picker.setTime(date(10, 26, 15))
-        #expect(picker.selectedPreset == nil)
-        #expect(picker.customDate == date(11, 2, 15))
-        #expect(picker.closesValue == "Mon, Nov 2, 3:00\u{202F}PM")
-        #expect(picker.summaryLine == "Custom · 7 days")
-        #expect(picker.choice == .custom(date(11, 2, 15)))
-    }
-
-    @Test("42: a time past 4 Weeks moves down to 28 days less five minutes from now")
-    func presetTimeClamp() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        picker.select(.fourWeeks)
-        picker.setTime(date(10, 26, 11, 50))
-        #expect(picker.selectedPreset == nil)
-        #expect(picker.customDate == date(11, 23, 11, 34))
-        #expect(picker.selectedDay == date(11, 23))
-    }
-
-    @Test("45: tapping a day after changing the time keeps that time")
-    func dayKeepsTime() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        picker.setTime(date(10, 26, 15))
-        picker.select(day: date(11, 5))
-        #expect(picker.customDate == date(11, 5, 15))
-        #expect(picker.closesValue == "Thu, Nov 5, 3:00\u{202F}PM")
-    }
-
-    @Test("48: the band runs square up to the start and end circles")
-    func squareEnds() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        let start = picker.band(for: date(10, 26))
-        let end = picker.band(for: date(11, 2))
-        #expect(start?.fromCenter == true)
-        #expect(start?.roundedLeading == false)
-        #expect(end?.toCenter == true)
-        #expect(end?.roundedTrailing == false)
-    }
-
-    @Test("39: the summary keeps its choice until Done, and reopening shows the current one")
-    func dismissKeepsChoice() {
-        let deadline = PaymentRequestDeadline.oneWeek
-        let picker = picker(deadline, openedAt: date(10, 26, 11, 39))
-        picker.select(day: date(11, 5))
-        #expect(deadline.summaryValue() == "7 Days To Pay")
-
-        let reopened = self.picker(picker.choice, openedAt: date(10, 26, 11, 45))
-        #expect(reopened.customDate == date(11, 5, 18))
-        reopened.select(day: date(11, 7))
-        #expect(reopened.customDate == date(11, 7, 18))
-    }
-
-    @Test("40: today tapped shows only the closing circle, with no band")
-    func closesToday() {
-        let picker = picker(openedAt: date(10, 26, 11, 39))
-        picker.select(day: date(10, 26))
-        #expect(picker.selectedDay == date(10, 26))
-        #expect(picker.rangeStart == nil)
-        #expect(picker.band(for: date(10, 26)) == nil)
-        #expect(picker.closesValue == "Mon, Oct 26, 6:00\u{202F}PM")
     }
 }

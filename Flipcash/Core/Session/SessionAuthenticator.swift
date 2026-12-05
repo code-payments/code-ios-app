@@ -1187,10 +1187,6 @@ final class SessionContainer {
                 let page = try await flipClient.getPayersPage(owner: owner, id: id, section: .paid, pageSize: pageSize, pagingToken: nil)
                 return (page.payers, page.version)
             },
-            showsCollections: { [weak session] in
-                guard let session else { return false }
-                return BetaFlags.shared.showsGroupMoneyUI(isStaff: BetaFlags.shared.staffStanding(of: session))
-            },
             close: { [flipClient, owner = session.ownerKeyPair] id in
                 try await flipClient.closePaymentRequest(owner: owner, id: id)
             },

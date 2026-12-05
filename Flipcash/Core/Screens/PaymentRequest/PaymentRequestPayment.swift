@@ -120,7 +120,6 @@ final class PaymentRequestPayment {
     @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored private let fundingStore: CollectionFundingStore
     @ObservationIgnored private let fundingExecutor: CollectionFundingExecutor
-    @ObservationIgnored private let fundsCollections: () -> Bool
     @ObservationIgnored private let onrampOffered: () -> Bool
     /// Resolves the onramp's eligibility when it is still loading; false when it couldn't be.
     @ObservationIgnored private let onrampSettled: () async -> Bool
@@ -139,7 +138,6 @@ final class PaymentRequestPayment {
         swapper: (any CollectionSwapping)? = nil,
         topUpper: (any CollectionTopUpping)? = nil,
         fundingStore: CollectionFundingStore? = nil,
-        fundsCollections: (() -> Bool)? = nil,
         onrampOffered: (() -> Bool)? = nil,
         onrampSettled: (() async -> Bool)? = nil,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
@@ -167,9 +165,6 @@ final class PaymentRequestPayment {
             coinbaseService: sessionContainer.coinbaseService,
             sweeper: sessionContainer.usdcSweepOperation
         )
-        self.fundsCollections = fundsCollections ?? {
-            BetaFlags.shared.showsGroupMoneyUI(isStaff: BetaFlags.shared.staffStanding(of: session))
-        }
         self.onrampOffered = onrampOffered ?? { session.hasCoinbaseOnramp }
         // An injected onramp answer is already final; only the session's own can still be loading.
         self.onrampSettled = onrampSettled ?? (onrampOffered == nil ? { await session.settleOnrampEligibility() } : { true })
@@ -224,9 +219,9 @@ final class PaymentRequestPayment {
 
     // MARK: - Collection funding -
 
-    /// Whether this payment converts other balances to cover a collection: Group Money only.
+    /// Whether this payment converts other balances to cover a collection.
     var fundsCollection: Bool {
-        request?.collection != nil && fundsCollections()
+        request?.collection != nil
     }
 
     /// What the planner reads for this collection: the amount in the request's currency, the rate to

@@ -13,9 +13,8 @@ struct TipConversationsScreen: View {
     @Environment(ConversationController.self) private var conversationController
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(AppRouter.self) private var router
-    @Environment(BetaFlags.self) private var betaFlags
 
-    /// Whether the toolbar offers Search. Off where the iOS 26 tab bar has its own search tab.
+    /// Whether the toolbar offers Search. Off where the screen is embedded.
     var showsSearchButton = true
 
     @State private var muteTarget: MuteTarget?
@@ -75,7 +74,7 @@ struct TipConversationsScreen: View {
                         // finger. The chips use a custom button style, which keeps each chip's tap
                         // its own inside the row.
                         FadingChips(fade: chipFade, isShown: showsChips) {
-                            ChatListChips(selection: $filter, projection: projection, showsGroupMoney: showsGroupMoney)
+                            ChatListChips(selection: $filter, projection: projection)
                         }
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                                 chipsHeight = $0
@@ -128,7 +127,7 @@ struct TipConversationsScreen: View {
                                 onMute: { muteTarget = MuteTarget(ids: [conversation.id]) },
                                 onArchive: { archive([conversation.id]) },
                                 // The shell has no "…" menu, so a row's long press is its way in.
-                                onSelect: showsGroupMoney ? { setSelecting(true, picking: conversation.id) } : nil
+                                onSelect: { setSelecting(true, picking: conversation.id) }
                             )
                         }
                     }
@@ -181,18 +180,13 @@ struct TipConversationsScreen: View {
             MuteChatSheet(conversationIDs: target.ids, isPresented: isPickingMuteDuration)
         }
         // The title names the screen for VoiceOver and the back button. The bar draws it only for
-        // select mode's centred count: the shell has its own title in the leading slot, and outside
-        // the shell the tab says where you are.
-        .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : showsGroupMoney ? "Groups" : "Chat")
+        // select mode's centred count: the shell has its own title in the leading slot.
+        .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : "Groups")
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: isSelecting ? nil : .title)
         // An archived or left chat drops out of the picks, so no action reaches a chat no longer listed.
         .onChange(of: conversationController.chatListProjection.main) { _, ids in
             selection.retain(Set(ids))
-        }
-        // The flag swaps the third chip between Groups and DMs; a filter whose chip is gone resets.
-        .onChange(of: showsGroupMoney) { _, shows in
-            if !ChatListFilter.chips(showsGroupMoney: shows).contains(filter) { filter = .all }
         }
         // Select mode belongs to the visible list; leaving the screen leaves it.
         .onDisappear { selection.end() }
@@ -205,18 +199,7 @@ struct TipConversationsScreen: View {
                         .accessibilityIdentifier("chat-select-done")
                 }
             } else {
-                if showsGroupMoney {
-                    // In the slot the "…" menu takes outside the shell.
-                    ShellTabTitle(tab: .chat, title: "Groups", accessibilityIdentifier: "chat-list-title")
-                } else {
-                    ToolbarItem(placement: .topBarLeading) {
-                        ChatListMoreMenu(
-                            canReadAll: conversationController.hasUnreadInChatList,
-                            onSelect: { setSelecting(true) },
-                            onReadAll: confirmReadAll
-                        )
-                    }
-                }
+                ShellTabTitle(tab: .chat, title: "Groups", accessibilityIdentifier: "chat-list-title")
                 toolbarTrailingItems
             }
         }
@@ -279,10 +262,6 @@ struct TipConversationsScreen: View {
 
     private var isSelecting: Bool { selection.isActive }
 
-    private var showsGroupMoney: Bool {
-        betaFlags.showsGroupMoneyUI(isStaff: betaFlags.staffStanding(of: sessionContainer.session))
-    }
-
     /// The height of the iOS 26 system tab bar's pill, measured on a 402pt-wide iPhone.
     private static let tabBarPillHeight: CGFloat = 62
 
@@ -339,16 +318,22 @@ struct TipConversationsScreen: View {
                 .accessibilityIdentifier("chat-search-button")
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            if showsGroupMoney {
-                ShellHeaderCrossfade(tab: .chat, alignment: .center) {
-                    NewChatButton()
-                } outgoing: { _ in
-                    ShellProfileAvatar()
-                }
-            } else {
-                NewChatButton()
-            }
+        // The blue circle is the button's own fill, so the bar's glass stays off behind it.
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) { groupMoneyNewChatButton }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { groupMoneyNewChatButton }
+        }
+    }
+
+    private var groupMoneyNewChatButton: some View {
+        ShellHeaderCrossfade(tab: .chat, alignment: .center) {
+            NewChatButton()
+                // A bar Button insets its label 6pt a side even with the glass hidden; plain drops it so the circle sits where the avatar does.
+                .buttonStyle(.plain)
+        } outgoing: { _ in
+            ShellProfileAvatar()
         }
     }
 
@@ -458,23 +443,26 @@ extension Image {
 struct NewChatButton: View {
 
     @Environment(AppRouter.self) private var router
-    @Environment(BetaFlags.self) private var betaFlags
-    @Environment(SessionContainer.self) private var sessionContainer
-
-    private var showsGroupMoney: Bool {
-        betaFlags.showsGroupMoneyUI(isStaff: betaFlags.staffStanding(of: sessionContainer.session))
-    }
 
     var body: some View {
         Button {
-            router.push(ChatListComposeRoute.destination(showsGroupMoney: showsGroupMoney))
+            router.push(.newPrivateGroup)
         } label: {
             // Bar items get their glass from the system on iOS 26, so this
-            // carries no button style of its own.
-            Self.glyph
+            // carries no button style of its own. The face is its own blue
+            // circle and the bar hides the glass.
+            Self.blueGlyph
         }
-        .accessibilityLabel(showsGroupMoney ? "New group" : "New chat")
+        .accessibilityLabel("New group")
         .accessibilityIdentifier("new-chat-button")
+    }
+
+    /// The Group Money face: the glyph on a solid blue circle, sized to the 44pt glass item it
+    /// replaces (node 13729:670).
+    static var blueGlyph: some View {
+        glyph
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(Color.blue))
     }
 
     /// The button's face, which the Money tab's bar also draws while it fades in over Groups.

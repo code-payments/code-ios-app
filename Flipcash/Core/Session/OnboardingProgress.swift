@@ -37,10 +37,10 @@ enum OnboardingProgress {
 
     /// Whether the account's onboarding started in the Group Money steps.
     ///
-    /// Written when a Create tap finds the gate open and cleared when onboarding finishes, so a
-    /// launch after a kill resumes in the flow the account started in, even if the gate has
-    /// changed since. No entry means today's steps: accounts created with the gate closed, logins,
-    /// and accounts left mid-onboarding by builds that predate the record.
+    /// Written when a Create tap starts onboarding in the Group Money steps and cleared when
+    /// onboarding finishes, so a launch after a kill resumes in the flow the account started in.
+    /// No entry means the earlier steps: logins, and accounts left mid-onboarding by builds that
+    /// predate the record.
     static func startedInGroupMoney(owner: PublicKey) -> Bool {
         groupMoneyOwners?[owner.base58] ?? false
     }

@@ -35,19 +35,6 @@ struct GroupMoneyStaffStandingTests {
         #expect(!BetaFlags.staffStanding(live: nil, lastKnown: nil))
     }
 
-    @Test("A non-staff account on a locked device with nothing stored gets neither the shell nor the toggle")
-    func gateHoldsWithNothingStored() {
-        let isStaff = BetaFlags.staffStanding(live: nil, lastKnown: nil)
-        #expect(!BetaFlags.showsGroupMoneyUI(isEnabled: true, isStaff: isStaff, accessGranted: false))
-        #expect(!BetaFlags.developerOptions(isStaff: isStaff, accessGranted: false).contains(.groupMoneyUI))
-    }
-
-    @Test("A cold start for a known staff account with the flag on shows the shell")
-    func coldStartShowsShell() {
-        let isStaff = BetaFlags.staffStanding(live: nil, lastKnown: true)
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: true, isStaff: isStaff, accessGranted: false))
-    }
-
     // MARK: - Recording
 
     @Test("Nothing is recorded until the server's value arrives")

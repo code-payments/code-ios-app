@@ -7,7 +7,7 @@ import SwiftUI
 import FlipcashCore
 import FlipcashUI
 
-/// The post-login root. Hosts the four tabs, opens on `HomeTab.initial`, and owns the
+/// The post-login root. Hosts every tab, draws Groups and Money on the bar, opens on `HomeTab.initial`, and owns the
 /// app-level `router.rootSheet` host so `router.present(_:)` works from any tab.
 ///
 /// On iOS 26 the tabs live in a native `TabView`, which renders the system
@@ -29,9 +29,6 @@ struct HomeTabView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var selection: HomeTab
-
-    /// Whether the iOS 26 search tab is in front. `selection` keeps the tab it was opened from.
-    @State private var isSearchSelected = false
 
     /// Whether Chat has been selected yet. Gates its first build; see
     /// ``tabContent(for:)``.
@@ -77,12 +74,7 @@ struct HomeTabView: View {
     /// only for the navigation to settle rather than the full dwell.
     @State private var returnedToHome = false
 
-    /// Today's four tabs, or Groups and Money behind `groupMoneyUI` for staff
-    /// and developer-unlocked devices. Read live, so the toggle takes effect
-    /// without a relaunch.
-    private var layout: HomeTabLayout {
-        HomeTabLayout(showsGroupMoney: betaFlags.showsGroupMoneyUI(isStaff: betaFlags.staffStanding(of: sessionContainer.session)))
-    }
+    private let layout = HomeTabLayout.groupMoney
 
     /// Centred, or at the leading edge with the Group Money shell and
     /// `leftAlignedTabBar` both on. Read live, like ``layout``.
@@ -116,28 +108,25 @@ struct HomeTabView: View {
     }
 
     /// The bar tab in front: `selection`, or the one an off-bar tab covers.
-    /// With today's layout every tab is on the bar, so this is `selection`.
     private var barSelection: HomeTab {
         if layout.isOnBar(selection) { return selection }
         return layout.isOnBar(lastBarTab) ? lastBarTab : layout.initialTab
     }
 
     /// The tab drawn over the shell because the bar has no slot for it: Scan
-    /// or You with the Group Money layout. Nil with today's layout.
+    /// or You.
     private var offBarTab: HomeTab? {
         layout.isOnBar(selection) ? nil : selection
     }
 
     private var hasPushedScreen: Bool {
-        guard !isSearchSelected else { return false }
-        return selection.pushStack.map { !router[$0].isEmpty } ?? false
+        selection.pushStack.map { !router[$0].isEmpty } ?? false
     }
 
     /// When the update toast may show on this view: the Chats or Wallet home, with nothing pushed or
     /// covering it.
     private var updateToastMoment: UpdateToastMoment? {
         guard selection == .chat || selection == .wallet,
-              !isSearchSelected,
               !hasPushedScreen,
               !container.toasts.isCovered,
               !sessionContainer.session.isShowingBill,
@@ -147,7 +136,6 @@ struct HomeTabView: View {
     }
 
     private var isTabBarHidden: Bool {
-        if isSearchSelected { return sessionContainer.session.isShowingBill }
         // The system bar fades out for select mode instead (see `nativeTabs`).
         if #unavailable(iOS 26), isChatSelecting { return true }
         return selection.hidesTabBar(
@@ -159,13 +147,13 @@ struct HomeTabView: View {
 
     /// Whether the Chat list is in select mode, where its capsules take the tab bar's place.
     private var isChatSelecting: Bool {
-        selection == .chat && !isSearchSelected && chatSelection.isActive
+        selection == .chat && chatSelection.isActive
     }
 
     /// The appearance either bar and its drawn images wear: the scanner's dark over the camera, the app's
     /// own everywhere else. A change redraws the item images.
     private var barColorScheme: ColorScheme {
-        selection == .scan && !isSearchSelected ? .dark : colorScheme
+        selection == .scan ? .dark : colorScheme
     }
 
     /// Unread chats among the ones the Chat tab lists, surfaced as a badge on the tab.
@@ -206,10 +194,6 @@ struct HomeTabView: View {
             // VoiceOver stays on Scan or You while it covers the shell.
             .accessibilityHidden(offBarTab != nil)
             .overlay { offBarLayer }
-            // A gate flip moves Scan or You between the bar and the overlay in
-            // one update. Animating that would keep the old copy on screen
-            // beside the new one, both bound to the same router stack.
-            .transaction(value: layout) { $0.animation = nil }
             .animation(.easeInOut(duration: 0.25), value: offBarTab)
             .background(Color.backgroundMain)
             // The app-level sheet host, so `router.present(_:)` works from any tab.
@@ -223,19 +207,12 @@ struct HomeTabView: View {
             }
             .onChange(of: router.requestedTab) { _, _ in selectRequestedTab() }
             .onChange(of: selection) { _, tab in
-                router.activeTabStack = isSearchSelected ? nil : tab.pushStack
+                router.activeTabStack = tab.pushStack
                 if tab == .chat { hasOpenedChat = true }
                 // Tracked whatever the layout, so turning Group Money on from
                 // You (the only way to reach the toggle) closes back to the
                 // tab the person came from rather than to Groups.
                 if HomeTabLayout.groupMoney.isOnBar(tab) { lastBarTab = tab }
-            }
-            .onChange(of: isSearchSelected) { _, isSearching in
-                router.activeTabStack = isSearching ? nil : selection.pushStack
-            }
-            // A gate flip to the shell takes the search tab away; don't leave it selected.
-            .onChange(of: layout.hasSearchTab) { _, hasSearchTab in
-                if !hasSearchTab { isSearchSelected = false }
             }
             .onDisappear { router.activeTabStack = nil }
             .onChange(of: router.presentedSheet != nil || sessionContainer.session.isShowingBill, initial: true) { _, covered in
@@ -347,7 +324,6 @@ struct HomeTabView: View {
         // root it uncovers would come in drawing the header of the tab left.
         headerSwitch = nil
         selection = tab
-        isSearchSelected = false
         router.requestedTab = nil
     }
 
@@ -356,17 +332,16 @@ struct HomeTabView: View {
     /// tab with a screen pushed: the switch lands on that screen, and its root, uncovered later,
     /// would come in drawing the header of the tab left.
     private func select(_ tab: HomeTab) {
-        if #available(iOS 26, *), layout == .groupMoney, layout.isOnBar(tab), tab != barSelection {
+        if #available(iOS 26, *), layout.isOnBar(tab), tab != barSelection {
             let covered = tab.pushStack.map { !router[$0].isEmpty } ?? false
             headerSwitch = covered ? nil : ShellTabSwitch(from: barSelection, to: tab)
         }
         selection = tab
     }
 
-    /// Scan or You in front of the shell, when the Group Money layout leaves
-    /// them off the bar and something asked for one: a deep link, a route onto
-    /// the You stack, the Money avatar. Its close button goes back to the bar
-    /// tab it covers. Draws nothing with today's layout.
+    /// Scan or You in front of the shell, when the bar leaves them off and
+    /// something asked for one: a deep link, a route onto the You stack, the
+    /// Money avatar. Its close button goes back to the bar tab it covers.
     @ViewBuilder private var offBarLayer: some View {
         if let offBarTab {
             tabContent(for: offBarTab)
@@ -394,7 +369,7 @@ struct HomeTabView: View {
     private var nativeTabs: some View {
         TabView(selection: nativeSelection) {
             ForEach(layout.barTabs) { tab in
-                Tab(value: NativeTab.home(tab)) {
+                Tab(value: tab) {
                     tabContent(for: tab)
                         .environment(\.shellBarBottomPadding, leadingBarSafeAreaPadding)
                         .environment(\.shellTabSwitch, headerSwitch)
@@ -404,7 +379,7 @@ struct HomeTabView: View {
                         .toastHost(
                             container.toasts,
                             bottomPadding: 12 + leadingBarSafeAreaPadding,
-                            isEnabled: !isSearchSelected && selection == tab
+                            isEnabled: selection == tab
                         )
                         .toolbar(isTabBarHidden || drawsLeadingBar ? .hidden : .visible, for: .tabBar)
                         .environment(\.floatingTabBar, isTabBarHidden ? nil : FloatingTabBar(horizontalInset: Self.systemBarInset))
@@ -413,25 +388,9 @@ struct HomeTabView: View {
                         .accessibilityLabel(layout.title(for: tab))
                 }
             }
-            // The Group Money shell has no search. Without the search tab the
-            // system draws the bar at its two items' width, centred. No public
-            // API moves it from there, so with `leftAlignedTabBar` on it is
-            // hidden and the small bar drawn in its place; see `nativeLeadingBar`.
-            if layout.hasSearchTab {
-                Tab(value: NativeTab.search, role: .search) {
-                    NavigationStack {
-                        ChatSearchScreen(chrome: .tab, navigate: openFromSearch, isActive: isSearchSelected)
-                    }
-                    .toastHost(container.toasts, isEnabled: isSearchSelected)
-                    .toolbar(isTabBarHidden ? .hidden : .visible, for: .tabBar)
-                } label: {
-                    Label("Search", systemImage: "magnifyingglass")
-                }
-            }
         }
         // Selected-tab highlight over a lightly tinted glass bar — echoes the old
         // pill's white indicator on a translucent capsule.
-        .tabViewSearchActivation(.searchTabSelection)
         .tint(Color.textMain)
         .toolbarBackground(TabBarItemStyle.background(for: barColorScheme), for: .tabBar)
         // Gives each item both of its glyphs. The tab bar knows which item the
@@ -484,33 +443,9 @@ struct HomeTabView: View {
         return max(0, Self.leadingBarTop - windowBottomInset)
     }
 
-    /// A tab in the iOS 26 bar: one of the shared tabs, or the search tab that sits apart from them.
-    private enum NativeTab: Hashable {
-        case home(HomeTab)
-        case search
-    }
-
     @available(iOS 26, *)
-    private var nativeSelection: Binding<NativeTab> {
-        Binding {
-            isSearchSelected ? .search : .home(barSelection)
-        } set: { tab in
-            switch tab {
-            case .home(let tab):
-                isSearchSelected = false
-                select(tab)
-            case .search:
-                isSearchSelected = true
-            }
-        }
-    }
-
-    /// Opens a search result on the Chat tab (Groups, with the Group Money
-    /// layout), the stack its chats and currencies live on.
-    private func openFromSearch(_ destination: AppRouter.Destination) {
-        router.pushAny(destination, on: .tips)
-        isSearchSelected = false
-        selection = layout.searchResultTab
+    private var nativeSelection: Binding<HomeTab> {
+        Binding { barSelection } set: { select($0) }
     }
 
     /// The unselected icon for a tab. The filled counterpart is handed to UIKit
@@ -570,10 +505,7 @@ struct HomeTabView: View {
     /// pill for the centre.
     private func shellBar(alignment: HorizontalAlignment) -> some View {
         HomeTabBar(
-            selection: Binding { barSelection } set: {
-                isSearchSelected = false
-                select($0)
-            },
+            selection: Binding { barSelection } set: { select($0) },
             layout: layout,
             size: HomeTabBar.Size(for: alignment),
             badgeCounts: [.chat: chatBadgeCount],
@@ -728,7 +660,7 @@ private struct ShellBarSafeArea: ViewModifier {
                         .accessibilityHidden(true)
                         .allowsHitTesting(false)
                 }
-                // nil keeps the system's own style, so a flag-off tab is unchanged.
+                // nil keeps the system's own style, so a tab with no padding is unchanged.
                 .scrollEdgeEffectStyle(padding > 0 ? .soft : nil, for: .bottom)
         } else {
             content.safeAreaPadding(.bottom, padding)
@@ -922,10 +854,9 @@ private struct TabBarSelectedIcons: UIViewControllerRepresentable {
         /// with the tabs — the icons then simply stay outlined, rather than the
         /// wrong glyph being pinned to the wrong tab. Retried on the next turn
         /// of the runloop, because the bar's items do not exist yet on the pass
-        /// where this controller is first added, and still hold the other
-        /// layout's on the pass after a gate flip.
+        /// where this controller is first added, and may still be
+        /// rebuilding on the pass after a change.
         func apply() {
-            // The search tab, when there is one, is the last item and keeps its system glyph.
             guard let bar = resolvedTabBar,
                   let items = bar.items,
                   let tabs = layout.barTabs(forItemCount: items.count)

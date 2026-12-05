@@ -161,16 +161,15 @@ struct LargeTextSnapshotTests {
     }
 }
 
-/// Beta flags with the Group Money redesign on and nothing else beyond shipped options.
+/// Beta flags with only the shipped options on.
 ///
 /// `BetaFlags` reads what the app last stored on this simulator, and a signed-in UI test run
 /// leaves its account's flags and developer unlock behind, so a screen drawn with the real
 /// flags changes with whatever ran before it.
 private final class SnapshotBetaFlags: BetaFlags {
     override func hasEnabled(_ option: Option) -> Bool {
-        option.availability == .shipped || option == .groupMoneyUI
+        option.availability == .shipped
     }
-    override func showsGroupMoneyUI(isStaff: Bool) -> Bool { true }
     override var hasVisibleOptions: Bool { true }
     override var canSwitchAccounts: Bool { false }
     override var canViewAccountInfo: Bool { false }

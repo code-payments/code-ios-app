@@ -44,7 +44,7 @@ struct UsernameLookupRoutingTests {
         let router = AppRouter()
         router.activeTabStack = .tips
 
-        router.push(.newChat)
+        router.push(.newPrivateGroup)
         router.push(.usernameLookup)
 
         #expect(router[.tips].count == 2)
@@ -54,7 +54,7 @@ struct UsernameLookupRoutingTests {
     func backStack_rewriteLeavesOnlyTheDestination() {
         let router = AppRouter()
         router.activeTabStack = .tips
-        router.push(.newChat)
+        router.push(.newPrivateGroup)
         router.push(.usernameLookup)
 
         let destination = UsernameLookupScreen.destination(for: UUID())

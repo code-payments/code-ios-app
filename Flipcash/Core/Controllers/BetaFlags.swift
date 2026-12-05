@@ -95,33 +95,10 @@ class BetaFlags {
         }
     }
 
-    /// Whether the home shell is the Group Money redesign's: the flag is on and
-    /// this person has staff access. Turning the flag on is not enough, so a
-    /// device that loses the unlock, or an account that stops being staff, goes
-    /// back to today's shell with its toggle hidden.
-    static func showsGroupMoneyUI(isEnabled: Bool, isStaff: Bool, accessGranted: Bool) -> Bool {
-        isEnabled && hasStaffAccess(isStaff: isStaff, accessGranted: accessGranted)
-    }
-
-    /// Whether a new account on this device takes the Group Money onboarding steps. Staff
-    /// standing is unknown before sign-in, so only the option and the developer unlock count.
-    var opensGroupMoneyOnboarding: Bool {
-        showsGroupMoneyUI(isStaff: false)
-    }
-
-    /// ``showsGroupMoneyUI(isEnabled:isStaff:accessGranted:)`` for this device.
-    func showsGroupMoneyUI(isStaff: Bool) -> Bool {
-        Self.showsGroupMoneyUI(
-            isEnabled: hasEnabled(.groupMoneyUI),
-            isStaff: isStaff,
-            accessGranted: accessGranted
-        )
-    }
-
-    /// The staff value the Group Money gate reads: the server's once it has
-    /// arrived, else the one this device last had for the account, else not
-    /// staff. The server's value can land after the first frame, and gating on
-    /// it alone drew today's shell first for a staff account, then switched.
+    /// The staff value the Labs screen reads: the server's once it has arrived,
+    /// else the one this device last had for the account, else not staff. The
+    /// server's value can land after the first frame, and reading it alone
+    /// showed a staff account the wrong toggles first, then switched.
     static func staffStanding(live: Bool?, lastKnown: Bool?) -> Bool {
         live ?? lastKnown ?? false
     }
@@ -280,7 +257,6 @@ extension BetaFlags {
         case vibrateOnScan
         case enableCoinbase
         case chatCashBill
-        case groupMoneyUI
         case leftAlignedTabBar
         #if DEBUG
         case forceOnrampOff
@@ -298,8 +274,6 @@ extension BetaFlags {
                 return "Enable Coinbase"
             case .chatCashBill:
                 return "Chat Cash Bill"
-            case .groupMoneyUI:
-                return "Group Money UI"
             case .leftAlignedTabBar:
                 return "Left-Aligned Tab Bar"
             #if DEBUG
@@ -317,10 +291,8 @@ extension BetaFlags {
                 return "If enabled, Coinbase onramp will be available regardless of region"
             case .chatCashBill:
                 return "Show the bill when someone sends you cash in the chat you have open."
-            case .groupMoneyUI:
-                return "If enabled, staff accounts and unlocked devices get Groups and Money in place of the home tabs."
             case .leftAlignedTabBar:
-                return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center. Needs Group Money UI on."
+                return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center."
             #if DEBUG
             case .forceOnrampOff:
                 return "Debug builds only. If enabled, Apple Pay through Coinbase is never offered, even with Enable Coinbase on, so the USDC deposit paths show."
@@ -334,7 +306,6 @@ extension BetaFlags {
             case .vibrateOnScan:  return .developer
             case .enableCoinbase: return .developer
             case .chatCashBill:   return .publicBeta
-            case .groupMoneyUI:   return .developer
             case .leftAlignedTabBar: return .developer
             #if DEBUG
             case .forceOnrampOff: return .developer
@@ -349,7 +320,6 @@ extension BetaFlags {
             case .vibrateOnScan:  return false
             case .enableCoinbase: return false
             case .chatCashBill:   return true
-            case .groupMoneyUI:   return false
             case .leftAlignedTabBar: return false
             #if DEBUG
             case .forceOnrampOff: return false
@@ -359,7 +329,7 @@ extension BetaFlags {
 
         /// Developer flags that staff see without unlocking the device, since
         /// their gate is the account rather than the easter egg.
-        static let staffOptions: Set<Option> = [.groupMoneyUI, .leftAlignedTabBar]
+        static let staffOptions: Set<Option> = [.leftAlignedTabBar]
     }
 
     /// Where a beta flag's toggle appears in Settings.

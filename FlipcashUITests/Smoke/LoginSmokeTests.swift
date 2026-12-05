@@ -10,13 +10,13 @@ final class LoginSmokeTests: BaseUITestCase {
 
     func testLoginViaAccessKey_reachesMainScreen() {
         assertMainScreenReached(
-            "Expected to reach the main screen with the Wallet tab after login"
+            "Expected to reach the main screen with the Money tab after login"
         )
 
-        let walletButton = app.buttons["Wallet"]
+        let moneyButton = app.buttons["Money"]
         XCTAssertTrue(
-            walletButton.exists,
-            "Expected to see the Wallet button on the main screen"
+            moneyButton.exists,
+            "Expected to see the Money button on the main screen"
         )
     }
 
@@ -24,9 +24,9 @@ final class LoginSmokeTests: BaseUITestCase {
         // Verify we're on the main screen
         assertMainScreenReached()
 
-        // Settings is behind the gear on the You tab: You → gear → Log Out.
+        // Settings is behind the gear on You: Money → profile → gear → Log Out.
         // Log Out sits near the foot of the list, so scroll it into view.
-        waitAndTap(app.tabBars.buttons["You"].firstMatch)
+        SettingsUIScreen(app: app).openYouTab(from: self)
         waitAndTap(app.buttons["you-settings"])
         scrollUpToAndTap(app.buttons["Log Out"], in: app.scrollViews.firstMatch)
 

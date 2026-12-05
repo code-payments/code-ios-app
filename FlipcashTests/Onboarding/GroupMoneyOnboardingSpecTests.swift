@@ -2,7 +2,7 @@
 //  GroupMoneyOnboardingSpecTests.swift
 //  FlipcashTests
 //
-//  New-account onboarding when the Group Money gate is open: Create registers the account, then
+//  New-account onboarding: Create registers the account, then
 //  phone number, code, email (linked without a code), name, home. Neither the access key screen
 //  nor the notification permission step is shown. Frames 2-03 to 2-06. Numbered by the decision table's rules;
 //  written before the implementation, so each test pins an outcome rather than a mechanism.
@@ -52,19 +52,6 @@ struct GroupMoneyOnboardingSpecTests {
     }
 
     @MainActor
-    private final class Counter {
-        var reads = 0
-        var isOpen: Bool
-
-        init(isOpen: Bool) { self.isOpen = isOpen }
-
-        func read() -> Bool {
-            reads += 1
-            return isOpen
-        }
-    }
-
-    @MainActor
     private final class Finished {
         var accounts: [InitializedAccount] = []
     }
@@ -92,7 +79,6 @@ struct GroupMoneyOnboardingSpecTests {
     private struct RegistrationFailed: Error {}
 
     private func makeHarness(
-        gate: Counter,
         push: UNAuthorizationStatus = .notDetermined
     ) -> Harness {
         let container = Container()
@@ -103,8 +89,7 @@ struct GroupMoneyOnboardingSpecTests {
             container: container,
             pushStatus: { push },
             hasDisplayName: { _ in false },
-            finishLogin: { finished.accounts.append($0) },
-            isGroupMoneyGateOpen: gate.read
+            finishLogin: { finished.accounts.append($0) }
         )
         return Harness(container: container, remote: remote, finished: finished, viewModel: viewModel)
     }
@@ -115,7 +100,7 @@ struct GroupMoneyOnboardingSpecTests {
         await harness.viewModel.accountCreation?.value
     }
 
-    /// Drives the gated flow from a registered account to the name step, the way the screens do.
+    /// Drives the flow from a registered account to the name step, the way the screens do.
     private func passPhoneAndEmail(_ harness: Harness) async throws {
         let phone = try #require(harness.viewModel.phoneViewModel)
         phone.onCodeRequested?()
@@ -132,9 +117,9 @@ struct GroupMoneyOnboardingSpecTests {
 
     // MARK: - 1. Flow -
 
-    @Test("1.1 gate open: Create registers the account and goes straight to the phone number")
-    func gateOpen_createRegistersAndShowsPhone() async {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+    @Test("1.1 Create registers the account and goes straight to the phone number")
+    func createRegistersAndShowsPhone() async {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
 
         await tapCreate(harness)
@@ -144,9 +129,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(harness.viewModel.isGroupMoneyFlow)
     }
 
-    @Test("1.2 gate open: phone, code, email, name, then home; never the access key or notification permission")
-    func gateOpen_stepOrder() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true), push: .notDetermined)
+    @Test("1.2 phone, code, email, name, then home; never the access key or notification permission")
+    func stepOrder() async throws {
+        let harness = makeHarness(push: .notDetermined)
         defer { harness.cleanUp() }
         await tapCreate(harness)
 
@@ -172,9 +157,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(!harness.viewModel.path.contains(.accessKey))
     }
 
-    @Test("1.3 gate open, notifications already decided: the name step finishes onboarding and logs in")
-    func gateOpen_pushDecided_logsIn() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true), push: .authorized)
+    @Test("1.3 notifications already decided: the name step finishes onboarding and logs in")
+    func pushDecided_logsIn() async throws {
+        let harness = makeHarness(push: .authorized)
         defer { harness.cleanUp() }
         await tapCreate(harness)
         try await passPhoneAndEmail(harness)
@@ -187,22 +172,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(OnboardingProgress.isCompleted(owner: owner))
     }
 
-    @Test("1.4 gate closed: Create shows the access key and registers nothing, as today")
-    func gateClosed_createShowsAccessKey() async {
-        let harness = makeHarness(gate: Counter(isOpen: false))
-        defer { harness.cleanUp() }
-
-        await tapCreate(harness)
-
-        #expect(harness.viewModel.path == [.accessKey])
-        #expect(harness.remote.registered.isEmpty)
-        #expect(harness.viewModel.phoneViewModel == nil)
-        #expect(!harness.viewModel.isGroupMoneyFlow)
-    }
-
-    @Test("1.7 gate open: a resumed account that did not start in Group Money keeps today's name words and notification step")
-    func gateOpen_resumedAccountKeepsPushStep() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true), push: .notDetermined)
+    @Test("1.7 a resumed account that did not start in Group Money keeps today's name words and notification step")
+    func resumedAccountKeepsPushStep() async throws {
+        let harness = makeHarness(push: .notDetermined)
         defer { harness.cleanUp() }
 
         await harness.viewModel.resumeOnboarding(with: Self.resumedAccount)
@@ -217,9 +189,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(harness.finished.accounts.isEmpty)
     }
 
-    @Test("1.8 gate open: after a failed Create, a Log In keeps today's name words and notification step")
-    func gateOpen_failedCreateThenLogIn_keepsPushStep() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true), push: .notDetermined)
+    @Test("1.8 after a failed Create, a Log In keeps today's name words and notification step")
+    func failedCreateThenLogIn_keepsPushStep() async throws {
+        let harness = makeHarness(push: .notDetermined)
         defer { harness.cleanUp() }
         harness.remote.registerError = RegistrationFailed()
         await tapCreate(harness)
@@ -234,9 +206,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(harness.finished.accounts.isEmpty)
     }
 
-    @Test("1.9 a sign-up started with the gate open resumes after a relaunch in the Group Money name step, with no notification step, even with the gate closed by then")
+    @Test("1.9 a sign-up resumes after a relaunch in the Group Money name step, with no notification step")
     func groupMoneyStart_relaunchResumesInGroupMoneySteps() async throws {
-        let created = makeHarness(gate: Counter(isOpen: true))
+        let created = makeHarness()
         defer { created.cleanUp() }
         await tapCreate(created)
         try await passPhoneAndEmail(created)
@@ -244,18 +216,15 @@ struct GroupMoneyOnboardingSpecTests {
         let owner = try #require(created.registeredOwner)
 
         // Killed on the name step. The relaunch finds the account current and unfinished, and
-        // starts a new flow with the gate closed by then. The account is read first: a test
-        // Container clears the keychain.
+        // starts a new flow. The account is read first: a test Container clears the keychain.
         #expect(OnboardingProgress.launchRoute(for: owner) == .resumeOnboarding)
         let account = try Self.storedAccount(in: created)
-        let gate = Counter(isOpen: false)
-        let relaunched = makeHarness(gate: gate, push: .notDetermined)
+        let relaunched = makeHarness(push: .notDetermined)
         await relaunched.viewModel.resumeOnboarding(with: account)
 
         #expect(relaunched.viewModel.path == [.displayName])
         #expect(relaunched.viewModel.nameCopy == .groupMoney)
         #expect(relaunched.viewModel.keepsNavigationBarRow(for: .displayName))
-        #expect(gate.reads == 0)
 
         try #require(relaunched.viewModel.nameViewModel).onComplete?()
         await waitUntil { !relaunched.finished.accounts.isEmpty || relaunched.viewModel.path.last == .pushNotifications }
@@ -264,33 +233,6 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(relaunched.viewModel.path == [.displayName])
         #expect(OnboardingProgress.isCompleted(owner: owner))
         #expect(!OnboardingProgress.startedInGroupMoney(owner: owner))
-    }
-
-    @Test("1.10 a sign-up started with the gate closed resumes after a relaunch in today's steps, even with the gate open by then")
-    func classicStart_relaunchResumesInTodaysSteps() async throws {
-        let created = makeHarness(gate: Counter(isOpen: false))
-        defer { created.cleanUp() }
-        await tapCreate(created)
-        try await created.viewModel.completeAccountCreation()
-        #expect(created.viewModel.path.last == .displayName)
-        let owner = try #require(created.registeredOwner)
-
-        #expect(OnboardingProgress.launchRoute(for: owner) == .resumeOnboarding)
-        let account = try Self.storedAccount(in: created)
-        let gate = Counter(isOpen: true)
-        let relaunched = makeHarness(gate: gate, push: .notDetermined)
-        await relaunched.viewModel.resumeOnboarding(with: account)
-
-        #expect(relaunched.viewModel.path == [.displayName])
-        #expect(relaunched.viewModel.nameCopy == .standard)
-        #expect(!relaunched.viewModel.keepsNavigationBarRow(for: .displayName))
-        #expect(gate.reads == 0)
-
-        try #require(relaunched.viewModel.nameViewModel).onComplete?()
-        await waitUntil { relaunched.viewModel.path.last == .pushNotifications || !relaunched.finished.accounts.isEmpty }
-
-        #expect(relaunched.viewModel.path == [.displayName, .pushNotifications])
-        #expect(relaunched.finished.accounts.isEmpty)
     }
 
     /// An account already signed in when onboarding resumes: a relaunch or an interactive login.
@@ -304,9 +246,9 @@ struct GroupMoneyOnboardingSpecTests {
         return InitializedAccount(keyAccount: stored.keyAccount, userID: stored.userID)
     }
 
-    @Test("1.5 gate open: a failed registration stays on the intro with an error")
-    func gateOpen_registrationFails_staysOnIntro() async {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+    @Test("1.5 a failed registration stays on the intro with an error")
+    func registrationFails_staysOnIntro() async {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         harness.remote.registerError = RegistrationFailed()
 
@@ -320,9 +262,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(!OnboardingProgress.startedInGroupMoney(owner: owner))
     }
 
-    @Test("1.6 gate open: while the account registers, Create and Log In do nothing")
-    func gateOpen_tapsDuringRegistrationIgnored() async {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+    @Test("1.6 while the account registers, Create and Log In do nothing")
+    func tapsDuringRegistrationIgnored() async {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         harness.remote.registerDelay = .milliseconds(200)
 
@@ -339,75 +281,16 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(harness.viewModel.path == [.enterPhoneNumber])
     }
 
-    // MARK: - 2. Gate -
+    // MARK: - 3. Account -
 
-    @Test("2.1 the gate is read once, at the Create tap, and carried through the flow")
-    func gate_readOnceAtTap() async throws {
-        let gate = Counter(isOpen: true)
-        let harness = makeHarness(gate: gate)
+    @Test("3.1 after Create the account is registered, current, and stored")
+    func accountStoredAfterCreate() async throws {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
-
         await tapCreate(harness)
-        gate.isOpen = false
-        try await passPhoneAndEmail(harness)
+        let owner = try #require(harness.registeredOwner)
 
-        #expect(gate.reads == 1)
-        #expect(harness.viewModel.isGroupMoneyFlow)
-        #expect(harness.viewModel.path.last == .displayName)
-        #expect(harness.viewModel.nameCopy == .groupMoney)
-    }
-
-    @Test("2.2 before sign-in the gate is the Group Money option and the developer unlock, not staff standing")
-    func gate_predicate() throws {
-        try BetaFlags.withEveryOptionStored {
-            let flags = BetaFlags()
-            #expect(flags.opensGroupMoneyOnboarding == BetaFlags.showsGroupMoneyUI(
-                isEnabled: flags.hasEnabled(.groupMoneyUI),
-                isStaff: false,
-                accessGranted: flags.accessGranted
-            ))
-
-            flags.applyLaunchArgumentOverrides(arguments: ["--beta-flags=groupMoneyUI", "--beta-access-granted"])
-            #expect(flags.opensGroupMoneyOnboarding)
-
-            flags.applyLaunchArgumentOverrides(arguments: ["--beta-flags=vibrateOnScan", "--beta-access-granted"])
-            #expect(!flags.opensGroupMoneyOnboarding)
-        }
-    }
-
-    @Test("2.3 a UI test can open the gate at launch without unlocking the device for good")
-    func gate_uiTestSeam() throws {
-        try BetaFlags.withEveryOptionStored {
-            let storedUnlock = BetaFlags().accessGranted
-            let launch = BetaFlags()
-
-            launch.applyLaunchArgumentOverrides(arguments: ["--beta-flags=groupMoneyUI", "--beta-access-granted"])
-
-            #expect(launch.accessGranted)
-            #expect(launch.showsGroupMoneyUI(isStaff: false))
-            #expect(BetaFlags().accessGranted == storedUnlock, "the unlock is not written to the keychain")
-        }
-    }
-
-    // MARK: - 3. Access key -
-
-    @Test("3.1 gate open: after Create the account is registered, current, and stored as after today's access key step")
-    func gateOpen_accountStoredLikeAccessKeyStep() async throws {
-        let gated = makeHarness(gate: Counter(isOpen: true))
-        await tapCreate(gated)
-        let gatedOwner = try #require(gated.registeredOwner)
-        let gatedState = StoredAccountState(container: gated.container, owner: gatedOwner)
-        gated.cleanUp()
-
-        let closed = makeHarness(gate: Counter(isOpen: false))
-        defer { closed.cleanUp() }
-        await tapCreate(closed)
-        try await closed.viewModel.completeAccountCreation()
-        let closedOwner = try #require(closed.registeredOwner)
-        let closedState = StoredAccountState(container: closed.container, owner: closedOwner)
-
-        #expect(gatedState == closedState)
-        #expect(gatedState == StoredAccountState(
+        #expect(StoredAccountState(container: harness.container, owner: owner) == StoredAccountState(
             isCurrent: true,
             userID: Self.userID,
             storedOwners: 1,
@@ -415,7 +298,7 @@ struct GroupMoneyOnboardingSpecTests {
             onboardingCompleted: false,
             accountsCreated: true
         ))
-        #expect(gated.remote.created == [gatedOwner])
+        #expect(harness.remote.created == [owner])
     }
 
     /// What the device holds for a just-registered account, independent of which owner it is.
@@ -453,7 +336,7 @@ struct GroupMoneyOnboardingSpecTests {
 
     @Test("4.1 the phone steps verify the registered account's number")
     func phone_ownerIsRegisteredAccount() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
 
@@ -463,7 +346,7 @@ struct GroupMoneyOnboardingSpecTests {
 
     @Test("4.2 no back from phone entry; back from the code step returns to phone entry")
     func phone_backButtons() async {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
 
@@ -504,9 +387,9 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(PhoneVerificationCopy.onboarding.codeButtonTitle == "Next")
     }
 
-    @Test("4.7 gate open: phone, code, email and name keep the navigation bar's row, so their titles sit at one height")
-    func gateOpen_stepsKeepNavigationBarRow() async {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+    @Test("4.7 phone, code, email and name keep the navigation bar's row, so their titles sit at one height")
+    func stepsKeepNavigationBarRow() async {
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
 
@@ -520,7 +403,7 @@ struct GroupMoneyOnboardingSpecTests {
 
     @Test("5.1 the email step links the registered account's address")
     func email_ownerIsRegisteredAccount() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
         let phone = try #require(harness.viewModel.phoneViewModel)
@@ -602,9 +485,9 @@ struct GroupMoneyOnboardingSpecTests {
 
     // MARK: - 7. Name -
 
-    @Test("7.1 gate open: the name step is last, with the frame's words")
+    @Test("7.1 the name step is last, with the frame's words")
     func name_groupMoneyCopy() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
         try await passPhoneAndEmail(harness)
@@ -616,32 +499,11 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(OnboardingNameCopy.groupMoney.hint == "This is how you'll appear in your groups.")
     }
 
-    @Test("7.2 gate closed: the name step keeps today's words")
-    func name_standardCopy() async {
-        let harness = makeHarness(gate: Counter(isOpen: false))
-        defer { harness.cleanUp() }
-        await tapCreate(harness)
-
-        #expect(harness.viewModel.nameCopy == .standard)
-        #expect(OnboardingNameCopy.standard.title == "What's your name?")
-        #expect(OnboardingNameCopy.standard.hint == "This is how you'll appear to others")
-    }
-
-    @Test("7.3 gate closed: the access key and name steps keep today's navigation bar")
-    func gateClosed_stepsKeepTodaysNavigationBar() async {
-        let harness = makeHarness(gate: Counter(isOpen: false))
-        defer { harness.cleanUp() }
-        await tapCreate(harness)
-
-        #expect(!harness.viewModel.keepsNavigationBarRow(for: .accessKey))
-        #expect(!harness.viewModel.keepsNavigationBarRow(for: .displayName))
-    }
-
     // MARK: - 8. Log In -
 
-    @Test("8.1 gate open: Log In goes to login as today and registers nothing")
+    @Test("8.1 Log In goes to login as today and registers nothing")
     func login_unchanged() {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+        let harness = makeHarness()
         defer { harness.cleanUp() }
 
         harness.viewModel.loginAction()
@@ -654,9 +516,9 @@ struct GroupMoneyOnboardingSpecTests {
 
     /// Accepted for this beta: resume knows only name and push, so a new account that quits
     /// during phone or email relaunches into the name step and skips them.
-    @Test("9.1 gate open: quitting before the name step relaunches into the name step, skipping phone and email")
+    @Test("9.1 quitting before the name step relaunches into the name step, skipping phone and email")
     func resume_skipsPhoneAndEmail() async throws {
-        let harness = makeHarness(gate: Counter(isOpen: true))
+        let harness = makeHarness()
         defer { harness.cleanUp() }
         await tapCreate(harness)
         let owner = try #require(harness.registeredOwner)
@@ -666,8 +528,7 @@ struct GroupMoneyOnboardingSpecTests {
             container: harness.container,
             pushStatus: { .notDetermined },
             hasDisplayName: { _ in false },
-            finishLogin: { _ in },
-            isGroupMoneyGateOpen: { true }
+            finishLogin: { _ in }
         )
         let account = InitializedAccount(
             keyAccount: try #require(harness.container.accountManager.fetchCurrentUserAccount()).keyAccount,

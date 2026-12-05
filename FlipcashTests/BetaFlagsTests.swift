@@ -64,6 +64,55 @@ struct BetaFlagsTests {
         #expect(!relaunch.hasEnabled(.chatCashBill))
     }
 
+    // MARK: - Stored names that are no longer options -
+
+    @Test("A stored name that is no longer an option is dropped on load, and the options that remain are kept")
+    func storedUnknownName_isDroppedOnLoad() {
+        var storedOptions = Defaults<Set<String>>(.betaFlags)
+        var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
+        storedOptions.wrappedValue = ["groupMoneyUI", "vibrateOnScan"]
+        appliedDefaults.wrappedValue = ["groupMoneyUI"]
+
+        let launch = BetaFlags()
+
+        #expect(launch.hasEnabled(.vibrateOnScan))
+        #expect(launch.options.map(\.rawValue).contains("groupMoneyUI") == false)
+    }
+
+    @Test("The stale name leaves the store the next time the options are written")
+    func storedUnknownName_leavesStoreOnNextWrite() {
+        var storedOptions = Defaults<Set<String>>(.betaFlags)
+        storedOptions.wrappedValue = ["groupMoneyUI", "vibrateOnScan"]
+
+        BetaFlags().set(.vibrateOnScan, enabled: true)
+
+        let stored = Defaults<Set<String>>(.betaFlags).wrappedValue ?? []
+        #expect(stored.contains("vibrateOnScan"))
+        #expect(!stored.contains("groupMoneyUI"))
+    }
+
+    @Test("The retired Group Money name is ignored as a launch argument")
+    func launchArgumentWithRetiredName_isIgnored() {
+        let launch = BetaFlags()
+
+        launch.applyLaunchArgumentOverrides(arguments: ["--beta-flags=groupMoneyUI,vibrateOnScan"])
+
+        #expect(launch.options == [.vibrateOnScan])
+    }
+
+    @Test("A launch can unlock Labs for the run without writing the unlock to the keychain")
+    func launchUnlock_isNotPersisted() throws {
+        try BetaFlags.withEveryOptionStored {
+            let storedUnlock = BetaFlags().accessGranted
+            let launch = BetaFlags()
+
+            launch.applyLaunchArgumentOverrides(arguments: ["--beta-access-granted"])
+
+            #expect(launch.accessGranted)
+            #expect(BetaFlags().accessGranted == storedUnlock)
+        }
+    }
+
     // MARK: - Launch argument overrides -
 
     @Test("An override replaces the whole set, so a default-on flag can run off", needsADefaultOnOption)

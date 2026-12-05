@@ -19,7 +19,6 @@ struct NewPublicGroupScreen: View {
     @Environment(ConversationController.self) private var conversationController
     @Environment(RatesController.self) private var ratesController
     @Environment(AppRouter.self) private var router
-    @Environment(BetaFlags.self) private var betaFlags
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var model: NewPublicGroupModel
@@ -34,10 +33,7 @@ struct NewPublicGroupScreen: View {
     private var session: Session { sessionContainer.session }
 
     private var layout: NewGroupFormLayout {
-        NewGroupFormLayout(
-            privacy: model.privacy,
-            showsGroupMoney: betaFlags.showsGroupMoneyUI(isStaff: betaFlags.staffStanding(of: session))
-        )
+        NewGroupFormLayout(privacy: model.privacy)
     }
 
     init(privacy: GroupPrivacy = .public) {

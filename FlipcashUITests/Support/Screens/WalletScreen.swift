@@ -64,9 +64,9 @@ struct WalletScreen {
 
     // MARK: - Actions
 
-    /// Opens the Wallet tab and waits for it to load.
+    /// Opens the Money tab and waits for it to load.
     func open(from testCase: BaseUITestCase) {
-        testCase.waitAndTap(app.tabBars.buttons["Wallet"].firstMatch)
+        testCase.waitAndTap(app.tabBars.buttons["Money"].firstMatch)
     }
 
     /// Taps the balance header to open the region selection sheet.
