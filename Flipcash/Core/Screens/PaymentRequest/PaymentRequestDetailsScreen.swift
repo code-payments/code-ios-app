@@ -356,12 +356,8 @@ struct PaymentRequestDetailsScreen: View {
             switch preparation {
             case .ready, .noBalance, .fundedByTopUp:
                 break
-            case .needsDeposit(let suggestion):
-                guard let fx = payFlow.payment?.depositCurrency else { break }
-                paymentMethods = PaymentMethodOffer(
-                    deposit: RequestDeposit(suggestion: suggestion, currency: fx.currency, usdRate: fx.usdRate),
-                    anotherWay: payAnotherWayDM
-                )
+            case .needsDeposit(let deposit):
+                paymentMethods = PaymentMethodOffer(deposit: deposit, anotherWay: payAnotherWayDM)
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
             }
@@ -569,7 +565,7 @@ final class PaymentRequestPayFlow {
         let payment = payment(for: requestID, sessionContainer: sessionContainer, requests: requests, injected: injected)
         let preparation = await payment.prepare()
         guard preparation == .ready else { return preparation }
-        return present(payment, sessionContainer: sessionContainer, router: router)
+        return await present(payment, sessionContainer: sessionContainer, router: router)
     }
 
     /// The Request screen's button for a collection no balance funds, which showed adding
@@ -597,7 +593,7 @@ final class PaymentRequestPayFlow {
         let preparation = await payment.prepare()
         guard preparation == .ready else { return .prepared(preparation) }
         guard payment.fundsCollection, payment.offersOnramp, payment.fundingSheet?.requestTopUp != nil else {
-            return .prepared(present(payment, sessionContainer: sessionContainer, router: router))
+            return .prepared(await present(payment, sessionContainer: sessionContainer, router: router))
         }
         guard await verified() else { return .notVerified }
         let outcome = await payment.addAndPay(topUpMicros: topUpMicros, finishing: { [weak self] in
@@ -654,9 +650,9 @@ final class PaymentRequestPayFlow {
     /// Opens the sheet for a payable share, or the "No Balance Yet" dialog when there's nothing to
     /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1),
     /// and nor does one the balances can't cover while Apple Pay is off, which asks for a deposit (1.2).
-    private func present(_ payment: PaymentRequestPayment, sessionContainer: SessionContainer, router: AppRouter) -> PaymentRequestPayment.Preparation {
-        if payment.fundsCollection, let suggestion = payment.depositSuggestion() {
-            return .needsDeposit(suggestion)
+    private func present(_ payment: PaymentRequestPayment, sessionContainer: SessionContainer, router: AppRouter) async -> PaymentRequestPayment.Preparation {
+        if payment.fundsCollection, case .offer(let deposit) = await payment.depositQuote() {
+            return .needsDeposit(deposit)
         }
         if payment.fundsCollection, payment.fundingSheet?.requestTopUp != nil {
             return .fundedByTopUp
@@ -1054,12 +1050,13 @@ private final class VerificationGateResult {
 
 // MARK: - Select Payment Method -
 
-/// A deposit offered from Select Payment Method, in the request's currency at the rate the
-/// suggestion used.
+/// A deposit offered from Select Payment Method, in the request's currency at the wire rate the
+/// suggestion used. The rate is the server's double, never a `Rate`, whose equality and coding drop
+/// it, so the wait that restates the deposit reads the same figure the card showed.
 struct RequestDeposit: Hashable {
     let suggestion: UsdcDepositSuggestion
     let currency: CurrencyCode
-    let usdRate: Decimal
+    let usdRate: Double
 }
 
 /// The Select Payment Method tray's content; a fresh identity per Pay tap.

@@ -1,13 +1,87 @@
 {
   "algorithm": "deposit-suggestion",
   "source": "docs/specs/payments/deposit-usdc-requests.md (Suggested deposit); To Discuss node 14317:3241; frames in sections 14317:2218, 14331:56, 14317:2064; 2026-12-04",
-  "note": "Request-currency values are integer fiat micros; USDC values are integer USDC micros. usd_rate is request-currency units per 1 USD. The plan is the collection_funding planner with min_top_up 0. Buffers and the USDC amount ceil; the planner rounds half-up to the micro. Strings are the en-US baseline and are written only for USD requests.",
+  "note": "Request-currency values are integer fiat micros; USDC values are integer USDC micros. usd_rate is request-currency units per 1 USD. The plan is the collection_funding planner with min_top_up 0. Buffers and the USDC amount ceil; the planner rounds half-up to the micro. Strings are the en-US baseline and are written only for USD requests. usd_rate_bits is the wire double; usd_rate is its shortest decimal, null when the rate is unusable. available false means no suggestion can be made.",
   "constants": {
     "fx_buffer_bps": 10,
     "price_buffer_bps": 100,
     "house_sell_fee_bps": 100,
     "usdc_minor_digits": 2
   },
+  "rate_conversions": [
+    {
+      "bits": "3ff0000000000000",
+      "decimal": "1",
+      "num": "1",
+      "den": "1"
+    },
+    {
+      "bits": "3ff6eb851eb851ec",
+      "decimal": "1.4325",
+      "num": "573",
+      "den": "400"
+    },
+    {
+      "bits": "4063666666666666",
+      "decimal": "155.2",
+      "num": "776",
+      "den": "5"
+    },
+    {
+      "bits": "3fe0000000000000",
+      "decimal": "0.5",
+      "num": "1",
+      "den": "2"
+    },
+    {
+      "bits": "3fe75d2bde1e74c5",
+      "decimal": "0.7301234567891234",
+      "num": "3650617283945617",
+      "den": "5000000000000000"
+    },
+    {
+      "bits": "3f202e85be180b74",
+      "decimal": "0.00012345678901234567",
+      "num": "12345678901234567",
+      "den": "100000000000000000000"
+    },
+    {
+      "bits": "3d06849b86a12b9b",
+      "decimal": "0.00000000000001",
+      "num": "1",
+      "den": "100000000000000"
+    },
+    {
+      "bits": "44b52d02c7e14af6",
+      "decimal": "100000000000000000000000",
+      "num": "100000000000000000000000",
+      "den": "1"
+    },
+    {
+      "bits": "44c52d02c7e14af6",
+      "decimal": "200000000000000000000000",
+      "num": "200000000000000000000000",
+      "den": "1"
+    },
+    {
+      "bits": "3fb999999999999a",
+      "decimal": "0.1",
+      "num": "1",
+      "den": "10"
+    },
+    {
+      "bits": "3fd3333333333333",
+      "decimal": "0.3",
+      "num": "3",
+      "den": "10"
+    },
+    {
+      "bits": "3ff004189374bc6a",
+      "decimal": "1.001",
+      "num": "1001",
+      "den": "1000"
+    }
+  ],
   "cases": [
     {
       "name": "usd-no-balance",
@@ -17,13 +91,16 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
         "balances": []
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {},
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -90,13 +167,16 @@
         "amount_micros": 10000000,
         "currency": "CAD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff6eb851eb851ec",
         "usd_rate": "1.4325",
         "selected": null,
         "last_paid": null,
         "balances": []
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {},
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -163,13 +243,16 @@
         "amount_micros": 100000000,
         "currency": "CAD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff6eb851eb851ec",
         "usd_rate": "1.4325",
         "selected": null,
         "last_paid": null,
         "balances": []
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {},
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -236,6 +319,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -257,7 +341,12 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 2040000,
+          "jeffy": 3960000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -338,6 +427,7 @@
         "amount_micros": 130000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -359,7 +449,12 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 500000,
+          "jeffy": 100000000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -440,6 +535,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -454,7 +550,11 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 6000000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -521,6 +621,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -535,7 +636,11 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "jeffy": 10050000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -616,6 +721,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -637,7 +743,12 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "bonk": 1000000,
+          "jeffy": 2500000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -732,6 +843,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -753,7 +865,12 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 4000,
+          "jeffy": 4000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -820,6 +937,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -834,7 +952,11 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 9999900
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -901,6 +1023,7 @@
         "amount_micros": 20000000,
         "currency": "CAD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff6eb851eb851ec",
         "usd_rate": "1.4325",
         "selected": null,
         "last_paid": null,
@@ -922,7 +1045,12 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 5000000,
+          "jeffy": 8000000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -1003,13 +1131,16 @@
         "amount_micros": 1000000000,
         "currency": "JPY",
         "minor_digits": 0,
+        "usd_rate_bits": "4063666666666666",
         "usd_rate": "155.2",
         "selected": null,
         "last_paid": null,
         "balances": []
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {},
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -1076,6 +1207,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": "jeffy",
         "last_paid": null,
@@ -1097,7 +1229,12 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 2040000,
+          "jeffy": 3960000
+        },
         "plan": {
           "selected": "jeffy",
           "payable_without_top_up": false,
@@ -1178,13 +1315,16 @@
         "amount_micros": 1100000,
         "currency": "CAD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff004189374bc6a",
         "usd_rate": "1.001",
         "selected": null,
         "last_paid": null,
         "balances": []
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {},
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -1251,6 +1391,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -1265,7 +1406,11 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": true,
+        "balances_fiat_micros": {
+          "jeffy": 7000000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": false,
@@ -1346,6 +1491,7 @@
         "amount_micros": 10000000,
         "currency": "USD",
         "minor_digits": 2,
+        "usd_rate_bits": "3ff0000000000000",
         "usd_rate": "1",
         "selected": null,
         "last_paid": null,
@@ -1360,7 +1506,11 @@
         ]
       },
       "expected": {
+        "available": true,
         "needed": false,
+        "balances_fiat_micros": {
+          "dollars": 12000000
+        },
         "plan": {
           "selected": "dollars",
           "payable_without_top_up": true,
@@ -1381,6 +1531,553 @@
         }
       },
       "display": null
+    },
+    {
+      "name": "wire-rate-shortest-decimal",
+      "frames": null,
+      "note": "M11: the wire double 0x3fe75d2bde1e74c5 is 0.7301234567891234 as its shortest decimal. 360,201.36 / 0.7301234567891234 x 1.001 ceils to 493,836.44. Swift's Decimal(Double) reads 0.730123456789123584 and gives 493,836.43.",
+      "input": {
+        "amount_micros": 360201360000,
+        "currency": "GBP",
+        "minor_digits": 2,
+        "usd_rate_bits": "3fe75d2bde1e74c5",
+        "usd_rate": "0.7301234567891234",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": true,
+        "needed": true,
+        "balances_fiat_micros": {},
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 360201360000,
+          "top_up_micros": 360201360000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 360201360000,
+              "fee_micros": 0,
+              "delivered_micros": 360201360000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 360201360000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 36020136,
+        "top_up_minor": 36020136,
+        "add_minor": 36020136,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 360201360000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 493836440000,
+        "has_community_legs": false,
+        "float_would_differ": true,
+        "landed_micros": 360561568661,
+        "deposited_minor": 36056157,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 360201360000,
+              "fee_micros": 0,
+              "delivered_micros": 360201360000,
+              "from_balance_micros": 360201360000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$493,836.44 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "balance-floors-to-micro",
+      "frames": null,
+      "note": "M10: 0.019999 USD of Dollars at 0.5 CAD per USD is 9,999.5 CAD micros and floors to 9,999. have floors to $0.00, the shortfall 0.010001 ceils to 0.02, and 0.02 / 0.5 x 1.001 ceils to 0.05 USDC. Rounding to 10,000 gives 0.03.",
+      "input": {
+        "amount_micros": 20000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "3fe0000000000000",
+        "usd_rate": "0.5",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "usd_micros": 19999,
+            "sell_fee_bps": 0
+          }
+        ]
+      },
+      "expected": {
+        "available": true,
+        "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 9999
+        },
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 10001,
+          "top_up_micros": 20000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 20000,
+              "fee_micros": 0,
+              "delivered_micros": 20000,
+              "from_balance_micros": 9999,
+              "from_top_up_micros": 10001
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 2,
+        "top_up_minor": 2,
+        "add_minor": 2,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 20000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 50000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": 25000,
+        "deposited_minor": 2,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 20000,
+              "fee_micros": 0,
+              "delivered_micros": 20000,
+              "from_balance_micros": 20000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$0.05 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "balance-floors-community",
+      "frames": null,
+      "note": "M10: community and Dollars balances both floor from USD micros. 3.333333 USD x 1.4325 = 4.7749995 CAD floors to 4.774999; 5.000001 x 1.4325 = 7.1625014 floors to 7.162501.",
+      "input": {
+        "amount_micros": 20000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "3ff6eb851eb851ec",
+        "usd_rate": "1.4325",
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "usd_micros": 5000001,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "usd_micros": 3333333,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "available": true,
+        "needed": true,
+        "balances_fiat_micros": {
+          "dollars": 7162501,
+          "jeffy": 4774999
+        },
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 8110250,
+          "top_up_micros": 8120000,
+          "total_fee_micros": 47652,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 15282501,
+              "fee_micros": 0,
+              "delivered_micros": 15282501,
+              "from_balance_micros": 7162501,
+              "from_top_up_micros": 8120000
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 4765151,
+              "fee_micros": 47652,
+              "delivered_micros": 4717499
+            }
+          ]
+        },
+        "have_minor": 1193,
+        "amount_minor": 2000,
+        "top_up_minor": 812,
+        "add_minor": 807,
+        "conversion_fees_minor": 5,
+        "price_base_micros": 4774999,
+        "price_buffer_micros": 50000,
+        "local_deposit_micros": 8170000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 5710000,
+        "has_community_legs": true,
+        "float_would_differ": false,
+        "landed_micros": 8179575,
+        "deposited_minor": 818,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 47050,
+          "conversion": true,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 15342076,
+              "fee_micros": 0,
+              "delivered_micros": 15342076,
+              "from_balance_micros": 15342076,
+              "from_top_up_micros": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "sold_micros": 4704974,
+              "fee_micros": 47050,
+              "delivered_micros": 4657924
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$5.71 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "unavailable-zero-rate",
+      "frames": null,
+      "note": "M8/M12: a zero rate gives no suggestion.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "0000000000000000",
+        "usd_rate": null,
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": false,
+        "unavailable_reason": "rate"
+      },
+      "display": null
+    },
+    {
+      "name": "unavailable-negative-rate",
+      "frames": null,
+      "note": "A negative rate gives no suggestion.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "bff6eb851eb851ec",
+        "usd_rate": null,
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": false,
+        "unavailable_reason": "rate"
+      },
+      "display": null
+    },
+    {
+      "name": "unavailable-nan-rate",
+      "frames": null,
+      "note": "A NaN rate gives no suggestion.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "7ff8000000000000",
+        "usd_rate": null,
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": false,
+        "unavailable_reason": "rate"
+      },
+      "display": null
+    },
+    {
+      "name": "unavailable-infinite-rate",
+      "frames": null,
+      "note": "An infinite rate gives no suggestion.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "7ff0000000000000",
+        "usd_rate": null,
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": false,
+        "unavailable_reason": "rate"
+      },
+      "display": null
+    },
+    {
+      "name": "unavailable-negative-amount",
+      "frames": null,
+      "note": "M8: a negative request amount gives no suggestion instead of the planner's error.",
+      "input": {
+        "amount_micros": -10000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "3ff6eb851eb851ec",
+        "usd_rate": "1.4325",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": false,
+        "unavailable_reason": "amount"
+      },
+      "display": null
+    },
+    {
+      "name": "unavailable-usdc-over-64-bit",
+      "frames": null,
+      "note": "M8: 1.00 at 1e-14 units per USD is 100,100,000,000,000 USDC, past signed 64-bit micros.",
+      "input": {
+        "amount_micros": 1000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "3d06849b86a12b9b",
+        "usd_rate": "0.00000000000001",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": false,
+        "unavailable_reason": "range"
+      },
+      "display": null
+    },
+    {
+      "name": "unavailable-product-over-128-bit",
+      "frames": null,
+      "note": "M8: at 0.00012345678901234567 units per USD the rate is 12345678901234567 / 10^20. 200,000,000.00 units gives a numerator of 2 x 10^14 x 10^20 x 10,010, past signed 128-bit, so no suggestion, even though the quote itself (about 1.6 x 10^12 USDC) would fit 64 bits.",
+      "input": {
+        "amount_micros": 200000000000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "3f202e85be180b74",
+        "usd_rate": "0.00012345678901234567",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": false,
+        "unavailable_reason": "range"
+      },
+      "display": null
+    },
+    {
+      "name": "restatement-over-64-bit",
+      "frames": null,
+      "note": "M8: at 10^23 units per USD, 1.00 needs 0.01 USDC, but restating it gives 10^27 micros, past 64 bits. The suggestion stands; the bill takes the failed-restatement path.",
+      "input": {
+        "amount_micros": 1000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "44b52d02c7e14af6",
+        "usd_rate": "100000000000000000000000",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": true,
+        "needed": true,
+        "balances_fiat_micros": {},
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 1000000,
+          "top_up_micros": 1000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 1000000,
+              "fee_micros": 0,
+              "delivered_micros": 1000000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 1000000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 100,
+        "top_up_minor": 100,
+        "add_minor": 100,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 1000000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 10000,
+        "has_community_legs": false,
+        "float_would_differ": false,
+        "landed_micros": null,
+        "deposited_minor": null,
+        "after_deposit": null
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$0.01 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
+    },
+    {
+      "name": "product-under-128-bit",
+      "frames": null,
+      "note": "The twin of unavailable-product-over-128-bit at half the amount: the numerator 10^14 x 10^20 x 10,010 stays inside signed 128-bit, so the suggestion stands.",
+      "input": {
+        "amount_micros": 100000000000000,
+        "currency": "CAD",
+        "minor_digits": 2,
+        "usd_rate_bits": "3f202e85be180b74",
+        "usd_rate": "0.00012345678901234567",
+        "selected": null,
+        "last_paid": null,
+        "balances": []
+      },
+      "expected": {
+        "available": true,
+        "needed": true,
+        "balances_fiat_micros": {},
+        "plan": {
+          "selected": "dollars",
+          "payable_without_top_up": false,
+          "shortfall_micros": 100000000000000,
+          "top_up_micros": 100000000000000,
+          "total_fee_micros": 0,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 100000000000000,
+              "fee_micros": 0,
+              "delivered_micros": 100000000000000,
+              "from_balance_micros": 0,
+              "from_top_up_micros": 100000000000000
+            }
+          ]
+        },
+        "have_minor": 0,
+        "amount_minor": 10000000000,
+        "top_up_minor": 10000000000,
+        "add_minor": 10000000000,
+        "conversion_fees_minor": 0,
+        "price_base_micros": 0,
+        "price_buffer_micros": 0,
+        "local_deposit_micros": 100000000000000,
+        "fx_buffer_applied": true,
+        "usdc_micros": 810810007297300000,
+        "has_community_legs": false,
+        "float_would_differ": true,
+        "landed_micros": 100100000000001,
+        "deposited_minor": 10010000000,
+        "after_deposit": {
+          "selected": "dollars",
+          "total_fee_micros": 0,
+          "conversion": false,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "sold_micros": 100000000000000,
+              "fee_micros": 0,
+              "delivered_micros": 100000000000000,
+              "from_balance_micros": 100000000000000,
+              "from_top_up_micros": 0
+            }
+          ]
+        }
+      },
+      "display": {
+        "sheet_balance_line": null,
+        "card_label": "Suggested deposit",
+        "card_amount": "$810,810,007,297.30 USDC",
+        "includes": null,
+        "deposited": null,
+        "swipe_fee": null
+      }
     }
   ]
 }

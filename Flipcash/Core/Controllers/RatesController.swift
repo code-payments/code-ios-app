@@ -329,6 +329,15 @@ class RatesController {
         cachedRates[currency]
     }
 
+    /// `currency`'s rate per US dollar as the double the server sent, the one input the USDC deposit
+    /// quote may use; `nil` when none is held. A rate rehydrated from the database carries no wire
+    /// double, so the verified proof is read when the cache has none.
+    func wireRate(for currency: CurrencyCode) async -> Double? {
+        if currency == .usd { return 1 }
+        if let wire = cachedRates[currency]?.wireValue { return wire }
+        return await verifiedProtoService.rate(for: currency)?.wireValue
+    }
+
     func exchangedFiat(for amount: FiatAmount) throws -> ExchangedFiat {
         guard let rate = rate(for: amount.currency) else {
             throw Error.exchangeRateUnavailable

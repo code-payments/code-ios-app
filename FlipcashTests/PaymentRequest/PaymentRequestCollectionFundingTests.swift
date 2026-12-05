@@ -194,7 +194,7 @@ struct PaymentRequestCollectionFundingTests {
         container.session.storeBalances(accounts, at: .now)
     }
 
-    private func collection(amount: Double) -> GroupPaymentRequest {
+    private func collection(amount: Double, currency: CurrencyCode = .usd) -> GroupPaymentRequest {
         GroupPaymentRequest(
             id: requestID,
             creator: UUID(),
@@ -204,13 +204,13 @@ struct PaymentRequestCollectionFundingTests {
             version: 1,
             chatID: chat,
             split: nil,
-            collection: .init(text: nil, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: amount))),
+            collection: .init(text: nil, currency: currency.rawValue, endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: amount))),
             payerSummary: .init(payerCount: 0, paidCount: 0, nativeAmountDue: 0, nativeAmountPaid: 0)
         )
     }
 
-    private func store(_ server: Server, amount: Double, viewer: UserID) -> PaymentRequests {
-        let request = collection(amount: amount)
+    private func store(_ server: Server, amount: Double, currency: CurrencyCode = .usd, viewer: UserID) -> PaymentRequests {
+        let request = collection(amount: amount, currency: currency)
         return PaymentRequests(
             getChatPage: { _, _, _ in [] },
             getRequest: { _ in
@@ -251,6 +251,8 @@ struct PaymentRequestCollectionFundingTests {
         storesJeffyMetadata: Bool = false,
         fundsCollections: Bool = true,
         onrampOffered: Bool = true,
+        currency: CurrencyCode = .usd,
+        wireRate: Double = 1,
         sendLimit: Decimal = 1000,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         clock: @escaping () -> Date = Date.init
@@ -272,11 +274,19 @@ struct PaymentRequestCollectionFundingTests {
                 sendLimits: [.usd: SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)]
             )
         )
-        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1.0, currency: .usd)])
-        await container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "USD", rate: 1.0)])
+        var rates = [Rate(fx: 1.0, currency: .usd)]
+        var verified: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = [.freshRate(currencyCode: "USD", rate: 1.0)]
+        if currency != .usd {
+            // The cache holds the rate as the database does, with no wire double, so a quote has to
+            // read it from the verified proof.
+            rates.append(Rate(fx: Decimal(wireRate), currency: currency))
+            verified.append(.freshRate(currencyCode: currency.rawValue.uppercased(), rate: wireRate))
+        }
+        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: rates)
+        await container.ratesController.verifiedProtoService.saveRates(verified)
         container.ratesController.selectToken(.usdf, source: .user)
 
-        let requests = store(server, amount: amount, viewer: container.session.userID)
+        let requests = store(server, amount: amount, currency: currency, viewer: container.session.userID)
         try await requests.refreshDetails(requestID)
         let payer = FakeRequestPayer()
         let swapper = FakeSwapper()
@@ -619,10 +629,13 @@ struct PaymentRequestCollectionFundingTests {
 
         let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
 
-        guard case .needsDeposit(let suggestion) = result else {
+        guard case .needsDeposit(let deposit) = result else {
             Issue.record("Expected needsDeposit, got \(result)")
             return
         }
+        let suggestion = deposit.suggestion
+        #expect(deposit.currency == .usd)
+        #expect(deposit.usdRate == 1)
         #expect(suggestion.usdcMicros == 10_000_000)
         #expect(suggestion.cardLabel == "Needed to pay this request")
         #expect(suggestion.balanceLine(currency: .usd) == nil)
@@ -639,10 +652,11 @@ struct PaymentRequestCollectionFundingTests {
 
         let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
 
-        guard case .needsDeposit(let suggestion) = result else {
+        guard case .needsDeposit(let deposit) = result else {
             Issue.record("Expected needsDeposit, got \(result)")
             return
         }
+        let suggestion = deposit.suggestion
         #expect(suggestion.usdcMicros == 4_000_000)
         #expect(suggestion.balanceLine(currency: .usd) == "You have $6.00. Add $4.00 to pay.")
         #expect(!flow.isPaying)
@@ -670,7 +684,27 @@ struct PaymentRequestCollectionFundingTests {
         let flow = PaymentRequestPayFlow()
 
         #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
-        #expect(f.payment.depositSuggestion() == nil)
+        #expect(await f.payment.depositQuote() == .covered)
+    }
+
+    /// Vector `balance-floors-to-micro`: $0.019999 of Dollars at 0.5 CAD per USD is 9,999.5 CAD micros.
+    /// Flooring it leaves a 0.010001 shortfall that costs 0.05 USDC; rounding it up would cost 0.03.
+    @Test("M10: a balance's CAD value floors to the micro before the shortfall, with the rate read from the verified proof")
+    func balanceFloorsToMicroBeforeShortfall() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 0.02, dollars: 19_999, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 0.5
+        )
+
+        guard case .offer(let deposit) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+
+        #expect(deposit.currency == .cad)
+        #expect(deposit.usdRate == 0.5)
+        #expect(deposit.suggestion.usdcMicros == 50_000)
     }
 
     @Test("A top-up adds the drawn amount, then pays once when the Dollars land, with no second confirmation")

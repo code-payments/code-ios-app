@@ -168,15 +168,8 @@ private struct PendingDMContent: View {
     }
 
     private var failure: some View {
-        Button(action: send) {
-            Text("Not Delivered. Tap to retry")
-                .font(.appTextCaption)
-                .foregroundStyle(Color.textError)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.pressable)
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        NotDeliveredRow(retry: send)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.horizontal, BarMetrics.edgeInset)
         .accessibilityIdentifier("pending-dm-retry")
     }

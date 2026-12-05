@@ -48,28 +48,54 @@ public struct UsdcDepositSuggestion: Hashable, Sendable {
 public enum UsdcDepositSuggestionError: Error, Equatable, Sendable {
     case plan(CollectionFundingPlanError)
     case unpayableAmount(Int64)
-    case invalidRate(Decimal)
 }
 
-/// The USDC deposit that lets `balances` pay a collection of `amountMicros` in `currency`, or `nil`
-/// when the balances already cover it.
+/// Why `suggestUsdcDeposit` can give no figure.
+public enum UsdcDepositUnavailable: String, Equatable, Sendable {
+
+    /// The rate isn't finite and above zero, or USD carries a rate other than one.
+    case rate
+
+    /// The request amount is negative.
+    case amount
+
+    /// A product passed signed 128 bits or a result passed signed 64.
+    case range
+}
+
+/// What `suggestUsdcDeposit` finds for a collection payment.
+public enum UsdcDepositQuote: Equatable, Sendable {
+
+    /// The balances already cover the request.
+    case covered
+
+    /// The deposit that lets the balances pay it.
+    case suggested(UsdcDepositSuggestion)
+
+    /// No figure can be given.
+    case unavailable(UsdcDepositUnavailable)
+}
+
+/// The USDC deposit that lets `balances` pay a collection of `amountMicros` in `currency`.
 ///
 /// Runs the collection planner with no minimum top-up. The suggestion is the shortfall ceiled to
 /// the minor unit, plus 1% of what the plan sells of community currencies before any deposit, ceiled
 /// to the minor unit. A request in USD deposits that amount as USDC; any other currency divides it
-/// by `usdRate` (request-currency units per 1 USD), adds 0.1%, and ceils to the cent.
+/// by `usdRate` (the wire double, request-currency units per 1 USD), adds 0.1%, and ceils to the cent.
 ///
 /// Rounding boundary: every buffer and the USDC amount ceil on exact integers, so an amount that
-/// lands on a whole cent stays there; the planner's own half-up rounding is unchanged.
+/// lands on a whole cent stays there; the planner's own half-up rounding is unchanged. Every product
+/// is checked inside signed 128 bits; one that overflows, or a result past signed 64, is `.unavailable`.
 public func suggestUsdcDeposit(
     amountMicros: Int64,
     currency: CurrencyCode,
-    usdRate: Decimal,
+    usdRate: Double,
     selected: String?,
     lastPaid: String?,
     dollars: String,
     balances: [CollectionFundingBalance]
-) throws(UsdcDepositSuggestionError) -> UsdcDepositSuggestion? {
+) throws(UsdcDepositSuggestionError) -> UsdcDepositQuote {
+    guard amountMicros >= 0 else { return .unavailable(.amount) }
     let minorDigits = currency.maximumFractionDigits
     let plan: CollectionFundingPlan
     do {
@@ -85,73 +111,87 @@ public func suggestUsdcDeposit(
     } catch {
         throw .plan(error)
     }
-    guard plan.shortfallMicros > 0 else { return nil }
+    guard plan.shortfallMicros > 0 else { return .covered }
 
     let unit = microsPerMinorUnit(minorDigits: minorDigits)
     guard amountMicros % unit == 0 else { throw .unpayableAmount(amountMicros) }
-    guard let rate = Rational(usdRate), rate.numerator > 0 else { throw .invalidRate(usdRate) }
+    guard let rate = UsdRate(exchangeRate: usdRate) else { return .unavailable(.rate) }
     let isUSD = currency == .usd
-    if isUSD, rate.numerator != rate.denominator { throw .invalidRate(usdRate) }
+    if isUSD, rate != .one { return .unavailable(.rate) }
 
     let live = balances.filter { !isDust($0.fiatMicros, minorUnitMicros: unit) }
-    let haveMinor = live.reduce(Int64(0)) { $0 + $1.fiatMicros } / unit
+    var liveMicros: Int128 = 0
+    for balance in live {
+        guard let next = checkedAdd(liveMicros, Int128(balance.fiatMicros)) else { return .unavailable(.range) }
+        liveMicros = next
+    }
+    let haveMinor = liveMicros / Int128(unit)
     let topUpMinor = ceilDiv(Int128(plan.shortfallMicros), Int128(unit))
-    let addMinor = max(amountMicros / unit - haveMinor, 0)
+    let addMinor = max(Int128(amountMicros / unit) - haveMinor, 0)
 
     // The price buffer's base is the sale before the deposit lands: after it, the plan sells less.
     let community = fundingLegs(amountMicros: amountMicros, balances: live, paying: plan.payingCurrency, dollars: dollars)
         .filter { $0.source != dollars }
-    let priceBase = community.reduce(Int64(0)) { $0 + $1.soldMicros }
-    let priceBuffer = ceilDiv(
-        Int128(priceBase) * Int128(UsdcDepositSuggestion.priceBufferBps),
-        10_000 * Int128(unit)
-    ) * Int128(unit)
-    let local = Int128(topUpMinor) * Int128(unit) + priceBuffer
+    let priceBase = community.reduce(Int128(0)) { $0 + Int128($1.soldMicros) }
+    guard let bufferNumerator = checkedMul(priceBase, Int128(UsdcDepositSuggestion.priceBufferBps)),
+          let priceBuffer = checkedMul(ceilDiv(bufferNumerator, 10_000 * Int128(unit)), Int128(unit)),
+          let topUpMicros = checkedMul(topUpMinor, Int128(unit)),
+          let local = checkedAdd(topUpMicros, priceBuffer) else { return .unavailable(.range) }
 
     let usdcCent: Int128 = 10_000
     let usdc: Int128
     if isUSD {
-        usdc = ceilDiv(local, usdcCent) * usdcCent
+        guard let cents = checkedMul(ceilDiv(local, usdcCent), usdcCent) else { return .unavailable(.range) }
+        usdc = cents
     } else {
-        usdc = ceilDiv(
-            local * rate.denominator * (10_000 + Int128(UsdcDepositSuggestion.fxBufferBps)),
-            rate.numerator * 10_000 * usdcCent
-        ) * usdcCent
+        let buffered = 10_000 + Int128(UsdcDepositSuggestion.fxBufferBps)
+        guard let scaled = checkedMul(local, rate.denominator).flatMap({ checkedMul($0, buffered) }),
+              let divisor = checkedMul(rate.numerator, 10_000 * usdcCent),
+              let cents = checkedMul(ceilDiv(scaled, divisor), usdcCent) else { return .unavailable(.range) }
+        usdc = cents
     }
 
-    return UsdcDepositSuggestion(
+    guard let haveMinor = Int64(exactly: haveMinor),
+          let addMinor = Int64(exactly: addMinor),
+          let fees = Int64(exactly: topUpMinor - Int128(addMinor)),
+          let priceBufferMicros = Int64(exactly: priceBuffer),
+          let usdcMicros = Int64(exactly: usdc) else { return .unavailable(.range) }
+
+    return .suggested(UsdcDepositSuggestion(
         haveMinor: haveMinor,
         addMinor: addMinor,
-        conversionFeesMinor: Int64(topUpMinor) - addMinor,
-        priceBufferMicros: Int64(priceBuffer),
-        usdcMicros: Int64(usdc),
+        conversionFeesMinor: fees,
+        priceBufferMicros: priceBufferMicros,
+        usdcMicros: usdcMicros,
         sellsCommunityCurrency: !community.isEmpty,
         fxBufferApplied: !isUSD
-    )
+    ))
 }
 
 extension UsdcDepositSuggestion {
 
-    /// `usdcMicros` restated in the request currency at `usdRate`, rounded half-up to the micro: what
-    /// a landed deposit adds to Dollars when the planner runs again.
-    public static func landedMicros(usdcMicros: Int64, usdRate: Decimal) -> Int64? {
-        guard let rate = Rational(usdRate) else { return nil }
-        let scaled = Int128(usdcMicros) * rate.numerator
+    /// `usdcMicros` restated in the request currency at `usdRate` (the wire double), rounded half-up
+    /// to the micro: what a landed deposit adds to Dollars when the planner runs again. `nil` when the
+    /// rate is unusable or the result passes signed 64 bits.
+    public static func landedMicros(usdcMicros: Int64, usdRate: Double) -> Int64? {
+        guard let rate = UsdRate(exchangeRate: usdRate),
+              let scaled = checkedMul(Int128(usdcMicros), rate.numerator) else { return nil }
         let (quotient, remainder) = scaled.quotientAndRemainder(dividingBy: rate.denominator)
-        return Int64(quotient + (2 * remainder >= rate.denominator ? 1 : 0))
+        return Int64(exactly: quotient + (2 * remainder >= rate.denominator ? 1 : 0))
     }
 
-    /// `usdcMicros` restated in the request currency at `usdRate`, rounded half-even to the minor
-    /// unit: the amount the "You deposited" bill draws.
-    public static func depositedMinor(usdcMicros: Int64, usdRate: Decimal, currency: CurrencyCode) -> Int64? {
-        guard let rate = Rational(usdRate) else { return nil }
-        let unit = Int128(microsPerMinorUnit(minorDigits: currency.maximumFractionDigits))
-        let numerator = Int128(usdcMicros) * rate.numerator
-        let denominator = rate.denominator * unit
+    /// `usdcMicros` restated in the request currency at `usdRate` (the wire double), rounded half-even
+    /// to the minor unit: the amount the "You deposited" bill draws. `nil` when the rate is unusable
+    /// or the result passes signed 64 bits.
+    public static func depositedMinor(usdcMicros: Int64, usdRate: Double, currency: CurrencyCode) -> Int64? {
+        guard let rate = UsdRate(exchangeRate: usdRate),
+              let numerator = checkedMul(Int128(usdcMicros), rate.numerator),
+              let denominator = checkedMul(rate.denominator, Int128(microsPerMinorUnit(minorDigits: currency.maximumFractionDigits)))
+        else { return nil }
         let (quotient, remainder) = numerator.quotientAndRemainder(dividingBy: denominator)
         let twice = 2 * remainder
         let roundsUp = twice > denominator || (twice == denominator && quotient % 2 == 1)
-        return Int64(quotient + (roundsUp ? 1 : 0))
+        return Int64(exactly: quotient + (roundsUp ? 1 : 0))
     }
 }
 
@@ -207,36 +247,92 @@ extension UsdcDepositSuggestion {
 
 // MARK: - Exact Arithmetic -
 
-/// A positive decimal as an exact fraction.
-private struct Rational {
-    let numerator: Int128
-    let denominator: Int128
+/// A request currency's rate per US dollar as the exact fraction of the double the server sent.
+///
+/// The double is read as its shortest round-trip decimal (`Double.description`), never through
+/// `Decimal(Double)`, which rounds differently, so Swift and Kotlin hold the same fraction.
+public struct UsdRate: Hashable, Sendable {
 
-    /// Digits a rate may carry in all, so the suggestion's products stay inside `Int128`.
-    /// `Decimal(Double)` gives at most 17 significant digits plus leading fraction zeros.
-    private static let maxDigits = 24
+    /// The fraction's numerator, above zero.
+    public let numerator: Int128
 
-    /// `nil` when `value` isn't positive or carries more than `maxDigits` digits.
-    init?(_ value: Decimal) {
-        guard value > 0, value.isFinite else { return nil }
-        // `Decimal.description` is locale-independent: plain digits and at most one ".".
-        let text = value.description
-        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count <= 2 else { return nil }
-        let whole = parts[0]
-        let fraction = parts.count == 2 ? parts[1] : ""
-        guard whole.count + fraction.count <= Self.maxDigits,
-              (whole + fraction).allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
-        var numerator: Int128 = 0
-        for digit in whole + fraction {
-            numerator = numerator * 10 + Int128(digit.asciiValue! - 48)
-        }
-        var denominator: Int128 = 1
-        for _ in 0..<fraction.count { denominator *= 10 }
-        let divisor = gcd(numerator, denominator)
-        self.numerator = numerator / divisor
-        self.denominator = denominator / divisor
+    /// The fraction's denominator, above zero, in lowest terms with `numerator`.
+    public let denominator: Int128
+
+    /// One request unit per US dollar: USD itself.
+    public static let one = UsdRate(numerator: 1, denominator: 1)
+
+    private init(numerator: Int128, denominator: Int128) {
+        self.numerator = numerator
+        self.denominator = denominator
     }
+
+    /// `nil` unless `exchangeRate` is finite and above zero, and its fraction fits in signed 128 bits.
+    public init?(exchangeRate: Double) {
+        guard exchangeRate.isFinite, exchangeRate > 0 else { return nil }
+        self.init(decimalText: exchangeRate.description)
+    }
+
+    /// `nil` when `text` isn't `digits[.digits][e[+-]digits]` or its fraction passes signed 128 bits.
+    private init?(decimalText text: String) {
+        var mantissa = Substring(text)
+        var exponent = 0
+        if let marker = text.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+            mantissa = text[..<marker]
+            guard let value = Int(text[text.index(after: marker)...]) else { return nil }
+            exponent = value
+        }
+        let parts = mantissa.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return nil }
+        let fraction = parts.count == 2 ? parts[1] : ""
+        var digits: Int128 = 0
+        for character in parts[0] + fraction {
+            guard let digit = character.asciiValue, (48...57).contains(digit),
+                  let shifted = checkedMul(digits, 10),
+                  let next = checkedAdd(shifted, Int128(digit - 48)) else { return nil }
+            digits = next
+        }
+        guard digits > 0 else { return nil }
+        let scale = fraction.count - exponent
+        var numerator = digits
+        var denominator: Int128 = 1
+        if scale >= 0 {
+            guard let power = Self.powerOfTen(scale) else { return nil }
+            denominator = power
+        } else {
+            guard let power = Self.powerOfTen(-scale),
+                  let scaled = checkedMul(digits, power) else { return nil }
+            numerator = scaled
+        }
+        let divisor = gcd(numerator, denominator)
+        self.init(numerator: numerator / divisor, denominator: denominator / divisor)
+    }
+
+    /// `usdMicros` of US dollars restated in the request currency, floored to the micro; `nil` when
+    /// `usdMicros` is negative or the result passes signed 64 bits.
+    public func fiatMicros(floorOfUsdMicros usdMicros: Int64) -> Int64? {
+        guard usdMicros >= 0, let scaled = checkedMul(Int128(usdMicros), numerator) else { return nil }
+        return Int64(exactly: scaled / denominator)
+    }
+
+    private static func powerOfTen(_ exponent: Int) -> Int128? {
+        var result: Int128 = 1
+        for _ in 0..<exponent {
+            guard let next = checkedMul(result, 10) else { return nil }
+            result = next
+        }
+        return result
+    }
+}
+
+private func checkedMul(_ a: Int128, _ b: Int128) -> Int128? {
+    let (product, overflow) = a.multipliedReportingOverflow(by: b)
+    return overflow ? nil : product
+}
+
+private func checkedAdd(_ a: Int128, _ b: Int128) -> Int128? {
+    let (sum, overflow) = a.addingReportingOverflow(b)
+    return overflow ? nil : sum
 }
 
 private func gcd(_ a: Int128, _ b: Int128) -> Int128 {
@@ -247,5 +343,6 @@ private func gcd(_ a: Int128, _ b: Int128) -> Int128 {
 
 /// `⌈numerator / denominator⌉` for a non-negative numerator and positive denominator.
 private func ceilDiv(_ numerator: Int128, _ denominator: Int128) -> Int128 {
-    (numerator + denominator - 1) / denominator
+    let (quotient, remainder) = numerator.quotientAndRemainder(dividingBy: denominator)
+    return remainder > 0 ? quotient + 1 : quotient
 }

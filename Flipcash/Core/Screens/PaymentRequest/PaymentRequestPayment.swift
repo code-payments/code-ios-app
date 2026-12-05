@@ -45,7 +45,20 @@ final class PaymentRequestPayment {
         case fundedByTopUp
         /// The balances can't cover the collection and Apple Pay isn't offered, so no sheet opened:
         /// the Request screen offers a USDC deposit instead (1.2).
-        case needsDeposit(UsdcDepositSuggestion)
+        case needsDeposit(RequestDeposit)
+    }
+
+    /// What ``depositQuote()`` found.
+    enum DepositQuoteResult: Equatable {
+        /// No quote applies: Apple Pay is offered, the request isn't a funded collection, or no
+        /// wire rate is held.
+        case notOffered
+        /// The balances already cover the request.
+        case covered
+        /// The deposit that lets the balances pay it, with the rate it used.
+        case offer(RequestDeposit)
+        /// The inputs gave no usable figure: a rate or amount out of range, or a plan that failed.
+        case unavailable
     }
 
     /// What the viewer pays: an unpaid share of a split, or a collection's fixed amount in the
@@ -215,18 +228,33 @@ final class PaymentRequestPayment {
         let balances: [CollectionFundingBalance]
     }
 
+    /// The request's amount in its currency, nil when this isn't a funded collection or its amount
+    /// can't be read.
+    private var requestFiat: FiatAmount? {
+        guard fundsCollection, let request, let payable else { return nil }
+        return payableFiat(payable, of: request)
+    }
+
     /// The planner's inputs from the balances held now, or nil when the collection can't be planned.
     private var fundingInputs: FundingInputs? {
-        guard fundsCollection, let request, let payable,
-              let fiat = payableFiat(payable, of: request),
-              let rate = ratesController.rate(for: fiat.currency) else { return nil }
+        guard let fiat = requestFiat, let rate = ratesController.rate(for: fiat.currency) else { return nil }
+        return fundingInputs(fiat: fiat, rate: rate, usdRate: fiat.currency == .usd ? 1 : rate.exchangeRate)
+    }
+
+    /// The planner's inputs with every balance restated at `usdRate`: its USD micros times the rate,
+    /// floored to the micro, the same rule on both platforms. Nil when a balance can't be restated.
+    private func fundingInputs(fiat: FiatAmount, rate: Rate, usdRate: Double) -> FundingInputs? {
+        guard let usd = UsdRate(exchangeRate: usdRate) else { return nil }
         let dollars = PublicKey.usdf.base58
-        var inputs = session.balances.map { stored in
-            CollectionFundingBalance(
+        var inputs: [CollectionFundingBalance] = []
+        for stored in session.balances {
+            guard let usdMicros = Self.microsIfRepresentable(stored.usdf.value),
+                  let fiatMicros = usd.fiatMicros(floorOfUsdMicros: usdMicros) else { return nil }
+            inputs.append(CollectionFundingBalance(
                 id: stored.mint.base58,
-                fiatMicros: Self.micros(stored.computeExchangedValue(with: rate).nativeAmount.value),
+                fiatMicros: fiatMicros,
                 sellFeeBps: Int64(stored.mint == .usdf ? LaunchpadFee.dollarsFeeBps : LaunchpadFee.poolSellFeeBps(stored.sellFeeBps))
-            )
+            ))
         }
         if !inputs.contains(where: { $0.id == dollars }) {
             inputs.append(CollectionFundingBalance(id: dollars, fiatMicros: 0, sellFeeBps: 0))
@@ -267,32 +295,38 @@ final class PaymentRequestPayment {
     /// Whether Apple Pay can add money here: the onramp is on for this viewer.
     var offersOnramp: Bool { onrampOffered() }
 
-    /// The USDC deposit that would let the balances held now pay this collection, or nil when they
-    /// already cover it, the onramp is offered instead, or the request isn't a collection.
-    func depositSuggestion() -> UsdcDepositSuggestion? {
-        guard !offersOnramp, let inputs = fundingInputs else { return nil }
-        let currency = inputs.fiat.currency
+    /// What the USDC deposit quote found for this collection, from one snapshot of the balances and
+    /// the wire rate: the figures and the rate they used come back together, so the card and the
+    /// wait that restates the deposit never read the rate twice.
+    func depositQuote() async -> DepositQuoteResult {
+        guard !offersOnramp, let fiat = requestFiat,
+              let rate = ratesController.rate(for: fiat.currency),
+              let wire = await ratesController.wireRate(for: fiat.currency) else { return .notOffered }
+        let currency = fiat.currency
+        guard let amountMicros = Self.microsIfRepresentable(fiat.value),
+              let inputs = fundingInputs(fiat: fiat, rate: rate, usdRate: wire) else { return .unavailable }
         do {
-            return try suggestUsdcDeposit(
-                amountMicros: Self.micros(inputs.fiat.value),
+            switch try suggestUsdcDeposit(
+                amountMicros: amountMicros,
                 currency: currency,
-                usdRate: currency == .usd ? 1 : inputs.rate.fx,
+                usdRate: wire,
                 selected: inputs.selected,
                 lastPaid: inputs.lastPaid,
                 dollars: PublicKey.usdf.base58,
                 balances: inputs.balances
-            )
+            ) {
+            case .covered:
+                return .covered
+            case .suggested(let suggestion):
+                return .offer(RequestDeposit(suggestion: suggestion, currency: currency, usdRate: wire))
+            case .unavailable(let reason):
+                logger.warning("USDC deposit quote unavailable", metadata: ["reason": "\(reason.rawValue)", "currency": "\(currency.rawValue)"])
+                return .unavailable
+            }
         } catch {
             ErrorReporting.captureError(error, reason: "USDC deposit suggestion failed", metadata: ["currency": currency.rawValue])
-            return nil
+            return .unavailable
         }
-    }
-
-    /// The request's currency and its rate per US dollar, for restating a landed deposit.
-    var depositCurrency: (currency: CurrencyCode, usdRate: Decimal)? {
-        guard let inputs = fundingInputs else { return nil }
-        let currency = inputs.fiat.currency
-        return (currency, currency == .usd ? 1 : inputs.rate.fx)
     }
 
     /// The plan as the sheet's fee line and Payment Details draw it.
@@ -348,6 +382,15 @@ final class PaymentRequestPayment {
             imageURL: metadata.imageURL,
             costBasis: 0
         )
+    }
+
+    /// `value` in micros, floored; nil when it passes the Int64 range.
+    private static func microsIfRepresentable(_ value: Decimal) -> Int64? {
+        var scaled = value * 1_000_000
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .down)
+        guard rounded.isFinite, rounded >= Decimal(Int64.min), rounded <= Decimal(Int64.max) else { return nil }
+        return NSDecimalNumber(decimal: rounded).int64Value
     }
 
     private static func micros(_ value: Decimal) -> Int64 {

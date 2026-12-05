@@ -16,6 +16,16 @@ enum UsdcDepositPurpose: Equatable {
     case money
 }
 
+/// Where a Deposit USDC screen is in waiting for the deposit it asked for.
+enum UsdcDepositStatus: Equatable {
+    /// The address has not been copied.
+    case idle
+    /// The address was copied and the deposit has not arrived.
+    case waiting
+    /// The deposit arrived but could not be restated for the bill; a tap retries.
+    case notDelivered
+}
+
 /// Deposit USDC on the group-money redesign: how to send USDC on Solana to the owner's deposit
 /// address, and, once the address is copied, that the app is waiting for it (1.3, 1.4, 5.2, 5.3).
 struct UsdcDepositScreen: View {
@@ -24,8 +34,9 @@ struct UsdcDepositScreen: View {
 
     private let address: String
     private let purpose: UsdcDepositPurpose
-    private let isWaiting: Bool
+    private let status: UsdcDepositStatus
     private let onCopy: () -> Void
+    private let onRetry: () -> Void
     private let poll: (() -> Void)?
 
     @State private var copyState: ButtonState = .normal
@@ -35,12 +46,21 @@ struct UsdcDepositScreen: View {
     static let pollInterval: Duration = .seconds(5)
 
     /// Creates the screen for `address`; `onCopy` runs on every copy of it, and `poll` every
-    /// ``pollInterval`` while the screen is open. `isWaiting` shows that a deposit is on its way.
-    init(address: String, purpose: UsdcDepositPurpose, isWaiting: Bool = false, onCopy: @escaping () -> Void = {}, poll: (() -> Void)? = nil) {
+    /// ``pollInterval`` while the screen is open. `status` shows that a deposit is on its way, or
+    /// that it landed and `onRetry` can try its bill again.
+    init(
+        address: String,
+        purpose: UsdcDepositPurpose,
+        status: UsdcDepositStatus = .idle,
+        onCopy: @escaping () -> Void = {},
+        onRetry: @escaping () -> Void = {},
+        poll: (() -> Void)? = nil
+    ) {
         self.address = address
         self.purpose = purpose
-        self.isWaiting = isWaiting
+        self.status = status
         self.onCopy = onCopy
+        self.onRetry = onRetry
         self.poll = poll
     }
 
@@ -69,8 +89,15 @@ struct UsdcDepositScreen: View {
                             .accessibilityHint("Copies the address")
                         }
 
-                        if isWaiting {
+                        switch status {
+                        case .idle:
+                            EmptyView()
+                        case .waiting:
                             waiting
+                                .transition(.opacity)
+                        case .notDelivered:
+                            NotDeliveredRow(retry: onRetry)
+                                .accessibilityIdentifier("usdc-deposit-retry")
                                 .transition(.opacity)
                         }
                     }
@@ -192,27 +219,28 @@ extension UsdcDepositScreen {
 
     /// The screen for the owner's USDC deposit address: the authority key, never the derived ATA
     /// (see ``DepositScreen/usdcDeposit(session:)``). A copy arms the container's deposit wait, whose
-    /// bill restates the deposit in `billCurrency` at `usdRate`; the screen sweeps while open and
-    /// closes once the wait ends.
+    /// bill restates the deposit in `billCurrency` at the wire rate `usdRate`; the screen sweeps
+    /// while open.
     static func owner(
         _ container: SessionContainer,
         purpose: UsdcDepositPurpose,
         billCurrency: CurrencyCode,
-        usdRate: Decimal
+        usdRate: Double
     ) -> some View {
         OwnerUsdcDepositScreen(container: container, purpose: purpose, billCurrency: billCurrency, usdRate: usdRate)
     }
 }
 
 /// The owner's deposit screen, waiting while the deposit wait is armed. It closes after Put in
-/// Wallet, so the payer is back on the request (1.6) or on Money (5.5), and when a landed deposit
-/// can't be restated for the bill, which ends the wait with the server's "Added" row as its record.
+/// Wallet, so the payer is back on the request (1.6) or on Money (5.5). A landed deposit that can't
+/// be restated for the bill keeps the screen open on the "Not Delivered. Tap to retry" row, which
+/// restates it at a fresh rate.
 private struct OwnerUsdcDepositScreen: View {
 
     let container: SessionContainer
     let purpose: UsdcDepositPurpose
     let billCurrency: CurrencyCode
-    let usdRate: Decimal
+    let usdRate: Double
 
     @Environment(\.dismiss) private var dismiss
 
@@ -221,15 +249,25 @@ private struct OwnerUsdcDepositScreen: View {
         UsdcDepositScreen(
             address: container.session.owner.authorityPublicKey.base58,
             purpose: purpose,
-            isWaiting: wait.armed != nil,
+            status: status(of: wait),
             onCopy: { wait.arm(currency: billCurrency, usdRate: usdRate) },
+            onRetry: { retry(wait) },
             poll: { container.usdcSweepOperation.start() }
         )
         .depositReceiptHost(wait, onPutInWallet: { dismiss() })
-        .onChange(of: wait.armed) { old, new in
-            // A landed deposit sets the bill before it clears the wait; no bill means the restate
-            // failed.
-            if old != nil, new == nil, wait.receipt == nil { dismiss() }
+    }
+
+    private func status(of wait: DepositWait) -> UsdcDepositStatus {
+        if wait.unrestated != nil { return .notDelivered }
+        return wait.armed != nil ? .waiting : .idle
+    }
+
+    /// Restates the landed deposit at the rate held now; with no rate the row stays for another try.
+    private func retry(_ wait: DepositWait) {
+        guard let currency = wait.unrestated?.currency else { return }
+        Task {
+            guard let rate = await container.ratesController.wireRate(for: currency) else { return }
+            wait.retryRestatement(usdRate: rate)
         }
     }
 }
@@ -249,8 +287,8 @@ private extension View {
 
 private let previewAddress = "7dHbWXmci3dT8UFYWYZweBLXgycu7Y3iL6trKn1Y7ARj"
 
-private func previewSuggestion(_ currency: CurrencyCode, usdRate: Decimal) -> UsdcDepositSuggestion {
-    try! suggestUsdcDeposit(
+private func previewSuggestion(_ currency: CurrencyCode, usdRate: Double) -> UsdcDepositSuggestion {
+    guard case .suggested(let suggestion) = try! suggestUsdcDeposit(
         amountMicros: 10_000_000,
         currency: currency,
         usdRate: usdRate,
@@ -258,7 +296,8 @@ private func previewSuggestion(_ currency: CurrencyCode, usdRate: Decimal) -> Us
         lastPaid: nil,
         dollars: "usdf",
         balances: []
-    )!
+    ) else { fatalError("The preview's empty balances always need a deposit") }
+    return suggestion
 }
 
 #Preview("Request, exact") {
@@ -281,6 +320,12 @@ private func previewSuggestion(_ currency: CurrencyCode, usdRate: Decimal) -> Us
 
 #Preview("Waiting") {
     NavigationStack {
-        UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.cad, usdRate: 1.38), currency: .cad), isWaiting: true)
+        UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.cad, usdRate: 1.38), currency: .cad), status: .waiting)
+    }
+}
+
+#Preview("Not delivered") {
+    NavigationStack {
+        UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.cad, usdRate: 1.38), currency: .cad), status: .notDelivered)
     }
 }
