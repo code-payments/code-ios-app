@@ -95,27 +95,22 @@ class BetaFlags {
         }
     }
 
-    /// Whether the home shell is the Group Money redesign's: the flag is on and
-    /// this person has staff access. Turning the flag on is not enough, so a
-    /// device that loses the unlock, or an account that stops being staff, goes
-    /// back to today's shell with its toggle hidden.
-    static func showsGroupMoneyUI(isEnabled: Bool, isStaff: Bool, accessGranted: Bool) -> Bool {
-        isEnabled && hasStaffAccess(isStaff: isStaff, accessGranted: accessGranted)
+    /// Whether the home shell is the Group Money redesign's. The option starts on for
+    /// everyone, so this is just the option: staff and unlocked devices can still turn it
+    /// off from their toggle, and nobody else has a switch to find.
+    static func showsGroupMoneyUI(isEnabled: Bool) -> Bool {
+        isEnabled
     }
 
-    /// Whether a new account on this device takes the Group Money onboarding steps. Staff
-    /// standing is unknown before sign-in, so only the option and the developer unlock count.
+    /// Whether a new account on this device takes the Group Money onboarding steps.
     var opensGroupMoneyOnboarding: Bool {
         showsGroupMoneyUI(isStaff: false)
     }
 
-    /// ``showsGroupMoneyUI(isEnabled:isStaff:accessGranted:)`` for this device.
+    /// ``showsGroupMoneyUI(isEnabled:)`` for this device. `isStaff` no longer changes the
+    /// answer; call sites keep passing it until the flag is removed.
     func showsGroupMoneyUI(isStaff: Bool) -> Bool {
-        Self.showsGroupMoneyUI(
-            isEnabled: hasEnabled(.groupMoneyUI),
-            isStaff: isStaff,
-            accessGranted: accessGranted
-        )
+        Self.showsGroupMoneyUI(isEnabled: hasEnabled(.groupMoneyUI))
     }
 
     /// The staff value the Group Money gate reads: the server's once it has
@@ -311,7 +306,7 @@ extension BetaFlags {
             case .chatCashBill:
                 return "Show the bill when someone sends you cash in the chat you have open."
             case .groupMoneyUI:
-                return "If enabled, staff accounts and unlocked devices get Groups and Money in place of the home tabs."
+                return "If enabled, Groups and Money take the place of the home tabs. On by default."
             case .leftAlignedTabBar:
                 return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center. Needs Group Money UI on."
             }
@@ -335,7 +330,7 @@ extension BetaFlags {
             case .vibrateOnScan:  return false
             case .enableCoinbase: return false
             case .chatCashBill:   return true
-            case .groupMoneyUI:   return false
+            case .groupMoneyUI:   return true
             case .leftAlignedTabBar: return false
             }
         }

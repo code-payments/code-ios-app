@@ -357,14 +357,12 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(harness.viewModel.nameCopy == .groupMoney)
     }
 
-    @Test("2.2 before sign-in the gate is the Group Money option and the developer unlock, not staff standing")
+    @Test("2.2 before sign-in the gate is the Group Money option, not staff standing")
     func gate_predicate() throws {
         try BetaFlags.withEveryOptionStored {
             let flags = BetaFlags()
             #expect(flags.opensGroupMoneyOnboarding == BetaFlags.showsGroupMoneyUI(
-                isEnabled: flags.hasEnabled(.groupMoneyUI),
-                isStaff: false,
-                accessGranted: flags.accessGranted
+                isEnabled: flags.hasEnabled(.groupMoneyUI)
             ))
 
             flags.applyLaunchArgumentOverrides(arguments: ["--beta-flags=groupMoneyUI", "--beta-access-granted"])

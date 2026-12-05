@@ -28,9 +28,9 @@ struct GroupMoneyShellSpecTests {
         #expect(BetaFlags.Option(rawValue: "groupMoneyUI") == .groupMoneyUI)
     }
 
-    @Test("1.2 the flag is off until someone turns it on")
-    func flag_defaultsOff() {
-        #expect(BetaFlags.Option.groupMoneyUI.isOnByDefault == false)
+    @Test("1.2 the flag starts on, so everyone gets the shell without choosing")
+    func flag_defaultsOn() {
+        #expect(BetaFlags.Option.groupMoneyUI.isOnByDefault)
     }
 
     @Test("1.3 the flag is a developer flag, not a public beta")
@@ -79,25 +79,14 @@ struct GroupMoneyShellSpecTests {
         #expect(options.contains(.enableCoinbase))
     }
 
-    @Test("2.6 the shell is hidden from a user who is neither staff nor unlocked, even with the flag on")
-    func shell_hiddenFromEveryoneElse() {
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: true, isStaff: false, accessGranted: false) == false)
+    @Test("2.7 the shell follows the flag alone: staff standing and the unlock do not gate it")
+    func shell_followsFlag() {
+        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: true) == true)
     }
 
-    @Test("2.7 the shell shows for staff with the flag on")
-    func shell_shownForStaff() {
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: true, isStaff: true, accessGranted: false) == true)
-    }
-
-    @Test("2.8 the shell shows on an unlocked device with the flag on")
-    func shell_shownWhenUnlocked() {
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: true, isStaff: false, accessGranted: true) == true)
-    }
-
-    @Test("2.9 with the flag off nobody gets the shell, staff and unlocked included")
-    func shell_offForEveryoneWhenFlagOff() {
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: false, isStaff: true, accessGranted: true) == false)
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: false, isStaff: false, accessGranted: false) == false)
+    @Test("2.8 with the flag off, as a staff override leaves it, nobody gets the shell")
+    func shell_offWhenFlagOff() {
+        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: false) == false)
     }
 
     // MARK: - Tab set
