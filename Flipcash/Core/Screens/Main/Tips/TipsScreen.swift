@@ -12,27 +12,14 @@ import FlipcashUI
 struct TipsScreen: View {
 
     @Environment(SessionContainer.self) private var sessionContainer
-    @Environment(BetaFlags.self) private var betaFlags
 
     /// Hosted by the Chats tab rather than presented as the `.tips` sheet.
     /// Defaults to `false` — `TipFlow` presents the sheet only to ask for a
     /// profile, so there it leads with ``TipsIntroScreen``.
     var isEmbedded: Bool = false
 
-    /// iOS 26 draws the system tab bar; earlier systems draw the legacy pill.
-    private var onSystemBar: Bool {
-        if #available(iOS 26, *) { true } else { false }
-    }
-
-    /// Embedded, the list carries the search button only where the home bar
-    /// has no search tab to do it, and never in the Group Money shell.
-    private var showsSearchButton: Bool {
-        guard isEmbedded else { return true }
-        let layout = HomeTabLayout(
-            showsGroupMoney: betaFlags.showsGroupMoneyUI(isStaff: betaFlags.staffStanding(of: sessionContainer.session))
-        )
-        return layout.listShowsSearchButton(onSystemBar: onSystemBar)
-    }
+    /// Embedded in the Groups tab the list has no search button; the shell has no search.
+    private var showsSearchButton: Bool { !isEmbedded }
 
     var body: some View {
         // The Chats tab is chats, whatever the profile says. A name-less

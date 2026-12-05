@@ -9,8 +9,8 @@ import FlipcashCore
 /// Opening and closing a token card from a ``TokenCardStack``: the deck clears
 /// around the tapped card as it lifts to the top, the currency page comes in
 /// behind it, and closing puts the card back into its slot. Held by each screen
-/// that shows the stack — today's wallet, and the currencies screen Money pushes
-/// — and read by the stack and by ``View/walletCardPage(_:underHostBar:close:)``.
+/// that shows the stack (the currencies screen Money pushes), and read by the
+/// stack and by ``View/walletCardPage(_:underHostBar:close:)``.
 ///
 /// `@State` fields in a `DynamicProperty`, not an `@Observable` class as the
 /// named-unit rule would usually have it. ``open(_:currentTop:safeAreaTop:alongside:)``

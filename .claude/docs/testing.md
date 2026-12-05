@@ -83,7 +83,7 @@ finding deletes its line. Run it as CI does:
 
 ```bash
 ./Scripts/test.sh --ci-destination FlipcashUITests/LargeTextAuditSignedOutTests \
-  FlipcashUITests/LargeTextAuditSignedInTests FlipcashUITests/LargeTextAuditGroupMoneyTests
+  FlipcashUITests/LargeTextAuditGroupMoneyTests
 ```
 
 `./Scripts/audit-issues.sh <xcresult>` prints every finding in a result bundle, one per line,

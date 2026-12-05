@@ -66,11 +66,6 @@ struct HomeTabBarAlignmentTests {
 
     // MARK: - Where the bar goes
 
-    @Test("shell off: the flag does nothing", arguments: [false, true])
-    func placement_shellOff(leftAligned: Bool) {
-        #expect(HomeTabLayout.standard.barAlignment(leftAligned: leftAligned) == .center)
-    }
-
     @Test("shell on, flag off: the bar stays centred")
     func placement_shellOnFlagOff() {
         #expect(HomeTabLayout.groupMoney.barAlignment(leftAligned: false) == .center)
@@ -162,16 +157,6 @@ struct HomeTabBarAlignmentTests {
         host.sessionContainer.appRouter.showTab(.wallet)
         try await host.waitForSelectedTitle("Money")
         try await host.waitForSystemBar(hidden: true)
-    }
-
-    @Test("system bar: today's layout keeps it with the flag on")
-    func systemBar_standardLayoutIgnoresFlag() async throws {
-        guard #available(iOS 26, *) else { return }
-        let host = try await HostedBar(flags: BarFlags(showsGroupMoney: false, leftAligned: true))
-        defer { host.close() }
-
-        try await host.waitForSystemBar(hidden: false)
-        #expect((host.tabBarController?.tabBar.items?.count ?? 0) >= 4)
     }
 
     @Test("system bar: a flip on and back off keeps the selected tab, and the tab content's bottom inset")

@@ -778,7 +778,7 @@ struct ConversationScreen: View {
         }
         .fullScreenCover(isPresented: $isShowingRequestMoney) {
             if let conversationID {
-                PaymentRequestFlow(conversationID: conversationID, kind: .collection)
+                PaymentRequestFlow(conversationID: conversationID)
             }
         }
         .sheet(item: $paidReactionTarget) { target in

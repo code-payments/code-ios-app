@@ -33,86 +33,45 @@ private struct WalletScreenContent: View {
 
     let session: Session
 
-    /// Today's wallet, or the Money screen behind `groupMoneyUI` (node 13729:744).
-    private var layout: WalletLayout {
-        WalletLayout(showsGroupMoney: betaFlags.showsGroupMoneyUI(isStaff: betaFlags.staffStanding(of: session)))
-    }
     @State private var cards: [TokenCardData] = []
     @State private var total: ExchangedFiat
-    @State private var appreciation: (amount: FiatAmount, isPositive: Bool)
     @State private var hasAddedMoney: Bool
     /// The unified recent-activity preview (newest first).
     @State private var recentActivities: [Activity]
 
-    /// The card the wallet is showing arrive with a deposit — it enters rather
-    /// than simply being there. `nil` when nothing is arriving.
-    @State private var arrivingMint: PublicKey?
-    /// How far that arrival has run: 0 is off-stage, 1 is settled.
-    @State private var arrivalProgress: CGFloat = 1
-
     /// The opened card's transition: the deck clearing around it, and the page
     /// that comes in behind it.
     private var deck = WalletCardDeck()
-    /// Size of the wallet's container, used to push the lower cards off-screen
-    /// and to size the detail panel below the open card.
-    @State private var containerSize: CGSize = .zero
 
-    /// Safe-area insets: the wallet's container excludes them, so they are added
-    /// back when sizing the panel against the full screen.
+    /// Matched-transition namespace shared with the pushed currency-info screen.
+    @Namespace private var cardNamespace
+
+    /// Safe-area insets: the wallet's container excludes them.
     @State private var safeArea: EdgeInsets = .init()
-
-    private var safeAreaTop: CGFloat { safeArea.top }
 
     /// The top inset outside the navigation stack: the status bar's alone, where `safeArea`
     /// also counts Money's bar.
     @State private var statusBarInset: CGFloat = 0
 
-    /// Geometry taken from the currency info spec (Figma 9121:14267), which
-    /// places the card at y=134.5 with the 44pt chrome at y=66, and starts the
-    /// action tiles 22pt below the card. The panel supplies 8pt of its own top
-    /// padding before those tiles, so it starts 14pt under the card.
-    private static let openCardTopInset: CGFloat = 72
-    private static let openCardHeight: CGFloat = 224
-    private static let cardToPanelGap: CGFloat = 14
-    /// Chrome sits 12pt below the status bar, per the same frame.
-    private static let chromeTopPadding: CGFloat = 2
+    /// How many recent activities Money lists; the rest lives on the full history.
+    private static let recentActivityLimit = 10
 
-    /// Matched-transition namespace shared with the pushed currency-info screen.
-    @Namespace private var cardNamespace
+    /// One more than the rows listed, so the tab can tell whether any history lies past them.
+    private static let recentFetchCount = recentActivityLimit + 1
 
-    /// Rows of recent activity read for either layout, which each show their own share of them
-    /// (the rest lives on the full history). One more than the largest share, so a layout can
-    /// tell whether any history lies past the rows it lists.
-    private static let recentFetchCount = max(
-        WalletLayout.standard.recentActivityLimit,
-        WalletLayout.money.recentActivityLimit
-    ) + 1
-
-    /// The recent activity this layout lists.
+    /// The recent activity Money lists.
     private var listedActivities: [Activity] {
-        Array(recentActivities.prefix(layout.recentActivityLimit))
+        Array(recentActivities.prefix(Self.recentActivityLimit))
     }
 
-    /// Whether history lies past the rows this layout lists.
+    /// Whether history lies past the rows Money lists.
     private var hasMoreActivity: Bool {
-        recentActivities.count > layout.recentActivityLimit
+        recentActivities.count > Self.recentActivityLimit
     }
 
     /// The scroll view's visible height, between the bar and the tab bar, which Money's content
     /// fills at the least so Recent Activity runs to the bottom of the screen.
     @State private var scrollViewportHeight: CGFloat = 0
-
-    /// Where the balance sits, measured from the top of the screen rather than
-    /// from the top of this scroll view — 20pt of list inset plus the spec's
-    /// 96pt, which is how far down Android puts it. Android draws its list edge
-    /// to edge and insets the content, so its 96 starts under the status bar;
-    /// laying out below the safe area here and adding the same 96 puts the
-    /// balance a whole status bar lower than it sits on Android.
-    private static let headerTopFromScreenEdge: CGFloat = 116
-
-    private var headerTopPadding: CGFloat {
-        max(0, Self.headerTopFromScreenEdge - safeArea.top)
-    }
 
     /// Where Money's balance sits below the status bar: the 20pt and 44pt of the title row it
     /// drew under the status bar before that row moved into the bar, then the spec's 64pt.
@@ -123,10 +82,8 @@ private struct WalletScreenContent: View {
     private var moneyBalanceTopPadding: CGFloat {
         max(0, statusBarInset + Self.moneyBalanceTopFromStatusBar - safeArea.top)
     }
-    /// How far below the status bar content returns to full strength.
-    private static let topFadeLength: CGFloat = 20
 
-    /// The gap the content keeps between its last tile and the tab bar.
+    /// The gap the content keeps between its last row and the tab bar.
     private static let tabBarGap: CGFloat = 40
 
     /// Bottom inset for the scrolling content. The iOS 26 tab bar sits in the
@@ -152,9 +109,6 @@ private struct WalletScreenContent: View {
         // rise still has somewhere to start.
         let landing = sessionContainer.session.walletDeposit.releasedLanding
         _total = State(initialValue: landing?.previousTotal ?? seed.total)
-        _arrivingMint = State(initialValue: landing?.isNewToken == true ? landing?.mint : nil)
-        _arrivalProgress = State(initialValue: landing?.isNewToken == true ? 0 : 1)
-        _appreciation = State(initialValue: seed.appreciation)
         _hasAddedMoney = State(initialValue: sessionContainer.session.hasEverAddedMoney())
         _recentActivities = State(initialValue: sessionContainer.session.recentActivities(limit: Self.recentFetchCount))
     }
@@ -186,12 +140,11 @@ private struct WalletScreenContent: View {
             // wallet was already alive behind the bill (iOS 26 keeps every tab
             // mounted) or is built on arrival.
             .task(id: session.walletDeposit.releasedLanding?.mint) { await playDeposit() }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { containerSize = $0 }
             .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
-            // No top bar on today's wallet root (per Figma) — the balance header
-            // sits directly under the status bar. Money puts its title and avatar
-            // in the bar, where Groups puts its title and Add, so switching tabs
-            // leaves them in place. Pushed destinations restore their own nav bar.
+            // Money puts its title and avatar in the bar, where Groups puts its title and
+            // Add, so switching tabs leaves them in place. A currency page draws its own
+            // chrome over the wallet, so the bar is hidden while one is up. Pushed
+            // destinations restore their own nav bar.
             .toolbar(showsMoneyBar ? .visible : .hidden, for: .navigationBar)
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
@@ -243,55 +196,6 @@ private struct WalletScreenContent: View {
         .environment(\.walletCardNamespace, cardNamespace)
     }
 
-    /// Opens a token: the deck reorganises around the tapped card, which stays
-    /// on screen while the detail panel rises beneath it.
-    private func openCard(_ item: TokenCardData, currentTop: CGFloat) {
-        Analytics.tokenInfoOpened(from: .openedFromWallet, mint: item.mint)
-        deck.open(item.mint, currentTop: currentTop, safeAreaTop: safeArea.top) {
-            cardExpansion.isExpanded = true
-        }
-    }
-
-    /// Back + share for the opened card, standing in for the navigation bar the
-    /// wallet root hides.
-    private func openCardChrome(mint: PublicKey) -> some View {
-        HStack {
-            Button { closeCard() } label: {
-                Image.icon(.arrowLeft)
-                    .iconSize(22)
-                    .foregroundStyle(Color.textMain)
-                    .frame(width: 44, height: 44)
-                    // Without this the button only takes taps on the glyph
-                    // itself, leaving most of the 44pt target dead.
-                    .contentShape(Circle())
-                    .modifier(WalletCircleGlass())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Back")
-            .accessibilityIdentifier("wallet-open-card-back")
-
-            Spacer(minLength: 0)
-
-            if mint != .usdf {
-                ShareLink(item: URL(string: "https://app.flipcash.com/token/\(mint.base58)")!) {
-                    Image.icon(.shareOs)
-                        .iconSize(22)
-                        .foregroundStyle(Color.textMain)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                        .modifier(WalletCircleGlass())
-                }
-                .accessibilityLabel("Share")
-                .simultaneousGesture(TapGesture().onEnded {
-                    Analytics.buttonTapped(name: .shareTokenInfo)
-                })
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, Self.chromeTopPadding)
-        .transition(.opacity)
-    }
-
     /// Opens the card the router asked for, if any, and clears the request.
     private func openRequestedCard() {
         guard let mint = router.requestedCardMint else { return }
@@ -311,7 +215,9 @@ private struct WalletScreenContent: View {
     private func closeCard(resumingFrom pullOffset: CGFloat = 0) {
         deck.close(
             resumingFrom: pullOffset,
-            restoresContentAtOnce: layout.restoresContentWhenCardCloses
+            // Money has no deck to carry the card home, so a fade there would leave a frame
+            // with nothing drawn between the page going and Money arriving.
+            restoresContentAtOnce: true
         ) {
             cardExpansion.isExpanded = false
         }
@@ -321,11 +227,7 @@ private struct WalletScreenContent: View {
 
     private var walletContent: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            if layout == .money {
-                moneyContent
-            } else {
-                standardContent
-            }
+            moneyContent
         }
         // Gated on the page being up rather than on `expandingMint`, which is
         // held until the closing spring is fully removed — a good deal later
@@ -339,25 +241,7 @@ private struct WalletScreenContent: View {
         } action: { _, height in
             scrollViewportHeight = max(0, height)
         }
-        // The app-wide soft edge effect is drawn from a bar's own background,
-        // and today's wallet hides its navigation bar, so it covers the bottom
-        // (tab bar) but not the top — what scrolls up into the status bar has
-        // to be faded by hand. Money's bar draws its own.
-        .overlay(alignment: .top) {
-            if layout == .standard {
-                LinearGradient(
-                    colors: [Color.backgroundMain, Color.backgroundMain.opacity(0)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: safeArea.top + Self.topFadeLength)
-                .ignoresSafeArea(edges: .top)
-                .allowsHitTesting(false)
-            }
-        }
     }
-
-    // MARK: - Money layout
 
     /// The Money screen: title and avatar, the balance, the currencies held,
     /// Add Money and Withdraw, then recent activity. No card
@@ -365,7 +249,7 @@ private struct WalletScreenContent: View {
     /// from a deep link.
     private var moneyContent: some View {
         VStack(spacing: 0) {
-            ForEach(layout.sections, id: \.self) { section in
+            ForEach(WalletSection.allCases, id: \.self) { section in
                 moneySection(section)
             }
 
@@ -402,8 +286,6 @@ private struct WalletScreenContent: View {
                 .padding(.top, 44)
                 // Takes whatever height the blocks above leave.
                 .frame(maxHeight: .infinity, alignment: .top)
-        case .balanceHeader, .appreciation, .addMoneyRow, .tokenCards, .tiles:
-            EmptyView()
         }
     }
 
@@ -427,7 +309,7 @@ private struct WalletScreenContent: View {
     /// Money's bar, while no currency page covers the screen: the page draws its own chrome over
     /// the wallet, and a bar would sit on top of it and push it down.
     private var showsMoneyBar: Bool {
-        layout == .money && !deck.pageIsBuilt
+        !deck.pageIsBuilt
     }
 
     /// The title where Groups draws its own, and the avatar in the slot Groups gives Add.
@@ -510,167 +392,6 @@ private struct WalletScreenContent: View {
         }
     }
 
-    // MARK: - Today's layout
-
-    private var standardContent: some View {
-        VStack(spacing: 0) {
-            // Header + Add Money row scroll off first; the card stack then reaches the
-            // top and collapses into its back card. The stack measures the
-            // scroll itself (via `.visualEffect`), so no height plumbing here.
-            VStack(spacing: 0) {
-                header
-                    // Figma (8966:1578) drops the balance well down the screen —
-                    // most of the extra space sits above it, less below.
-                    .padding(.top, headerTopPadding)
-                    .padding(.bottom, 44)
-
-                if addMoneyRowState.isVisible {
-                    addMoneyRow
-                        .padding(.bottom, 20)
-                }
-            }
-            // The stack is deliberately outside the fade: its cards carry
-            // their own, driven by the same progress, so the opened one can
-            // stay solid while the rest of the deck goes.
-            .opacity(deck.deckOpacity)
-
-            if !cards.isEmpty {
-                TokenCardStack(
-                    items: cards,
-                    namespace: cardNamespace,
-                    expandingMint: deck.expandingMint,
-                    expansionProgress: deck.expansionProgress,
-                    containerHeight: containerSize.height,
-                    hiddenMint: deck.hiddenMint,
-                    openTopInset: WalletCardGeometry.openCardTopInset,
-                    openExtraOffset: deck.releasedPullOffset,
-                    arrivingMint: arrivingMint,
-                    arrivalProgress: arrivalProgress,
-                    onCardTap: openCard
-                )
-            }
-
-            Group {
-                if !recentActivities.isEmpty {
-                    recentActivitySection
-                }
-
-                // Returning users (already funded) get the tile shortcuts
-                // below the activity; new users get the Add Money row
-                // above instead.
-                if hasAddedMoney {
-                    walletTiles
-                        .padding(.top, 24)
-                }
-            }
-            .opacity(deck.deckOpacity)
-
-            // Bottom inset so the last tile clears the tab bar.
-            Color.clear.frame(height: bottomContentInset)
-        }
-        .padding(.horizontal, 20)
-    }
-
-    private var header: some View {
-        VStack(spacing: 4) {
-            BalanceHeaderButton(balance: total)
-                .frame(height: 60)
-            appreciationPill
-                .padding(.bottom, 30)
-        }
-    }
-
-    /// The net gain or loss across every balance, shown in the standard wallet header.
-    private var appreciationPill: some View {
-        ValueAppreciation(amount: appreciation.amount, isPositive: appreciation.isPositive, style: .pill)
-    }
-
-    private var walletTiles: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                walletTile(icon: .coinsAdd, title: "Create Your Own Currency", identifier: "wallet-tile-create-currency") {
-                    router.push(.currencyCreationSummary)
-                }
-                walletTile(icon: .globe, title: "Currency Leaderboard", identifier: "wallet-tile-discover-currencies") {
-                    router.push(.discoverCurrencies)
-                }
-            }
-            HStack(spacing: 12) {
-                walletTile(icon: .arrowWallDown, title: "Add Dollars", identifier: "wallet-tile-add-money") {
-                    router.presentAddMoney(.general, source: .balance)
-                }
-                // A nil mint opens the currency picker (all balances).
-                walletTile(icon: .arrowUpWall, title: "Withdraw Dollars", identifier: "wallet-tile-withdraw-money") {
-                    router.push(.withdrawCurrency(nil))
-                }
-            }
-        }
-    }
-
-    /// A tile-style entry point: icon top-leading, label pinned bottom-leading,
-    /// inside a translucent rounded card. They tile two-up per row.
-    ///
-    /// `identifier` is what tests target, so they do not depend on the label.
-    private func walletTile(icon: Icon, title: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                Image.icon(icon)
-                    .iconSize(24)
-                    .foregroundStyle(Color.textMain)
-                Spacer(minLength: 24)
-                Text(title)
-                    .font(.appTextMedium)
-                    .foregroundStyle(Color.textMain)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 96)
-            .padding(16)
-            .background(Color.fillControl)
-            .clipShape(RoundedRectangle(cornerRadius: Metrics.buttonRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(identifier)
-    }
-
-    private var recentActivitySection: some View {
-        // The header opens the full cross-token history here; currency info
-        // passes its own per-token destination.
-        RecentActivitySection(activities: listedActivities) {
-            router.push(.activity)
-        }
-        .padding(.top, 24)
-    }
-
-    private var addMoneyRow: some View {
-        Button {
-            router.presentAddMoney(.general, source: .balance)
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                Image.icon(.circlePlus)
-                    .iconSize(24)
-                    .foregroundStyle(Color.textSecondary)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Add Money")
-                        .font(.appTextMedium)
-                        .foregroundStyle(Color.textMain)
-                    Text("Add money to your account")
-                        .font(.appTextSmall)
-                        .foregroundStyle(Color.textSecondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(16)
-            .background(Color.backgroundRow)
-            .clipShape(RoundedRectangle(cornerRadius: Metrics.buttonRadius, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("wallet-add-money-row")
-    }
-
     // MARK: - Deposit
 
     /// Whether a released deposit is still on its way to being shown.
@@ -681,7 +402,6 @@ private struct WalletScreenContent: View {
     /// token it had none for.
     private func playDeposit() async {
         guard let landing = session.walletDeposit.releasedLanding else { return }
-        let isNewToken = landing.isNewToken
 
         // The balances already carry the deposit, so this is a step backwards —
         // taken in one un-animated frame, under the bill that is still covering
@@ -690,8 +410,6 @@ private struct WalletScreenContent: View {
         rewind.disablesAnimations = true
         withTransaction(rewind) {
             total = landing.previousTotal
-            arrivingMint = isNewToken ? landing.mint : nil
-            arrivalProgress = isNewToken ? 0 : 1
         }
 
         // The bill is sliding down and its sheet coming off as this starts;
@@ -703,10 +421,7 @@ private struct WalletScreenContent: View {
         withAnimation(.smooth(duration: Self.depositArrivalDuration), completionCriteria: .removed) {
             cards = snapshot.cards
             total = snapshot.total
-            appreciation = snapshot.appreciation
-            arrivalProgress = 1
         } completion: {
-            arrivingMint = nil
             // Held until here rather than cleared up front: while a landing is
             // pending it is also what holds `refresh()` off the figures the
             // animation is moving.
@@ -734,7 +449,6 @@ private struct WalletScreenContent: View {
         withAnimation(.default) {
             cards = snapshot.cards
             total = snapshot.total
-            appreciation = snapshot.appreciation
         }
     }
 
@@ -762,7 +476,7 @@ private struct WalletScreenContent: View {
     private static func snapshot(
         session: Session,
         rate: Rate
-    ) -> (cards: [TokenCardData], total: ExchangedFiat, appreciation: (amount: FiatAmount, isPositive: Bool)) {
+    ) -> (cards: [TokenCardData], total: ExchangedFiat) {
         let all = session.balances(for: rate)
         let visible = Session.walletCardBalances(from: all)
 
@@ -770,17 +484,7 @@ private struct WalletScreenContent: View {
 
         let total = all.map(\.exchangedFiat).total(rate: rate)
 
-        var net: Decimal = 0
-        for balance in all {
-            let (value, isPositive) = balance.stored.computeAppreciation(with: rate)
-            net += isPositive ? value.nativeAmount.value : -value.nativeAmount.value
-        }
-        let appreciation = (
-            amount: FiatAmount(value: abs(net), currency: rate.currency),
-            isPositive: net >= 0
-        )
-
-        return (cards, total, appreciation)
+        return (cards, total)
     }
 }
 
@@ -798,16 +502,5 @@ struct ShellProfileAvatar: View {
             blurhash: session.profile?.profilePicture?.thumbnailBlurhash,
             size: 44
         )
-    }
-}
-
-/// Circular Liquid Glass for the wallet's open-card chrome.
-private struct WalletCircleGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .circle)
-        } else {
-            content.background(.ultraThinMaterial, in: Circle())
-        }
     }
 }
