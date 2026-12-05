@@ -40,28 +40,28 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Tab set
 
-    @Test("3.2 flag on: the bar holds exactly Groups then Money")
+    @Test("3.2 the bar holds exactly Groups then Money")
     func groupMoney_barIsGroupsAndMoney() {
         let layout = HomeTabLayout.groupMoney
         #expect(layout.barTabs == [.chat, .wallet])
         #expect(layout.barTabs.map { layout.title(for: $0) } == ["Groups", "Money"])
     }
 
-    @Test("3.5 flag on: Groups wears a groups glyph rather than the chat bubble")
+    @Test("3.5 Groups wears a groups glyph rather than the chat bubble")
     func groupMoney_groupsGlyph() {
         let layout = HomeTabLayout.groupMoney
         #expect(layout.icon(for: .chat, isSelected: false) != HomeTab.chat.icon(isSelected: false))
         #expect(layout.icon(for: .chat, isSelected: true) != HomeTab.chat.icon(isSelected: true))
     }
 
-    @Test("3.6 flag on: Scan and You are off the bar")
+    @Test("3.6 Scan and You are off the bar")
     func groupMoney_scanAndYouOffBar() {
         let bar = HomeTabLayout.groupMoney.barTabs
         #expect(!bar.contains(.scan))
         #expect(!bar.contains(.tipCard))
     }
 
-    @Test("3.8 flag on: the system bar holds Groups and Money alone, centred at their width")
+    @Test("3.8 the system bar holds Groups and Money alone, centred at their width")
     func groupMoney_systemBarIsCentredWithoutSearch() async throws {
         guard #available(iOS 26, *) else { return }
         let (window, bar) = try await hostedTabBar()
@@ -286,7 +286,7 @@ struct GroupMoneyShellSpecTests {
     }
     // MARK: - Groups list
 
-    @Test("8.1 flag on: the list's bar has no \"…\" and reads Groups in the leading slot")
+    @Test("8.1 the list's bar has no \"…\" and reads Groups in the leading slot")
     func groupsList_titleBarHasNoOverflow() async throws {
         let (window, bar) = try await hostedChatListBar(GateFlags()) {
             Self.barElement(labelled: "Groups", in: $0) != nil
@@ -303,7 +303,7 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.barElement(labelled: "New group", in: bar) != nil)
     }
 
-    @Test("8.3 flag on: a row's long press ends with Select, which starts select mode with that row picked")
+    @Test("8.3 a row's long press ends with Select, which starts select mode with that row picked")
     func groupsList_rowMenuSelectPicksRow() async throws {
         let (controller, id) = try await Self.seededChatList()
         let selection = ChatSelection()
@@ -367,7 +367,7 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Shell title
 
-    @Test("8.7 flag on: Groups and Money draw their titles on the same spot, in the same font")
+    @Test("8.7 Groups and Money draw their titles on the same spot, in the same font")
     func shellTitles_sameFrameOnBothTabs() async throws {
         let (controller, _) = try await Self.seededChatList()
         let sessionContainer = try SessionContainer.makeTest(holdings: [])
@@ -389,7 +389,7 @@ struct GroupMoneyShellSpecTests {
         #expect(abs(money.height - groups.height) <= 0.5, "Money \(money), Groups \(groups)")
     }
 
-    @Test("8.8 flag on: the avatar on Money sits where Add sits on Groups, centred on the title's line")
+    @Test("8.8 the avatar on Money sits where Add sits on Groups, centred on the title's line")
     func shellTrailingControls_sameSpotOnBothTabs() async throws {
         let (controller, _) = try await Self.seededChatList()
         let sessionContainer = try SessionContainer.makeTest(holdings: [])
@@ -580,7 +580,7 @@ struct GroupMoneyShellSpecTests {
         #expect(!Self.mixes(captures, between: money, and: groups), "popped at \(popped): \(Self.describeMix(captures, between: money, and: groups))")
     }
 
-    @Test("8.9 flag on: Money's title stays put while the screen scrolls under it, as Groups' does")
+    @Test("8.9 Money's title stays put while the screen scrolls under it, as Groups' does")
     func moneyTitle_pinnedWhileScrolling() async throws {
         let sessionContainer = try SessionContainer.makeTest(holdings: [])
         let window = try Self.hostWindow(
@@ -610,7 +610,7 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Recent activity fills Money
 
-    @Test("8.10 flag on: with a few rows, Recent Activity runs to the bottom of Money and the page does not scroll")
+    @Test("8.10 with a few rows, Recent Activity runs to the bottom of Money and the page does not scroll")
     func moneyActivity_fewRowsFillTheScreen() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 2)
         defer { window.isHidden = true }
@@ -620,7 +620,7 @@ struct GroupMoneyShellSpecTests {
         #expect(abs(reading.overflow) <= 0.5, "\(reading.description)")
     }
 
-    @Test("8.11 flag on: with no activity, Recent Activity still shows, says so, and runs to the bottom of Money")
+    @Test("8.11 with no activity, Recent Activity still shows, says so, and runs to the bottom of Money")
     func moneyActivity_emptyFillsTheScreen() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 0)
         defer { window.isHidden = true }
@@ -633,7 +633,7 @@ struct GroupMoneyShellSpecTests {
         #expect(empty.minY - header.maxY > 100, "header \(header), message \(empty)")
     }
 
-    @Test("8.12 flag on: with more rows than fit, Money lists ten and the page scrolls to them")
+    @Test("8.12 with more rows than fit, Money lists ten and the page scrolls to them")
     func moneyActivity_manyRowsScroll() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 30)
         defer { window.isHidden = true }
@@ -697,7 +697,7 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.element(identified: "recent-activity-see-more", in: window) == nil)
     }
 
-    @Test("8.14 flag on: the currencies screen shows each currency held as a card in today's stack")
+    @Test("8.14 the currencies screen shows each currency held as a card in today's stack")
     func currencies_showCardStack() async throws {
         let (window, container) = try await Self.hostedCurrencies()
         defer { window.isHidden = true }
@@ -707,7 +707,7 @@ struct GroupMoneyShellSpecTests {
         #expect(container.appRouter[.balance] == Self.path(.walletCurrencies))
     }
 
-    @Test("8.15 flag on: the currencies screen keeps the system bar through a card's page; the card opens there with back blocked, and closes back to the stack")
+    @Test("8.15 the currencies screen keeps the system bar through a card's page; the card opens there with back blocked, and closes back to the stack")
     func currencies_cardOpensAndClosesInPlace() async throws {
         let (window, container) = try await Self.hostedCurrencies()
         defer { window.isHidden = true }
@@ -777,7 +777,7 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Account switcher on Money's avatar
 
-    @Test("8.18 flag on: holding Money's avatar opens the account switcher, as holding the You tab does")
+    @Test("8.18 holding Money's avatar opens the account switcher, as holding the You tab does")
     func moneyAvatar_holdOpensAccountSwitcher() async throws {
         let (window, container) = try await Self.hostedMoney(activities: 0, canSwitchAccounts: true)
         defer { window.isHidden = true }
@@ -788,7 +788,7 @@ struct GroupMoneyShellSpecTests {
         #expect(container.appRouter.activeTabStack == .balance)
     }
 
-    @Test("8.19 flag on: without account switching, Money's avatar offers no switcher and a hold opens nothing")
+    @Test("8.19 without account switching, Money's avatar offers no switcher and a hold opens nothing")
     func moneyAvatar_holdOpensNothingWhenSwitchingIsClosed() async throws {
         let (window, container) = try await Self.hostedMoney(activities: 0, canSwitchAccounts: false)
         defer { window.isHidden = true }
@@ -800,7 +800,7 @@ struct GroupMoneyShellSpecTests {
         #expect(container.appRouter.presentedSheet == nil)
     }
 
-    @Test("8.20 flag on: a tap on Money's avatar still opens You, with no sheet over it")
+    @Test("8.20 a tap on Money's avatar still opens You, with no sheet over it")
     func moneyAvatar_tapStillOpensYou() async throws {
         let (window, container) = try await Self.hostedMoney(activities: 0, canSwitchAccounts: true)
         defer { window.isHidden = true }
@@ -813,7 +813,7 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Appreciation on Money
 
-    @Test("8.21 flag on: the currency count sits directly below the balance on Money")
+    @Test("8.21 the currency count sits directly below the balance on Money")
     func money_currencyCountFollowsBalance() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Self.currencyHoldings)
         defer { window.isHidden = true }
@@ -830,7 +830,7 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Currencies bar through a card's page
 
-    @Test("8.24 flag on: the currencies bar leads with back with no card open and with the page's close while one is, on the same spot")
+    @Test("8.24 the currencies bar leads with back with no card open and with the page's close while one is, on the same spot")
     func currencies_closeTakesBacksSpot() async throws {
         guard #available(iOS 26, *) else { return }
         let (window, _) = try await Self.hostedCurrencies()
@@ -861,7 +861,7 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.isClose(backAgain.accessibilityFrame, to: spot), "back \(backAgain.accessibilityFrame), was \(spot)")
     }
 
-    @Test("8.25 flag on: the currencies title sits centred on back's line in the bar's title font with no card open, and goes while one is")
+    @Test("8.25 the currencies title sits centred on back's line in the bar's title font with no card open, and goes while one is")
     func currencies_titleGoesWhileCardOpen() async throws {
         guard #available(iOS 26, *) else { return }
         let (window, _) = try await Self.hostedCurrencies()
@@ -889,7 +889,7 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.isClose(titleAgain, to: title), "title \(titleAgain), was \(title)")
     }
 
-    @Test("8.26 flag on: the currencies bar keeps its place and size whether a card is open or not")
+    @Test("8.26 the currencies bar keeps its place and size whether a card is open or not")
     func currencies_barHoldsStill() async throws {
         guard #available(iOS 26, *) else { return }
         let (window, _) = try await Self.hostedCurrencies()
@@ -915,7 +915,7 @@ struct GroupMoneyShellSpecTests {
         #expect(bar.convert(bar.bounds, to: nil) == resting, "bar \(bar.convert(bar.bounds, to: nil)), was \(resting)")
     }
 
-    @Test("8.27 flag on: an open card's share sits in the currencies bar, on the close's line, and is not drawn again under it")
+    @Test("8.27 an open card's share sits in the currencies bar, on the close's line, and is not drawn again under it")
     func currencies_shareSitsInBar() async throws {
         guard #available(iOS 26, *) else { return }
         let (window, _) = try await Self.hostedCurrencies()
@@ -943,7 +943,7 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Currencies in Settings
 
-    @Test("8.31 flag on: Settings lists Create Your Own Currency, then Currency Leaderboard, between Privacy and Advanced")
+    @Test("8.31 Settings lists Create Your Own Currency, then Currency Leaderboard, between Privacy and Advanced")
     func settings_listsCurrenciesBetweenPrivacyAndAdvanced() async throws {
         let (window, container) = try await Self.hostedMoney(activities: 0)
         defer { window.isHidden = true }

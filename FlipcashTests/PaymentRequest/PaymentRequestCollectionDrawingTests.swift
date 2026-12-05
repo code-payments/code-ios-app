@@ -10,9 +10,8 @@ import Testing
 import FlipcashCore
 @testable import Flipcash
 
-/// With the Group Money UI off, a collection draws as unsupported and stays out of the deck and the
-/// transcript's timelines. With it on, a collection draws as its card and taps through from its
-/// payment rows, and no request is in the deck.
+/// A collection draws as its card and taps through from its payment rows, and no request is in the
+/// deck.
 @MainActor
 @Suite("Group payment requests: drawing a collection")
 struct PaymentRequestCollectionDrawingTests {

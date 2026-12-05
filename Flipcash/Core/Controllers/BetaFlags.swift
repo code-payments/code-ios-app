@@ -95,10 +95,10 @@ class BetaFlags {
         }
     }
 
-    /// The staff value the Group Money gate reads: the server's once it has
-    /// arrived, else the one this device last had for the account, else not
-    /// staff. The server's value can land after the first frame, and gating on
-    /// it alone drew today's shell first for a staff account, then switched.
+    /// The staff value the Labs screen reads: the server's once it has arrived,
+    /// else the one this device last had for the account, else not staff. The
+    /// server's value can land after the first frame, and reading it alone
+    /// showed a staff account the wrong toggles first, then switched.
     static func staffStanding(live: Bool?, lastKnown: Bool?) -> Bool {
         live ?? lastKnown ?? false
     }

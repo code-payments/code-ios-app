@@ -100,6 +100,19 @@ struct BetaFlagsTests {
         #expect(launch.options == [.vibrateOnScan])
     }
 
+    @Test("A launch can unlock Labs for the run without writing the unlock to the keychain")
+    func launchUnlock_isNotPersisted() throws {
+        try BetaFlags.withEveryOptionStored {
+            let storedUnlock = BetaFlags().accessGranted
+            let launch = BetaFlags()
+
+            launch.applyLaunchArgumentOverrides(arguments: ["--beta-access-granted"])
+
+            #expect(launch.accessGranted)
+            #expect(BetaFlags().accessGranted == storedUnlock)
+        }
+    }
+
     // MARK: - Launch argument overrides -
 
     @Test("An override replaces the whole set, so a default-on flag can run off", needsADefaultOnOption)
