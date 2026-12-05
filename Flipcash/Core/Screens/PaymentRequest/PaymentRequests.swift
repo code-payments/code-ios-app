@@ -71,8 +71,6 @@ final class PaymentRequests {
     /// The chat each `unavailable` request was read for, when the read named one; that chat's refetch
     /// reads the request again.
     @ObservationIgnored private var unavailableChats: [PaymentRequestID: ConversationID] = [:]
-    /// Bumped on every chat refetch, so a deck can return to its default order.
-    private(set) var chatRefreshes: [ConversationID: Int] = [:]
 
     /// Each chat's seal for opening encrypted request text, once loaded.
     private var seals: [ConversationID: ChatSeal] = [:]
@@ -224,12 +222,6 @@ final class PaymentRequests {
             timelines[request.id] = RequestTimeline(request: request, title: title)
         }
         return timelines
-    }
-
-    /// `conversationID`'s requests the deck shows to `viewer` as of `now`: none. The Group Money
-    /// UI reaches a request only from its bubble.
-    func deck(for conversationID: ConversationID, viewer: UserID?, at now: Date) -> [GroupPaymentRequest] {
-        []
     }
 
     /// Drops the held requests, chat seals and refused-read marks of conversations the user has left,
@@ -385,7 +377,6 @@ final class PaymentRequests {
             async let open = getChatPage(conversationID, .open, Self.openPageSize)
             async let resolved = getChatPage(conversationID, .resolved, Self.resolvedPageSize)
             ingest(try await open + resolved)
-            chatRefreshes[conversationID, default: 0] += 1
             failedChats.remove(conversationID)
         } catch {
             failedChats.insert(conversationID)

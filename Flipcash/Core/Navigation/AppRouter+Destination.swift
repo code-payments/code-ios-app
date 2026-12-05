@@ -111,11 +111,6 @@ extension AppRouter {
         case profilePhoto
         /// The signed-in user's own tipcard, pushed from the Tips list.
         case tipcard
-        /// Finding someone by their Flipcash handle, opened from the Chats tab.
-        /// Distinct from `.username`, which claims the signed-in user's own.
-        case usernameLookup
-        /// The "New Community Chat" form.
-        case newPublicGroup
         /// The "New Group" form.
         case newPrivateGroup
         /// A tip DM conversation, pushed onto the `.tips` stack — from the
@@ -195,7 +190,7 @@ extension AppRouter {
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw:
                 return .you
-            case .profileName, .profilePhoto, .tipcard, .usernameLookup, .newPublicGroup, .newPrivateGroup,
+            case .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
                  .tipConversation, .tipConversationWithKeyboard, .chatMessage, .chatRequest, .userProfile, .chatProfile,
                  .editGroup, .editGroupName, .editGroupPicture, .editGroupCover,
                  .editGroupDescription, .editGroupBalanceRequirement, .archivedChats, .chatSearch, .requests, .joinRequests, .inviteLinks, .groupMembers, .groupInvite,
@@ -253,8 +248,6 @@ extension AppRouter {
             case .profileName:                  "profileName"
             case .profilePhoto:                 "profilePhoto"
             case .tipcard:                      "tipcard"
-            case .usernameLookup:               "usernameLookup"
-            case .newPublicGroup:               "newPublicGroup"
             case .newPrivateGroup:              "newPrivateGroup"
             case .tipConversation:              "tipConversation"
             case .tipConversationWithKeyboard:  "tipConversationWithKeyboard"
@@ -332,7 +325,7 @@ extension AppRouter {
                  .changeDisplayName, .changeProfilePicture,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw,
-                 .profileName, .profilePhoto, .tipcard, .usernameLookup, .newPublicGroup, .newPrivateGroup,
+                 .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
                  .archivedChats, .chatSearch, .requests, .groupInvite:
                 return nil
             }

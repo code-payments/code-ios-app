@@ -487,8 +487,6 @@ nonisolated enum UserProfileOrigin: Hashable {
     case deeplink
     /// Their code scanned with the camera, or their profile QR link opened, after the card shows.
     case scan
-    /// A username search from New Chat, whether or not a DM exists.
-    case usernameLookup
     /// A transaction's details, with no DM yet.
     case transaction
     /// A request to join a private group the user hosts.
@@ -502,17 +500,17 @@ nonisolated enum UserProfileOrigin: Hashable {
         switch self {
         case .directMessage:
             return true
-        case .groupMember, .mention, .deeplink, .scan, .usernameLookup, .transaction, .joinRequest, .communityLeader:
+        case .groupMember, .mention, .deeplink, .scan, .transaction, .joinRequest, .communityLeader:
             return false
         }
     }
 
     /// Whether the profile was fetched and cached just before the screen opened, so the screen
-    /// reads the cache instead of fetching again. A link, a scan, and a username search all look the
+    /// reads the cache instead of fetching again. A link and a scan both look the
     /// person up before they navigate.
     var arrivesFetched: Bool {
         switch self {
-        case .deeplink, .scan, .usernameLookup:
+        case .deeplink, .scan:
             return true
         case .directMessage, .groupMember, .mention, .transaction, .joinRequest, .communityLeader:
             return false
@@ -522,13 +520,13 @@ nonisolated enum UserProfileOrigin: Hashable {
     /// Whether blocking closes just the profile rather than resetting its stack. From a chat the
     /// stack beneath can hold the blocked person's DM, so it resets; a link opened the profile over
     /// whatever the user was on, and that is where blocking returns them, as do a transaction's
-    /// details and a currency's leader row. A scan or a username search opens the profile as the Chats tab's only entry, so a
+    /// details and a currency's leader row. A scan opens the profile as the Chats tab's only entry, so a
     /// reset lands on the chat list either way.
     var blockReturnsToOpener: Bool {
         switch self {
         case .deeplink, .transaction, .joinRequest, .communityLeader:
             return true
-        case .directMessage, .groupMember, .mention, .scan, .usernameLookup:
+        case .directMessage, .groupMember, .mention, .scan:
             return false
         }
     }
@@ -539,7 +537,7 @@ nonisolated enum UserProfileOrigin: Hashable {
         switch self {
         case .scan:
             return .tipcard
-        case .directMessage, .groupMember, .mention, .deeplink, .usernameLookup, .transaction, .joinRequest, .communityLeader:
+        case .directMessage, .groupMember, .mention, .deeplink, .transaction, .joinRequest, .communityLeader:
             return .chat
         }
     }
