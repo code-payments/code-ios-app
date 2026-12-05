@@ -28,6 +28,10 @@ struct AccessKeyBackupPromptModelTests {
         var writes = 0
         var methods: [AccessKeyBackupMethod] = []
         var finished = 0
+        var pauses: [Int] = []
+        /// Holds the screenshot settle wait until ``releaseSettle()``, so a test can act during it.
+        var holdsSettle = false
+        private(set) var heldSettle: CheckedContinuation<Void, Never>?
 
         init(access: PhotosAccess, answer: PhotosAccess = .authorized) {
             self.access = access
@@ -48,11 +52,33 @@ struct AccessKeyBackupPromptModelTests {
                 },
                 hasRefusedTap: { self.refusedTap },
                 setRefusedTap: { self.refusedTap = $0 },
-                pause: { _ in },
+                pause: { milliseconds in
+                    self.pauses.append(milliseconds)
+                    guard self.holdsSettle, milliseconds == AccessKeyBackupPromptModel.screenshotSettleMilliseconds else { return }
+                    await withCheckedContinuation { self.heldSettle = $0 }
+                },
                 backedUp: { self.methods.append($0) },
                 finished: { self.finished += 1 }
             ))
         }
+
+        /// Starts a screenshot and returns once the model is inside the held settle wait.
+        func screenshotHeld(on model: AccessKeyBackupPromptModel) async -> Task<Void, Never> {
+            holdsSettle = true
+            let screenshot = Task { await model.screenshotTaken() }
+            while heldSettle == nil { await Task.yield() }
+            return screenshot
+        }
+
+        func releaseSettle() {
+            heldSettle?.resume()
+            heldSettle = nil
+        }
+    }
+
+    /// Gives a resumed task enough turns to reach its next suspension point.
+    private func settle() async {
+        for _ in 0..<50 { await Task.yield() }
     }
 
     // MARK: - Policy -
@@ -171,14 +197,106 @@ struct AccessKeyBackupPromptModelTests {
         #expect(!fake.refusedTap)
     }
 
-    @Test("Row 12: a screenshot backs up and finishes")
+    @Test("Row 12: a screenshot sets the flag at once and shows the checkmark after the settle wait")
     func row12() async {
         let fake = Fake(access: .notDetermined)
         let model = fake.model()
-        await model.screenshotTaken()
+        let screenshot = await fake.screenshotHeld(on: model)
+
+        #expect(fake.methods == [.screenshot])
+        #expect(model.buttonState == .normal)
+        #expect(fake.finished == 0)
+
+        fake.releaseSettle()
+        await screenshot.value
+        #expect(fake.pauses.first == 750)
+        #expect(model.buttonState == .success)
         #expect(fake.methods == [.screenshot])
         #expect(fake.finished == 1)
         #expect(fake.requests == 0)
+    }
+
+    @Test("Row 12a: with the screenshot editor open, the checkmark waits for the app to be active again")
+    func row12a() async {
+        let fake = Fake(access: .notDetermined)
+        let model = fake.model()
+        model.scenePhaseChanged(isActive: true)
+        let screenshot = await fake.screenshotHeld(on: model)
+
+        model.scenePhaseChanged(isActive: false)
+        fake.releaseSettle()
+        await settle()
+        #expect(model.buttonState == .normal)
+        #expect(fake.finished == 0)
+        #expect(fake.methods == [.screenshot])
+
+        model.scenePhaseChanged(isActive: true)
+        await screenshot.value
+        #expect(model.buttonState == .success)
+        #expect(fake.methods == [.screenshot])
+        #expect(fake.finished == 1)
+    }
+
+    @Test("Row 12a: an app back to active before the settle wait ends gets only the wait")
+    func row12aReturnsDuringWait() async {
+        let fake = Fake(access: .notDetermined)
+        let model = fake.model()
+        let screenshot = await fake.screenshotHeld(on: model)
+
+        model.scenePhaseChanged(isActive: false)
+        model.scenePhaseChanged(isActive: true)
+        fake.releaseSettle()
+        await screenshot.value
+        #expect(fake.finished == 1)
+    }
+
+    @Test("A5: a second screenshot during the settle wait is ignored")
+    func secondScreenshotDuringWait() async {
+        let fake = Fake(access: .notDetermined)
+        let model = fake.model()
+        let screenshot = await fake.screenshotHeld(on: model)
+
+        await model.screenshotTaken()
+        #expect(fake.methods == [.screenshot])
+
+        fake.releaseSettle()
+        await screenshot.value
+        #expect(fake.methods == [.screenshot])
+        #expect(fake.finished == 1)
+    }
+
+    @Test("A5: Save during the settle wait is ignored")
+    func saveDuringWait() async {
+        let fake = Fake(access: .authorized)
+        let model = fake.model()
+        let screenshot = await fake.screenshotHeld(on: model)
+
+        await model.saveTapped()
+        await model.appDidBecomeActive()
+        model.screenshotLinkTapped()
+        #expect(fake.writes == 0)
+        #expect(model.dialogItem == nil)
+
+        fake.releaseSettle()
+        await screenshot.value
+        #expect(fake.methods == [.screenshot])
+        #expect(fake.finished == 1)
+    }
+
+    @Test("A5: a prompt that leaves during the wait never runs the success state")
+    func leavesDuringWait() async {
+        let fake = Fake(access: .notDetermined)
+        let model = fake.model()
+        let screenshot = await fake.screenshotHeld(on: model)
+
+        model.scenePhaseChanged(isActive: false)
+        fake.releaseSettle()
+        await settle()
+        model.promptDisappeared()
+        await screenshot.value
+        #expect(fake.methods == [.screenshot])
+        #expect(fake.finished == 0)
+        #expect(model.buttonState == .normal)
     }
 
     @Test("A6: input during the success state is ignored")

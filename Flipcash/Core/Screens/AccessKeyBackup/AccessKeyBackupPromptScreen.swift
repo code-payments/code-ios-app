@@ -72,8 +72,12 @@ struct AccessKeyBackupPromptScreen: View {
         }
         // `initial` covers the cold launch iOS forces when the Photos setting changes.
         .onChange(of: scenePhase, initial: true) { _, phase in
+            model.scenePhaseChanged(isActive: phase == .active)
             guard phase == .active else { return }
             Task { await model.appDidBecomeActive() }
+        }
+        .onDisappear {
+            model.promptDisappeared()
         }
     }
 

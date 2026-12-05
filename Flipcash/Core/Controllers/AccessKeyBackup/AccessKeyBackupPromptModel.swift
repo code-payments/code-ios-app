@@ -26,6 +26,16 @@ final class AccessKeyBackupPromptModel {
 
     @ObservationIgnored private let dependencies: Dependencies
 
+    /// Set from a detected screenshot until its success state starts; input is ignored meanwhile.
+    @ObservationIgnored private var isAwaitingScreenshotSuccess = false
+    @ObservationIgnored private var isActive = true
+    @ObservationIgnored private var hasLeft = false
+    @ObservationIgnored private var activeWaiter: CheckedContinuation<Void, Never>?
+
+    /// How long a screenshot's success state waits, so it doesn't play under the system's flash and
+    /// thumbnail animation (spec A5).
+    static let screenshotSettleMilliseconds = 750
+
     /// What the prompt calls out to, injectable so the flow can be tested.
     struct Dependencies {
         var photosAccess: () -> PhotosAccess
@@ -48,25 +58,34 @@ final class AccessKeyBackupPromptModel {
 
     /// The user tapped "Save Access Key to Photos".
     func saveTapped() async {
-        guard buttonState.isNormal else { return }
+        guard acceptsInput else { return }
         await run(AccessKeySavePolicy.stepForTap(dependencies.photosAccess()))
     }
 
-    /// The system reported a screenshot while the prompt shows.
+    /// The system reported a screenshot while the prompt shows: the backup is recorded at once and
+    /// the success state runs after the settle wait, and after the app is active again (spec A5).
     func screenshotTaken() async {
-        guard buttonState.isNormal else { return }
-        await succeed(method: .screenshot)
+        guard acceptsInput else { return }
+        isAwaitingScreenshotSuccess = true
+        record(method: .screenshot)
+        await dependencies.pause(Self.screenshotSettleMilliseconds)
+        if !isActive && !hasLeft {
+            logger.info("Screenshot success waits for the app to become active")
+            await withCheckedContinuation { activeWaiter = $0 }
+        }
+        guard !hasLeft else { return }
+        await showSuccess()
     }
 
     /// The user tapped "Took a Screenshot Instead?".
     func screenshotLinkTapped() {
-        guard buttonState.isNormal else { return }
+        guard acceptsInput else { return }
         dialogItem = .info(
             title: "Did You Save Your Access Key?",
             subtitle: "Make sure your screenshot shows all 12 words. It's the only way to recover your account."
         ) {
             .standard("I've Saved It") { [weak self] in
-                guard let self, buttonState.isNormal else { return }
+                guard let self, acceptsInput else { return }
                 Task { await self.succeed(method: .screenshotConfirmed) }
             };
             .subtle("Go Back") {}
@@ -75,12 +94,35 @@ final class AccessKeyBackupPromptModel {
 
     /// The prompt appeared or the app returned to the foreground with it showing.
     func appDidBecomeActive() async {
-        guard buttonState.isNormal else { return }
+        guard acceptsInput else { return }
         guard AccessKeySavePolicy.writesOnForeground(dependencies.photosAccess(), afterRefusedTap: dependencies.hasRefusedTap()) else { return }
         await run(.write)
     }
 
+    /// The scene phase changed; a screenshot success waiting on an inactive app resumes on active.
+    func scenePhaseChanged(isActive: Bool) {
+        self.isActive = isActive
+        if isActive {
+            resumeActiveWaiter()
+        }
+    }
+
+    /// The prompt left the screen; a pending screenshot success is dropped.
+    func promptDisappeared() {
+        hasLeft = true
+        resumeActiveWaiter()
+    }
+
     // MARK: - Private -
+
+    private var acceptsInput: Bool {
+        buttonState.isNormal && !isAwaitingScreenshotSuccess
+    }
+
+    private func resumeActiveWaiter() {
+        activeWaiter?.resume()
+        activeWaiter = nil
+    }
 
     private func run(_ step: AccessKeySaveStep) async {
         switch step {
@@ -126,9 +168,17 @@ final class AccessKeyBackupPromptModel {
     }
 
     private func succeed(method: AccessKeyBackupMethod) async {
-        buttonState = .loading
+        record(method: method)
+        await showSuccess()
+    }
+
+    private func record(method: AccessKeyBackupMethod) {
         dependencies.setRefusedTap(false)
         dependencies.backedUp(method)
+    }
+
+    private func showSuccess() async {
+        buttonState = .loading
         await dependencies.pause(150)
         buttonState = .success
         await dependencies.pause(500)
