@@ -144,8 +144,14 @@ struct UsdcDepositScreen: View {
     }
 
     private var waiting: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Badge(decoration: .circle(.textWarning), text: "Waiting for Your Deposit")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                LoadingView(color: .textSecondary)
+                    .accessibilityHidden(true)
+                Text("Waiting for Your Deposit")
+                    .font(.appTextSmall)
+                    .foregroundStyle(Color.textSecondary)
+            }
             // No push arrives for raw USDC, and the swap that credits it runs only in the
             // foreground, so the copy can't promise a notification.
             Text("Keep Flipcash open. Your deposit will show up here once it arrives.")
