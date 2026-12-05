@@ -252,14 +252,17 @@ private struct OwnerUsdcDepositScreen: View {
             status: status(of: wait),
             onCopy: { wait.arm(currency: billCurrency, usdRate: usdRate) },
             onRetry: { retry(wait) },
-            poll: { container.usdcSweepOperation.start() }
+            poll: {
+                container.usdcSweepOperation.start()
+                container.depositCredit.start()
+            }
         )
         .depositReceiptHost(wait, onPutInWallet: { dismiss() })
     }
 
     private func status(of wait: DepositWait) -> UsdcDepositStatus {
         if wait.unrestated != nil { return .notDelivered }
-        return wait.armed != nil ? .waiting : .idle
+        return wait.armed != nil || wait.pendingCredit != nil ? .waiting : .idle
     }
 
     /// Restates the landed deposit at the rate held now; with no rate the row stays for another try.

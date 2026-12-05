@@ -120,7 +120,7 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: MockSwapper(),
             ownerKeyPair: .mock,
-            onSweepCompleted: { quarks in await swept.record(quarks) }
+            onSweepCompleted: { report in await swept.record(report.quarks) }
         )
 
         await fetcher.setImmediateHandler {
@@ -129,6 +129,39 @@ struct UsdcSweepOperationTests {
         await op.start().value
 
         #expect(await swept.values == [6_990_000])
+    }
+
+    @Test("The report carries the owner and the Dollars read before the swap, not after it")
+    func start_reportsTheBalanceReadBeforeTheSwap() async throws {
+        let fetcher = MockAccountFetcher()
+        let swapper = MockSwapper()
+        let reads = SweptQuarks()
+        let reports = ReportRecorder()
+        let begin = ContinuousClock.now
+
+        let op = UsdcSweepOperation(
+            accountFetcher: fetcher,
+            swapper: swapper,
+            ownerKeyPair: .mock,
+            // Swaps done when the balance is read: zero means the read came first.
+            dollarsBalance: {
+                await reads.record(UInt64(await swapper.callCount))
+                return 2_500_000
+            },
+            onSweepCompleted: { report in await reports.record(report) }
+        )
+
+        await fetcher.setImmediateHandler {
+            try AccountInfo(.usdcAtaInfo(quarks: 6_990_000))
+        }
+        await op.start().value
+
+        #expect(await reads.values == [0])
+        let report = try #require(await reports.values.first)
+        #expect(report.owner == KeyPair.mock.publicKey)
+        #expect(report.quarks == 6_990_000)
+        #expect(report.dollarsBefore == 2_500_000)
+        #expect(report.startedAt >= begin)
     }
 
     // MARK: - Re-entry after completion
@@ -450,6 +483,11 @@ private actor MockSwapper: StatelessSwapping {
 private actor SweptQuarks {
     private(set) var values: [UInt64] = []
     func record(_ quarks: UInt64) { values.append(quarks) }
+}
+
+private actor ReportRecorder {
+    private(set) var values: [UsdcSweepOperation.Report] = []
+    func record(_ report: UsdcSweepOperation.Report) { values.append(report) }
 }
 
 private actor Counter {

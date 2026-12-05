@@ -705,6 +705,8 @@ final class SessionContainer {
     let usdcSweepOperation: UsdcSweepOperation
     /// The USDC deposit the user is waiting on, and its "You deposited" bill.
     let depositWait: DepositWait
+    /// Refreshes the balance until a swept deposit's credit shows, so the bill follows the credit.
+    let depositCredit: DepositCreditObserver
     let quickActionsController: QuickActionsController
     let conversationController: ConversationController
     let blocklistController: BlocklistController
@@ -877,14 +879,24 @@ final class SessionContainer {
         // Wired into AppDelegate.scenePhaseChanged(.active).
         let depositWait = DepositWait()
         self.depositWait = depositWait
+        // The bill waits for the credit: the observer refreshes the balance until the Dollars
+        // rise above what they were before the sweep.
+        let depositCredit = DepositCreditObserver(
+            wait: depositWait,
+            refresh: { [weak session] in try await session?.fetchBalance() },
+            dollarsBalance: { [weak session] in session?.balance(for: .usdf)?.quarks }
+        )
+        self.depositCredit = depositCredit
         self.usdcSweepOperation = UsdcSweepOperation(
             accountFetcher: client,
             swapper: client,
             ownerKeyPair: owner,
             timer: session.addMoneyTimer,
-            onSweepCompleted: { [weak session] sweptQuarks in
+            dollarsBalance: { [weak session] in await session?.balance(for: .usdf)?.quarks },
+            onSweepCompleted: { [weak session] report in
                 await session?.updatePostTransaction()
-                await depositWait.sweepLanded(usdcQuarks: sweptQuarks)
+                await depositWait.sweepLanded(usdcQuarks: report.quarks, dollarsBefore: report.dollarsBefore)
+                await depositCredit.start()
             }
         )
 
