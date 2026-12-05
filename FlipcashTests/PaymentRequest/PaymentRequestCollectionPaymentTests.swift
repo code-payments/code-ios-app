@@ -59,8 +59,7 @@ struct PaymentRequestCollectionPaymentTests {
                 server.intentReads += 1
                 return try server.intentResult.get()
             },
-            getPaidPayers: { _, _ in ([], 1) },
-            showsCollections: { true }
+            getPaidPayers: { _, _ in ([], 1) }
         )
     }
 
@@ -81,8 +80,6 @@ struct PaymentRequestCollectionPaymentTests {
             requests: requests,
             payer: payer,
             resolver: payer,
-            // Paying without Group Money's funding; PaymentRequestCollectionFundingTests covers it.
-            fundsCollections: { false },
             submissionTimeout: submissionTimeout
         )
         return (payment, requests, payer, container)
@@ -103,18 +100,6 @@ struct PaymentRequestCollectionPaymentTests {
         #expect(sent.intentID == (try PublicKey(intentID)))
         #expect(sent.paymentRequestID == requestID)
         #expect(sent.chatID == chat)
-    }
-
-    @Test("A balance short of the fixed amount sends nothing rather than a capped part of it")
-    func submit_shortBalance_neverUnderpays() async throws {
-        let server = Server(intentResult: .success(intentID))
-        let (payment, _, payer, container) = try await payment(server, amount: 150)
-
-        #expect(await payment.prepare() == .ready)
-        #expect(await payment.submit() == .failed)
-
-        #expect(payer.payments.isEmpty)
-        #expect(container.session.dialogItem?.title == "You're $50.00 Short")
     }
 
     @Test("NOT_OPEN shows Request Closed and opens no sheet")

@@ -3,7 +3,7 @@
 //  FlipcashTests
 //
 //  Phase 1 of the Group Money redesign: a two-tab shell (Groups, Money)
-//  behind the `.groupMoneyUI` beta flag. Frames: Groups (node 13729:413),
+//  as the home shell. Frames: Groups (node 13729:413),
 //  Money (node 13729:744). Written from the brief and the frames before the
 //  implementation, so each test pins an outcome rather than a mechanism.
 //
@@ -21,29 +21,6 @@ import FlipcashUI
 @Suite("Group Money shell spec")
 struct GroupMoneyShellSpecTests {
 
-    // MARK: - Flag
-
-    @Test("1.1 the flag exists under its stored name")
-    func flag_exists() {
-        #expect(BetaFlags.Option(rawValue: "groupMoneyUI") == .groupMoneyUI)
-    }
-
-    @Test("1.2 the flag starts on, so everyone gets the shell without choosing")
-    func flag_defaultsOn() {
-        #expect(BetaFlags.Option.groupMoneyUI.isOnByDefault)
-    }
-
-    @Test("1.3 the flag is a developer flag, not a public beta")
-    func flag_isDeveloper() {
-        #expect(BetaFlags.Option.groupMoneyUI.availability == .developer)
-    }
-
-    @Test("1.4 the flag has a title and a description for its toggle")
-    func flag_hasCopy() {
-        #expect(!BetaFlags.Option.groupMoneyUI.localizedTitle.isEmpty)
-        #expect(!BetaFlags.Option.groupMoneyUI.localizedDescription.isEmpty)
-    }
-
     // MARK: - Who sees it
 
     @Test("2.1 staff access: staff or a developer-unlocked device, nobody else")
@@ -54,39 +31,11 @@ struct GroupMoneyShellSpecTests {
         #expect(BetaFlags.hasStaffAccess(isStaff: true, accessGranted: true) == true)
     }
 
-    @Test("2.2 the toggle is hidden from a user who is neither staff nor unlocked")
-    func toggle_hiddenFromEveryoneElse() {
-        let options = BetaFlags.developerOptions(isStaff: false, accessGranted: false)
-        #expect(!options.contains(.groupMoneyUI))
-    }
-
-    @Test("2.3 the toggle is shown to staff on a device that is not unlocked")
-    func toggle_shownToStaff() {
-        let options = BetaFlags.developerOptions(isStaff: true, accessGranted: false)
-        #expect(options.contains(.groupMoneyUI))
-    }
-
-    @Test("2.4 the toggle is shown on a developer-unlocked device")
-    func toggle_shownWhenUnlocked() {
-        let options = BetaFlags.developerOptions(isStaff: false, accessGranted: true)
-        #expect(options.contains(.groupMoneyUI))
-    }
-
     @Test("2.5 an unlocked device still lists every developer flag it lists today")
     func toggle_unlockedKeepsTodaysFlags() {
         let options = BetaFlags.developerOptions(isStaff: false, accessGranted: true)
         #expect(options.contains(.vibrateOnScan))
         #expect(options.contains(.enableCoinbase))
-    }
-
-    @Test("2.7 the shell follows the flag alone: staff standing and the unlock do not gate it")
-    func shell_followsFlag() {
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: true) == true)
-    }
-
-    @Test("2.8 with the flag off, as a staff override leaves it, nobody gets the shell")
-    func shell_offWhenFlagOff() {
-        #expect(BetaFlags.showsGroupMoneyUI(isEnabled: false) == false)
     }
 
     // MARK: - Tab set
@@ -115,7 +64,7 @@ struct GroupMoneyShellSpecTests {
     @Test("3.8 flag on: the system bar holds Groups and Money alone, centred at their width")
     func groupMoney_systemBarIsCentredWithoutSearch() async throws {
         guard #available(iOS 26, *) else { return }
-        let (window, bar) = try await hostedTabBar(showsGroupMoney: true)
+        let (window, bar) = try await hostedTabBar()
         defer { window.isHidden = true }
         // The redesign draws each title into the item's image, so the name rides on the label.
         #expect(bar.items?.map(\.accessibilityLabel) == ["Groups", "Money"])
@@ -339,7 +288,7 @@ struct GroupMoneyShellSpecTests {
 
     @Test("8.1 flag on: the list's bar has no \"…\" and reads Groups in the leading slot")
     func groupsList_titleBarHasNoOverflow() async throws {
-        let (window, bar) = try await hostedChatListBar(GateFlags(showsGroupMoney: true)) {
+        let (window, bar) = try await hostedChatListBar(GateFlags()) {
             Self.barElement(labelled: "Groups", in: $0) != nil
         }
         defer { window.isHidden = true }
@@ -362,7 +311,7 @@ struct GroupMoneyShellSpecTests {
             NavigationStack { TipConversationsScreen(showsSearchButton: false) }
                 .environment(selection)
                 .environment(controller)
-                .environment(GateFlags(showsGroupMoney: true) as BetaFlags)
+                .environment(GateFlags() as BetaFlags)
                 .injectingEnvironment(from: try SessionContainer.makeTest(holdings: []))
                 .injectingEnvironment(from: Container.mock)
         )
@@ -396,7 +345,7 @@ struct GroupMoneyShellSpecTests {
         let window = try Self.hostWindow(
             HomeTabView()
                 .environment(controller)
-                .environment(GateFlags(showsGroupMoney: true, leftAligned: leftAligned) as BetaFlags)
+                .environment(GateFlags(leftAligned: leftAligned) as BetaFlags)
                 .injectingEnvironment(from: try SessionContainer.makeTest(holdings: []))
                 .injectingEnvironment(from: Container.mock)
         )
@@ -425,7 +374,7 @@ struct GroupMoneyShellSpecTests {
         let window = try Self.hostWindow(
             HomeTabView()
                 .environment(controller)
-                .environment(GateFlags(showsGroupMoney: true) as BetaFlags)
+                .environment(GateFlags() as BetaFlags)
                 .injectingEnvironment(from: sessionContainer)
                 .injectingEnvironment(from: Container.mock)
         )
@@ -447,7 +396,7 @@ struct GroupMoneyShellSpecTests {
         let window = try Self.hostWindow(
             HomeTabView()
                 .environment(controller)
-                .environment(GateFlags(showsGroupMoney: true) as BetaFlags)
+                .environment(GateFlags() as BetaFlags)
                 .injectingEnvironment(from: sessionContainer)
                 .injectingEnvironment(from: Container.mock)
         )
@@ -636,7 +585,7 @@ struct GroupMoneyShellSpecTests {
         let sessionContainer = try SessionContainer.makeTest(holdings: [])
         let window = try Self.hostWindow(
             HomeTabView()
-                .environment(GateFlags(showsGroupMoney: true) as BetaFlags)
+                .environment(GateFlags() as BetaFlags)
                 .injectingEnvironment(from: sessionContainer)
                 .injectingEnvironment(from: Container.mock)
         )
@@ -847,7 +796,7 @@ struct GroupMoneyShellSpecTests {
 
         #expect(!Self.customActionNames(of: avatar).contains("Switch Accounts"), "offered: \(Self.customActionNames(of: avatar))")
         // The avatar's hold calls this whatever the gate says.
-        container.appRouter.presentAccountSwitcher(gatedBy: GateFlags(showsGroupMoney: true, canSwitchAccounts: false))
+        container.appRouter.presentAccountSwitcher(gatedBy: GateFlags(canSwitchAccounts: false))
         #expect(container.appRouter.presentedSheet == nil)
     }
 
@@ -1023,7 +972,7 @@ struct GroupMoneyShellSpecTests {
 
 // MARK: - Hosted tab bar -
 
-/// Answers the shell's gate, the account-switching gate and every flag from what the test passes
+/// Answers the account-switching gate and every flag from what the test passes
 /// in, so a flag stored on the test host (other suites write them to `UserDefaults.standard`) does
 /// not reach a spec through this stand-in. A flag it is not given reads off; a spec that needs one
 /// on passes it. Code that reads `BetaFlags.shared` still gets the stored value.
@@ -1033,19 +982,13 @@ struct GroupMoneyShellSpecTests {
 /// `hasVisibleOptions`), `bindingFor(option:)` and `staffStanding(live:userID:)`.
 @MainActor
 private final class GateFlags: BetaFlags {
-    let showsGroupMoney: Bool
     let switchesAccounts: Bool
     let leftAligned: Bool
 
-    init(showsGroupMoney: Bool, canSwitchAccounts: Bool = false, leftAligned: Bool = false) {
-        self.showsGroupMoney = showsGroupMoney
+    init(canSwitchAccounts: Bool = false, leftAligned: Bool = false) {
         self.switchesAccounts = canSwitchAccounts
         self.leftAligned = leftAligned
         super.init()
-    }
-
-    override func showsGroupMoneyUI(isStaff: Bool) -> Bool {
-        showsGroupMoney
     }
 
     override func hasEnabled(_ option: Option) -> Bool {
@@ -1059,32 +1002,14 @@ private final class GateFlags: BetaFlags {
 
 extension GroupMoneyShellSpecTests {
 
-    /// Every flag stored on, as a test host can have them, then each of this file's stand-ins
-    /// given none of them.
-    @Test(
-        "8.33 the specs' flag stand-ins answer off for every flag they are not given, whatever the test host has stored",
-        arguments: ShellFlagStandIn.allCases
-    )
-    func standIns_ignoreStoredFlags(_ standIn: ShellFlagStandIn) throws {
+    /// Every flag stored on, as a test host can have them, then the stand-in given none of them.
+    @Test("8.33 the specs' flag stand-in answers off for every flag it is not given, whatever the test host has stored")
+    func standIn_ignoresStoredFlags() throws {
         try BetaFlags.withEveryOptionStored {
-            let flags = standIn.makeGivenNoFlags()
+            let flags = GateFlags()
             for option in BetaFlags.Option.allCases {
                 #expect(!flags.hasEnabled(option), "\(option)")
             }
-        }
-    }
-}
-
-/// This file's ``BetaFlags`` stand-ins, for the guard that none of them answers from the store.
-enum ShellFlagStandIn: CaseIterable {
-    case gateFlags
-    case flippableGateFlags
-
-    @MainActor
-    fileprivate func makeGivenNoFlags() -> BetaFlags {
-        switch self {
-        case .gateFlags: GateFlags(showsGroupMoney: false)
-        case .flippableGateFlags: FlippableGateFlags(gate: ShellGate(isOn: false))
         }
     }
 }
@@ -1094,11 +1019,11 @@ extension GroupMoneyShellSpecTests {
     /// `HomeTabView` in an iPhone-sized window, and the system tab bar it draws
     /// once every item in that bar is laid out. The caller hides the window.
     @available(iOS 26, *)
-    fileprivate func hostedTabBar(showsGroupMoney: Bool) async throws -> (UIWindow, UITabBar) {
+    fileprivate func hostedTabBar() async throws -> (UIWindow, UITabBar) {
         UIAccessibility.enableForHostedTests()
         let sessionContainer = try SessionContainer.makeTest(holdings: [])
         let view = HomeTabView()
-            .environment(GateFlags(showsGroupMoney: showsGroupMoney) as BetaFlags)
+            .environment(GateFlags() as BetaFlags)
             .injectingEnvironment(from: sessionContainer)
             .injectingEnvironment(from: Container.mock)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -1138,35 +1063,6 @@ extension GroupMoneyShellSpecTests {
 
 // MARK: - Hosted chat list -
 
-/// The shell's gate, flipped by a test while one view stays hosted.
-@MainActor
-@Observable
-private final class ShellGate {
-    var isOn: Bool
-    init(isOn: Bool) { self.isOn = isOn }
-}
-
-/// ``GateFlags`` whose answer follows a ``ShellGate``. Reading it inside a view's body tracks the
-/// gate, so a flip redraws the hosted view as a stored flag change would. Every flag reads off,
-/// whatever the test host has stored.
-@MainActor
-private final class FlippableGateFlags: BetaFlags {
-    let gate: ShellGate
-
-    init(gate: ShellGate) {
-        self.gate = gate
-        super.init()
-    }
-
-    override func showsGroupMoneyUI(isStaff: Bool) -> Bool {
-        gate.isOn
-    }
-
-    override func hasEnabled(_ option: Option) -> Bool {
-        false
-    }
-}
-
 extension GroupMoneyShellSpecTests {
 
     /// `HomeTabView` on its launch tab, Groups or Chat, and that list's navigation bar once
@@ -1203,7 +1099,6 @@ extension GroupMoneyShellSpecTests {
     fileprivate static func hostedMoney(
         activities count: Int,
         holdings: [SessionContainer.Holding] = [],
-        showsGroupMoney: Bool = true,
         canSwitchAccounts: Bool = false,
         leftAligned: Bool = false
     ) async throws -> (UIWindow, SessionContainer) {
@@ -1224,7 +1119,7 @@ extension GroupMoneyShellSpecTests {
         })
         let window = try hostWindow(
             HomeTabView()
-                .environment(GateFlags(showsGroupMoney: showsGroupMoney, canSwitchAccounts: canSwitchAccounts, leftAligned: leftAligned) as BetaFlags)
+                .environment(GateFlags(canSwitchAccounts: canSwitchAccounts, leftAligned: leftAligned) as BetaFlags)
                 .injectingEnvironment(from: sessionContainer)
                 .injectingEnvironment(from: Container.mock)
         )
@@ -1682,7 +1577,7 @@ extension GroupMoneyShellSpecTests {
         let window = try hostWindow(
             HomeTabView()
                 .environment(controller)
-                .environment(GateFlags(showsGroupMoney: true, leftAligned: leftAligned) as BetaFlags)
+                .environment(GateFlags(leftAligned: leftAligned) as BetaFlags)
                 .injectingEnvironment(from: sessionContainer)
                 .injectingEnvironment(from: Container.mock)
         )

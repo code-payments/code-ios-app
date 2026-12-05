@@ -162,70 +162,21 @@ struct PaymentRequestSpecTests {
         PaymentRequests(getChatPage: { _, _, _ in [] }, getRequest: { _ in throw ErrorGetPaymentRequest.unknown })
     }
 
-    private func deckItems(_ store: PaymentRequests, at now: Date) -> [PaymentRequestDeckItem] {
-        store.deckItems(for: chat, viewer: viewer, order: PaymentRequestDeckOrder(), copy: copy, now: now)
-    }
-
     private func timelineStatus(_ store: PaymentRequests, _ id: PaymentRequestID) -> String? {
         guard case .card(let card) = store.cardState(for: id, in: chat, sentBy: creator, copy: copy, now: now) else { return nil }
         return card.statusLine
     }
 
-    @Test("58: the last unpaid share is paid, so the request leaves the deck and the deck fades out")
-    func completingLeavesDeck() async throws {
+    @Test("58: the last unpaid share is paid, so the request's card reads Paid in full")
+    func completingReadsPaidInFull() {
         let store = emptyStore()
         store.ingest([request(id: 1, paid: 3)])
-        let before = deckItems(store, at: now)
-        #expect(before.count == 1)
-
-        let presence = PaymentRequestDeckPresence()
-        presence.update(before, completed: { _ in nil }, animates: true)
-        #expect(presence.isVisible)
-
         store.ingest([request(id: 1, paid: 4, status: .completed, closedAt: now, version: 2)])
-        let after = deckItems(store, at: now)
-        #expect(after.isEmpty)
-        #expect(timelineStatus(store, before[0].id) == "Paid in full")
-
-        // The completed card stays, its ring swept to full, before the deck fades out.
-        let completed = store.completedDeckItem(before[0].id, viewer: viewer, copy: copy, now: now)
-        #expect(completed?.card.fraction == 1)
-        presence.update(after, completed: { store.completedDeckItem($0, viewer: viewer, copy: copy, now: now) }, animates: true)
-        #expect(presence.held?.map(\.card.fraction) == [1])
-        #expect(presence.isVisible)
-
-        // Polled: the sweep's clock starts when its task first gets the main actor, which other
-        // suites in the same process can hold well past any fixed margin.
-        try await waitUntil(presence) { $0.held == nil }
-        #expect(!presence.isVisible)
+        #expect(timelineStatus(store, request(id: 1).id) == "Paid in full")
     }
 
-    @Test("58: under Reduce Motion the completed request leaves at once")
-    func completingLeavesWithoutMotion() {
-        let store = emptyStore()
-        store.ingest([request(id: 1, paid: 3)])
-        let presence = PaymentRequestDeckPresence()
-        presence.update(deckItems(store, at: now), completed: { _ in nil }, animates: true)
-        store.ingest([request(id: 1, paid: 4, status: .completed, closedAt: now, version: 2)])
-        presence.update(deckItems(store, at: now), completed: { store.completedDeckItem($0, viewer: viewer, copy: copy, now: now) }, animates: false)
-        #expect(presence.held == nil)
-        #expect(!presence.isVisible)
-    }
-
-    @Test("58: a closed or expired request leaves without holding its place")
-    func closedLeavesWithoutSweep() throws {
-        let store = emptyStore()
-        store.ingest([request(id: 1), request(id: 2, endsAt: now.addingTimeInterval(86_400))])
-        let previous = deckItems(store, at: now)
-        let live = Array(previous.dropFirst())
-        let held = try #require(PaymentRequestDeckPresence.holding(previous: previous, live: live, completed: { _ in nil }))
-        #expect(!held.sweeps)
-        #expect(held.items.map(\.id) == previous.map(\.id))
-        #expect(PaymentRequestDeckPresence.holding(previous: live, live: live, completed: { _ in nil }) == nil)
-    }
-
-    @Test("59: of OPEN, COMPLETED, CLOSED and EXPIRED, only the OPEN one is in the deck")
-    func onlyOpenInDeck() {
+    @Test("59: COMPLETED, CLOSED and EXPIRED requests keep their cards")
+    func endedKeepCards() {
         let store = emptyStore()
         let open = request(id: 1)
         let completed = request(id: 2, paid: 4, status: .completed, closedAt: now.addingTimeInterval(-3_600))
@@ -233,25 +184,18 @@ struct PaymentRequestSpecTests {
         let expired = request(id: 4, status: .expired, endsAt: now.addingTimeInterval(-3_600), closedAt: now.addingTimeInterval(-3_600))
         store.ingest([open, completed, closed, expired])
 
-        #expect(deckItems(store, at: now).map(\.id) == [open.id])
         #expect(timelineStatus(store, completed.id) == "Paid in full")
         #expect(timelineStatus(store, closed.id) != nil)
         #expect(timelineStatus(store, expired.id) == "Expired")
     }
 
-    @Test("60: the front card leaves at its ends_at and the other comes to the front")
-    func frontExpiresOnScreen() {
-        let store = emptyStore()
+    @Test("60: the next expiry is the soonest open request's ends_at")
+    func nextExpiryIsSoonest() {
         let endsAt = now.addingTimeInterval(90)
         let front = request(id: 1, endsAt: endsAt)
         let back = request(id: 2, endsAt: now.addingTimeInterval(86_400))
-        store.ingest([front, back])
 
-        #expect(deckItems(store, at: now).map(\.id) == [front.id, back.id])
-        // The deck wakes at ends_at itself, not at the next minute's refresh.
         #expect(GroupPaymentRequest.nextExpiry(of: [front, back], after: now) == endsAt)
-        #expect(deckItems(store, at: endsAt.addingTimeInterval(-1)).map(\.id) == [front.id, back.id])
-        #expect(deckItems(store, at: endsAt).map(\.id) == [back.id])
         #expect(GroupPaymentRequest.nextExpiry(of: [back], after: endsAt) == back.split?.endsAt)
     }
 
@@ -286,36 +230,6 @@ struct PaymentRequestSpecTests {
 
         #expect(owed.isOwed(by: viewer, at: now))
         #expect(!paid.isOwed(by: viewer, at: now))
-    }
-
-    @Test("24–25: every viewer gets the stack, and only a viewer who owes gets You owe and Pay")
-    @MainActor
-    func stackForEveryViewer() {
-        let store = PaymentRequests(getChatPage: { _, _, _ in [] }, getRequest: { _ in throw ErrorGetPaymentRequest.unknown })
-        store.ingest([request(id: 1, paid: 1)])
-        func front(for viewer: UUID) -> PaymentRequestDeckItem? {
-            store.deckItems(for: chat, viewer: viewer, order: PaymentRequestDeckOrder(), copy: copy, now: now).first
-        }
-
-        let owing = front(for: viewer)
-        #expect(owing?.owedShare != nil)
-        if case .owes = owing?.viewerStatus {} else { Issue.record("expected .owes, got \(String(describing: owing?.viewerStatus))") }
-
-        let asCreator = front(for: creator)
-        #expect(asCreator != nil)
-        #expect(asCreator?.owedShare == nil)
-        #expect(asCreator?.viewerStatus == .creator)
-
-        let outsider = front(for: UUID())
-        #expect(outsider != nil)
-        #expect(outsider?.owedShare == nil)
-        #expect(outsider?.viewerStatus == .noShare)
-
-        store.ingest([request(id: 1, paid: 2, version: 2)])
-        let paid = front(for: viewer)
-        #expect(paid != nil)
-        #expect(paid?.owedShare == nil)
-        if case .paid = paid?.viewerStatus {} else { Issue.record("expected .paid, got \(String(describing: paid?.viewerStatus))") }
     }
 
     @Test("27: dragging the stack up only pulls the front card a few points")

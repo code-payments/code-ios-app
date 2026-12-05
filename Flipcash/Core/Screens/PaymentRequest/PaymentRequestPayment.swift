@@ -98,7 +98,6 @@ final class PaymentRequestPayment {
     @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored private let fundingStore: CollectionFundingStore
     @ObservationIgnored private let fundingExecutor: CollectionFundingExecutor
-    @ObservationIgnored private let fundsCollections: () -> Bool
     @ObservationIgnored private let topUpper: any CollectionTopUpping
     @ObservationIgnored private let submissionTimeout: Duration
     @ObservationIgnored private var intentID: Data?
@@ -114,7 +113,6 @@ final class PaymentRequestPayment {
         swapper: (any CollectionSwapping)? = nil,
         topUpper: (any CollectionTopUpping)? = nil,
         fundingStore: CollectionFundingStore? = nil,
-        fundsCollections: (() -> Bool)? = nil,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         deliveryInterval: Duration = CollectionFundingExecutor.deliveryInterval,
         clock: @escaping () -> Date = Date.init
@@ -140,9 +138,6 @@ final class PaymentRequestPayment {
             coinbaseService: sessionContainer.coinbaseService,
             sweeper: sessionContainer.usdcSweepOperation
         )
-        self.fundsCollections = fundsCollections ?? {
-            BetaFlags.shared.showsGroupMoneyUI(isStaff: BetaFlags.shared.staffStanding(of: session))
-        }
         self.selectedBalance = sessionContainer.ratesController.resolveInitialBalance(mint: nil, session: session)
     }
 
@@ -194,9 +189,9 @@ final class PaymentRequestPayment {
 
     // MARK: - Collection funding -
 
-    /// Whether this payment converts other balances to cover a collection: Group Money only.
+    /// Whether this payment converts other balances to cover a collection.
     var fundsCollection: Bool {
-        request?.collection != nil && fundsCollections()
+        request?.collection != nil
     }
 
     /// How the payment would be funded from the balances held now, or nil when it can't be planned.

@@ -37,10 +37,10 @@ struct HomeTabBarAlignmentTests {
         #expect(BetaFlags.Option.leftAlignedTabBar.availability == .developer)
     }
 
-    @Test("the toggle is titled like its neighbours, says the bar turns small, and says it needs Group Money UI")
+    @Test("the toggle is titled like its neighbours, and says the bar turns small")
     func flag_copy() {
         #expect(BetaFlags.Option.leftAlignedTabBar.localizedTitle == "Left-Aligned Tab Bar")
-        #expect(BetaFlags.Option.leftAlignedTabBar.localizedDescription == "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center. Needs Group Money UI on.")
+        #expect(BetaFlags.Option.leftAlignedTabBar.localizedDescription == "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center.")
     }
 
     // MARK: - Who sees the toggle
@@ -50,28 +50,26 @@ struct HomeTabBarAlignmentTests {
         #expect(!BetaFlags.developerOptions(isStaff: false, accessGranted: false).contains(.leftAlignedTabBar))
     }
 
-    @Test("the toggle is shown to staff on a device that is not unlocked, right after Group Money UI")
-    func toggle_shownToStaff() throws {
+    @Test("the toggle is shown to staff on a device that is not unlocked")
+    func toggle_shownToStaff() {
         let options = BetaFlags.developerOptions(isStaff: true, accessGranted: false)
-        let groupMoney = try #require(options.firstIndex(of: .groupMoneyUI))
-        #expect(options.firstIndex(of: .leftAlignedTabBar) == groupMoney + 1, "\(options)")
+        #expect(options.contains(.leftAlignedTabBar), "\(options)")
     }
 
-    @Test("the toggle is shown on a developer-unlocked device, right after Group Money UI")
-    func toggle_shownWhenUnlocked() throws {
+    @Test("the toggle is shown on a developer-unlocked device")
+    func toggle_shownWhenUnlocked() {
         let options = BetaFlags.developerOptions(isStaff: false, accessGranted: true)
-        let groupMoney = try #require(options.firstIndex(of: .groupMoneyUI))
-        #expect(options.firstIndex(of: .leftAlignedTabBar) == groupMoney + 1, "\(options)")
+        #expect(options.contains(.leftAlignedTabBar), "\(options)")
     }
 
     // MARK: - Where the bar goes
 
-    @Test("shell on, flag off: the bar stays centred")
+    @Test("flag off: the bar stays centred")
     func placement_shellOnFlagOff() {
         #expect(HomeTabLayout.groupMoney.barAlignment(leftAligned: false) == .center)
     }
 
-    @Test("shell on, flag on: the bar goes to the leading edge")
+    @Test("flag on: the bar goes to the leading edge")
     func placement_shellOnFlagOn() {
         #expect(HomeTabLayout.groupMoney.barAlignment(leftAligned: true) == .leading)
     }
@@ -133,10 +131,10 @@ struct HomeTabBarAlignmentTests {
 
     // MARK: - System bar, hosted
 
-    @Test("system bar, flag off: Groups and Money draw it on the same frame, centred")
+    @Test("system bar, alignment off: Groups and Money draw it on the same frame, centred")
     func systemBar_flagOffCentredOnBothTabs() async throws {
         guard #available(iOS 26, *) else { return }
-        let host = try await HostedBar(flags: BarFlags(showsGroupMoney: true, leftAligned: false))
+        let host = try await HostedBar(flags: BarFlags(leftAligned: false))
         defer { host.close() }
 
         let groups = try await host.settledItems(selected: "Groups")
@@ -147,10 +145,10 @@ struct HomeTabBarAlignmentTests {
         #expect(abs(groups.midX - host.window.bounds.midX) <= 1, "items \(groups)")
     }
 
-    @Test("system bar, flag on: hidden on Groups and on Money, for the small bar")
+    @Test("system bar, alignment on: hidden on Groups and on Money, for the small bar")
     func systemBar_flagOnHidden() async throws {
         guard #available(iOS 26, *) else { return }
-        let host = try await HostedBar(flags: BarFlags(showsGroupMoney: true, leftAligned: true))
+        let host = try await HostedBar(flags: BarFlags(leftAligned: true))
         defer { host.close() }
 
         try await host.waitForSystemBar(hidden: true)
@@ -162,7 +160,7 @@ struct HomeTabBarAlignmentTests {
     @Test("system bar: a flip on and back off keeps the selected tab, and the tab content's bottom inset")
     func systemBar_flagFlipKeepsSelectionAndInset() async throws {
         guard #available(iOS 26, *) else { return }
-        let flags = BarFlags(showsGroupMoney: true, leftAligned: false)
+        let flags = BarFlags(leftAligned: false)
         let host = try await HostedBar(flags: flags)
         defer { host.close() }
         host.sessionContainer.appRouter.showTab(.wallet)
@@ -186,7 +184,7 @@ struct HomeTabBarAlignmentTests {
     @Test("the suite's flag stand-in answers off for every flag it is not given, whatever the test host has stored")
     func standIn_ignoresStoredFlags() throws {
         try BetaFlags.withEveryOptionStored {
-            let flags = AlignmentFlags(state: BarFlags(showsGroupMoney: false, leftAligned: false))
+            let flags = AlignmentFlags(state: BarFlags(leftAligned: false))
             for option in BetaFlags.Option.allCases {
                 #expect(!flags.hasEnabled(option), "\(option)")
             }
@@ -281,21 +279,19 @@ private struct HostedShellBar {
     }
 }
 
-/// The two gates the bar reads, flipped by a test while one view stays hosted. Reading them
+/// The alignment gate the bar reads, flipped by a test while one view stays hosted. Reading them
 /// inside a view's body tracks them, so a flip redraws the view as a stored flag change would.
 @MainActor
 @Observable
 private final class BarFlags {
-    var showsGroupMoney: Bool
     var leftAligned: Bool
 
-    init(showsGroupMoney: Bool, leftAligned: Bool) {
-        self.showsGroupMoney = showsGroupMoney
+    init(leftAligned: Bool) {
         self.leftAligned = leftAligned
     }
 }
 
-/// Answers the shell's gate and the alignment flag from ``BarFlags``, and every other flag off, so
+/// Answers the alignment flag from ``BarFlags``, and every other flag off, so
 /// a flag stored on the test host (other suites write them to `UserDefaults.standard`) does not
 /// reach this suite through this stand-in. The inherited members it does not override, such as
 /// `accessGranted`, and code that reads `BetaFlags.shared` still answer from the store.
@@ -306,10 +302,6 @@ private final class AlignmentFlags: BetaFlags {
     init(state: BarFlags) {
         self.state = state
         super.init()
-    }
-
-    override func showsGroupMoneyUI(isStaff: Bool) -> Bool {
-        state.showsGroupMoney
     }
 
     override func hasEnabled(_ option: Option) -> Bool {

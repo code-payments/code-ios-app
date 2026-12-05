@@ -88,8 +88,6 @@ final class PaymentRequests {
     @ObservationIgnored private let createCollectionRequest: CreateCollection
     @ObservationIgnored private let getPaymentIntentID: GetPaymentIntentID
     @ObservationIgnored private let getPaidPayers: GetPaidPayers
-    /// Whether the Group Money UI is on, which is what draws collections; read on every call.
-    @ObservationIgnored let showsCollections: @MainActor () -> Bool
     @ObservationIgnored private let closeRequest: Close
     @ObservationIgnored private let markPaidShare: MarkPaid
     @ObservationIgnored private let getPage: GetPage
@@ -112,7 +110,6 @@ final class PaymentRequests {
         createCollection: @escaping CreateCollection = { _, _, _ in throw Unconfigured() },
         getPaymentIntentID: @escaping GetPaymentIntentID = { _ in throw Unconfigured() },
         getPaidPayers: @escaping GetPaidPayers = { _, _ in throw Unconfigured() },
-        showsCollections: @escaping @MainActor () -> Bool = { false },
         close: @escaping Close = { _ in throw Unconfigured() },
         markPaid: @escaping MarkPaid = { _, _ in throw Unconfigured() },
         getPage: @escaping GetPage = { _, _, _, _ in throw Unconfigured() },
@@ -129,7 +126,6 @@ final class PaymentRequests {
         self.createCollectionRequest = createCollection
         self.getPaymentIntentID = getPaymentIntentID
         self.getPaidPayers = getPaidPayers
-        self.showsCollections = showsCollections
         self.closeRequest = close
         self.markPaidShare = markPaid
         self.getPage = getPage
@@ -202,18 +198,17 @@ final class PaymentRequests {
         requests[id]
     }
 
-    /// Whether this build draws `request`: a split, or a collection while the Group Money UI is on.
-    /// Anything else draws as unsupported in the transcript and stays out of the deck and timelines.
-    /// A drawable collection's "<amount> each", which names it on the chat list's "sent request for"
-    /// line; `nil` for a split, or for a collection while the Group Money flag is off.
+    /// A collection's "<amount> each", which names it on the chat list's "sent request for" line;
+    /// `nil` for a split.
     func collectionSubject(of id: PaymentRequestID, copy: PaymentRequestCopy) -> String? {
         guard let request = requests[id], request.collection != nil, isDrawable(request) else { return nil }
         return copy.collectionEach(request)
     }
 
+    /// Whether this build draws `request`: a split or a collection. Anything else draws as
+    /// unsupported in the transcript and stays out of the timelines.
     func isDrawable(_ request: GroupPaymentRequest) -> Bool {
-        if request.split != nil { return true }
-        return request.collection != nil && showsCollections()
+        request.split != nil || request.collection != nil
     }
 
     /// `conversationID`'s stored requests a transcript row may tap through to, keyed by id: splits
@@ -231,11 +226,10 @@ final class PaymentRequests {
         return timelines
     }
 
-    /// `conversationID`'s requests the deck shows to `viewer` as of `now`, in deck order: splits
-    /// only, and none while the Group Money UI is on, which reaches a request only from its bubble.
+    /// `conversationID`'s requests the deck shows to `viewer` as of `now`: none. The Group Money
+    /// UI reaches a request only from its bubble.
     func deck(for conversationID: ConversationID, viewer: UserID?, at now: Date) -> [GroupPaymentRequest] {
-        guard !showsCollections() else { return [] }
-        return GroupPaymentRequest.deckOrder(requests.values.filter { $0.chatID == conversationID && $0.split != nil }, viewer: viewer, at: now)
+        []
     }
 
     /// Drops the held requests, chat seals and refused-read marks of conversations the user has left,
