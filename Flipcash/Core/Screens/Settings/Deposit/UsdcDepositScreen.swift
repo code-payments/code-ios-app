@@ -174,7 +174,7 @@ struct UsdcDepositScreen: View {
     private var waiting: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                LoadingView(color: .textSecondary)
+                PulsingDot(color: .textWarning)
                     .accessibilityHidden(true)
                 Text("Waiting for Your Deposit")
                     .font(.appTextSmall)
@@ -213,6 +213,28 @@ struct UsdcDepositScreen: View {
             guard !Task.isCancelled else { return }
             copyState = .normal
         }
+    }
+}
+
+/// The 6pt status dot of the waiting row, pulsing slowly while the deposit is pending. It holds
+/// still under Reduce Motion.
+private struct PulsingDot: View {
+
+    let color: Color
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 6, height: 6)
+            .opacity(dimmed && !reduceMotion ? 0.3 : 1)
+            .animation(
+                reduceMotion ? nil : .easeInOut(duration: 1.2).repeatForever(autoreverses: true),
+                value: dimmed
+            )
+            .onAppear { dimmed = true }
     }
 }
 
