@@ -24,10 +24,9 @@ struct NewGroupFormLayout: Equatable {
     }
 
     let privacy: GroupPrivacy
-    let showsGroupMoney: Bool
 
     private var isShellForm: Bool {
-        showsGroupMoney && privacy == .private
+        privacy == .private
     }
 
     var title: String {

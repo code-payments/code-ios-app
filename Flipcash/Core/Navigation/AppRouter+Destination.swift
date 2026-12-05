@@ -114,11 +114,9 @@ extension AppRouter {
         /// Finding someone by their Flipcash handle, opened from the Chats tab.
         /// Distinct from `.username`, which claims the signed-in user's own.
         case usernameLookup
-        /// The list of ways to start a chat, pushed from the Chats tab's `+`.
-        case newChat
-        /// The "New Community Chat" form, opened from the New Chat screen.
+        /// The "New Community Chat" form.
         case newPublicGroup
-        /// The "New Group" form, opened from the New Chat screen.
+        /// The "New Group" form.
         case newPrivateGroup
         /// A tip DM conversation, pushed onto the `.tips` stack — from the
         /// Tips list or a tip-DM push notification.
@@ -197,7 +195,7 @@ extension AppRouter {
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw:
                 return .you
-            case .profileName, .profilePhoto, .tipcard, .usernameLookup, .newChat, .newPublicGroup, .newPrivateGroup,
+            case .profileName, .profilePhoto, .tipcard, .usernameLookup, .newPublicGroup, .newPrivateGroup,
                  .tipConversation, .tipConversationWithKeyboard, .chatMessage, .chatRequest, .userProfile, .chatProfile,
                  .editGroup, .editGroupName, .editGroupPicture, .editGroupCover,
                  .editGroupDescription, .editGroupBalanceRequirement, .archivedChats, .chatSearch, .requests, .joinRequests, .inviteLinks, .groupMembers, .groupInvite,
@@ -256,7 +254,6 @@ extension AppRouter {
             case .profilePhoto:                 "profilePhoto"
             case .tipcard:                      "tipcard"
             case .usernameLookup:               "usernameLookup"
-            case .newChat:                      "newChat"
             case .newPublicGroup:               "newPublicGroup"
             case .newPrivateGroup:              "newPrivateGroup"
             case .tipConversation:              "tipConversation"
@@ -335,7 +332,7 @@ extension AppRouter {
                  .changeDisplayName, .changeProfilePicture,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw,
-                 .profileName, .profilePhoto, .tipcard, .usernameLookup, .newChat, .newPublicGroup, .newPrivateGroup,
+                 .profileName, .profilePhoto, .tipcard, .usernameLookup, .newPublicGroup, .newPrivateGroup,
                  .archivedChats, .chatSearch, .requests, .groupInvite:
                 return nil
             }

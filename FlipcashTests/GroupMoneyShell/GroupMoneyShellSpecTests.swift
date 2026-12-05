@@ -432,23 +432,6 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.barElement(labelled: "New group", in: bar) != nil)
     }
 
-    @Test("8.2 flag off: the list keeps its \"…\" and draws no Chat title")
-    func chatList_titleBarKeepsOverflow() async throws {
-        let (window, bar) = try await hostedChatListBar(GateFlags(showsGroupMoney: false)) {
-            Self.barElement(labelled: "More", in: $0) != nil
-        }
-        defer { window.isHidden = true }
-        // The title stays on the item for the back button and VoiceOver; the bar doesn't draw it.
-        #expect(bar.topItem?.title == "Chat")
-        #expect(Self.titleLabels(in: bar).isEmpty, "centred titles: \(Self.titleLabels(in: bar))")
-        // Nor does the content: the only "Chat" left on screen is the tab, which is no header.
-        let headers = Self.elements(in: window).filter {
-            $0.accessibilityLabel == "Chat" && $0.accessibilityTraits.contains(.header)
-        }
-        #expect(headers.isEmpty, "Chat headers: \(headers.map(\.accessibilityFrame))")
-        #expect(Self.barElement(labelled: "Groups", in: bar) == nil)
-    }
-
     @Test("8.3 flag on: a row's long press ends with Select, which starts select mode with that row picked")
     func groupsList_rowMenuSelectPicksRow() async throws {
         let (controller, id) = try await Self.seededChatList()
@@ -476,22 +459,6 @@ struct GroupMoneyShellSpecTests {
                 // The shell removes the bar's centred title outside select mode; the count brings it back.
                 && Self.titleLabels(in: bar).map(\.text) == ["1 Selected"]
         }
-    }
-
-    @Test("8.4 flag off: a row's long press has no Select")
-    func chatList_rowMenuHasNoSelect() async throws {
-        let (controller, _) = try await Self.seededChatList()
-        let window = try Self.hostWindow(
-            NavigationStack { TipConversationsScreen(showsSearchButton: false) }
-                .environment(ChatSelection())
-                .environment(controller)
-                .environment(GateFlags(showsGroupMoney: false) as BetaFlags)
-                .injectingEnvironment(from: try SessionContainer.makeTest(holdings: []))
-                .injectingEnvironment(from: Container.mock)
-        )
-        defer { window.isHidden = true }
-        let menu = try await Self.rowMenu(in: window)
-        #expect(Self.actions(in: menu).map(\.title) == ["Mark as Unread", "Mute", "Archive"])
     }
 
     /// With `leftAligned` the small bar stands in for the system bar, so it has to leave with it:
@@ -524,31 +491,6 @@ struct GroupMoneyShellSpecTests {
         try await waitUntil(timeout: .seconds(30)) {
             window.layoutIfNeeded()
             return Self.visibleTabBar(in: window) == nil && Self.element(labelled: "Archive", in: window) != nil
-        }
-    }
-
-    @Test("8.6 one hosted list follows the gate on, off and on again")
-    func groupsList_followsGateFlips() async throws {
-        let (controller, _) = try await Self.seededChatList()
-        let gate = ShellGate(isOn: true)
-        let window = try Self.hostWindow(
-            HomeTabView()
-                .environment(controller)
-                .environment(FlippableGateFlags(gate: gate) as BetaFlags)
-                .injectingEnvironment(from: try SessionContainer.makeTest(holdings: []))
-                .injectingEnvironment(from: Container.mock)
-        )
-        defer { window.isHidden = true }
-        for isOn in [true, false, true] {
-            gate.isOn = isOn
-            try await waitUntil(timeout: .seconds(30)) {
-                window.layoutIfNeeded()
-                guard let bar = Self.navigationBar(in: window) else { return false }
-                return Self.barElement(labelled: isOn ? "Groups" : "More", in: bar) != nil
-                    && Self.barElement(labelled: isOn ? "More" : "Groups", in: bar) == nil
-            }
-            let menu = try await Self.rowMenu(in: window)
-            #expect(Self.actions(in: menu).map(\.title).contains("Select") == isOn, "gate \(isOn)")
         }
     }
 
@@ -688,7 +630,7 @@ struct GroupMoneyShellSpecTests {
 
         _ = try await Self.switchThroughBar(from: .groups, to: .money, in: window, capturing: header)
         let money = Self.pixels(in: header, of: window)
-        router.setPath([.newChat], on: .tips)
+        router.setPath([.newPrivateGroup], on: .tips)
         try await Self.settle(window)
 
         try Self.activateBarTab("Groups", in: window)
@@ -742,7 +684,7 @@ struct GroupMoneyShellSpecTests {
         }
         var instant = Transaction()
         instant.disablesAnimations = true
-        withTransaction(instant) { router.setPath([.newChat], on: .tips) }
+        withTransaction(instant) { router.setPath([.newPrivateGroup], on: .tips) }
         var covered = false
         while clock.now < switched.advanced(by: .milliseconds(520)) {
             window.layoutIfNeeded()
@@ -1238,21 +1180,6 @@ struct GroupMoneyShellSpecTests {
             tops.append(row.accessibilityFrame.minY)
         }
         #expect(tops == tops.sorted(), "\(Array(zip(order, tops)))")
-    }
-
-    @Test("8.32 flag off: Settings has no Currencies section")
-    func standardSettings_hasNoCurrenciesSection() async throws {
-        let (window, container) = try await Self.hostedMoney(activities: 0, showsGroupMoney: false)
-        defer { window.isHidden = true }
-        let router = container.appRouter
-
-        router.showTab(.tipCard)
-        try await waitUntil(timeout: .seconds(30)) { router.activeTabStack == .you }
-        router.push(.settings)
-
-        _ = try await Self.waitForElement(identified: "settings-notifications-row", in: window)
-        #expect(Self.element(identified: "settings-create-currency-row", in: window) == nil)
-        #expect(Self.element(identified: "settings-currency-leaderboard-row", in: window) == nil)
     }
 }
 

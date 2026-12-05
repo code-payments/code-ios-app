@@ -11,14 +11,9 @@ import Testing
 @Suite("Settings sections")
 struct SettingsSectionTests {
 
-    @Test("Without the Group Money shell, Settings lists no Currencies section")
-    func visible_withoutShell_hasNoCurrencies() {
-        #expect(SettingsSection.visible(showsGroupMoney: false) == [.security, .privacy, .advanced, .account])
-    }
-
-    @Test("With the Group Money shell, Currencies sits between Privacy and Advanced")
-    func visible_withShell_placesCurrenciesBetweenPrivacyAndAdvanced() {
-        #expect(SettingsSection.visible(showsGroupMoney: true) == [.security, .privacy, .currencies, .advanced, .account])
+    @Test("Currencies sits between Privacy and Advanced")
+    func visible_placesCurrenciesBetweenPrivacyAndAdvanced() {
+        #expect(SettingsSection.visible == [.security, .privacy, .currencies, .advanced, .account])
     }
 
     @Test("Create Your Own Currency comes before Currency Leaderboard")

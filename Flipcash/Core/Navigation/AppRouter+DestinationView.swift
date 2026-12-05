@@ -232,9 +232,6 @@ struct DestinationView: View {
         case .usernameLookup:
             UsernameLookupScreen()
 
-        case .newChat:
-            NewChatScreen()
-
         case .newPublicGroup:
             NewPublicGroupScreen()
 
