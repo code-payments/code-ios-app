@@ -213,3 +213,4 @@ private struct PendingDMPreview: View {
 #Preview("Draft") { PendingDMPreview(state: .idle) }
 #Preview("Starting") { PendingDMPreview(state: .starting) }
 #Preview("Not delivered") { PendingDMPreview(state: .failed) }
+#Preview("Not delivered, AX3") { PendingDMPreview(state: .failed).dynamicTypeSize(.accessibility3) }

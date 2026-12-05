@@ -390,3 +390,16 @@ private func previewSuggestion(_ currency: CurrencyCode, usdRate: Double) -> Usd
         UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.cad, usdRate: 1.38), currency: .cad), status: .notDelivered)
     }
 }
+
+#Preview("Request, no quote") {
+    NavigationStack {
+        UsdcDepositScreen(address: previewAddress, purpose: .request(nil, currency: .usd))
+    }
+}
+
+#Preview("Waiting, AX3") {
+    NavigationStack {
+        UsdcDepositScreen(address: previewAddress, purpose: .request(previewSuggestion(.cad, usdRate: 1.38), currency: .cad), status: .waiting)
+    }
+    .dynamicTypeSize(.accessibility3)
+}

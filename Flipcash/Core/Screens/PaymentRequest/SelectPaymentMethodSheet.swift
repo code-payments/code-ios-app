@@ -82,3 +82,12 @@ private func previewSheet(balanceLine: String?, requesterName: String?) -> some 
 #Preview("Long requester name") {
     previewSheet(balanceLine: nil, requesterName: "Maximiliana Alexandrovna Featherstonehaugh-Worthington")
 }
+
+#Preview("Deposit only") {
+    previewSheet(balanceLine: nil, requesterName: nil)
+}
+
+#Preview("AX3") {
+    previewSheet(balanceLine: "You have $4.20. Add $5.80 to pay.", requesterName: "Ted")
+        .dynamicTypeSize(.accessibility3)
+}
