@@ -251,6 +251,7 @@ struct PaymentRequestCollectionFundingTests {
         storesJeffyMetadata: Bool = false,
         fundsCollections: Bool = true,
         onrampOffered: Bool = true,
+        onrampSettled: Bool = true,
         currency: CurrencyCode = .usd,
         wireRate: Double = 1,
         holdsRate: Bool = true,
@@ -313,6 +314,7 @@ struct PaymentRequestCollectionFundingTests {
             fundingStore: fundingStore,
             fundsCollections: { fundsCollections },
             onrampOffered: { onrampOffered },
+            onrampSettled: { onrampSettled },
             submissionTimeout: submissionTimeout,
             deliveryInterval: .zero,
             clock: clock
@@ -763,6 +765,43 @@ struct PaymentRequestCollectionFundingTests {
         #expect(unquoted.usdRate == 1)
         #expect(f.payment.depositOffer(for: .covered) == nil)
         #expect(f.payment.depositOffer(for: .notOffered) == nil)
+    }
+
+    // MARK: - Onramp eligibility still loading (M15)
+
+    @Test("M15: while onramp eligibility is loading, nothing routes: no deposit sheet, no top-up, no pay sheet")
+    func loadingEligibilityDefersRouting() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, onrampSettled: false
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .failed)
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("M15: Add and Pay waits for eligibility too, so a loading onramp never reads as off")
+    func loadingEligibilityDefersTheInPlaceTopUp() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, onrampSettled: false
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.topUpInPlace(
+            requestID, topUpMicros: 10_000_000, sessionContainer: f.container, router: AppRouter(),
+            verified: { true }, refreshed: {}, payment: f.payment
+        )
+
+        guard case .prepared(.failed) = result else {
+            Issue.record("Expected the preparation to fail while eligibility loads, got \(result)")
+            return
+        }
+        #expect(f.topUpper.orders.isEmpty)
     }
 
     // MARK: - The send limit gates funding (M5)

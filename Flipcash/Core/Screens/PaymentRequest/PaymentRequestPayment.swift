@@ -122,6 +122,8 @@ final class PaymentRequestPayment {
     @ObservationIgnored private let fundingExecutor: CollectionFundingExecutor
     @ObservationIgnored private let fundsCollections: () -> Bool
     @ObservationIgnored private let onrampOffered: () -> Bool
+    /// Resolves the onramp's eligibility when it is still loading; false when it couldn't be.
+    @ObservationIgnored private let onrampSettled: () async -> Bool
     @ObservationIgnored private let topUpper: any CollectionTopUpping
     @ObservationIgnored private let submissionTimeout: Duration
     @ObservationIgnored private var intentID: Data?
@@ -139,6 +141,7 @@ final class PaymentRequestPayment {
         fundingStore: CollectionFundingStore? = nil,
         fundsCollections: (() -> Bool)? = nil,
         onrampOffered: (() -> Bool)? = nil,
+        onrampSettled: (() async -> Bool)? = nil,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         deliveryInterval: Duration = CollectionFundingExecutor.deliveryInterval,
         clock: @escaping () -> Date = Date.init
@@ -168,6 +171,8 @@ final class PaymentRequestPayment {
             BetaFlags.shared.showsGroupMoneyUI(isStaff: BetaFlags.shared.staffStanding(of: session))
         }
         self.onrampOffered = onrampOffered ?? { session.hasCoinbaseOnramp }
+        // An injected onramp answer is already final; only the session's own can still be loading.
+        self.onrampSettled = onrampSettled ?? (onrampOffered == nil ? { await session.settleOnrampEligibility() } : { true })
         self.selectedBalance = sessionContainer.ratesController.resolveInitialBalance(mint: nil, session: session)
     }
 
@@ -475,6 +480,13 @@ final class PaymentRequestPayment {
     }
 
     private func prepareCollection() async -> Preparation {
+        // Whether Apple Pay is offered picks the route (deposit, top-up or pay sheet), so a viewer
+        // whose eligibility is still loading waits for it rather than reading as "off". A debug
+        // override or an account grant already read applies at once and waits for nothing.
+        if fundsCollection, !(await onrampSettled()) {
+            showSendError()
+            return .failed
+        }
         do {
             intentID = try await requests.paymentIntentID(for: requestID)
         } catch let error as ErrorGetPaymentIntentID {
