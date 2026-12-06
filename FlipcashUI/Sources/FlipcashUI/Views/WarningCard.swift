@@ -7,12 +7,13 @@
 
 import SwiftUI
 
-/// A tappable warning card at the top of a list: a red mark, a title and subtitle, and a dismiss X.
+/// A tappable warning card in a list: a red mark, a title and subtitle, and a dismiss X.
 ///
-/// The card recipe is `UsernameProgressCard`'s: a `backgroundRow` fill with card corners. The
+/// The layout is the house checklist-card row: 16 pt padding, the mark in a 24 pt frame, 12 pt
+/// between columns and 4 pt between the lines, on a `backgroundRow` fill with card corners. The
 /// warning is carried by the `bannerError` mark, so the fill stays neutral. The whole card is the
-/// tap target with the house card press; the X sits over it with its own 44 pt target, so a tap on
-/// the X never reaches the card.
+/// tap target with the house card press; the X takes the trailing column but is laid over the card
+/// with its own 44 pt target, so a tap on the X never reaches the card.
 public struct WarningCard: View {
 
     private let title: String
@@ -38,14 +39,14 @@ public struct WarningCard: View {
 
     public var body: some View {
         Button(action: action) {
-            HStack(spacing: WarningCardMetrics.glyphGap) {
+            HStack(alignment: .top, spacing: 12) {
                 Image.system(.exclamationmark)
                     .font(.appTextLarge)
                     .foregroundStyle(Color.bannerError)
-                    .frame(width: WarningCardMetrics.glyphWidth)
+                    .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: WarningCardMetrics.lineGap) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         .font(.appTextMedium)
                         .foregroundStyle(Color.textMain)
@@ -54,14 +55,13 @@ public struct WarningCard: View {
                         .foregroundStyle(Color.textSecondary)
                 }
                 .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 0)
+                // The X's column; the X itself is laid over the card rather than inside its button.
+                Color.clear
+                    .frame(width: TrayMetrics.closeSize, height: 0)
             }
-            .padding(.leading, WarningCardMetrics.leadingInset)
-            // Room for the X, which is laid over the card rather than inside its button.
-            .padding(.trailing, TrayMetrics.closeHitSize)
-            .padding(.vertical, WarningCardMetrics.verticalInset)
-            .frame(maxWidth: .infinity, minHeight: WarningCardMetrics.minHeight, alignment: .leading)
+            .padding(16)
             .background(
                 Color.backgroundRow,
                 in: RoundedRectangle(cornerRadius: Metrics.buttonRadius, style: .continuous)
@@ -73,21 +73,9 @@ public struct WarningCard: View {
         .accessibilityHint(subtitle)
         .overlay(alignment: .trailing) {
             TrayCloseButton(accessibilityLabel: dismissLabel, action: dismiss)
-                .padding(.trailing, WarningCardMetrics.closeInset)
+                .padding(.trailing, 16)
         }
     }
-}
-
-/// The card's spacing, measured from the notifications card frame (node 14771:616).
-private enum WarningCardMetrics {
-    static let minHeight: CGFloat = 70
-    static let leadingInset: CGFloat = 14
-    static let verticalInset: CGFloat = 14
-    static let glyphWidth: CGFloat = 8
-    static let glyphGap: CGFloat = 12
-    static let lineGap: CGFloat = 3
-    /// The X's circle sits this far in from the card's trailing edge; its 44 pt target overhangs it.
-    static let closeInset: CGFloat = 12
 }
 
 #Preview("WarningCard") {
