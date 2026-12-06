@@ -197,6 +197,13 @@ class AccountManager {
         Keychain.accessKeyBackups = records
     }
 
+    /// Drops the account's Access Key backup record, so the owner reads as backed up again.
+    static func removeAccessKeyBackupRecord(for owner: PublicKey) {
+        var records = Keychain.accessKeyBackups ?? [:]
+        guard records.removeValue(forKey: owner.base58) != nil else { return }
+        Keychain.accessKeyBackups = records
+    }
+
     #if DEBUG
     /// Puts the account's record back to `.required`, past the never-replace rule, for device testing.
     static func debugResetAccessKeyBackupRecord(for owner: PublicKey) {

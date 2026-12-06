@@ -256,6 +256,7 @@ struct GroupMoneyOnboardingSpecTests {
         #expect(harness.container.accountManager.fetchCurrentUserAccount() == nil)
         let owner = DerivedKey.derive(using: .primary(), mnemonic: harness.viewModel.inflightMnemonic).keyPair.publicKey
         #expect(!OnboardingProgress.startedInGroupMoney(owner: owner))
+        #expect(AccountManager.accessKeyBackupRecord(for: owner) == nil)
     }
 
     @Test("1.6 while the account registers, Create and Log In do nothing")

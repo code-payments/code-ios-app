@@ -142,6 +142,7 @@ class OnboardingViewModel {
             // today's onboarding. A failure after the server registered the owner leaves that
             // account unreachable: the next Create mints a new key.
             OnboardingProgress.setStartedInGroupMoney(false, owner: owner)
+            AccountManager.removeAccessKeyBackupRecord(for: owner)
             isGroupMoneyFlow = false
             introDialogItem = Self.accountCreationError
             return
