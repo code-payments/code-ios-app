@@ -106,6 +106,7 @@ struct UsdcDepositScreen: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)
+                    .animation(.smooth(duration: 0.3), value: status)
                 }
                 .softScrollEdge(for: [.top, .bottom])
 
@@ -174,7 +175,7 @@ struct UsdcDepositScreen: View {
     }
 
     private var waiting: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 PulsingDot(color: .textWarning)
                     .accessibilityHidden(true)
@@ -205,9 +206,7 @@ struct UsdcDepositScreen: View {
     private func copyAddress() {
         UIPasteboard.general.string = address
         Analytics.addMoneyAddressCopied(mint: .usdc)
-        withAnimation(.smooth(duration: 0.3)) {
-            onCopy()
-        }
+        onCopy()
         copyState = .successText("Address Copied")
         copyResetTask?.cancel()
         copyResetTask = Task {
