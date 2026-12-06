@@ -383,13 +383,16 @@ final class SessionAuthenticator {
         return sessionContainer
     }
 
-    /// Feeds balance updates to the Access Key prompt, and asks for push after the first message
-    /// the server accepts (spec A2, B3).
+    /// Feeds balance updates to the Access Key prompt, returns its dismissal to the Groups root, and
+    /// asks for push after the first message the server accepts (spec A2, A6, B3).
     private func wireAccessKeyBackup(on sessionContainer: SessionContainer) {
         let accessKeyBackup = sessionContainer.accessKeyBackup
         let pushController = sessionContainer.pushController
         sessionContainer.session.observeBalanceHolding { [weak accessKeyBackup] holdsBalance in
             accessKeyBackup?.balanceDidChange(holdsBalance: holdsBalance)
+        }
+        accessKeyBackup.onPromptFinished = { [weak router = sessionContainer.appRouter] in
+            router?.showTab(.chat)
         }
         let firstMessageAsk = FirstMessagePushAsk()
         sessionContainer.conversationController.messageAccepted = { [weak accessKeyBackup, weak pushController] in

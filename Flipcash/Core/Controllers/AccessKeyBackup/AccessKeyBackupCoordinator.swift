@@ -36,6 +36,9 @@ final class AccessKeyBackupCoordinator {
     @ObservationIgnored private let store: any AccessKeyBackupStoring
     @ObservationIgnored private let now: () -> Date
 
+    /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
+    @ObservationIgnored var onPromptFinished: () -> Void = {}
+
     /// How long after a direct Apple Pay payment ends its balance refreshes still don't count.
     static let directPaymentTail: TimeInterval = 10
 
@@ -160,6 +163,8 @@ final class AccessKeyBackupCoordinator {
     /// The prompt finished its success state and leaves; push asks wait for the next foreground.
     func promptDidFinish() {
         guard isPresenting, record?.needsBackup != true else { return }
+        // Navigates while the cover still hides the tabs, so the user never sees the screen left.
+        onPromptFinished()
         isPresenting = false
         isForegroundArmed = false
         isAwaitingForegroundAfterPrompt = true

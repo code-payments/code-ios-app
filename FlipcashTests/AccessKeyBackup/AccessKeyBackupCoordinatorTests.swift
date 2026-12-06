@@ -209,6 +209,22 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(!coordinator.isPresenting)
     }
 
+    @Test("A6: finishing returns to the Groups root once, while the prompt still covers the tabs")
+    func finish_returnsToGroupsRoot() {
+        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        var coveredAtReturn: [Bool] = []
+        coordinator.onPromptFinished = { coveredAtReturn.append(coordinator.isPresenting) }
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false)
+
+        coordinator.promptDidFinish()
+        #expect(coveredAtReturn.isEmpty)
+
+        coordinator.recordBackup(method: .photos)
+        coordinator.promptDidFinish()
+        coordinator.promptDidFinish()
+        #expect(coveredAtReturn == [true])
+    }
+
     @Test("A6: the backup is stored before the success state ends")
     func recordBackup_writesImmediately() {
         let (coordinator, store) = makeCoordinator(stored: .requiredFunded)
