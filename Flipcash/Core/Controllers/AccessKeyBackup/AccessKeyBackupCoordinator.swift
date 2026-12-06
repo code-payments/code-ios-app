@@ -33,10 +33,13 @@ final class AccessKeyBackupCoordinator {
 
     @ObservationIgnored private var directPaymentHolds = 0
     @ObservationIgnored private var directPaymentTailEnd: Date?
+    @ObservationIgnored private var directPaymentTailCheck: Task<Void, Never>?
+    @ObservationIgnored private var lastHoldsBalance = false
     /// The signed-in account the record belongs to.
     @ObservationIgnored let owner: PublicKey
     @ObservationIgnored private let store: any AccessKeyBackupStoring
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let sleep: (TimeInterval) async -> Void
 
     /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
     @ObservationIgnored var onPromptFinished: () -> Void = {}
@@ -49,11 +52,13 @@ final class AccessKeyBackupCoordinator {
         owner: PublicKey,
         store: any AccessKeyBackupStoring = KeychainAccessKeyBackupStore(),
         startedInGroupMoney: Bool,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     ) {
         self.owner = owner
         self.store = store
         self.now = now
+        self.sleep = sleep
 
         let stored = store.record(for: owner)
         let migrated = AccessKeyBackupPolicy.migrated(stored, startedInGroupMoney: startedInGroupMoney)
@@ -129,6 +134,7 @@ final class AccessKeyBackupCoordinator {
 
     /// Latches funding from a balance update, outside a direct Apple Pay payment.
     func balanceDidChange(holdsBalance: Bool) {
+        lastHoldsBalance = holdsBalance
         let updated = AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance, inDirectPayment: isInDirectPayment)
         guard updated != record, let updated else { return }
         store.setRecord(updated, for: owner)
@@ -160,12 +166,31 @@ final class AccessKeyBackupCoordinator {
     /// A direct Apple Pay request payment started; its balance passes through without counting.
     func beginDirectPayment() {
         directPaymentHolds += 1
+        directPaymentTailCheck?.cancel()
+        directPaymentTailCheck = nil
     }
 
-    /// Ends a hold from ``beginDirectPayment()``, which keeps suppressing for ``directPaymentTail``.
+    /// Ends a hold from ``beginDirectPayment()``, which keeps suppressing for ``directPaymentTail``;
+    /// when the last tail ends, the latest balance is checked again.
     func endDirectPayment() {
         directPaymentHolds = max(0, directPaymentHolds - 1)
         directPaymentTailEnd = now().addingTimeInterval(Self.directPaymentTail)
+        directPaymentTailCheck?.cancel()
+        directPaymentTailCheck = nil
+        guard directPaymentHolds == 0 else { return }
+        directPaymentTailCheck = Task { [weak self, sleep] in
+            await sleep(Self.directPaymentTail)
+            guard !Task.isCancelled else { return }
+            self?.directPaymentTailDidEnd()
+        }
+    }
+
+    /// Money that arrived during the payment and is still held counts once the tail ends.
+    private func directPaymentTailDidEnd() {
+        guard directPaymentHolds == 0 else { return }
+        directPaymentTailCheck = nil
+        directPaymentTailEnd = nil
+        balanceDidChange(holdsBalance: lastHoldsBalance)
     }
 
     /// The Access Key was backed up; the flag is written at once so a kill during the success
