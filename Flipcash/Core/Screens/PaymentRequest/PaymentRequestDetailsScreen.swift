@@ -74,7 +74,7 @@ struct PaymentRequestDetailsScreen: View {
             payFlow.payAnotherWay = {
                 payAnotherWayDM.map { dm in { chosenMethod = .payAnotherWay(dm); actOnChosenMethod() } }
             }
-            payFlow.attach(requestID, sessionContainer: sessionContainer)
+            await payFlow.attach(requestID, sessionContainer: sessionContainer)
         }
         .dialog(item: $dialogItem)
         .sheet(item: $verificationViewModel.cancellingOnDismiss()) { viewModel in
@@ -532,9 +532,15 @@ final class PaymentRequestPayFlow {
     }
 
     /// Builds the payment for `requestID` ahead of a tap, so the Request screen's button can read
-    /// how the payment would be funded.
-    func attach(_ requestID: PaymentRequestID, sessionContainer: SessionContainer) {
-        _ = payment(for: requestID, sessionContainer: sessionContainer)
+    /// how the payment would be funded. The plan prices only at the wire rate, which a rate read
+    /// back from the database lacks, so the proof's is held as well. `payment` replaces the payment
+    /// the flow would build, for tests.
+    func attach(
+        _ requestID: PaymentRequestID,
+        sessionContainer: SessionContainer,
+        payment injected: PaymentRequestPayment? = nil
+    ) async {
+        await payment(for: requestID, sessionContainer: sessionContainer, injected: injected).holdWireRate()
     }
 
     /// The Request screen's button when no balance funds the collection, so the button adds the

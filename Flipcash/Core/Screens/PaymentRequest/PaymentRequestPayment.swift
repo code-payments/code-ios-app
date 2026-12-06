@@ -250,21 +250,45 @@ final class PaymentRequestPayment {
 
     /// The planner's inputs from the balances held now, or nil when the collection can't be planned.
     private var fundingInputs: FundingInputs? {
-        guard let fiat = requestFiat, let rate = ratesController.rate(for: fiat.currency) else { return nil }
-        return fundingInputs(fiat: fiat, rate: rate, usdRate: usdRate(for: fiat.currency, cached: rate))
+        guard let fiat = requestFiat, let rate = ratesController.rate(for: fiat.currency),
+              let usdRate = wireUsdRate(for: fiat.currency) else { return nil }
+        return fundingInputs(fiat: fiat, rate: rate, usdRate: usdRate)
     }
 
     /// The rate the plan restates balances at: one for USD, else the wire double, from the cached
-    /// rate or the one held since the last prepare or quote, else the cached rate's own value.
-    private func usdRate(for currency: CurrencyCode, cached: Rate) -> Double {
+    /// rate or the one held since the last prepare or quote. Nil when neither has one: a rate
+    /// rehydrated from the database has no wire double, and a figure priced from its decimal
+    /// would differ from the one the server checks, so nothing is planned at it.
+    private func wireUsdRate(for currency: CurrencyCode) -> Double? {
         if currency == .usd { return 1 }
-        if let wire = cached.wireValue { return wire }
+        if let wire = ratesController.rate(for: currency)?.wireValue { return wire }
         if let held = heldWireRate, held.currency == currency { return held.usdRate }
-        return cached.exchangeRate
+        return nil
+    }
+
+    /// Whether the plan is missing only because no wire rate is held for the request's currency.
+    private var lacksWireRate: Bool {
+        guard let currency = requestFiat?.currency else { return false }
+        return wireUsdRate(for: currency) == nil
+    }
+
+    /// Whether the balances pay `fiat` with nothing added. The plan decides when there is one.
+    /// With no wire rate there's none, so this runs the swipe's own funds gate on the paying
+    /// currency's balance, with the cached rate in place of the pin it would price at; no
+    /// conversion from another balance is counted, since that needs the plan.
+    private func coversWithoutTopUp(_ fiat: FiatAmount) -> Bool {
+        if let plan = fundingPlan { return plan.payableWithoutTopUp }
+        guard lacksWireRate, let rate = ratesController.rate(for: fiat.currency), rate.fx > 0 else { return false }
+        let lastPaid = fundingStore.lastPaidCurrency.flatMap { try? PublicKey(base58: $0) }
+        guard let stored = session.balance(for: pickedCurrency ?? lastPaid ?? .usdf) else { return false }
+        let balance = ExchangedBalance(stored: stored, exchangedFiat: stored.computeExchangedValue(with: rate))
+        guard let entered = balance.enteredFiat(for: fiat.value, rate: rate),
+              case .sufficient = session.hasSufficientFunds(for: entered) else { return false }
+        return true
     }
 
     /// Reads and holds the request currency's wire rate for the plan.
-    private func holdWireRate() async {
+    func holdWireRate() async {
         guard let currency = requestFiat?.currency, currency != .usd,
               let wire = await ratesController.wireRate(for: currency) else { return }
         heldWireRate = (currency, wire)
@@ -330,9 +354,9 @@ final class PaymentRequestPayment {
     func depositQuote() async -> DepositQuoteResult {
         guard !offersOnramp, let fiat = requestFiat else { return .notOffered }
         let quote = await quotedDeposit(for: fiat)
-        // With no figure to quote, the deposit is offered only when the plan at the rate held now
-        // falls short. A balance that already covers the request pays from the swipe sheet.
-        if quote == .unavailable, fundingPlan?.payableWithoutTopUp == true { return .covered }
+        // With no figure to quote, the deposit is offered only when the balances fall short. A
+        // balance that already covers the request pays from the swipe sheet.
+        if quote == .unavailable, coversWithoutTopUp(fiat) { return .covered }
         return quote
     }
 
@@ -679,6 +703,11 @@ final class PaymentRequestPayment {
             showSendError()
             return .failed
         }
+        await holdWireRate()
+        guard !lacksWireRate else {
+            showRateUnavailable()
+            return .failed
+        }
         guard let plan = fundingPlan else {
             showInsufficientFunds(shortfall: nil)
             return .failed
@@ -877,6 +906,13 @@ final class PaymentRequestPayment {
             return .failed
         }
         guard !exceedsSendLimit(fiat) else { return .failed }
+        // The plan prices only at the wire rate. A proof that arrived since the sheet opened gives
+        // one; with none still, the pin the payment needs is missing too.
+        await holdWireRate()
+        guard !lacksWireRate else {
+            showRateUnavailable()
+            return .failed
+        }
 
         let funding = await fundingExecutor.fund(requestID, currency: fiat.currency, plan: { self.fundingPlan })
         logger.info("Collection funding finished", metadata: [
@@ -978,10 +1014,7 @@ final class PaymentRequestPayment {
                 reason: "No fresh rate at request payment",
                 metadata: ["mint": mint.base58]
             )
-            session.dialogItem = .error(
-                title: "Rate Unavailable",
-                subtitle: "Couldn't get a fresh rate. Please try again."
-            )
+            showRateUnavailable()
             return .failed
         }
 
@@ -1211,6 +1244,13 @@ final class PaymentRequestPayment {
         session.dialogItem = .error(
             title: "Couldn't Send",
             subtitle: "We couldn't complete the transfer. Please try again."
+        )
+    }
+
+    private func showRateUnavailable() {
+        session.dialogItem = .error(
+            title: "Rate Unavailable",
+            subtitle: "Couldn't get a fresh rate. Please try again."
         )
     }
 }

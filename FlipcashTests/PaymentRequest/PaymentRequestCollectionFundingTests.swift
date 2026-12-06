@@ -265,12 +265,16 @@ struct PaymentRequestCollectionFundingTests {
         if let jeffy {
             holdings.append(SessionContainer.Holding(mint: Self.jeffyMint, quarks: jeffy))
         }
+        // The limit is held for USD and for the request's currency, so a payment in either can go out.
         let limits = sendLimit.map { value -> Limits in
-            let limit = FiatAmount(value: value, currency: .usd)
+            let sendLimit = { (currency: CurrencyCode) -> SendLimit in
+                let limit = FiatAmount(value: value, currency: currency)
+                return SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)
+            }
             return Limits(
                 sinceDate: .now,
                 fetchDate: .now,
-                sendLimits: [.usd: SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)]
+                sendLimits: Dictionary(uniqueKeysWithValues: Set([.usd, currency]).map { ($0, sendLimit($0)) })
             )
         }
         let container = try SessionContainer.makeTest(
@@ -794,6 +798,116 @@ struct PaymentRequestCollectionFundingTests {
         let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
 
         expectUnquotedDeposit(result)
+    }
+
+    /// CAD 28.65 over $20 of Dollars at a CAD rate of 1.4325 the cache rehydrated from the database,
+    /// with no verified proof behind it, so the app holds no wire rate.
+    private func rehydratedRateFixture(dollars: UInt64 = 20_000_000) async throws -> Fixture {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 28.65, dollars: dollars, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        f.container.ratesController.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(await f.container.ratesController.wireRate(for: .cad) == nil)
+        return f
+    }
+
+    @Test("With no wire rate nothing is planned, so no shortfall shows, and a balance that covers the request opens the sheet")
+    func noWireRatePlansNothingAndCoveredOpensTheSheet() async throws {
+        let f = try await rehydratedRateFixture()
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(f.payment.fundingPlan == nil)
+        #expect(f.payment.fundingSheet == nil)
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("With no wire rate a balance one cent short of the request gets the unquoted deposit")
+    func noWireRateAndACentShortOffersTheUnquotedDeposit() async throws {
+        // $19.99 at 1.4325 is CAD 28.635675, short of 28.65 by more than half a cent.
+        let f = try await rehydratedRateFixture(dollars: 19_990_000)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+        #expect(f.payment.fundingPlan == nil)
+    }
+
+    @Test("A swipe with still no wire rate says the rate is unavailable and moves nothing")
+    func noWireRateSwipeSaysRateUnavailable() async throws {
+        let f = try await rehydratedRateFixture()
+        let flow = PaymentRequestPayFlow()
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+
+        #expect(await f.payment.submit() == .failed)
+
+        #expect(f.container.session.dialogItem?.title == "Rate Unavailable")
+        #expect(f.swapper.submitted.isEmpty)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("A proof that arrives before the swipe prices the plan at its wire rate, and the swipe pays")
+    func proofBeforeTheSwipePays() async throws {
+        let f = try await rehydratedRateFixture()
+        let flow = PaymentRequestPayFlow()
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+        let rates = f.container.ratesController
+        await rates.verifiedProtoService.saveRates([
+            .freshRate(currencyCode: "USD", rate: 1.0),
+            .freshRate(currencyCode: "CAD", rate: 1.4325),
+        ])
+        // Only the proof holds the wire rate: the cache it also publishes to is put back to the
+        // rate read from the database.
+        try await waitUntil { rates.rate(for: .cad)?.wireValue != nil }
+        rates.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(f.payment.fundingPlan == nil)
+
+        #expect(await f.payment.submit() == .success)
+
+        #expect(f.payer.payments.count == 1)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("The Request screen's button adds the money when only the proof holds the wire rate")
+    func requestButtonPlansAtTheProofsWireRate() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 28.65, dollars: nil, jeffy: nil,
+            currency: .cad, holdsRate: false
+        )
+        let rates = f.container.ratesController
+        await rates.verifiedProtoService.saveRates([
+            .freshRate(currencyCode: "USD", rate: 1.0),
+            .freshRate(currencyCode: "CAD", rate: 1.4325),
+        ])
+        // The proof also publishes into the cache; once it has, the cache is put back to a rate
+        // read from the database, which carries no wire double.
+        try await waitUntil { rates.rate(for: .cad)?.wireValue != nil }
+        rates.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(rates.rate(for: .cad)?.wireValue == nil)
+        #expect(await rates.wireRate(for: .cad) == 1.4325)
+        let flow = PaymentRequestPayFlow()
+
+        await flow.attach(requestID, sessionContainer: f.container, payment: f.payment)
+
+        #expect(f.payment.fundingPlan != nil)
+        #expect(flow.inPlaceTopUp(for: requestID) != nil)
     }
 
     @Test("M12: only an unavailable quote becomes the unquoted deposit")
