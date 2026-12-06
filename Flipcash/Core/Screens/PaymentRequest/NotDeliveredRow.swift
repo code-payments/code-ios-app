@@ -12,7 +12,7 @@ import FlipcashUI
 struct NotDeliveredRow: View {
 
     let retry: () -> Void
-    /// True while a retry runs: the row dims and ignores taps until it ends.
+    /// True while a retry runs: the row ignores taps until it ends, and `.pressable` dims it.
     var isRetrying = false
 
     var body: some View {
@@ -25,6 +25,5 @@ struct NotDeliveredRow: View {
         }
         .buttonStyle(.pressable)
         .disabled(isRetrying)
-        .opacity(isRetrying ? 0.5 : 1)
     }
 }
