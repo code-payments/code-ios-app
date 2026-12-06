@@ -259,10 +259,10 @@ extension UsdcDepositScreen {
     }
 
     /// The screen for the owner's USDC deposit address while paying a request. It shows `deposit`
-    /// until the address is copied. A copy reads the rate again through `requote`, which answers
-    /// with the deposit to use in its place when the rate moved, or `nil` to keep the one held. The
-    /// card then shows the new amount and the wait is armed at the new rate, so what the payer
-    /// sees is what the bill restates against.
+    /// until the address is copied. A copy quotes again through `requote`, from the wallet and the
+    /// rate as they stand, which answers with the deposit to use in its place when either changed,
+    /// or `nil` to keep the one held. The card then shows the new amount and the wait is armed at
+    /// the new rate, so what the payer sees is what the bill restates against.
     static func owner(
         _ container: SessionContainer,
         deposit: RequestDeposit,

@@ -1274,7 +1274,7 @@ struct PaymentRequestCollectionFundingTests {
 
     // MARK: - One quote snapshot (M6)
 
-    @Test("M6: at Copy the quote is read again and replaced only when the wire rate changed bit for bit")
+    @Test("M6: at Copy the quote is read again, kept when nothing changed and replaced when the wire rate moved by even one ulp")
     func requoteAtCopyFollowsTheWireRate() async throws {
         let f = try await fixture(
             Server(intentResult: .success(intentID)),
@@ -1300,6 +1300,31 @@ struct PaymentRequestCollectionFundingTests {
         let moved = try #require(await f.payment.refreshedDepositQuote(after: afterUlp))
         #expect(moved.usdRate == 2)
         #expect(moved.suggestion != held.suggestion)
+    }
+
+    @Test("M6: at Copy the quote follows the wallet too: a balance that dropped since the card opened raises the amount at the same rate")
+    func requoteAtCopyFollowsTheBalance() async throws {
+        // CAD 10 at 1.25 is $8; $5 of Dollars is held when the card opens.
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 5_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.25
+        )
+        guard case .offer(let held) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+        let heldMicros = try #require(held.suggestion?.usdcMicros)
+
+        // $4 is spent elsewhere before Copy; the rate hasn't moved.
+        try Self.store([.usdf: 1_000_000], in: f.container)
+        #expect(await f.container.ratesController.wireRate(for: .cad) == held.usdRate)
+
+        let fresh = try #require(await f.payment.refreshedDepositQuote(after: held))
+        #expect(fresh.usdRate == held.usdRate)
+        #expect(fresh.currency == .cad)
+        // The $4 that left is now part of the shortfall.
+        #expect(fresh.suggestion?.usdcMicros == heldMicros + 4_000_000)
     }
 
     @Test("A top-up adds the drawn amount, then pays once when the Dollars land, with no second confirmation")

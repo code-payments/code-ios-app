@@ -410,13 +410,14 @@ final class PaymentRequestPayment {
     }
 
     /// The quote to use in place of `held`, which is the one on the Deposit USDC card, once the
-    /// address is copied: `nil` while the wire rate the app holds is bit for bit the one `held` used,
-    /// or when no offer comes out of the new rate. This only re-reads the rate the app already holds;
-    /// it fetches nothing.
+    /// address is copied. The quote is always made again from the wallet and the wire rate as they
+    /// stand, so a balance spent or a rate moved since the card opened both reach the armed amount.
+    /// `nil` when the new quote is `held` itself, or when it offers no deposit (now covered, or no
+    /// longer priced): `held` is then kept whole, figures and rate together, as Android's
+    /// `CollectionFundingPlanner.refreshed` keeps its request. This only re-reads the rate the app
+    /// already holds; it fetches nothing.
     func refreshedDepositQuote(after held: RequestDeposit) async -> RequestDeposit? {
-        guard let fresh = await ratesController.wireRate(for: held.currency),
-              fresh.bitPattern != held.usdRate.bitPattern,
-              case .offer(let deposit) = await depositQuote() else { return nil }
+        guard case .offer(let deposit) = await depositQuote(), deposit != held else { return nil }
         return deposit
     }
 
