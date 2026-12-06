@@ -191,11 +191,18 @@ final class CollectionFundingStore: AccessKeyHoldStoring {
 
     // MARK: - Access Key holds -
 
-    /// Every pass-through payment hold stored for `account`, oldest start first.
-    func accessKeyHolds(account: String) -> [AccessKeyHold] {
-        holds.values
-            .compactMap { try? JSONDecoder().decode(AccessKeyHold.self, from: $0) }
-            .filter { $0.account == account }
+    /// The stored hold entries can't be read back.
+    struct UnreadableHolds: Error {}
+
+    /// Every pass-through payment hold stored for `account`, oldest start first; throws when the
+    /// entries or one of `account`'s holds can't be read, so a bad read never reads as no holds.
+    func accessKeyHolds(account: String) throws -> [AccessKeyHold] {
+        let stored = defaults.object(forKey: holdsKey)
+        guard stored == nil || stored is [String: Data] else { throw UnreadableHolds() }
+        let prefix = "\(account)|"
+        return try holds
+            .filter { $0.key.hasPrefix(prefix) }
+            .map { try JSONDecoder().decode(AccessKeyHold.self, from: $0.value) }
             .sorted { $0.start < $1.start }
     }
 

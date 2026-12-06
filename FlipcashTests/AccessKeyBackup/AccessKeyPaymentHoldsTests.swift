@@ -36,8 +36,9 @@ struct AccessKeyPaymentHoldsTests {
 
         /// The stored hold for `requestID`.
         func stored(_ requestID: PaymentRequestID) -> AccessKeyHold? {
-            store.accessKeyHolds(account: AccessKeyPaymentHoldsTests.account.base58)
-                .first { $0.requestID == requestID.data }
+            store.holds.values.first {
+                $0.account == AccessKeyPaymentHoldsTests.account.base58 && $0.requestID == requestID.data
+            }
         }
     }
 
@@ -175,7 +176,7 @@ struct AccessKeyPaymentHoldsTests {
     }
 
     @Test("Row 3f: resolving one account's hold never ends another account's or request's")
-    func row3f_holdsAreIndependent() async {
+    func row3f_holdsAreIndependent() async throws {
         let store = MemoryAccessKeyHoldStore()
         let clock = Clock()
         let a = make(store: store, clock: clock)
@@ -190,7 +191,7 @@ struct AccessKeyPaymentHoldsTests {
         #expect(a.holds.isHolding)
         #expect(a.stored(Self.requestB)?.isOpen == true)
         #expect(b.holds.isHolding)
-        #expect(store.accessKeyHolds(account: PublicKey.usdcAuthority.base58).count == 1)
+        #expect(try store.accessKeyHolds(account: PublicKey.usdcAuthority.base58).count == 1)
     }
 
     @Test("A request refresh made by a resolve attempt doesn't start a second attempt")
@@ -382,6 +383,57 @@ struct AccessKeyPaymentHoldsTests {
         let relaunched = relaunch(h)
 
         #expect(relaunched.holds.isHolding)
+    }
+
+    @Test("A hold read that fails at launch holds, owes nothing, and reads again on the next foreground")
+    func relaunch_failedRead_holdsUntilReadSucceeds() async {
+        let h = make()
+        h.server.balanceResult = [5]
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        h.store.failsReads = true
+
+        let relaunched = relaunch(h)
+        #expect(relaunched.holds.isHolding)
+
+        await relaunched.holds.appDidBecomeActive()
+        await relaunched.sleeper.wakeAll()
+        #expect(relaunched.holds.isHolding)
+        #expect(h.server.feedCursors.isEmpty)
+        #expect(h.prompts.count == 0)
+
+        h.store.failsReads = false
+        await relaunched.holds.appDidBecomeActive()
+        await relaunched.sleeper.wakeAll()
+        #expect(h.prompts.count == 1)
+        #expect(!relaunched.holds.isHolding)
+    }
+
+    @Test("A hold begun while the stored holds are unread is kept beside them once the read succeeds")
+    func failedRead_holdBegunMeanwhile_merged() async {
+        let h = make()
+        h.holds.begin(Self.requestA)
+        h.store.failsReads = true
+        let relaunched = relaunch(h)
+
+        relaunched.holds.begin(Self.requestB)
+        h.store.failsReads = false
+        await relaunched.holds.appDidBecomeActive()
+
+        #expect(Set(relaunched.holds.holds.map(\.requestID)) == [Self.requestA.data, Self.requestB.data])
+    }
+
+    @Test("A successful read of no holds stops holding")
+    func failedRead_thenEmptyRead_stopsHolding() async {
+        let h = make()
+        h.store.failsReads = true
+        let relaunched = relaunch(h)
+        #expect(relaunched.holds.isHolding)
+
+        h.store.failsReads = false
+        await relaunched.holds.appDidBecomeActive()
+
+        #expect(!relaunched.holds.isHolding)
     }
 
     @Test("Row 3b: a kill after the charge holds while unknown, then prompts only if the check finds money")

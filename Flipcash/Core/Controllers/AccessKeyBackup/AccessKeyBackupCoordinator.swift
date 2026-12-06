@@ -30,6 +30,7 @@ final class AccessKeyBackupCoordinator {
     private var settlingHolds = 0
     private var shellHasOpenPresentation = true
     private var localPresentationHolds = 0
+    private var lastHoldsBalance = false
 
     /// The signed-in account the record belongs to.
     @ObservationIgnored let owner: PublicKey
@@ -64,6 +65,11 @@ final class AccessKeyBackupCoordinator {
         record = migrated
 
         holds.onEligible = { [weak self] in self?.latchFunded() }
+        // A balance seen while the stored holds were unreadable was held; it counts once they read.
+        holds.onLateRead = { [weak self] in
+            guard let self else { return }
+            balanceDidChange(holdsBalance: lastHoldsBalance)
+        }
     }
 
     // MARK: - Reads -
@@ -133,6 +139,7 @@ final class AccessKeyBackupCoordinator {
 
     /// Latches funding from a balance update, outside a pass-through payment hold.
     func balanceDidChange(holdsBalance: Bool) {
+        lastHoldsBalance = holdsBalance
         latch(AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance || treatsAsFunded(), inDirectPayment: holds.isHolding))
     }
 

@@ -36,8 +36,8 @@ nonisolated struct AccessKeyHold: Codable, Equatable, Sendable {
 /// Where pass-through payment holds persist, beside the pending top-up record they outlive.
 @MainActor
 protocol AccessKeyHoldStoring: AnyObject {
-    /// Every hold stored for `account`.
-    func accessKeyHolds(account: String) -> [AccessKeyHold]
+    /// Every hold stored for `account`; throws when any of them can't be read.
+    func accessKeyHolds(account: String) throws -> [AccessKeyHold]
     /// Writes `hold`, replacing the one for the same account and request.
     func setAccessKeyHold(_ hold: AccessKeyHold)
     /// Deletes the hold for `account` and `requestID`.
@@ -95,8 +95,15 @@ final class AccessKeyPaymentHolds {
     /// This account's holds, open or resolved, until their end-of-hold check writes a result.
     private(set) var holds: [AccessKeyHold] = []
 
+    /// Whether the stored holds haven't been read yet because the read failed; the account holds
+    /// until a read succeeds.
+    private(set) var isUnread = false
+
     /// Runs when an end-of-hold check finds the account funded, before its holds are deleted.
     @ObservationIgnored var onEligible: () -> Void = {}
+
+    /// Runs when the stored holds are read on a foreground after a failed read.
+    @ObservationIgnored var onLateRead: () -> Void = {}
 
     @ObservationIgnored private let account: String
     @ObservationIgnored private let store: any AccessKeyHoldStoring
@@ -108,7 +115,8 @@ final class AccessKeyPaymentHolds {
     @ObservationIgnored private var isChecking = false
     @ObservationIgnored private var attempting: Set<Data> = []
 
-    /// Loads `account`'s holds from `store`, so a hold written before a kill holds again at launch.
+    /// Loads `account`'s holds from `store`, so a hold written before a kill holds again at launch;
+    /// a failed read holds until a later one succeeds.
     init(
         account: PublicKey,
         store: any AccessKeyHoldStoring,
@@ -119,12 +127,13 @@ final class AccessKeyPaymentHolds {
         self.store = store
         self.now = now
         self.sleep = sleep
-        self.holds = store.accessKeyHolds(account: account.base58)
+        self.isUnread = true
+        readStoredHolds()
     }
 
     /// Whether balance updates are held back from making the account eligible.
     var isHolding: Bool {
-        !holds.isEmpty
+        isUnread || !holds.isEmpty
     }
 
     /// Connects the server reads that resolve holds and run the end-of-hold check.
@@ -189,9 +198,15 @@ final class AccessKeyPaymentHolds {
 
     // MARK: - Triggers -
 
-    /// The app came to the foreground, or launched: tries to resolve every open hold, then reruns
-    /// an end-of-hold check a failed fetch left owed.
+    /// The app came to the foreground, or launched: reads the stored holds again if that failed,
+    /// tries to resolve every open hold, then reruns an end-of-hold check a failed fetch left owed.
     func appDidBecomeActive() async {
+        if isUnread {
+            readStoredHolds()
+            guard !isUnread else { return }
+            scheduleDeadline()
+            onLateRead()
+        }
         await attemptAll()
         if checkTask == nil, !isChecking, isAwaitingCheck {
             await runCheck()
@@ -206,7 +221,7 @@ final class AccessKeyPaymentHolds {
     // MARK: - Resolve -
 
     private var isAwaitingCheck: Bool {
-        !holds.isEmpty && !holds.contains(where: \.isOpen)
+        !isUnread && !holds.isEmpty && !holds.contains(where: \.isOpen)
     }
 
     private func attemptAll() async {
@@ -360,6 +375,18 @@ final class AccessKeyPaymentHolds {
     }
 
     // MARK: - Private -
+
+    /// Reads the stored holds, keeping any written in memory since a failed read.
+    private func readStoredHolds() {
+        do {
+            let stored = try store.accessKeyHolds(account: account)
+            let written = Set(holds.map(\.requestID))
+            holds += stored.filter { !written.contains($0.requestID) }
+            isUnread = false
+        } catch {
+            logger.warning("Failed to read stored Access Key holds", metadata: ["error": "\(error)"])
+        }
+    }
 
     private func hold(for requestID: PaymentRequestID) -> AccessKeyHold? {
         holds.first { $0.requestID == requestID.data }

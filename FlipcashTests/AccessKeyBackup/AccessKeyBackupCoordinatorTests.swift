@@ -142,6 +142,23 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .required)
     }
 
+    @Test("Item 3: a balance held while the stored holds were unreadable latches once a read finds none")
+    func unreadHolds_balanceLatchesAfterRead() async {
+        let holdStore = MemoryAccessKeyHoldStore()
+        holdStore.failsReads = true
+        let (coordinator, store) = makeCoordinator(stored: .required, holdStore: holdStore)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdsBalance: true)
+        #expect(store.records[Self.owner] == .required)
+
+        holdStore.failsReads = false
+        coordinator.appDidBecomeActive()
+        await settleHoldTasks()
+
+        #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
     @Test("Row 3m: a prompt already owed still shows after a held payment sends and empties the wallet")
     func passThrough_owedPromptSurvivesLaterPayment() async {
         let sleeper = TailSleeper()

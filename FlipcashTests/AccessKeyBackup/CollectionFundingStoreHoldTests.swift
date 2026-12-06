@@ -1,0 +1,66 @@
+//
+//  CollectionFundingStoreHoldTests.swift
+//  FlipcashTests
+//
+
+import Foundation
+import Testing
+import FlipcashCore
+@testable import Flipcash
+
+/// How the per-user store reads Access Key holds back.
+@Suite("Collection funding store Access Key holds")
+@MainActor
+struct CollectionFundingStoreHoldTests {
+
+    private let userID = UUID()
+    private let defaults = UserDefaults(suiteName: "CollectionFundingStoreHoldTests.\(UUID().uuidString)")!
+
+    private var holdsKey: String { "collectionFunding.accessKeyHolds.\(userID.uuidString)" }
+
+    private func hold(account: String, requestID: Data) -> AccessKeyHold {
+        AccessKeyHold(
+            account: account,
+            requestID: requestID,
+            start: Date(timeIntervalSince1970: 1_800_000_000),
+            anchor: Date(timeIntervalSince1970: 1_800_000_000),
+            cursor: nil,
+            charge: .authorized,
+            resolvedAt: nil,
+            resolution: nil
+        )
+    }
+
+    @Test("A stored hold for the account that doesn't decode fails the read instead of reading as no holds")
+    func undecodableHold_throws() {
+        let account = PublicKey.mock.base58
+        defaults.set(["\(account)|01": Data("not json".utf8)], forKey: holdsKey)
+        let store = CollectionFundingStore(userID: userID, defaults: defaults)
+
+        #expect(throws: (any Error).self) {
+            try store.accessKeyHolds(account: account)
+        }
+    }
+
+    @Test("A stored hold for another account that doesn't decode leaves this account's read intact")
+    func undecodableHoldOfAnotherAccount_ignored() throws {
+        let account = PublicKey.mock.base58
+        let store = CollectionFundingStore(userID: userID, defaults: defaults)
+        store.setAccessKeyHold(hold(account: account, requestID: Data([1])))
+        var stored = try #require(defaults.dictionary(forKey: holdsKey) as? [String: Data])
+        stored["\(PublicKey.usdcAuthority.base58)|02"] = Data("not json".utf8)
+        defaults.set(stored, forKey: holdsKey)
+
+        #expect(try store.accessKeyHolds(account: account).map(\.requestID) == [Data([1])])
+    }
+
+    @Test("A holds entry of the wrong type fails the read")
+    func wrongTypeContainer_throws() {
+        defaults.set("not a dictionary", forKey: holdsKey)
+        let store = CollectionFundingStore(userID: userID, defaults: defaults)
+
+        #expect(throws: (any Error).self) {
+            try store.accessKeyHolds(account: PublicKey.mock.base58)
+        }
+    }
+}

@@ -15,8 +15,12 @@ final class MemoryAccessKeyHoldStore: AccessKeyHoldStoring {
     /// Full pending top-up records; a request here also counts as pending.
     var topUpRecords: [Data: CollectionFundingStore.PendingTopUp] = [:]
 
-    func accessKeyHolds(account: String) -> [AccessKeyHold] {
-        holds.values.filter { $0.account == account }.sorted { $0.start < $1.start }
+    /// When set, every hold read throws, as an unreadable store would.
+    var failsReads = false
+
+    func accessKeyHolds(account: String) throws -> [AccessKeyHold] {
+        if failsReads { throw CocoaError(.fileReadCorruptFile) }
+        return holds.values.filter { $0.account == account }.sorted { $0.start < $1.start }
     }
 
     func setAccessKeyHold(_ hold: AccessKeyHold) {
