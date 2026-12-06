@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 import UserNotifications
+import FlipcashUI
 @testable import FlipcashCore
 @testable import Flipcash
 
@@ -187,5 +188,28 @@ struct InlineSwapCompletionTests {
         await prompt.presentIfNeeded { _ in presented += 1 }
         #expect(presented == 0)
         #expect(!prompt.hasShown)
+    }
+
+    @Test("B5: Turn On Notifications asks only if the Access Key gate is still open", arguments: [true, false])
+    func notificationPromptRechecksGate(_ isOpen: Bool) async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        var authorizations = 0
+        var gateOpen = true
+        let prompt = NotificationPrompt(
+            defaults: defaults,
+            status: { .notDetermined },
+            authorize: { authorizations += 1 },
+            allowsAsk: { gateOpen }
+        )
+        var dialog: DialogItem?
+        await prompt.presentIfNeeded { dialog = $0 }
+        let turnOn = try #require(dialog?.actions.first { $0.title == "Turn On Notifications" })
+
+        gateOpen = isOpen
+        turnOn.action()
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(authorizations == (isOpen ? 1 : 0))
+        #expect(prompt.hasShown)
     }
 }

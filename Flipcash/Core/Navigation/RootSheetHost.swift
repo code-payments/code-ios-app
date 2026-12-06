@@ -148,7 +148,9 @@ struct RootSheetHostModifier: ViewModifier {
                       sessionContainer.accessKeyBackup.allowsPushAsk(after: origin)
                 else { return }
                 // Unstructured so the consume that flips `isReady` back doesn't cancel it.
-                Task { await NotificationPrompt().presentIfNeeded { session.dialogItem = $0 } }
+                let accessKeyBackup = sessionContainer.accessKeyBackup
+                let prompt = NotificationPrompt(allowsAsk: { accessKeyBackup.allowsPushAsk(after: origin) })
+                Task { await prompt.presentIfNeeded { session.dialogItem = $0 } }
             }
     }
 }

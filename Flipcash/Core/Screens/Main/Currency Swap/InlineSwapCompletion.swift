@@ -220,11 +220,14 @@ struct NotificationPrompt {
     var defaults: UserDefaults = .standard
     var status: () async -> UNAuthorizationStatus = { await PushController.fetchStatus().authorizationStatus }
     var authorize: () async -> Void = { _ = try? await PushController.authorizeAndRegister() }
+    /// The Access Key gate (spec B5), read again when "Turn On Notifications" is tapped.
+    var allowsAsk: () -> Bool = { true }
 
     var hasShown: Bool { defaults.bool(forKey: Self.shownKey) }
 
     /// Presents the explainer when push authorization is undetermined and it has never been
-    /// shown; "Not Now" and dismissal both count as shown.
+    /// shown; "Not Now" and dismissal both count as shown. "Turn On Notifications" asks only if
+    /// ``allowsAsk`` still holds, and otherwise just dismisses.
     @MainActor
     func presentIfNeeded(present: (DialogItem) -> Void) async {
         guard !hasShown else { return }
@@ -238,11 +241,15 @@ struct NotificationPrompt {
         }
         defaults.set(true, forKey: Self.shownKey)
         let authorize = authorize
+        let allowsAsk = allowsAsk
         present(.info(
             title: "Get Notified",
             subtitle: "We'll let you know when your transactions complete, even if you leave the app",
             actions: {
-                .standard("Turn On Notifications") { Task { await authorize() } };
+                .standard("Turn On Notifications") {
+                    guard allowsAsk() else { return }
+                    Task { await authorize() }
+                };
                 .notNow()
             }
         ))
