@@ -339,4 +339,23 @@ struct AccessKeyPaymentHoldsTests {
         #expect(h.prompts.count == 0)
         #expect(h.store.holds.isEmpty)
     }
+
+    @Test("A resume after a relaunch moves the anchor and keeps the hold's start and feed cursor")
+    func resumeAfterRelaunch_movesAnchorOnly() throws {
+        let h = make()
+        h.server.activityID = PublicKey.mock
+        h.holds.begin(Self.requestA)
+        let original = try #require(h.stored(Self.requestA))
+
+        h.clock.advance(minutes: 15)
+        h.server.activityID = nil
+        let relaunched = relaunch(h)
+        relaunched.holds.begin(Self.requestA)
+
+        let resumed = try #require(relaunched.stored(Self.requestA))
+        #expect(resumed.anchor == h.clock.now)
+        #expect(resumed.start == original.start)
+        #expect(resumed.cursor == original.cursor)
+        #expect(resumed.cursor != nil)
+    }
 }

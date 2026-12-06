@@ -748,7 +748,7 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.fundingStore.pendingTopUp(for: requestID) == nil)
     }
 
-    @Test("A relaunch that resumes a pending top-up holds the Access Key prompt from the resume")
+    @Test("Resuming a pending top-up an earlier run left holds the Access Key prompt from the resume")
     func resumePendingTopUp_holdsFromResume() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
         f.fundingStore.setPendingTopUp(
