@@ -144,6 +144,27 @@ struct DepositCreditObserverTests {
         #expect(wait.pendingCredit == nil)
     }
 
+    @Test("Leaving the deposit screen keeps the run, and the bill goes to the screen in front")
+    func leavingTheScreenKeepsTheRun() async throws {
+        let wait = DepositWait()
+        let (root, request, deposit) = (UUID(), UUID(), UUID())
+        [root, request, deposit].forEach(wait.addHost)
+        Self.arm(wait)
+        let balance = FakeBalance(start: 5_000_000, upcoming: [5_000_000, 15_000_000])
+        let observer = Self.observer(wait, balance)
+        // Back to Request after the first refresh: the deposit screen's host goes away.
+        balance.onRefresh = { count in
+            if count == 1 { wait.removeHost(deposit) }
+        }
+
+        Self.sweep(wait, quarks: 10_000_000, before: 5_000_000)
+        await observer.start()?.value
+
+        #expect(balance.refreshes == 2)
+        #expect(wait.receipt != nil)
+        #expect(wait.isFrontHost(request))
+    }
+
     @Test("Signing out stops the run and keeps the deposit pending")
     func stopEndsTheRun() async throws {
         let wait = DepositWait()
