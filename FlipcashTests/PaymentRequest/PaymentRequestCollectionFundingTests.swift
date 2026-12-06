@@ -989,6 +989,61 @@ struct PaymentRequestCollectionFundingTests {
     }
 
     /// Taps Pay Another Way when `dialog` offers it, otherwise its only button, then lets it leave the screen.
+    /// The over-limit taps a payer can make on a request, each from its own wallet.
+    enum OverLimitTap: String, CaseIterable, CustomTestStringConvertible {
+        /// Pay with no balance and Apple Pay off, where the tap would offer a deposit.
+        case methodChoice
+        /// Pay with no balance and Apple Pay on, which would add the money and pay in place.
+        case addAndPay
+        /// Pay with Dollars that cover the request: the tap opens the sheet and the swipe submits.
+        case balanceCovers
+        /// The sheet's Add button over a balance that covers part of the request.
+        case sheetAdd
+
+        var testDescription: String { rawValue }
+
+        var dollars: UInt64? {
+            switch self {
+            case .methodChoice, .addAndPay: nil
+            case .balanceCovers: 20_000_000
+            case .sheetAdd: 6_000_000
+            }
+        }
+    }
+
+    @Test("Over the limit, one tap presents the limit dialog exactly once", arguments: OverLimitTap.allCases)
+    func overLimitTapPresentsTheDialogOnce(tap: OverLimitTap) async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10,
+            dollars: tap.dollars,
+            jeffy: nil,
+            onrampOffered: tap != .methodChoice,
+            sendLimit: 8
+        )
+        let flow = PaymentRequestPayFlow()
+        let sets = DialogSets(f.container.session)
+
+        switch tap {
+        case .methodChoice:
+            #expect(await tapRequestButton(f, flow, topUp: nil) == .prepared(.overLimit))
+        case .addAndPay:
+            let button = try #require(f.payment.fundingSheet?.requestTopUp)
+            #expect(await tapRequestButton(f, flow, topUp: button) == .paid(.failed))
+        case .balanceCovers:
+            #expect(await tapRequestButton(f, flow, topUp: nil) == .prepared(.ready))
+            #expect(await f.payment.submit() == .failed)
+        case .sheetAdd:
+            #expect(await tapRequestButton(f, flow, topUp: nil) == .prepared(.ready))
+            #expect(await f.payment.addAndPay(topUpMicros: 4_000_000) == .failed)
+        }
+
+        #expect(sets.count == 1)
+        #expect(f.container.session.dialogItem?.title == "Transaction Limit Reached")
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
     private func tapPayAnotherWay(_ dialog: DialogItem) {
         (dialog.actions.first { $0.title == "Pay Another Way" } ?? dialog.actions.first)?.action()
         dialog.onDismiss?()
@@ -2505,5 +2560,32 @@ struct PaymentRequestCollectionFundingTests {
         #expect(sheetPage(f.payment) == .paid)
         #expect(f.topUpper.orders.map(\.amountUSD) == [10])
         #expect(f.payer.payments.count == 1)
+    }
+}
+
+/// Counts every set of a session's `dialogItem` from its creation on, so a test can tell one
+/// presentation from two that leave the same dialog showing.
+@MainActor
+private final class DialogSets {
+    private(set) var count = 0
+    private let session: Session
+
+    init(_ session: Session) {
+        self.session = session
+        observe()
+    }
+
+    private func observe() {
+        withObservationTracking {
+            _ = session.dialogItem
+        } onChange: { [weak self] in
+            // Observation fires once per registration, so each set registers for the next one.
+            MainActor.assumeIsolated { self?.record() }
+        }
+    }
+
+    private func record() {
+        count += 1
+        observe()
     }
 }
