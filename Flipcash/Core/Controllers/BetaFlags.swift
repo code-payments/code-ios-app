@@ -259,6 +259,7 @@ extension BetaFlags {
         case chatCashBill
         case leftAlignedTabBar
         case shortNotificationsCardCadence
+        case treatAccessKeyBackupAsFunded
 
         var id: String {
             localizedTitle
@@ -276,6 +277,8 @@ extension BetaFlags {
                 return "Left-Aligned Tab Bar"
             case .shortNotificationsCardCadence:
                 return "Short Notifications Card Cadence"
+            case .treatAccessKeyBackupAsFunded:
+                return "Treat Access Key Backup as Funded"
             }
         }
 
@@ -291,6 +294,8 @@ extension BetaFlags {
                 return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center."
             case .shortNotificationsCardCadence:
                 return "If enabled, the Notifications are off card waits 3 minutes after a denial and 7 minutes after a dismissal, instead of 3 and 7 days."
+            case .treatAccessKeyBackupAsFunded:
+                return "When enabled, the Access Key backup prompt counts this account as funded, so it can be checked without a balance."
             }
         }
 
@@ -302,6 +307,7 @@ extension BetaFlags {
             case .chatCashBill:   return .publicBeta
             case .leftAlignedTabBar: return .developer
             case .shortNotificationsCardCadence: return .developer
+            case .treatAccessKeyBackupAsFunded: return .developer
             }
         }
 
@@ -314,6 +320,7 @@ extension BetaFlags {
             case .chatCashBill:   return true
             case .leftAlignedTabBar: return false
             case .shortNotificationsCardCadence: return false
+            case .treatAccessKeyBackupAsFunded: return false
             }
         }
 

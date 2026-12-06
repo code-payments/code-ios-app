@@ -388,6 +388,8 @@ final class SessionAuthenticator {
     private func wireAccessKeyBackup(on sessionContainer: SessionContainer) {
         let accessKeyBackup = sessionContainer.accessKeyBackup
         let pushController = sessionContainer.pushController
+        let treatsAsFunded = { BetaFlags.shared.hasEnabled(.treatAccessKeyBackupAsFunded) }
+        accessKeyBackup.treatsAsFunded = treatsAsFunded
         sessionContainer.session.observeBalanceHolding { [weak accessKeyBackup] holdsBalance in
             accessKeyBackup?.balanceDidChange(holdsBalance: holdsBalance)
         }
@@ -396,7 +398,8 @@ final class SessionAuthenticator {
             session: sessionContainer.session,
             database: sessionContainer.database,
             flipClient: sessionContainer.flipClient,
-            paymentRequests: sessionContainer.paymentRequests
+            paymentRequests: sessionContainer.paymentRequests,
+            treatsAsFunded: treatsAsFunded
         ))
         sessionContainer.paymentRequests.didRefresh = { [weak holds] requestID in
             guard let holds else { return }

@@ -40,6 +40,8 @@ final class AccessKeyBackupCoordinator {
 
     /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
     @ObservationIgnored var onPromptFinished: () -> Void = {}
+    /// Whether a balance update counts the account as funded whatever it holds, for the debug flag.
+    @ObservationIgnored var treatsAsFunded: () -> Bool = { false }
 
     /// Loads the account's record and its payment holds, and runs the one-time upgrade migration (A1).
     init(
@@ -131,7 +133,7 @@ final class AccessKeyBackupCoordinator {
 
     /// Latches funding from a balance update, outside a pass-through payment hold.
     func balanceDidChange(holdsBalance: Bool) {
-        latch(AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance, inDirectPayment: holds.isHolding))
+        latch(AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance || treatsAsFunded(), inDirectPayment: holds.isHolding))
     }
 
     /// The app came to the foreground: the prompt may present over the restored screen, and push

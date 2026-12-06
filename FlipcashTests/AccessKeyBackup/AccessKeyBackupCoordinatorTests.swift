@@ -175,6 +175,18 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .requiredFunded)
     }
 
+    @Test("The Treat Access Key Backup as Funded flag counts an empty wallet as funded")
+    func treatAsFundedFlag_latchesWithoutBalance() {
+        let (coordinator, store) = makeCoordinator(stored: .required)
+        coordinator.treatsAsFunded = { true }
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdsBalance: false)
+
+        #expect(coordinator.isPresenting)
+        #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
     @Test("A2 row 1: money arriving during a settling payment presents after it ends")
     func receiveWhileSettling_presentsAfter() {
         let (coordinator, _) = makeCoordinator(stored: .required)

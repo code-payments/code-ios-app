@@ -22,20 +22,24 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
     private let flipClient: FlipClient
     private let paymentRequests: PaymentRequests
     private let now: () -> Date
+    private let treatsAsFunded: () -> Bool
 
-    /// Reads through `session`'s account, `database`'s activity and `paymentRequests`' requests.
+    /// Reads through `session`'s account, `database`'s activity and `paymentRequests`' requests;
+    /// `treatsAsFunded` adds a funded holding to every balance read, for the debug flag.
     init(
         session: Session,
         database: Database,
         flipClient: FlipClient,
         paymentRequests: PaymentRequests,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        treatsAsFunded: @escaping () -> Bool = { false }
     ) {
         self.session = session
         self.database = database
         self.flipClient = flipClient
         self.paymentRequests = paymentRequests
         self.now = now
+        self.treatsAsFunded = treatsAsFunded
     }
 
     func latestActivityID() -> PublicKey? {
@@ -81,7 +85,8 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
 
     func balances() async -> [UInt64]? {
         do {
-            return try await session.fetchBalanceQuarks()
+            let quarks = try await session.fetchBalanceQuarks()
+            return treatsAsFunded() ? quarks + [1] : quarks
         } catch {
             logger.warning("Failed to read balances for an Access Key hold", metadata: ["error": "\(error)"])
             return nil
