@@ -260,6 +260,7 @@ struct PaymentRequestCollectionFundingTests {
             holdings.append(SessionContainer.Holding(mint: Self.jeffyMint, quarks: jeffy))
         }
         let limit = FiatAmount(value: sendLimit, currency: .usd)
+        let defaults = UserDefaults(suiteName: "PaymentRequestCollectionFundingTests.\(UUID().uuidString)")!
         let container = try SessionContainer.makeTest(
             holdings: holdings,
             mints: (dollars == nil ? [.usdf] : []) + (storesJeffyMetadata && jeffy == nil ? [Self.jeffyMint] : []),
@@ -267,7 +268,8 @@ struct PaymentRequestCollectionFundingTests {
                 sinceDate: .now,
                 fetchDate: .now,
                 sendLimits: [.usd: SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)]
-            )
+            ),
+            fundingDefaults: defaults
         )
         container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1.0, currency: .usd)])
         await container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "USD", rate: 1.0)])
@@ -278,8 +280,8 @@ struct PaymentRequestCollectionFundingTests {
         let payer = FakeRequestPayer()
         let swapper = FakeSwapper()
         swapper.container = container
-        let defaults = UserDefaults(suiteName: "PaymentRequestCollectionFundingTests.\(UUID().uuidString)")!
-        let fundingStore = CollectionFundingStore(userID: container.session.userID, defaults: defaults)
+        // The payment and the Access Key holds share one store, as a signed-in session does.
+        let fundingStore = container.collectionFunding
         if let lastPaid {
             fundingStore.recordPaid(currency: lastPaid.base58)
         }
@@ -744,6 +746,25 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.topUpper.orders.count == 1)
         #expect(f.payer.payments.count == 1)
         #expect(f.fundingStore.pendingTopUp(for: requestID) == nil)
+    }
+
+    @Test("A relaunch that resumes a pending top-up holds the Access Key prompt from the resume")
+    func resumePendingTopUp_holdsFromResume() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.fundingStore.setPendingTopUp(
+            .init(orderRef: "order-1", amountUSD: 5, baselineUSD: 6, placedAt: .now.addingTimeInterval(-3_600), authorized: true, orderID: "cb-1"),
+            for: requestID
+        )
+        f.topUpper.orderFailedResults = [true]
+        let account = f.container.session.keyAccount.ownerPublicKey.base58
+        #expect(await f.payment.prepare() == .ready)
+
+        let resumedAt = Date()
+        #expect(await f.payment.resumePendingTopUp() == .failed)
+
+        let hold = try #require(f.container.collectionFunding.accessKeyHolds(account: account).first)
+        #expect(hold.anchor >= resumedAt)
+        #expect(f.container.accessKeyBackup.holds.isHolding)
     }
 
     // MARK: - Keeping the paying currency through a top-up

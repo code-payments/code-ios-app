@@ -601,7 +601,11 @@ final class PaymentRequestPayment {
         return await joiningTopUpRun { [self] in
             if let outcome = await refetchIfNeeded() { return outcome }
             guard let pending = fundingStore.pendingTopUp(for: requestID) else { return nil }
-            return await finish(pending)
+            // A resume holds as its order did, anchored at the resume.
+            accessKeyBackup.holds.begin(requestID)
+            let outcome = await finish(pending)
+            holdDidEnd(outcome)
+            return outcome
         }
     }
 
