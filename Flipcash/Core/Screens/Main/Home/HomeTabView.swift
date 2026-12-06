@@ -272,7 +272,8 @@ struct HomeTabView: View {
             }
             .modifier(AccessKeyBackupReporting(
                 isGroupsRootIdle: selection == .chat && !hasPushedScreen,
-                hasOpenPresentation: router.presentedSheet != nil || sessionContainer.session.isShowingBill || offBarTab != nil
+                hasOpenPresentation: router.presentedSheet != nil || sessionContainer.session.isShowingBill
+                    || sessionContainer.session.dialogItem != nil || offBarTab != nil
             ))
     }
 

@@ -160,6 +160,34 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(coordinator.isPresenting)
     }
 
+    @Test("A2: a tray open on the Groups root holds the prompt, on the root and on foreground, until it closes")
+    func localPresentation_holdsPrompt() {
+        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        coordinator.beginLocalPresentation()
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false)
+        coordinator.appDidBecomeActive()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.beginLocalPresentation()
+        coordinator.endLocalPresentation()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.endLocalPresentation()
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("A2: closing a tray leaves the prompt held while a router sheet is still open")
+    func localPresentation_endKeepsRouterSheet() {
+        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: true)
+        coordinator.beginLocalPresentation()
+        coordinator.endLocalPresentation()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false)
+        #expect(coordinator.isPresenting)
+    }
+
     @Test("A2 row 15: an account backed up in Settings is never prompted")
     func backedUp_neverPrompts() {
         let (coordinator, _) = makeCoordinator(stored: .backedUp)

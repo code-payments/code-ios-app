@@ -186,6 +186,7 @@ struct TipConversationsScreen: View {
         .tray(item: $muteTarget) { target in
             MuteChatSheet(conversationIDs: target.ids, isPresented: isPickingMuteDuration)
         }
+        .holdsAccessKeyBackupPrompt(whilePresenting: muteTarget != nil)
         // The title names the screen for VoiceOver and the back button. The bar draws it only for
         // select mode's centred count: the shell has its own title in the leading slot.
         .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : "Groups")

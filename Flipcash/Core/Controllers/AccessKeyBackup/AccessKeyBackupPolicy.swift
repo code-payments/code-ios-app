@@ -62,8 +62,8 @@ nonisolated enum AccessKeyBackupPolicy {
     struct Surface: Equatable, Sendable {
         /// The Groups tab root with nothing pushed or presented over it.
         var isGroupsRootIdle: Bool
-        /// A router sheet or the bill is up. SwiftUI cannot raise the cover over it, so the
-        /// prompt waits for it to close.
+        /// A router sheet, a screen's own tray or dialog, or the bill is up. SwiftUI cannot raise
+        /// the cover over it, so the prompt waits for it to close.
         var hasOpenPresentation: Bool
         /// A payment is settling or a processing screen is showing.
         var isSettling: Bool

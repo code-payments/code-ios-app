@@ -28,6 +28,8 @@ final class AccessKeyBackupCoordinator {
     private var isForegroundArmed = false
     private var surface: AccessKeyBackupPolicy.Surface = .unknown
     private var settlingHolds = 0
+    private var shellHasOpenPresentation = true
+    private var localPresentationHolds = 0
 
     @ObservationIgnored private var directPaymentHolds = 0
     @ObservationIgnored private var directPaymentTailEnd: Date?
@@ -101,13 +103,27 @@ final class AccessKeyBackupCoordinator {
 
     /// Records what the shell has on screen.
     func updateSurface(isGroupsRootIdle: Bool, hasOpenPresentation: Bool) {
+        shellHasOpenPresentation = hasOpenPresentation
         let updated = AccessKeyBackupPolicy.Surface(
             isGroupsRootIdle: isGroupsRootIdle,
-            hasOpenPresentation: hasOpenPresentation,
+            hasOpenPresentation: hasOpenPresentation || localPresentationHolds > 0,
             isSettling: settlingHolds > 0
         )
         guard updated != surface else { return }
         surface = updated
+        evaluate()
+    }
+
+    /// A tray or dialog a screen presents itself is open; the prompt waits until it closes.
+    func beginLocalPresentation() {
+        localPresentationHolds += 1
+        surface.hasOpenPresentation = true
+    }
+
+    /// Ends a hold from ``beginLocalPresentation()``.
+    func endLocalPresentation() {
+        localPresentationHolds = max(0, localPresentationHolds - 1)
+        surface.hasOpenPresentation = shellHasOpenPresentation || localPresentationHolds > 0
         evaluate()
     }
 
