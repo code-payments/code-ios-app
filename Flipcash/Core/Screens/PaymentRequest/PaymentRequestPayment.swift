@@ -119,7 +119,7 @@ final class PaymentRequestPayment {
         clock: @escaping () -> Date = Date.init
     ) {
         let session = sessionContainer.session
-        let fundingStore = fundingStore ?? CollectionFundingStore(userID: session.userID)
+        let fundingStore = fundingStore ?? sessionContainer.collectionFunding
         self.requestID = requestID
         self.requests = requests ?? sessionContainer.paymentRequests
         self.session = session
@@ -463,19 +463,32 @@ final class PaymentRequestPayment {
     /// and the sheet shows the new short state. `finishing` runs as "Finishing Payment" starts.
     func addAndPay(topUpMicros: Int64, finishing: @escaping @MainActor () -> Void = {}) async -> Outcome {
         guard fundsCollection else { return .failed }
-        // The Apple Pay money passes straight through to the request, so it must not make the
-        // account owe an Access Key backup (spec A2).
-        accessKeyBackup.beginDirectPayment()
-        defer { accessKeyBackup.endDirectPayment() }
-        return await joiningTopUpRun { [self] in await runAddAndPay(topUpMicros: topUpMicros, finishing: finishing) } ?? .failed
+        let outcome = await joiningTopUpRun { [self] in await runAddAndPay(topUpMicros: topUpMicros, finishing: finishing) } ?? .failed
+        holdDidEnd(outcome)
+        return outcome
+    }
+
+    /// Ends this attempt's part in the request's Access Key hold: a payment that went through
+    /// resolves it, and any other outcome asks the server how it stands.
+    private func holdDidEnd(_ outcome: Outcome?) {
+        switch outcome {
+        case .success:
+            accessKeyBackup.holds.paymentDidSucceed(requestID)
+        case .failed, .short, nil:
+            let holds = accessKeyBackup.holds
+            Task { [requestID] in await holds.paymentDidStop(requestID) }
+        }
     }
 
     private func runAddAndPay(topUpMicros: Int64, finishing: @MainActor () -> Void) async -> Outcome {
         if let outcome = await refetchIfNeeded() { return outcome }
 
-        if let pending = fundingStore.pendingTopUp(for: requestID),
-           let outcome = await finish(pending, finishing: finishing) {
-            return outcome
+        if let pending = fundingStore.pendingTopUp(for: requestID) {
+            // Waiting on an earlier attempt's top-up resumes it, which holds as its order did.
+            accessKeyBackup.holds.begin(requestID)
+            if let outcome = await finish(pending, finishing: finishing) {
+                return outcome
+            }
         }
 
         guard let request, let payable, let fiat = payableFiat(payable, of: request),
@@ -524,6 +537,10 @@ final class PaymentRequestPayment {
         // Apple Pay, as it does for the sheet's own Add button.
         isPickingUp = false
         let orderRef = topUpper.makeOrderRef()
+        // The Apple Pay money passes straight through to the request, so it must not make the
+        // account owe an Access Key backup (spec A2, "Pass-through payments"). The hold is written
+        // before the wallet sheet opens, and outlives the pending top-up record.
+        accessKeyBackup.holds.begin(requestID)
         // Written before Apple Pay opens, so an attempt that dies mid-order leaves it behind.
         fundingStore.setPendingTopUp(
             .init(
@@ -536,11 +553,14 @@ final class PaymentRequestPayment {
             ),
             for: requestID
         )
-        let order = await topUpper.order(amountUSD: amountUSD, orderRef: orderRef) { [fundingStore, requestID] orderID in
+        let order = await topUpper.order(amountUSD: amountUSD, orderRef: orderRef) { [fundingStore, requestID, holds = accessKeyBackup.holds] orderID in
             fundingStore.markTopUpAuthorized(for: requestID, orderID: orderID)
+            // Confirming the wallet sheet is the Pay tap the hold's deadline counts from.
+            holds.renew(requestID)
         }
         switch order {
         case .notCharged(let reason):
+            accessKeyBackup.holds.setCharge(Self.charge(reason), for: requestID)
             fundingStore.clearPendingTopUp(for: requestID)
             showTopUpNotCharged(reason)
             return .failed
@@ -548,6 +568,15 @@ final class PaymentRequestPayment {
             fundingStore.markTopUpAuthorized(for: requestID)
             guard let pending = fundingStore.pendingTopUp(for: requestID) else { return .failed }
             return await finish(pending, orderedThisRun: true, finishing: finishing) ?? .failed
+        }
+    }
+
+    /// The hold's charge for an Apple Pay top-up that charged nothing.
+    private static func charge(_ reason: CollectionTopUpOrder.NotCharged) -> AccessKeyFunding.Charge {
+        switch reason {
+        case .cancelled, .timedOut: .cancelled
+        case .rejected: .declined
+        case .failed: .topUpFailed
         }
     }
 
@@ -609,11 +638,16 @@ final class PaymentRequestPayment {
         finishing()
         switch await settle(pending, orderedThisRun: orderedThisRun) {
         case .stopped: return .failed
-        case .cleared: return nil
+        case .cleared:
+            accessKeyBackup.holds.setCharge(.cancelled, for: requestID)
+            return nil
         case .orderFailed:
+            accessKeyBackup.holds.setCharge(.topUpFailed, for: requestID)
             showTopUpNotCharged(.failed)
             return .failed
         case .landed:
+            // The top-up landing moves the hold's anchor.
+            accessKeyBackup.holds.renew(requestID)
             // The sheet closed as the Dollars landed: they stay, and the next attempt pays from them.
             guard !Task.isCancelled else { return .failed }
             // The plan falls back to another currency only when the asked one can't be named; the

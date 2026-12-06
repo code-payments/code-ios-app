@@ -1,0 +1,87 @@
+//
+//  AccessKeyHoldTestSupport.swift
+//  FlipcashTests
+//
+
+import Foundation
+import FlipcashCore
+@testable import Flipcash
+
+/// Keeps Access Key holds and pending top-up flags in memory.
+@MainActor
+final class MemoryAccessKeyHoldStore: AccessKeyHoldStoring {
+    var holds: [String: AccessKeyHold] = [:]
+    var pendingTopUps: Set<Data> = []
+
+    func accessKeyHolds(account: String) -> [AccessKeyHold] {
+        holds.values.filter { $0.account == account }.sorted { $0.start < $1.start }
+    }
+
+    func setAccessKeyHold(_ hold: AccessKeyHold) {
+        holds["\(hold.account)|\(hold.requestID.hexEncodedString())"] = hold
+    }
+
+    func removeAccessKeyHold(account: String, requestID: Data) {
+        holds["\(account)|\(requestID.hexEncodedString())"] = nil
+    }
+
+    func hasPendingTopUp(for requestID: PaymentRequestID) -> Bool {
+        pendingTopUps.contains(requestID.data)
+    }
+}
+
+/// Answers hold resolve attempts and end-of-hold checks from settable values.
+@MainActor
+final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
+    var activityID: PublicKey?
+    var status = AccessKeyHoldPaymentStatus(intentStatus: .ok, payerRecordPaid: false, requestState: .open)
+    var statuses: [Data: AccessKeyHoldPaymentStatus] = [:]
+    var feedItems: [AccessKeyFunding.FeedItem]? = []
+    var balanceResult: [UInt64]? = [0]
+    private(set) var statusCalls = 0
+    private(set) var feedCursors: [PublicKey?] = []
+    private(set) var balanceCalls = 0
+
+    func latestActivityID() -> PublicKey? { activityID }
+
+    func paymentStatus(for requestID: PaymentRequestID) async -> AccessKeyHoldPaymentStatus {
+        statusCalls += 1
+        return statuses[requestID.data] ?? status
+    }
+
+    func feed(after cursor: PublicKey?) async -> AccessKeyHoldFeed? {
+        feedCursors.append(cursor)
+        return feedItems.map { AccessKeyHoldFeed(items: $0, cursorKnown: cursor != nil) }
+    }
+
+    func balances() async -> [UInt64]? {
+        balanceCalls += 1
+        return balanceResult
+    }
+}
+
+/// Holds each injected sleep until the test wakes it.
+@MainActor
+final class ManualSleeper {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    var pending: Int { waiting.count }
+
+    func sleep(_ interval: TimeInterval) async {
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    /// Wakes every pending sleep and lets the woken tasks run.
+    func wakeAll() async {
+        let woken = waiting
+        waiting.removeAll()
+        woken.forEach { $0.resume() }
+        await settleHoldTasks()
+    }
+}
+
+/// Lets spawned main-actor tasks run to their next suspension.
+@MainActor
+func settleHoldTasks() async {
+    for _ in 0..<50 { await Task.yield() }
+}

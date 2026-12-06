@@ -42,7 +42,14 @@ extension SessionContainer {
     @MainActor
     /// - Parameter mints: metadata to store with no balance row, as for an account the server
     ///   hasn't listed yet.
-    static func makeTest(holdings: [Holding], mints: [MintMetadata] = [], limits: Limits? = nil) throws -> SessionContainer {
+    /// - Parameter fundingDefaults: where collection payments and Access Key holds persist; a
+    ///   throwaway suite unless the test shares one with a relaunch.
+    static func makeTest(
+        holdings: [Holding],
+        mints: [MintMetadata] = [],
+        limits: Limits? = nil,
+        fundingDefaults: UserDefaults? = nil
+    ) throws -> SessionContainer {
         let database = try Database(
             url: URL(fileURLWithPath: NSTemporaryDirectory())
                 .appendingPathComponent("give-test-\(UUID().uuidString).sqlite")
@@ -92,7 +99,8 @@ extension SessionContainer {
             historyController: historyController,
             pushController: .mock,
             contactSyncController: ContactSyncController(client: Container.mock.flipClient, database: database, owner: .mock),
-            flipClient: Container.mock.flipClient
+            flipClient: Container.mock.flipClient,
+            fundingDefaults: fundingDefaults ?? UserDefaults(suiteName: "SessionContainer.makeTest.\(UUID().uuidString)")!
         )
     }
 }

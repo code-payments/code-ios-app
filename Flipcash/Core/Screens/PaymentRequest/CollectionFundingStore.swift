@@ -13,7 +13,7 @@ import FlipcashCore
 /// ordered, so a retry waits on it instead of ordering again, and the currency the user last paid
 /// a collection in, which the next collection's picker opens on.
 @MainActor
-final class CollectionFundingStore {
+final class CollectionFundingStore: AccessKeyHoldStoring {
 
     /// A top-up ordered for a payment whose Dollars haven't been seen yet.
     struct PendingTopUp: Codable, Equatable {
@@ -40,12 +40,14 @@ final class CollectionFundingStore {
     private let swapsKey: String
     private let lastPaidKey: String
     private let topUpsKey: String
+    private let holdsKey: String
 
     init(userID: UserID, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.swapsKey = "collectionFunding.swapIDs.\(userID.uuidString)"
         self.lastPaidKey = "collectionFunding.lastPaidCurrency.\(userID.uuidString)"
         self.topUpsKey = "collectionFunding.pendingTopUps.\(userID.uuidString)"
+        self.holdsKey = "collectionFunding.accessKeyHolds.\(userID.uuidString)"
     }
 
     // MARK: - Swap ids -
@@ -187,6 +189,35 @@ final class CollectionFundingStore {
         self.topUps = topUps
     }
 
+    // MARK: - Access Key holds -
+
+    /// Every pass-through payment hold stored for `account`, oldest start first.
+    func accessKeyHolds(account: String) -> [AccessKeyHold] {
+        holds.values
+            .compactMap { try? JSONDecoder().decode(AccessKeyHold.self, from: $0) }
+            .filter { $0.account == account }
+            .sorted { $0.start < $1.start }
+    }
+
+    /// Writes `hold` as its own entry, apart from the pending top-up it outlives.
+    func setAccessKeyHold(_ hold: AccessKeyHold) {
+        var holds = holds
+        holds[Self.holdKey(account: hold.account, requestID: hold.requestID)] = try? JSONEncoder().encode(hold)
+        self.holds = holds
+    }
+
+    /// Deletes the hold for `account` and `requestID`, once its end-of-hold check wrote a result.
+    func removeAccessKeyHold(account: String, requestID: Data) {
+        var holds = holds
+        holds[Self.holdKey(account: account, requestID: requestID)] = nil
+        self.holds = holds
+    }
+
+    /// Whether `requestID` has a pending top-up record.
+    func hasPendingTopUp(for requestID: PaymentRequestID) -> Bool {
+        topUps[requestID.data.hexEncodedString()] != nil
+    }
+
     // MARK: - Last paid currency -
 
     /// The mint (base58) of the last successful collection payment, or nil before the first one.
@@ -209,6 +240,15 @@ final class CollectionFundingStore {
     private var topUps: [String: Data] {
         get { defaults.dictionary(forKey: topUpsKey) as? [String: Data] ?? [:] }
         set { defaults.set(newValue, forKey: topUpsKey) }
+    }
+
+    private var holds: [String: Data] {
+        get { defaults.dictionary(forKey: holdsKey) as? [String: Data] ?? [:] }
+        set { defaults.set(newValue, forKey: holdsKey) }
+    }
+
+    private static func holdKey(account: String, requestID: Data) -> String {
+        "\(account)|\(requestID.hexEncodedString())"
     }
 
     private static func prefix(_ requestID: PaymentRequestID) -> String {

@@ -71,6 +71,7 @@ struct AccessKeyBackupCoordinatorTests {
         let coordinator = AccessKeyBackupCoordinator(
             owner: Self.owner,
             store: store,
+            holdStore: MemoryAccessKeyHoldStore(),
             startedInGroupMoney: startedInGroupMoney,
             now: { clock.now },
             sleep: { await sleeper.sleep($0) }
@@ -143,108 +144,6 @@ struct AccessKeyBackupCoordinatorTests {
 
         coordinator.appDidBecomeActive()
         #expect(coordinator.isPresenting)
-    }
-
-    @Test("A2 row 3: a direct Apple Pay request payment does not prompt, during or just after it")
-    func directPayment_doesNotPrompt() {
-        let clock = Clock()
-        let (coordinator, store) = makeCoordinator(stored: .required, clock: clock)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.beginDirectPayment()
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.endDirectPayment()
-        clock.now += AccessKeyBackupCoordinator.directPaymentTail - 1
-        coordinator.balanceDidChange(holdsBalance: true)
-
-        #expect(!coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .required)
-    }
-
-    @Test("A2 row 3: money arriving after the direct payment's tail still counts")
-    func directPayment_laterMoneyCounts() {
-        let clock = Clock()
-        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-        coordinator.beginDirectPayment()
-        coordinator.endDirectPayment()
-
-        clock.now += AccessKeyBackupCoordinator.directPaymentTail + 1
-        coordinator.balanceDidChange(holdsBalance: true)
-
-        #expect(coordinator.isPresenting)
-    }
-
-    @Test("A2 row 3: a direct payment whose money passed through does not count when its tail ends")
-    func directPayment_tailEnd_passThroughDoesNotCount() async {
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.beginDirectPayment()
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.balanceDidChange(holdsBalance: false)
-        coordinator.endDirectPayment()
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-
-        #expect(!coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .required)
-    }
-
-    @Test("A2 row 3: a balance still held when the direct payment's tail ends counts without a new update")
-    func directPayment_tailEnd_heldBalanceCounts() async {
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.beginDirectPayment()
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.endDirectPayment()
-        await sleeper.waitForPending(1)
-        #expect(store.records[Self.owner] == .required)
-
-        await sleeper.endAll()
-
-        #expect(store.records[Self.owner] == .requiredFunded)
-        #expect(coordinator.isPresenting)
-    }
-
-    @Test("A2 row 3: a second direct payment during the tail keeps the balance from counting until its own tail ends")
-    func directPayment_secondPaymentDuringTail() async {
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.beginDirectPayment()
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.endDirectPayment()
-        await sleeper.waitForPending(1)
-
-        coordinator.beginDirectPayment()
-        await sleeper.endAll()
-        #expect(store.records[Self.owner] == .required)
-
-        coordinator.endDirectPayment()
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-        #expect(store.records[Self.owner] == .requiredFunded)
-    }
-
-    @Test("A2 row 2 (reading): a failed direct payment whose top-up stays in the balance counts when the tail ends")
-    func directPayment_failedTopUpKept_counts() async {
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.beginDirectPayment()
-        coordinator.balanceDidChange(holdsBalance: true)
-        // The request payment failed after the top-up landed, so the top-up stays in the balance.
-        coordinator.endDirectPayment()
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-
-        #expect(store.records[Self.owner] == .requiredFunded)
     }
 
     @Test("A2 row 4: an account funded at upgrade presents at the next safe screen")

@@ -847,6 +847,9 @@ final class SessionContainer {
     /// When the blocking Access Key backup prompt presents, and whether push asks may show.
     let accessKeyBackup: AccessKeyBackupCoordinator
 
+    /// What collection payments and their Access Key holds remember across launches, per user.
+    let collectionFunding: CollectionFundingStore
+
     init(
         session: Session,
         database: Database,
@@ -857,12 +860,16 @@ final class SessionContainer {
         pushController: PushController,
         contactSyncController: ContactSyncController,
         flipClient: FlipClient,
-        rebuiltUnits: Set<StoreUnit> = []
+        rebuiltUnits: Set<StoreUnit> = [],
+        fundingDefaults: UserDefaults = .standard
     ) {
         self.session = session
         self.database = database
+        let collectionFunding = CollectionFundingStore(userID: session.userID, defaults: fundingDefaults)
+        self.collectionFunding = collectionFunding
         self.accessKeyBackup = AccessKeyBackupCoordinator(
             owner: session.keyAccount.ownerPublicKey,
+            holdStore: collectionFunding,
             startedInGroupMoney: OnboardingProgress.startedInGroupMoney(owner: session.keyAccount.ownerPublicKey)
         )
         self.walletConnection = walletConnection
