@@ -193,10 +193,29 @@ class AccountManager {
     /// failed. A `.backedUp` record is never replaced.
     @discardableResult
     static func setAccessKeyBackupRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool {
-        var records = Keychain.accessKeyBackups ?? [:]
+        setAccessKeyBackupRecord(record, for: owner, read: Keychain.loadAccessKeyBackups, write: Keychain.storeAccessKeyBackups)
+    }
+
+    /// Merges `record` into every account's records from `read` and writes them through `write`,
+    /// returning false when the read or the write failed. `read` returns nil for no records yet.
+    static func setAccessKeyBackupRecord(
+        _ record: AccessKeyBackupRecord,
+        for owner: PublicKey,
+        read: () throws -> [String: AccessKeyBackupRecord]?,
+        write: ([String: AccessKeyBackupRecord]) -> Bool
+    ) -> Bool {
+        // A failed read would write the other accounts' records away; the caller keeps the record
+        // in memory and retries.
+        var records: [String: AccessKeyBackupRecord]
+        do {
+            records = try read() ?? [:]
+        } catch {
+            logger.warning("Access Key backup records unreadable; write deferred")
+            return false
+        }
         guard records[owner.base58] != .backedUp, records[owner.base58] != record else { return true }
         records[owner.base58] = record
-        return Keychain.storeAccessKeyBackups(records)
+        return write(records)
     }
 
     /// Drops the account's Access Key backup record, so the owner reads as backed up again.
@@ -233,6 +252,10 @@ private extension Keychain {
 
     static func storeAccessKeyBackups(_ records: [String: AccessKeyBackupRecord]) -> Bool {
         _accessKeyBackups.store(records)
+    }
+
+    static func loadAccessKeyBackups() throws -> [String: AccessKeyBackupRecord]? {
+        try _accessKeyBackups.load()
     }
 }
 

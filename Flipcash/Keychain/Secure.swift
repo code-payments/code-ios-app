@@ -76,6 +76,31 @@ struct SecureCodable<T> where T: Codable {
         }
     }
 
+    /// The stored value can't be read back, which says nothing about whether one exists.
+    struct ReadFailure: Error {}
+
+    /// Reads the value as the getter does, returning nil for no item and throwing when the read
+    /// failed or the stored item doesn't decode.
+    func load() throws -> T? {
+        if sharedGroup, let group = Keychain.sharedAccessGroup {
+            switch Keychain.read(key.rawValue, accessGroup: group) {
+            case .found(let data): return try decodeOrThrow(data)
+            case .failed: throw ReadFailure()
+            case .notFound: break
+            }
+        }
+        switch Keychain.read(key.rawValue) {
+        case .found(let data): return try decodeOrThrow(data)
+        case .notFound: return nil
+        case .failed: throw ReadFailure()
+        }
+    }
+
+    private func decodeOrThrow(_ data: Data) throws -> T {
+        guard let value = decode(data) else { throw ReadFailure() }
+        return value
+    }
+
     /// Writes `value` as the setter does, returning whether the Keychain stored it.
     func store(_ value: T) -> Bool {
         guard let data = encode(value) else { return false }
