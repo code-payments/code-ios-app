@@ -16,10 +16,10 @@ struct AccessKeyBackupPolicyTests {
     private typealias Policy = AccessKeyBackupPolicy
     private typealias Surface = AccessKeyBackupPolicy.Surface
 
-    private static let groupsRoot = Surface(isGroupsRootIdle: true, hasOpenPresentation: false, isSettling: false)
-    private static let chatOpen = Surface(isGroupsRootIdle: false, hasOpenPresentation: false, isSettling: false)
-    private static let settling = Surface(isGroupsRootIdle: true, hasOpenPresentation: false, isSettling: true)
-    private static let sheetOpen = Surface(isGroupsRootIdle: false, hasOpenPresentation: true, isSettling: false)
+    private static let groupsRoot = Surface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false, isSettling: false)
+    private static let chatOpen = Surface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false, isSettling: false)
+    private static let settling = Surface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false, isSettling: true)
+    private static let sheetOpen = Surface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: false, isSettling: false)
 
     // MARK: - A1 -
 
@@ -121,6 +121,16 @@ struct AccessKeyBackupPolicyTests {
     @Test("A2: waits for an open sheet to close")
     func presentation_sheetOpen() {
         #expect(!Policy.shouldPresent(isEligible: true, isForegroundArmed: true, surface: Self.sheetOpen))
+    }
+
+    @Test("A2: a dialog holds the in-use prompt on the Groups root but not a foreground's")
+    func presentation_dialogOpen() {
+        let rootWithDialog = Surface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: true, isSettling: false)
+        let chatWithDialog = Surface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: true, isSettling: false)
+
+        #expect(!Policy.shouldPresent(isEligible: true, isForegroundArmed: false, surface: rootWithDialog))
+        #expect(Policy.shouldPresent(isEligible: true, isForegroundArmed: true, surface: rootWithDialog))
+        #expect(Policy.shouldPresent(isEligible: true, isForegroundArmed: true, surface: chatWithDialog))
     }
 
     @Test("A2: an ineligible account never presents")

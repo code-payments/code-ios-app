@@ -62,20 +62,25 @@ nonisolated enum AccessKeyBackupPolicy {
     struct Surface: Equatable, Sendable {
         /// The Groups tab root with nothing pushed or presented over it.
         var isGroupsRootIdle: Bool
-        /// A router sheet, a screen's own tray or dialog, or the bill is up. SwiftUI cannot raise
-        /// the cover over it, so the prompt waits for it to close.
+        /// A router sheet (open or still animating out), a screen's own tray, or the bill is up.
+        /// SwiftUI cannot raise the cover over it, so the prompt waits for it to close on any path.
         var hasOpenPresentation: Bool
+        /// A session dialog is up. It draws in its own window above the cover, so it holds only
+        /// the in-use path, which needs nothing presented over the Groups root.
+        var hasOpenDialog: Bool
         /// A payment is settling or a processing screen is showing.
         var isSettling: Bool
 
         /// A surface that allows nothing, for before the first report from the shell.
-        static let unknown = Surface(isGroupsRootIdle: false, hasOpenPresentation: true, isSettling: true)
+        static let unknown = Surface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: true, isSettling: true)
     }
 
-    /// Whether an eligible prompt presents now: at the Groups root while in use, or over whatever
-    /// screen the app restored to when a foreground armed it, never over a settling payment.
+    /// Whether an eligible prompt presents now: at the idle Groups root while in use, or over
+    /// whatever screen the app restored to when a foreground armed it, never over a settling
+    /// payment or a sheet. An armed foreground stays pending through a sheet and presents when
+    /// the sheet closes.
     static func shouldPresent(isEligible: Bool, isForegroundArmed: Bool, surface: Surface) -> Bool {
         guard isEligible, !surface.isSettling, !surface.hasOpenPresentation else { return false }
-        return isForegroundArmed || surface.isGroupsRootIdle
+        return isForegroundArmed || (surface.isGroupsRootIdle && !surface.hasOpenDialog)
     }
 }

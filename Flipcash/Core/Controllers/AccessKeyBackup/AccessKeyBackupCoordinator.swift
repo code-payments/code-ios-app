@@ -107,11 +107,12 @@ final class AccessKeyBackupCoordinator {
     // MARK: - Inputs -
 
     /// Records what the shell has on screen.
-    func updateSurface(isGroupsRootIdle: Bool, hasOpenPresentation: Bool) {
+    func updateSurface(isGroupsRootIdle: Bool, hasOpenPresentation: Bool, hasOpenDialog: Bool) {
         shellHasOpenPresentation = hasOpenPresentation
         let updated = AccessKeyBackupPolicy.Surface(
             isGroupsRootIdle: isGroupsRootIdle,
             hasOpenPresentation: hasOpenPresentation || localPresentationHolds > 0,
+            hasOpenDialog: hasOpenDialog,
             isSettling: settlingHolds > 0
         )
         guard updated != surface else { return }

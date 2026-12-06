@@ -272,8 +272,10 @@ struct HomeTabView: View {
             }
             .modifier(AccessKeyBackupReporting(
                 isGroupsRootIdle: selection == .chat && !hasPushedScreen,
-                hasOpenPresentation: router.presentedSheet != nil || sessionContainer.session.isShowingBill
-                    || sessionContainer.session.dialogItem != nil || offBarTab != nil
+                // A sheet counts until its dismiss animation ends, so the cover never collides with it.
+                hasOpenPresentation: router.presentedSheet != nil || router.isSheetDismissing
+                    || sessionContainer.session.isShowingBill || offBarTab != nil,
+                hasOpenDialog: sessionContainer.session.dialogItem != nil
             ))
     }
 
@@ -1100,11 +1102,17 @@ private struct AccessKeyBackupReporting: ViewModifier {
 
     let isGroupsRootIdle: Bool
     let hasOpenPresentation: Bool
+    let hasOpenDialog: Bool
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: [isGroupsRootIdle, hasOpenPresentation], initial: true) {
-                accessKeyBackup.updateSurface(isGroupsRootIdle: isGroupsRootIdle, hasOpenPresentation: hasOpenPresentation)
+            // Closing a sheet re-reports here, which presents a prompt a foreground left pending.
+            .onChange(of: [isGroupsRootIdle, hasOpenPresentation, hasOpenDialog], initial: true) {
+                accessKeyBackup.updateSurface(
+                    isGroupsRootIdle: isGroupsRootIdle,
+                    hasOpenPresentation: hasOpenPresentation,
+                    hasOpenDialog: hasOpenDialog
+                )
             }
             // `initial` counts a cold launch as a foreground, so a killed prompt comes back (row 6).
             .onChange(of: scenePhase, initial: true) { _, phase in
