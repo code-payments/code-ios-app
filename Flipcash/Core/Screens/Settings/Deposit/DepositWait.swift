@@ -64,6 +64,9 @@ final class DepositWait {
     /// The landed deposit the bill could not restate, or `nil` when none is pending.
     private(set) var unrestated: Unrestated?
 
+    /// True while a retry fetches its rate and restates ``unrestated``.
+    private(set) var isRetrying = false
+
     /// The bill to show, or `nil` when none is due.
     private(set) var receipt: Receipt?
 
@@ -144,11 +147,18 @@ final class DepositWait {
         )
     }
 
-    /// Restates the deposit ``unrestated`` holds at `usdRate`, a rate fetched just now. It shows the
-    /// bill on success and leaves ``unrestated`` in place on failure.
-    func retryRestatement(usdRate: Double) {
+    /// Restates the deposit ``unrestated`` holds at the rate `fetchRate` returns, or at USD 1:1 when
+    /// it returns none the quote could use. It shows the bill on success and leaves ``unrestated``
+    /// in place on failure, for another try. A retry while one is running does nothing.
+    func retryRestatement(fetchRate: () async -> Double?) async {
+        guard unrestated != nil, !isRetrying else { return }
+        isRetrying = true
+        defer { isRetrying = false }
+        let wireRate = await fetchRate()
+        // A credit observed during the fetch may have settled it already.
         guard let unrestated else { return }
-        settle(usdcMicros: unrestated.usdcMicros, currency: unrestated.currency, usdRate: usdRate)
+        let bill = MoneyDepositBill.rate(display: unrestated.currency, wireRate: wireRate)
+        settle(usdcMicros: unrestated.usdcMicros, currency: bill.currency, usdRate: bill.usdRate)
     }
 
     private func settle(usdcMicros: UInt64, currency: CurrencyCode, usdRate: Double) {

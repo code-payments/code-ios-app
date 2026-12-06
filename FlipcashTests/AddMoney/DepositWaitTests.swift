@@ -344,36 +344,90 @@ struct DepositWaitTests {
     }
 
     @Test("Retrying with a rate that restates shows the bill and clears the row")
-    func retrySucceeds() throws {
+    func retrySucceeds() async throws {
         let wait = DepositWait()
         Self.arm(wait, .cad, rate: 1e300)
         Self.land(wait, quarks: 6_990_000)
 
-        wait.retryRestatement(usdRate: 1.4325)
+        await wait.retryRestatement { 1.4325 }
 
         let receipt = try #require(wait.receipt)
-        #expect(receipt.amount.value == Decimal(string: "10.01"))
+        #expect(receipt.amount == FiatAmount(value: Decimal(string: "10.01")!, currency: .cad))
+        #expect(wait.unrestated == nil)
+        #expect(!wait.isRetrying)
+    }
+
+    @Test("Retrying with no usable rate restates at USD 1:1", arguments: [nil, 0, Double.nan, Double.infinity, 1e300] as [Double?])
+    func retryWithoutUsableRate(_ rate: Double?) async throws {
+        let wait = DepositWait()
+        Self.arm(wait, .cad, rate: 1e300)
+        Self.land(wait, quarks: 6_990_000)
+
+        await wait.retryRestatement { rate }
+
+        let receipt = try #require(wait.receipt)
+        #expect(receipt.amount == FiatAmount(value: Decimal(string: "6.99")!, currency: .usd))
         #expect(wait.unrestated == nil)
     }
 
-    @Test("Retrying with a rate that still overflows keeps the row")
-    func retryFailsAgain() {
+    @Test("A retry that still can't restate brings the row back for another try")
+    func retryFailsAgain() async {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        // Past what a signed 64-bit amount holds, so no rate restates it.
+        Self.land(wait, quarks: UInt64.max)
+        #expect(wait.unrestated?.usdcMicros == UInt64.max)
+
+        await wait.retryRestatement { 1 }
+
+        #expect(wait.receipt == nil)
+        #expect(wait.unrestated?.usdcMicros == UInt64.max)
+        #expect(!wait.isRetrying)
+    }
+
+    @Test("A tap while a retry is running is ignored")
+    func retryInFlightIgnoresTaps() async throws {
         let wait = DepositWait()
         Self.arm(wait, .cad, rate: 1e300)
         Self.land(wait, quarks: 6_990_000)
+        let gate = RateGate()
 
-        wait.retryRestatement(usdRate: 1e300)
+        let first = Task {
+            await wait.retryRestatement {
+                gate.fetches += 1
+                await withCheckedContinuation { gate.release = $0 }
+                return 1.4325
+            }
+        }
+        while gate.release == nil { await Task.yield() }
+        #expect(wait.isRetrying)
 
+        await wait.retryRestatement { gate.fetches += 1; return 1.4325 }
+        #expect(gate.fetches == 1)
         #expect(wait.receipt == nil)
-        #expect(wait.unrestated?.usdcMicros == 6_990_000)
+
+        gate.release?.resume()
+        await first.value
+        #expect(gate.fetches == 1)
+        #expect(wait.receipt?.amount == FiatAmount(value: Decimal(string: "10.01")!, currency: .cad))
+        #expect(!wait.isRetrying)
     }
 
-    @Test("A retry with nothing unrestated shows no bill")
-    func retryWithoutDeposit() {
+    /// Holds a retry's rate fetch until the test releases it.
+    @MainActor
+    private final class RateGate {
+        var fetches = 0
+        var release: CheckedContinuation<Void, Never>?
+    }
+
+    @Test("A retry with nothing unrestated fetches no rate and shows no bill")
+    func retryWithoutDeposit() async {
         let wait = DepositWait()
+        var fetches = 0
 
-        wait.retryRestatement(usdRate: 1)
+        await wait.retryRestatement { fetches += 1; return 1 }
 
+        #expect(fetches == 0)
         #expect(wait.receipt == nil)
     }
 

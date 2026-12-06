@@ -25,6 +25,8 @@ enum UsdcDepositStatus: Equatable {
     case waiting
     /// The deposit arrived but could not be restated for the bill; a tap retries.
     case notDelivered
+    /// A retry is running; the row dims and ignores taps until it ends.
+    case retrying
 }
 
 /// Deposit USDC on the group-money redesign: how to send USDC on Solana to the owner's deposit
@@ -96,8 +98,8 @@ struct UsdcDepositScreen: View {
                         case .waiting:
                             waiting
                                 .transition(.opacity)
-                        case .notDelivered:
-                            NotDeliveredRow(retry: onRetry)
+                        case .notDelivered, .retrying:
+                            NotDeliveredRow(retry: onRetry, isRetrying: status == .retrying)
                                 .accessibilityIdentifier("usdc-deposit-retry")
                                 .transition(.opacity)
                         }
@@ -372,16 +374,15 @@ private struct OwnerUsdcDepositScreen: View {
     }
 
     private func status(of wait: DepositWait) -> UsdcDepositStatus {
-        if wait.unrestated != nil { return .notDelivered }
+        if wait.unrestated != nil { return wait.isRetrying ? .retrying : .notDelivered }
         return wait.armed != nil || wait.pendingCredit != nil ? .waiting : .idle
     }
 
-    /// Restates the landed deposit at the rate held now; with no rate the row stays for another try.
+    /// Restates the landed deposit at the rate held now, or at USD 1:1 when none is usable.
     private func retry(_ wait: DepositWait) {
         guard let currency = wait.unrestated?.currency else { return }
         Task {
-            guard let rate = await container.ratesController.wireRate(for: currency) else { return }
-            wait.retryRestatement(usdRate: rate)
+            await wait.retryRestatement { await container.ratesController.wireRate(for: currency) }
         }
     }
 }
