@@ -881,12 +881,14 @@ final class SessionContainer {
         let depositWait = DepositWait()
         self.depositWait = depositWait
         // The bill waits for the credit: the observer refreshes the balance until the Dollars
-        // rise above what they were before the sweep.
+        // rise above what they were before the sweep. A session restored in the background starts
+        // paused; the next scene activation resumes it.
         let depositCredit = DepositCreditObserver(
             wait: depositWait,
             owner: owner.publicKey,
             refresh: { [weak session] in try await session?.fetchBalance() },
-            dollarsBalance: { [weak session] in session?.balance(for: .usdf)?.quarks }
+            dollarsBalance: { [weak session] in session?.balance(for: .usdf)?.quarks },
+            paused: UIApplication.shared.applicationState == .background
         )
         self.depositCredit = depositCredit
         self.usdcSweepOperation = UsdcSweepOperation(

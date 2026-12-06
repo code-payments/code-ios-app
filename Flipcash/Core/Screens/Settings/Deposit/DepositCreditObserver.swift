@@ -43,17 +43,22 @@ final class DepositCreditObserver {
     /// Tells a finished run whether it is still the current one, so a run that was stopped and
     /// replaced doesn't clear its replacement.
     private var generation = 0
+    /// Whether the app is in the background. Nothing refreshes while it is: ``start()`` does
+    /// nothing, and ``resume()`` clears it and starts the run.
+    private(set) var isPaused: Bool
 
     /// Whether a run is refreshing the balance now.
     var isRunning: Bool { task != nil }
 
     /// Creates an observer for `owner`'s part of `wait`. `refresh` fetches the owner's balances and
-    /// `dollarsBalance` reads the Dollars quarks they left in the wallet.
+    /// `dollarsBalance` reads the Dollars quarks they left in the wallet. Pass `paused` when the app
+    /// is in the background as the observer is made, so nothing runs until ``resume()``.
     init(
         wait: DepositWait,
         owner: PublicKey,
         refresh: @escaping @MainActor () async throws -> Void,
         dollarsBalance: @escaping @MainActor () -> UInt64?,
+        paused: Bool = false,
         interval: Duration = DepositCreditObserver.interval,
         slowInterval: Duration = DepositCreditObserver.slowInterval
     ) {
@@ -61,16 +66,19 @@ final class DepositCreditObserver {
         self.owner = owner
         self.refresh = refresh
         self.dollarsBalance = dollarsBalance
+        self.isPaused = paused
         self.interval = interval
         self.slowInterval = slowInterval
     }
 
     /// Starts refreshing while a swept deposit waits for its credit; a run already in flight is
-    /// returned instead of started again, and nothing runs when no credit is pending.
+    /// returned instead of started again, and nothing runs when no credit is pending or the app is
+    /// in the background. A sweep that lands in the background calls this too; its credit is then
+    /// picked up by ``resume()``.
     @discardableResult
     func start() -> Task<Void, Never>? {
         if let task { return task }
-        guard wait.pendingCredit != nil else { return nil }
+        guard !isPaused, wait.pendingCredit != nil else { return nil }
         generation += 1
         let current = generation
         let task = Task { [weak self] in
@@ -87,9 +95,10 @@ final class DepositCreditObserver {
         cancelRun()
     }
 
-    /// Ends the run because the app went to the background, where it can't refresh. ``resume()``
-    /// starts it again.
+    /// Ends the run because the app went to the background, where it can't refresh, and keeps any
+    /// later ``start()`` from running until ``resume()``. The pending credit is kept.
     func pause() {
+        isPaused = true
         cancelRun()
     }
 
@@ -97,7 +106,8 @@ final class DepositCreditObserver {
     /// credit, or returns nil when none does.
     @discardableResult
     func resume() -> Task<Void, Never>? {
-        start()
+        isPaused = false
+        return start()
     }
 
     private func cancelRun() {

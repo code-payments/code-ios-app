@@ -208,6 +208,51 @@ struct DepositCreditObserverTests {
         #expect(wait.pendingCredit == nil)
     }
 
+    @Test("A credit that becomes pending in the background is not polled until the foreground")
+    func startWhilePausedWaitsForTheForeground() async throws {
+        let wait = DepositWait()
+        Self.arm(wait)
+        let balance = FakeBalance(start: 5_000_000, upcoming: [15_000_000])
+        let observer = Self.observer(wait, balance)
+
+        // The app goes to the background, then a sweep that was in flight lands and asks for a run,
+        // as onSweepCompleted and the deposit screen's poll do.
+        observer.pause()
+        Self.sweep(wait, quarks: 10_000_000, before: 5_000_000)
+        #expect(observer.start() == nil)
+        #expect(!observer.isRunning)
+        #expect(balance.refreshes == 0)
+
+        // Back in the foreground the run starts and the bill lands.
+        await observer.resume()?.value
+        #expect(balance.refreshes == 1)
+        #expect(wait.receipt != nil)
+        #expect(wait.pendingCredit == nil)
+    }
+
+    @Test("An observer made while the app is in the background waits for the foreground")
+    func createdPausedWaitsForTheForeground() async throws {
+        let wait = DepositWait()
+        Self.arm(wait)
+        let balance = FakeBalance(start: 5_000_000, upcoming: [15_000_000])
+        let observer = DepositCreditObserver(
+            wait: wait,
+            owner: Self.owner,
+            refresh: { try await balance.refresh() },
+            dollarsBalance: { balance.dollars },
+            paused: true,
+            interval: .zero,
+            slowInterval: .zero
+        )
+
+        Self.sweep(wait, quarks: 10_000_000, before: 5_000_000)
+        #expect(observer.start() == nil)
+        #expect(balance.refreshes == 0)
+
+        await observer.resume()?.value
+        #expect(wait.receipt != nil)
+    }
+
     @Test("The foreground starts nothing when no credit is pending")
     func resumeWithoutPause() {
         let wait = DepositWait()
