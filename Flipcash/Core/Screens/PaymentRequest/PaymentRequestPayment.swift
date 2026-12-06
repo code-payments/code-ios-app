@@ -250,10 +250,11 @@ final class PaymentRequestPayment {
     }
 
     /// The planner's inputs from the balances held now, or nil when the collection can't be planned.
+    /// Only the wire rate is needed: a verified proof can hold one while the display cache has no
+    /// entry for the currency.
     private var fundingInputs: FundingInputs? {
-        guard let fiat = requestFiat, let rate = ratesController.rate(for: fiat.currency),
-              let usdRate = wireUsdRate(for: fiat.currency) else { return nil }
-        return fundingInputs(fiat: fiat, rate: rate, usdRate: usdRate)
+        guard let fiat = requestFiat, let usdRate = wireUsdRate(for: fiat.currency) else { return nil }
+        return fundingInputs(fiat: fiat, usdRate: usdRate)
     }
 
     /// The rate the plan restates balances at: one for USD, else the wire double, from the cached
@@ -297,7 +298,7 @@ final class PaymentRequestPayment {
 
     /// The planner's inputs with every balance restated at `usdRate`: its USD micros times the rate,
     /// floored to the micro, the same rule on both platforms. Nil when a balance can't be restated.
-    private func fundingInputs(fiat: FiatAmount, rate: Rate, usdRate: Double) -> FundingInputs? {
+    private func fundingInputs(fiat: FiatAmount, usdRate: Double) -> FundingInputs? {
         guard let usd = UsdRate(exchangeRate: usdRate) else { return nil }
         let dollars = PublicKey.usdf.base58
         var inputs: [CollectionFundingBalance] = []
@@ -363,13 +364,13 @@ final class PaymentRequestPayment {
     }
 
     private func quotedDeposit(for fiat: FiatAmount) async -> DepositQuoteResult {
-        // A request whose rate the app doesn't hold can't be quoted, but it can still be funded.
-        guard let rate = ratesController.rate(for: fiat.currency),
-              let wire = await ratesController.wireRate(for: fiat.currency) else { return .unavailable }
+        // A request with no wire rate held can't be quoted, but it can still be funded. The wire
+        // rate comes from the cache or, when the cache has none, the verified proof.
+        guard let wire = await ratesController.wireRate(for: fiat.currency) else { return .unavailable }
         let currency = fiat.currency
         if currency != .usd { heldWireRate = (currency, wire) }
         guard let amountMicros = Self.microsIfRepresentable(fiat.value),
-              let inputs = fundingInputs(fiat: fiat, rate: rate, usdRate: wire) else { return .unavailable }
+              let inputs = fundingInputs(fiat: fiat, usdRate: wire) else { return .unavailable }
         do {
             switch try suggestUsdcDeposit(
                 amountMicros: amountMicros,
@@ -695,7 +696,7 @@ final class PaymentRequestPayment {
         }
 
         guard let request, let payable, let fiat = payableFiat(payable, of: request),
-              ratesController.rate(for: fiat.currency) != nil else {
+              wireUsdRate(for: fiat.currency) != nil else {
             showSendError()
             return .failed
         }

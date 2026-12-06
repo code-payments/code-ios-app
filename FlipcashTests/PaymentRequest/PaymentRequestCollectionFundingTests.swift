@@ -254,6 +254,7 @@ struct PaymentRequestCollectionFundingTests {
         currency: CurrencyCode = .usd,
         wireRate: Double = 1,
         holdsRate: Bool = true,
+        storesProofOnly: Bool = false,
         sendLimit: Decimal? = 1000,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         clock: @escaping () -> Date = Date.init
@@ -280,8 +281,23 @@ struct PaymentRequestCollectionFundingTests {
         let container = try SessionContainer.makeTest(
             holdings: holdings,
             mints: (dollars == nil ? [.usdf] : []) + (storesJeffyMetadata && jeffy == nil ? [Self.jeffyMint] : []),
-            limits: limits
+            limits: limits,
+            // A proof on disk from an earlier launch: the proof service warm-loads it, and the rate
+            // cache never hears of it.
+            storedProofs: storesProofOnly
+                ? [.freshRate(currencyCode: currency.rawValue.uppercased(), rate: wireRate)]
+                : []
         )
+        if storesProofOnly {
+            // The warm load runs in its own task; wait for the proof to be read back.
+            let rates = container.ratesController
+            let deadline = ContinuousClock.now + .seconds(90)
+            while await rates.wireRate(for: currency) != wireRate {
+                try #require(ContinuousClock.now < deadline, "The stored proof was never warm-loaded")
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(rates.rate(for: currency) == nil)
+        }
         var rates = [Rate(fx: 1.0, currency: .usd)]
         var verified: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = [.freshRate(currencyCode: "USD", rate: 1.0)]
         if currency != .usd, holdsRate {
@@ -798,6 +814,49 @@ struct PaymentRequestCollectionFundingTests {
         let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
 
         expectUnquotedDeposit(result)
+    }
+
+    @Test("A wire proof with no cached rate plans at the proof's rate: a balance that covers the request opens the swipe sheet")
+    func proofWithNoCachedRateCoveredOpensTheSheet() async throws {
+        // CAD 10 at 1.25 is $8, under the $20 held.
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 20_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.25, holdsRate: false, storesProofOnly: true
+        )
+        #expect(f.container.ratesController.rate(for: .cad) == nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.fundingPlan?.payableWithoutTopUp == true)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("A wire proof with no cached rate quotes the deposit at the proof's rate when the balance is short")
+    func proofWithNoCachedRateShortQuotesTheDeposit() async throws {
+        // CAD 10 at 1.25 is $8, and nothing is held.
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.25, holdsRate: false, storesProofOnly: true
+        )
+        #expect(f.container.ratesController.rate(for: .cad) == nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected the quoted deposit, got \(result)")
+            return
+        }
+        // $8 plus the 0.1% exchange-rate buffer, ceiled to the cent.
+        #expect(deposit.suggestion?.usdcMicros == 8_010_000)
+        #expect(deposit.currency == .cad)
+        #expect(deposit.usdRate == 1.25)
+        #expect(!flow.isPaying)
     }
 
     /// CAD 28.65 over $20 of Dollars at a CAD rate of 1.4325 the cache rehydrated from the database,
