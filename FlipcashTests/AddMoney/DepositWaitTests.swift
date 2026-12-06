@@ -312,8 +312,8 @@ struct DepositWaitTests {
         #expect(receipt.amount.value == Decimal(string: "10.01"))
     }
 
-    @Test("The bill clears every arm, so a sweep after it shows no second bill")
-    func settlementClearsEveryArm() {
+    @Test("A copy while the credit is pending leaves no wait behind the bill, so a sweep after it shows no second bill")
+    func copyWhilePendingLeavesNoWaitBehind() {
         let wait = DepositWait()
         Self.arm(wait, .usd, rate: 1)
         wait.sweepLanded(Self.report(10_000_000, before: 0))
@@ -327,6 +327,45 @@ struct DepositWaitTests {
 
         #expect(wait.pendingCredit == nil)
         #expect(wait.receipt == nil)
+    }
+
+    @Test("A Money copy arms the wait at the rate it reads")
+    func moneyCopyArmsAtTheReadRate() async {
+        let wait = DepositWait()
+
+        await wait.arm(owner: Self.owner, readRate: { (.cad, 1.4325) })
+
+        #expect(wait.armed?.currency == .cad)
+        #expect(wait.armed?.usdRate == 1.4325)
+    }
+
+    @Test("A Money copy whose wait settles during the rate read leaves it settled")
+    func moneyCopyDoesNotReArmASettledWait() async throws {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(10_000_000, before: 0))
+
+        await wait.arm(owner: Self.owner, readRate: {
+            wait.balanceObserved(owner: Self.owner, dollarsQuarks: 10_000_000)
+            return (.cad, 1.4325)
+        })
+
+        _ = try #require(wait.receipt)
+        #expect(wait.armed == nil)
+        #expect(wait.pendingCredit == nil)
+    }
+
+    @Test("One owner's bill leaves another owner's copied wait armed")
+    func settlementKeepsAnotherOwnersArm() {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(10_000_000, before: 0))
+        Self.arm(wait, .cad, rate: 1.4325, owner: Self.otherOwner)
+
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 10_000_000)
+
+        #expect(wait.receipt != nil)
+        #expect(wait.armed?.owner == Self.otherOwner)
     }
 
     // MARK: - A deposit the bill can't restate -

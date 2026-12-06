@@ -95,6 +95,22 @@ final class DepositWait {
         armed = Armed(currency: currency, usdRate: usdRate, owner: owner, since: since)
     }
 
+    /// Arms the wait for `owner` at the rate `readRate` returns, for a copy that reads its rate
+    /// first. A wait already running when the copy began that finished during the read is left
+    /// alone, so a landed deposit is never armed again. Returns the rate read.
+    @discardableResult
+    func arm(
+        owner: PublicKey,
+        readRate: () async -> (currency: CurrencyCode, usdRate: Double)
+    ) async -> (currency: CurrencyCode, usdRate: Double) {
+        let wasWaiting = armed != nil || pendingCredit != nil
+        let rate = await readRate()
+        if !wasWaiting || armed != nil || pendingCredit != nil {
+            arm(currency: rate.currency, usdRate: rate.usdRate, owner: owner)
+        }
+        return rate
+    }
+
     /// Records a finished sweep. It counts only for the owner that armed the wait, and only when it
     /// started after the wait began; a sweep that was already reading the account then carried an
     /// earlier deposit. A counted sweep becomes ``pendingCredit``, and the bill waits for
@@ -129,7 +145,8 @@ final class DepositWait {
 
     /// Takes `owner`'s Dollars balance read after a refresh. A balance that rose above the one
     /// before the sweep by at least every pending sweep's amount is the credit: it ends the wait
-    /// with one bill for the swept total, and clears any arm. A smaller rise is a credit still on
+    /// with one bill for the swept total. Nothing of `owner`'s is armed by then: the sweep cleared the
+    /// arm and a copy since restated the pending credit instead. A smaller rise is a credit still on
     /// its way and shows nothing yet. When the deposit can't be restated, the wait ends with
     /// ``unrestated`` set so the screen can retry, never with the deposit dropped.
     func balanceObserved(owner: PublicKey, dollarsQuarks: UInt64) {
@@ -137,7 +154,6 @@ final class DepositWait {
               dollarsQuarks > pendingCredit.dollarsBefore,
               dollarsQuarks - pendingCredit.dollarsBefore >= pendingCredit.usdcMicros else { return }
         self.pendingCredit = nil
-        armed = nil
         // A deposit the bill couldn't restate yet and this one are one deposit to the payer.
         let (total, overflow) = (unrestated?.usdcMicros ?? 0).addingReportingOverflow(pendingCredit.usdcMicros)
         settle(

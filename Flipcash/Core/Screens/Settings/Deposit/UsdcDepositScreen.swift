@@ -355,10 +355,9 @@ private struct OwnerUsdcDepositScreen: View {
         let owner = container.session.ownerKeyPair.publicKey
         if let billRate {
             Task {
-                let bill = await billRate()
+                let bill = await wait.arm(owner: owner, readRate: billRate)
                 quote.currency = bill.currency
                 quote.usdRate = bill.usdRate
-                wait.arm(currency: bill.currency, usdRate: bill.usdRate, owner: owner)
             }
             return
         }
