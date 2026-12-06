@@ -37,10 +37,13 @@ struct AccessKeyHoldFeedTests {
         }
     }
 
-    @Test("Item 2: the stored cursor rejected on the first page reads the whole feed by date")
-    func cursorRejected_readsWholeFeed() async throws {
+    @Test(
+        "Item 2: the stored cursor refused or failed with INTERNAL on the first page reads the feed by date",
+        arguments: [ErrorFetchTransactionHistory.internalFailure, .rejected]
+    )
+    func cursorRejected_readsWholeFeed(error: ErrorFetchTransactionHistory) async throws {
         let pages = Pages { _, since in
-            if since != nil { throw ErrorFetchTransactionHistory.unknown }
+            if since != nil { throw error }
             return Page(items: [Self.item(.received)], lastID: Self.pageEnd)
         }
 
@@ -52,6 +55,45 @@ struct AccessKeyHoldFeedTests {
         #expect(feed.items.count == 1)
     }
 
+    @Test(
+        "Item 2: a first-page failure that says nothing about the cursor leaves the check owed",
+        arguments: [ErrorFetchTransactionHistory.unknown, .transportFailure, .cancelled, .denied]
+    )
+    func firstPageOtherFailure_owed(error: ErrorFetchTransactionHistory) async {
+        let pages = Pages { _, since in
+            if since != nil { throw error }
+            return Page(items: [Self.item(.received)], lastID: Self.pageEnd)
+        }
+
+        let feed = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+
+        #expect(feed == nil)
+        #expect(pages.reads == [Self.cursor])
+    }
+
+    @Test("Item 2: a first-page error that isn't a history error leaves the check owed")
+    func firstPageNonRPCError_owed() async {
+        let pages = Pages { _, since in
+            if since != nil { throw CancellationError() }
+            return Page(items: [Self.item(.received)], lastID: Self.pageEnd)
+        }
+
+        let feed = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+
+        #expect(feed == nil)
+        #expect(pages.reads == [Self.cursor])
+    }
+
+    @Test("Item 2: a refused cursor whose by-date read is refused too leaves the check owed")
+    func cursorRejected_fallbackRefused_owed() async {
+        let pages = Pages { _, _ in throw ErrorFetchTransactionHistory.rejected }
+
+        let feed = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+
+        #expect(feed == nil)
+        #expect(pages.reads == [Self.cursor, nil])
+    }
+
     @Test("Item 2: a later page failing leaves the check owed instead of reading the whole feed by date")
     func laterPageFails_owed() async {
         let pages = Pages { _, since in
@@ -61,7 +103,7 @@ struct AccessKeyHoldFeedTests {
             case nil:
                 return Page(items: [Self.item(.received)], lastID: Self.pageEnd)
             default:
-                throw ErrorFetchTransactionHistory.unknown
+                throw ErrorFetchTransactionHistory.internalFailure
             }
         }
 
@@ -69,16 +111,6 @@ struct AccessKeyHoldFeedTests {
 
         #expect(feed == nil)
         #expect(pages.reads == [Self.cursor, Self.pageEnd])
-    }
-
-    @Test("Item 2: a timed-out first page leaves the check owed")
-    func firstPageTimesOut_owed() async {
-        let pages = Pages { _, _ in throw ErrorFetchTransactionHistory.transportFailure }
-
-        let feed = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
-
-        #expect(feed == nil)
-        #expect(pages.reads == [Self.cursor])
     }
 
     @Test("Item 2: every page after the cursor is read and marked after it")

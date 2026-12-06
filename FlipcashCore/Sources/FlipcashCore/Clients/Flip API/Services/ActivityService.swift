@@ -63,7 +63,7 @@ final class ActivityService: Sendable {
                     "message": "\(error.message)",
                     "cause": "\(String(describing: error.cause))",
                 ])
-                await MainActor.run { completion(.failure(.from(transportError: error))) }
+                await MainActor.run { completion(.failure(.from(pagedFetchError: error))) }
             } catch {
                 logger.error("Transaction history call threw", metadata: ["error": "\(error)"])
                 await MainActor.run { completion(.failure(.unknown)) }
@@ -122,6 +122,8 @@ public enum ErrorFetchTransactionHistory: Int, Error {
     case transportFailure = -2
     case cancelled = -3
     case rejected = -4
+    /// The server failed the call with INTERNAL, as it answers a paging token naming a dropped notification.
+    case internalFailure = -5
 }
 
 public enum ErrorFetchTransactionHistoryItemsByID: Int, Error {
@@ -142,11 +144,16 @@ extension ErrorFetchTransactionHistory {
     /// unless it starts over with no cursor.
     public var warrantsFullResync: Bool {
         switch self {
-        case .unknown, .rejected:
+        case .unknown, .rejected, .internalFailure:
             true
         case .ok, .denied, .transportFailure, .cancelled:
             false
         }
+    }
+
+    /// Classifies a failed paged-history RPC, keeping INTERNAL apart from other anomalies.
+    public static func from(pagedFetchError error: RPCError) -> Self {
+        error.code == .internalError ? .internalFailure : .from(transportError: error)
     }
 }
 
@@ -156,7 +163,7 @@ extension ErrorFetchTransactionHistory: ServerError, TransportClassifiableError 
         case .ok, .transportFailure: .suppressed
         case .cancelled: .info
         case .denied: .info
-        case .unknown, .rejected: .error
+        case .unknown, .rejected, .internalFailure: .error
         }
     }
 }

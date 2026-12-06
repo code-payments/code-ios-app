@@ -196,7 +196,7 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
             let fetched: FeedPage
             do {
                 fetched = try await fetchPage(page)
-            } catch let error as ErrorFetchTransactionHistory where isFirstPage && cursor != nil && error.warrantsFullResync {
+            } catch let error as ErrorFetchTransactionHistory where isFirstPage && cursor != nil && rejectsCursor(error) {
                 // Only the stored cursor can be dead; a later page names an id the server just sent.
                 throw CursorRead.rejected(error)
             }
@@ -208,6 +208,16 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
             hasMore = fetched.items.count == pageSize
         }
         return AccessKeyHoldFeed(items: items, cursorKnown: cursor != nil)
+    }
+
+    /// A refusal or an INTERNAL names a dead cursor; other failures say nothing about it and stay owed.
+    private static func rejectsCursor(_ error: ErrorFetchTransactionHistory) -> Bool {
+        switch error {
+        case .rejected, .internalFailure:
+            true
+        case .ok, .denied, .unknown, .transportFailure, .cancelled:
+            false
+        }
     }
 
     private static func feedItem(_ activity: Activity) -> AccessKeyFunding.FeedItem {
