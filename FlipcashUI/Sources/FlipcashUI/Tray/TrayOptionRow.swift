@@ -16,15 +16,18 @@ import UIKit
 public struct TrayOptionRow: View {
 
     private let title: String
+    private let subtitle: String?
     private let icon: Icon?
     private let isSelected: Bool
     private let action: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    /// Creates a row; `isSelected` shows the check and the raised fill.
-    public init(_ title: String, icon: Icon? = nil, isSelected: Bool = false, action: @escaping () -> Void) {
+    /// Creates a row; `subtitle` is a secondary line under the title, and `isSelected` shows the
+    /// check and the raised fill.
+    public init(_ title: String, subtitle: String? = nil, icon: Icon? = nil, isSelected: Bool = false, action: @escaping () -> Void) {
         self.title = title
+        self.subtitle = subtitle
         self.icon = icon
         self.isSelected = isSelected
         self.action = action
@@ -37,16 +40,25 @@ public struct TrayOptionRow: View {
                     Image.icon(icon)
                         .iconSize(TrayMetrics.rowIconSize)
                 }
-                Text(title)
-                    // SF Pro until type tokens are decided (Phase 2).
-                    .font(.system(size: TrayMetrics.scaled(TrayMetrics.rowTextSize, .body, dynamicTypeSize), weight: TrayMetrics.rowTextWeight))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        // SF Pro until type tokens are decided (Phase 2).
+                        .font(.system(size: TrayMetrics.scaled(TrayMetrics.rowTextSize, .body, dynamicTypeSize), weight: TrayMetrics.rowTextWeight))
+                    if let subtitle {
+                        Text(subtitle)
+                            // ListRow's subtitle type.
+                            .font(.appTextSmall)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Image.icon(.checkmark1)
                     .iconSize(20)
                     .opacity(isSelected ? 1 : 0)
             }
             .foregroundStyle(Color.textMain)
             .padding(.horizontal, 16)
+            .padding(.vertical, subtitle == nil ? 0 : 12)
             .frame(minHeight: TrayMetrics.rowHeight)
             // Selection snaps, fill and check alike; only the press moves.
             .background {

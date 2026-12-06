@@ -8,6 +8,7 @@
 import Foundation
 import FlipcashCore
 import FlipcashStore
+import FlipcashUI
 
 nonisolated private let logger = Logger(label: "flipcash.payment-requests")
 
@@ -43,6 +44,27 @@ final class PaymentRequestPayment {
         /// No balance funds the collection, so no sheet opened: the Request screen's button adds
         /// the money with Apple Pay and pays instead (1.1, 2.1).
         case fundedByTopUp
+        /// The balances can't cover the collection and Apple Pay isn't offered, so no sheet opened:
+        /// the Request screen offers a USDC deposit instead (1.2). A deposit with no amount means no
+        /// quote could be made.
+        case needsDeposit(RequestDeposit)
+        /// Funding is needed, but the request is over the known per-transaction send limit, so no
+        /// money is offered or ordered. Nothing was shown: the Request screen shows the limit
+        /// dialog (``sendLimitDialog(payAnotherWay:)``), with Pay Another Way when a DM can open.
+        case overLimit
+    }
+
+    /// What ``depositQuote()`` found.
+    enum DepositQuoteResult: Equatable {
+        /// No quote applies: Apple Pay is offered, or the request isn't a funded collection.
+        case notOffered
+        /// The balances already cover the request.
+        case covered
+        /// The deposit that lets the balances pay it, with the rate it used.
+        case offer(RequestDeposit)
+        /// The inputs gave no usable figure: no rate held for the currency, a rate or amount out of
+        /// range, or a plan that failed. ``depositOffer(for:)`` still offers a deposit.
+        case unavailable
     }
 
     /// What the viewer pays: an unpaid share of a split, or a collection's fixed amount in the
@@ -70,6 +92,9 @@ final class PaymentRequestPayment {
     private(set) var pickedCurrency: PublicKey?
     /// Set when the insufficient-funds dialog's Add Money is tapped; the presenter routes to the deposit and clears it.
     var depositMint: PublicKey?
+    /// What Pay Another Way runs when the send limit stops this payment, or nil when the request
+    /// has no DM to open and the limit dialog offers OK alone. The pay flow sets it.
+    @ObservationIgnored var payAnotherWay: () -> (() -> Void)? = { nil }
     /// True from Apple Pay finishing until the payment ends, while the sheet shows "Finishing Payment".
     private(set) var isFinishing = false
     /// True from the sheet opening over a top-up an earlier attempt ordered until its pickup
@@ -77,6 +102,10 @@ final class PaymentRequestPayment {
     private var isPickingUp = false
     /// True while a swipe's payment runs.
     private var isSubmitting = false
+    /// The request currency's rate as the double the server sent, read when the collection is
+    /// prepared or quoted. The cached rate can come from the database, whose `Decimal` doesn't
+    /// always read back as the wire double, so the plan restates balances at this one when held.
+    private var heldWireRate: (currency: CurrencyCode, usdRate: Double)?
     /// True once a top-up run pays, from the Add button, the Request screen's button or a pickup as
     /// the sheet opens. No swipe drew a checkmark then, so the sheet draws one until it closes.
     private(set) var hasPaidFromTopUp = false
@@ -98,6 +127,9 @@ final class PaymentRequestPayment {
     @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored private let fundingStore: CollectionFundingStore
     @ObservationIgnored private let fundingExecutor: CollectionFundingExecutor
+    @ObservationIgnored private let onrampOffered: () -> Bool
+    /// Resolves the onramp's eligibility when it is still loading; false when it couldn't be.
+    @ObservationIgnored private let onrampSettled: () async -> Bool
     @ObservationIgnored private let topUpper: any CollectionTopUpping
     @ObservationIgnored private let submissionTimeout: Duration
     @ObservationIgnored private var intentID: Data?
@@ -113,6 +145,8 @@ final class PaymentRequestPayment {
         swapper: (any CollectionSwapping)? = nil,
         topUpper: (any CollectionTopUpping)? = nil,
         fundingStore: CollectionFundingStore? = nil,
+        onrampOffered: (() -> Bool)? = nil,
+        onrampSettled: (() async -> Bool)? = nil,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         deliveryInterval: Duration = CollectionFundingExecutor.deliveryInterval,
         clock: @escaping () -> Date = Date.init
@@ -138,6 +172,9 @@ final class PaymentRequestPayment {
             coinbaseService: sessionContainer.coinbaseService,
             sweeper: sessionContainer.usdcSweepOperation
         )
+        self.onrampOffered = onrampOffered ?? { session.hasCoinbaseOnramp }
+        // An injected onramp answer is already final; only the session's own can still be loading.
+        self.onrampSettled = onrampSettled ?? (onrampOffered == nil ? { await session.settleOnrampEligibility() } : { true })
         self.selectedBalance = sessionContainer.ratesController.resolveInitialBalance(mint: nil, session: session)
     }
 
@@ -194,18 +231,85 @@ final class PaymentRequestPayment {
         request?.collection != nil
     }
 
-    /// How the payment would be funded from the balances held now, or nil when it can't be planned.
-    var fundingPlan: CollectionFundingPlan? {
-        guard fundsCollection, let request, let payable,
-              let fiat = payableFiat(payable, of: request),
-              let rate = ratesController.rate(for: fiat.currency) else { return nil }
+    /// What the planner reads for this collection: the amount in the request's currency, the rate to
+    /// it, and every balance restated in it.
+    private struct FundingInputs {
+        let fiat: FiatAmount
+        /// The wire rate's exact fraction, which every figure the payer sees is priced at.
+        let usdRate: UsdRate
+        let selected: String?
+        let lastPaid: String?
+        let balances: [CollectionFundingBalance]
+    }
+
+    /// The request's amount in its currency, nil when this isn't a funded collection or its amount
+    /// can't be read.
+    private var requestFiat: FiatAmount? {
+        guard fundsCollection, let request, let payable else { return nil }
+        return payableFiat(payable, of: request)
+    }
+
+    /// The planner's inputs from the balances held now, or nil when the collection can't be planned.
+    /// Only the wire rate is needed: a verified proof can hold one while the display cache has no
+    /// entry for the currency.
+    private var fundingInputs: FundingInputs? {
+        guard let fiat = requestFiat, let usdRate = wireUsdRate(for: fiat.currency) else { return nil }
+        return fundingInputs(fiat: fiat, usdRate: usdRate)
+    }
+
+    /// The rate the plan restates balances at: one for USD, else the wire double, from the cached
+    /// rate or the one held since the last prepare or quote. Nil when neither has one: a rate
+    /// rehydrated from the database has no wire double, and a figure priced from its decimal
+    /// would differ from the one the server checks, so nothing is planned at it.
+    private func wireUsdRate(for currency: CurrencyCode) -> Double? {
+        if currency == .usd { return 1 }
+        if let wire = ratesController.rate(for: currency)?.wireValue { return wire }
+        if let held = heldWireRate, held.currency == currency { return held.usdRate }
+        return nil
+    }
+
+    /// Whether the plan is missing only because no wire rate is held for the request's currency.
+    private var lacksWireRate: Bool {
+        guard let currency = requestFiat?.currency else { return false }
+        return wireUsdRate(for: currency) == nil
+    }
+
+    /// Whether the balances pay `fiat` with nothing added. The plan decides when there is one.
+    /// With no wire rate there's none, so this runs the swipe's own funds gate on the paying
+    /// currency's balance, with the cached rate in place of the pin it would price at; no
+    /// conversion from another balance is counted, since that needs the plan.
+    private func coversWithoutTopUp(_ fiat: FiatAmount) -> Bool {
+        if let plan = fundingPlan { return plan.payableWithoutTopUp }
+        guard lacksWireRate, let rate = ratesController.rate(for: fiat.currency), rate.fx > 0 else { return false }
+        let lastPaid = fundingStore.lastPaidCurrency.flatMap { try? PublicKey(base58: $0) }
+        guard let stored = session.balance(for: pickedCurrency ?? lastPaid ?? .usdf) else { return false }
+        let balance = ExchangedBalance(stored: stored, exchangedFiat: stored.computeExchangedValue(with: rate))
+        guard let entered = balance.enteredFiat(for: fiat.value, rate: rate),
+              case .sufficient = session.hasSufficientFunds(for: entered) else { return false }
+        return true
+    }
+
+    /// Reads and holds the request currency's wire rate for the plan.
+    func holdWireRate() async {
+        guard let currency = requestFiat?.currency, currency != .usd,
+              let wire = await ratesController.wireRate(for: currency) else { return }
+        heldWireRate = (currency, wire)
+    }
+
+    /// The planner's inputs with every balance restated at `usdRate`: its USD micros times the rate,
+    /// floored to the micro, the same rule on both platforms. Nil when a balance can't be restated.
+    private func fundingInputs(fiat: FiatAmount, usdRate: Double) -> FundingInputs? {
+        guard let usd = UsdRate(exchangeRate: usdRate) else { return nil }
         let dollars = PublicKey.usdf.base58
-        var inputs = session.balances.map { stored in
-            CollectionFundingBalance(
+        var inputs: [CollectionFundingBalance] = []
+        for stored in session.balances {
+            guard let usdMicros = Self.microsIfRepresentable(stored.usdf.value),
+                  let fiatMicros = usd.fiatMicros(floorOfUsdMicros: usdMicros) else { return nil }
+            inputs.append(CollectionFundingBalance(
                 id: stored.mint.base58,
-                fiatMicros: Self.micros(stored.computeExchangedValue(with: rate).nativeAmount.value),
+                fiatMicros: fiatMicros,
                 sellFeeBps: Int64(stored.mint == .usdf ? LaunchpadFee.dollarsFeeBps : LaunchpadFee.poolSellFeeBps(stored.sellFeeBps))
-            )
+            ))
         }
         if !inputs.contains(where: { $0.id == dollars }) {
             inputs.append(CollectionFundingBalance(id: dollars, fiatMicros: 0, sellFeeBps: 0))
@@ -225,15 +329,96 @@ final class PaymentRequestPayment {
         }
         let selected = pickedCurrency.map(\.base58).flatMap(named)
         let lastPaid = fundingStore.lastPaidCurrency.flatMap(named)
+        return FundingInputs(fiat: fiat, usdRate: usd, selected: selected, lastPaid: lastPaid, balances: inputs)
+    }
+
+    /// How the payment would be funded from the balances held now, or nil when it can't be planned.
+    var fundingPlan: CollectionFundingPlan? {
+        guard let inputs = fundingInputs else { return nil }
+        let minorDigits = inputs.fiat.currency.maximumFractionDigits
+        guard let minimumTopUpMicros = Self.minimumTopUpMicros(usdRate: inputs.usdRate, minorDigits: minorDigits) else { return nil }
         return try? planCollectionFunding(
-            amountMicros: Self.micros(fiat.value),
-            minorDigits: fiat.currency.maximumFractionDigits,
-            minimumTopUpMicros: Self.minimumTopUpMicros(rate: rate, minorDigits: fiat.currency.maximumFractionDigits),
-            selected: selected,
-            lastPaid: lastPaid,
-            dollars: dollars,
-            balances: inputs
+            amountMicros: Self.micros(inputs.fiat.value),
+            minorDigits: minorDigits,
+            minimumTopUpMicros: minimumTopUpMicros,
+            selected: inputs.selected,
+            lastPaid: inputs.lastPaid,
+            dollars: PublicKey.usdf.base58,
+            balances: inputs.balances
         )
+    }
+
+    /// Whether Apple Pay can add money here: the onramp is on for this viewer.
+    var offersOnramp: Bool { onrampOffered() }
+
+    /// What the USDC deposit quote found for this collection, from one snapshot of the balances and
+    /// the wire rate: the figures and the rate they used come back together, so the card and the
+    /// wait that restates the deposit never read the rate twice.
+    func depositQuote() async -> DepositQuoteResult {
+        guard !offersOnramp, let fiat = requestFiat else { return .notOffered }
+        let quote = await quotedDeposit(for: fiat)
+        // With no figure to quote, the deposit is offered only when the balances fall short. A
+        // balance that already covers the request pays from the swipe sheet.
+        if quote == .unavailable, coversWithoutTopUp(fiat) { return .covered }
+        return quote
+    }
+
+    private func quotedDeposit(for fiat: FiatAmount) async -> DepositQuoteResult {
+        // A request with no wire rate held can't be quoted, but it can still be funded. The wire
+        // rate comes from the cache or, when the cache has none, the verified proof.
+        guard let wire = await ratesController.wireRate(for: fiat.currency) else { return .unavailable }
+        let currency = fiat.currency
+        if currency != .usd { heldWireRate = (currency, wire) }
+        guard let amountMicros = Self.microsIfRepresentable(fiat.value),
+              let inputs = fundingInputs(fiat: fiat, usdRate: wire) else { return .unavailable }
+        do {
+            switch try suggestUsdcDeposit(
+                amountMicros: amountMicros,
+                currency: currency,
+                usdRate: wire,
+                selected: inputs.selected,
+                lastPaid: inputs.lastPaid,
+                dollars: PublicKey.usdf.base58,
+                balances: inputs.balances
+            ) {
+            case .covered:
+                return .covered
+            case .suggested(let suggestion):
+                return .offer(RequestDeposit(suggestion: suggestion, currency: currency, usdRate: wire))
+            case .unavailable(let reason):
+                logger.warning("USDC deposit quote unavailable", metadata: ["reason": "\(reason.rawValue)", "currency": "\(currency.rawValue)"])
+                return .unavailable
+            }
+        } catch {
+            ErrorReporting.captureError(error, reason: "USDC deposit suggestion failed", metadata: ["currency": currency.rawValue])
+            return .unavailable
+        }
+    }
+
+    /// The deposit Select Payment Method offers for `quote`, or `nil` when it offers none.
+    ///
+    /// An unavailable quote, one whose rate the app doesn't hold or can't use, still offers the
+    /// Deposit USDC row, so the payer isn't left without an action. That deposit has no amount, so
+    /// its card is left out, and its bill is USD 1:1. This is the only place that decides it. It
+    /// reads no rate and fetches nothing.
+    func depositOffer(for quote: DepositQuoteResult) -> RequestDeposit? {
+        switch quote {
+        case .offer(let deposit): deposit
+        case .unavailable: RequestDeposit(suggestion: nil, currency: .usd, usdRate: 1)
+        case .notOffered, .covered: nil
+        }
+    }
+
+    /// The quote to use in place of `held`, which is the one on the Deposit USDC card, once the
+    /// address is copied. The quote is always made again from the wallet and the wire rate as they
+    /// stand, so a balance spent or a rate moved since the card opened both reach the armed amount.
+    /// `nil` when the new quote is `held` itself, or when it offers no deposit (now covered, or no
+    /// longer priced): `held` is then kept whole, figures and rate together, as Android's
+    /// `CollectionFundingPlanner.refreshed` keeps its request. This only re-reads the rate the app
+    /// already holds; it fetches nothing.
+    func refreshedDepositQuote(after held: RequestDeposit) async -> RequestDeposit? {
+        guard case .offer(let deposit) = await depositQuote(), deposit != held else { return nil }
+        return deposit
     }
 
     /// The plan as the sheet's fee line and Payment Details draw it.
@@ -291,6 +476,15 @@ final class PaymentRequestPayment {
         )
     }
 
+    /// `value` in micros, floored; nil when it passes the Int64 range.
+    private static func microsIfRepresentable(_ value: Decimal) -> Int64? {
+        var scaled = value * 1_000_000
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .down)
+        guard rounded.isFinite, rounded >= Decimal(Int64.min), rounded <= Decimal(Int64.max) else { return nil }
+        return NSDecimalNumber(decimal: rounded).int64Value
+    }
+
     private static func micros(_ value: Decimal) -> Int64 {
         var scaled = value * 1_000_000
         var rounded = Decimal()
@@ -298,18 +492,40 @@ final class PaymentRequestPayment {
         return NSDecimalNumber(decimal: rounded).int64Value
     }
 
-    /// Apple Pay's minimum purchase in `rate`'s currency, rounded up to its smallest unit, so a
-    /// top-up at the minimum converts back to an order the deposit's own check accepts.
-    static func minimumTopUpMicros(rate: Rate, minorDigits: Int) -> Int64 {
-        let minimum = FiatAmount.usd(CoinbaseDepositOperation.minimumPurchaseUSD).converting(to: rate).value
-        return micros(roundedUp(minimum, places: minorDigits))
+    /// Apple Pay's minimum purchase in the request's currency at `usdRate`, rounded up to its
+    /// smallest unit, so a top-up at the minimum converts back to an order the deposit's own check
+    /// accepts. `usdRate` is the wire rate's exact fraction, never the cached `Decimal`, which can
+    /// read a hair off and round the minimum up a unit. `nil` when the figure passes 64 bits.
+    static func minimumTopUpMicros(usdRate: UsdRate, minorDigits: Int) -> Int64? {
+        // One unit of the currency's smallest digit, in micros: 10^(6 - minorDigits).
+        let unit = (0..<(6 - min(max(minorDigits, 0), 6))).reduce(Int128(1)) { power, _ in power * 10 }
+        guard let minimumUSDMicros = microsIfRepresentable(CoinbaseDepositOperation.minimumPurchaseUSD),
+              let scaled = multiplied(Int128(minimumUSDMicros), usdRate.numerator),
+              let divisor = multiplied(usdRate.denominator, unit),
+              let units = multiplied(ceilDiv(scaled, divisor), unit) else { return nil }
+        return Int64(exactly: units)
     }
 
-    /// The USD order for a top-up of `topUpMicros` in `rate`'s currency, rounded up to the cent so
-    /// what lands is never less than the plan counted on.
-    static func topUpOrderUSD(topUpMicros: Int64, rate: Rate) -> Decimal {
-        let native = FiatAmount(value: Decimal(topUpMicros) / 1_000_000, currency: rate.currency)
-        return roundedUp(native.convertingToUSD(rate: rate).value, places: 2)
+    /// The USD order for a top-up of `topUpMicros` in the request's currency at `usdRate`, rounded
+    /// up to the cent so what lands is never less than the plan counted on. `nil` when the figure
+    /// passes 64 bits.
+    static func topUpOrderUSD(topUpMicros: Int64, usdRate: UsdRate) -> Decimal? {
+        guard topUpMicros >= 0,
+              let scaled = multiplied(Int128(topUpMicros), usdRate.denominator),
+              let divisor = multiplied(usdRate.numerator, 10_000),
+              let cents = Int64(exactly: ceilDiv(scaled, divisor)) else { return nil }
+        return Decimal(cents) / 100
+    }
+
+    private static func multiplied(_ lhs: Int128, _ rhs: Int128) -> Int128? {
+        let (product, overflow) = lhs.multipliedReportingOverflow(by: rhs)
+        return overflow ? nil : product
+    }
+
+    /// `numerator / denominator` rounded up, for a non-negative numerator and a positive denominator.
+    private static func ceilDiv(_ numerator: Int128, _ denominator: Int128) -> Int128 {
+        let (quotient, remainder) = numerator.quotientAndRemainder(dividingBy: denominator)
+        return remainder == 0 ? quotient : quotient + 1
     }
 
     private static func roundedUp(_ value: Decimal, places: Int) -> Decimal {
@@ -341,6 +557,13 @@ final class PaymentRequestPayment {
     }
 
     private func prepareCollection() async -> Preparation {
+        // Whether Apple Pay is offered picks the route (deposit, top-up or pay sheet), so a viewer
+        // whose eligibility is still loading waits for it. A debug override or an account grant
+        // already read applies at once and waits for nothing. When the flags still can't be read
+        // after the retry (the session reports the failure), the onramp reads as off, so the
+        // payer reaches the deposit instead of an error; an eligible payer misses the card
+        // option until the flags load.
+        if fundsCollection { _ = await onrampSettled() }
         do {
             intentID = try await requests.paymentIntentID(for: requestID)
         } catch let error as ErrorGetPaymentIntentID {
@@ -373,6 +596,7 @@ final class PaymentRequestPayment {
             intentID = nil
             return .nothingToPay
         }
+        await holdWireRate()
         sheetSnapshot = SheetSnapshot(request: request, payable: payable)
         return .ready
     }
@@ -447,7 +671,7 @@ final class PaymentRequestPayment {
         case .nothingToPay where hasPaidCollection:
             // ALREADY_PAID: the attempt whose outcome was unknown landed, so don't pay again.
             return .success
-        case .nothingToPay, .closed, .failed, .noBalance, .fundedByTopUp: return .failed
+        case .nothingToPay, .closed, .failed, .noBalance, .fundedByTopUp, .needsDeposit, .overLimit: return .failed
         }
     }
 
@@ -473,7 +697,7 @@ final class PaymentRequestPayment {
         }
 
         guard let request, let payable, let fiat = payableFiat(payable, of: request),
-              let rate = ratesController.rate(for: fiat.currency) else {
+              wireUsdRate(for: fiat.currency) != nil else {
             showSendError()
             return .failed
         }
@@ -505,6 +729,11 @@ final class PaymentRequestPayment {
             showSendError()
             return .failed
         }
+        await holdWireRate()
+        guard !lacksWireRate else {
+            showRateUnavailable()
+            return .failed
+        }
         guard let plan = fundingPlan else {
             showInsufficientFunds(shortfall: nil)
             return .failed
@@ -513,7 +742,12 @@ final class PaymentRequestPayment {
         guard plan.topUpMicros > 0 else { return await submitFundedCollection(afterTopUp: false) }
         guard plan.topUpMicros == topUpMicros else { return .short }
 
-        let amountUSD = Self.topUpOrderUSD(topUpMicros: plan.topUpMicros, rate: rate)
+        // Priced at the wire rate the plan used; with none there is no plan, so this always holds.
+        guard let wire = wireUsdRate(for: fiat.currency), let usdRate = UsdRate(exchangeRate: wire),
+              let amountUSD = Self.topUpOrderUSD(topUpMicros: plan.topUpMicros, usdRate: usdRate) else {
+            showSendError()
+            return .failed
+        }
         // A sheet opened on an earlier top-up's "Finishing Payment" shows the short state behind
         // Apple Pay, as it does for the sheet's own Add button.
         isPickingUp = false
@@ -703,6 +937,13 @@ final class PaymentRequestPayment {
             return .failed
         }
         guard !exceedsSendLimit(fiat) else { return .failed }
+        // The plan prices only at the wire rate. A proof that arrived since the sheet opened gives
+        // one; with none still, the pin the payment needs is missing too.
+        await holdWireRate()
+        guard !lacksWireRate else {
+            showRateUnavailable()
+            return .failed
+        }
 
         let funding = await fundingExecutor.fund(requestID, currency: fiat.currency, plan: { self.fundingPlan })
         logger.info("Collection funding finished", metadata: [
@@ -778,13 +1019,14 @@ final class PaymentRequestPayment {
     /// Pin reads after funding, waiting for a pin that includes what the conversions delivered.
     private static let pinChecks = 10
 
-    /// What the balances fall short by, for today's short state.
+    /// What the balances fall short by, for today's short state, priced at the wire rate the plan
+    /// used. With no wire rate there is no plan, so no figure shows.
     private func fundingShortfall(in currency: CurrencyCode) -> ExchangedFiat? {
         guard let plan = fundingPlan, plan.shortfallMicros > 0,
-              let rate = ratesController.rate(for: currency) else { return nil }
+              let wire = wireUsdRate(for: currency) else { return nil }
         return ExchangedFiat(
             nativeAmount: FiatAmount(value: Decimal(plan.shortfallMicros) / 1_000_000, currency: currency),
-            rate: rate
+            rate: Rate(exchangeRate: wire, currency: currency)
         )
     }
 
@@ -804,10 +1046,7 @@ final class PaymentRequestPayment {
                 reason: "No fresh rate at request payment",
                 metadata: ["mint": mint.base58]
             )
-            session.dialogItem = .error(
-                title: "Rate Unavailable",
-                subtitle: "Couldn't get a fresh rate. Please try again."
-            )
+            showRateUnavailable()
             return .failed
         }
 
@@ -977,11 +1216,44 @@ final class PaymentRequestPayment {
     private func exceedsSendLimit(_ fiat: FiatAmount) -> Bool {
         let sendLimit = session.sendLimitFor(currency: fiat.currency) ?? .zero
         guard fiat.value > sendLimit.nextTransaction.value else { return false }
-        session.dialogItem = .error(
-            title: "Transaction Limit Reached",
-            subtitle: "Flipcash is designed for small, every day transactions. Send limits reset daily"
-        )
+        showSendLimit()
         return true
+    }
+
+    /// Shows "Transaction Limit Reached", with Pay Another Way when `payAnotherWay` has a DM to open.
+    /// Every place the limit stops this payment shows it from here.
+    func showSendLimit() {
+        session.dialogItem = Self.sendLimitDialog(payAnotherWay: payAnotherWay())
+    }
+
+    /// Whether the request's amount is over a send limit the app already holds. Unlike
+    /// `exceedsSendLimit`, which reads a missing limit as zero when a payment is about to go out,
+    /// this is false when no limit is known yet, so a limit that hasn't loaded never blocks the
+    /// offer of funding. Shows nothing.
+    var exceedsKnownSendLimit: Bool {
+        guard let fiat = requestFiat, let limit = session.sendLimitFor(currency: fiat.currency) else { return false }
+        return fiat.value > limit.nextTransaction.value
+    }
+
+    /// The "Transaction Limit Reached" dialog. With `payAnotherWay`, it offers that ahead of Not Now,
+    /// so a payer who can't pay inside the app can still message the requester; the DM opens once
+    /// the dialog has left the screen. Without it, OK alone.
+    static func sendLimitDialog(payAnotherWay: (() -> Void)?) -> DialogItem {
+        let title = "Transaction Limit Reached"
+        let subtitle = "Flipcash is designed for small, every day transactions. Send limits reset daily"
+        guard let payAnotherWay else {
+            return .error(title: title, subtitle: subtitle) {
+                DialogAction.okay(kind: .destructive)
+            }
+        }
+        var chosen = false
+        return DialogItem.error(title: title, subtitle: subtitle) {
+            DialogAction.standard("Pay Another Way") { chosen = true }
+            DialogAction.notNow()
+        }
+        .onDismiss {
+            if chosen { payAnotherWay() }
+        }
     }
 
     /// No frame draws this state; the copy says what the spec asks for.
@@ -1004,6 +1276,13 @@ final class PaymentRequestPayment {
         session.dialogItem = .error(
             title: "Couldn't Send",
             subtitle: "We couldn't complete the transfer. Please try again."
+        )
+    }
+
+    private func showRateUnavailable() {
+        session.dialogItem = .error(
+            title: "Rate Unavailable",
+            subtitle: "Couldn't get a fresh rate. Please try again."
         )
     }
 }

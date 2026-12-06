@@ -649,6 +649,7 @@ final class SessionAuthenticator {
             container.session.prepareForLogout()
             container.pushController.prepareForLogout()
             container.usdcSweepOperation.cancel()
+            container.depositCredit.stop()
             container.conversationController.stop()
             container.chatSpotlightIndexer.stop()
             QuickActionsController.clear()
@@ -703,6 +704,10 @@ final class SessionContainer {
     let coinbaseService: CoinbaseService
     let appRouter: AppRouter
     let usdcSweepOperation: UsdcSweepOperation
+    /// The USDC deposit the user is waiting on, and its "You deposited" bill.
+    let depositWait: DepositWait
+    /// Refreshes the balance until a swept deposit's credit shows, so the bill follows the credit.
+    let depositCredit: DepositCreditObserver
     let quickActionsController: QuickActionsController
     let conversationController: ConversationController
     let blocklistController: BlocklistController
@@ -873,13 +878,36 @@ final class SessionContainer {
         // External USDC deposits land in the user's plain USDC ATA; this
         // operation sweeps them into USDF on every app-active transition.
         // Wired into AppDelegate.scenePhaseChanged(.active).
+        let depositWait = DepositWait()
+        self.depositWait = depositWait
+        // The bill waits for the credit: the observer refreshes the balance until the Dollars
+        // rise above what they were before the sweep. A session restored in the background starts
+        // paused; the next scene activation resumes it.
+        let depositCredit = DepositCreditObserver(
+            wait: depositWait,
+            owner: owner.publicKey,
+            refresh: { [weak session] in try await session?.fetchBalance() },
+            dollarsBalance: { [weak session] in session?.balance(for: .usdf)?.quarks },
+            paused: UIApplication.shared.applicationState == .background
+        )
+        self.depositCredit = depositCredit
         self.usdcSweepOperation = UsdcSweepOperation(
             accountFetcher: client,
             swapper: client,
             ownerKeyPair: owner,
             timer: session.addMoneyTimer,
-            onSweepCompleted: { [weak session] in
+            // Fetched from the server, not the cached balance: the credit is a rise above it.
+            dollarsBalance: { [weak session] in
+                guard let session else { return nil }
+                return await UsdcSweepOperation.dollarsAfterRefresh(
+                    refresh: { try await session.fetchBalance() },
+                    read: { await session.balance(for: .usdf)?.quarks }
+                )
+            },
+            onSweepCompleted: { [weak session] report in
                 await session?.updatePostTransaction()
+                await depositWait.sweepLanded(report)
+                await depositCredit.start()
             }
         )
 

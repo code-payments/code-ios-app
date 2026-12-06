@@ -8,6 +8,7 @@ import Testing
 import FlipcashAPI
 @testable import FlipcashCore
 import FlipcashStore
+import FlipcashUI
 @testable import Flipcash
 
 @MainActor
@@ -194,7 +195,7 @@ struct PaymentRequestCollectionFundingTests {
         container.session.storeBalances(accounts, at: .now)
     }
 
-    private func collection(amount: Double) -> GroupPaymentRequest {
+    private func collection(amount: Double, currency: CurrencyCode = .usd) -> GroupPaymentRequest {
         GroupPaymentRequest(
             id: requestID,
             creator: UUID(),
@@ -204,13 +205,13 @@ struct PaymentRequestCollectionFundingTests {
             version: 1,
             chatID: chat,
             split: nil,
-            collection: .init(text: nil, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: amount))),
+            collection: .init(text: nil, currency: currency.rawValue, endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: amount))),
             payerSummary: .init(payerCount: 0, paidCount: 0, nativeAmountDue: 0, nativeAmountPaid: 0)
         )
     }
 
-    private func store(_ server: Server, amount: Double, viewer: UserID) -> PaymentRequests {
-        let request = collection(amount: amount)
+    private func store(_ server: Server, amount: Double, currency: CurrencyCode = .usd, viewer: UserID) -> PaymentRequests {
+        let request = collection(amount: amount, currency: currency)
         return PaymentRequests(
             getChatPage: { _, _, _ in [] },
             getRequest: { _ in
@@ -248,7 +249,13 @@ struct PaymentRequestCollectionFundingTests {
         jeffy: UInt64?,
         lastPaid: PublicKey? = nil,
         storesJeffyMetadata: Bool = false,
-        sendLimit: Decimal = 1000,
+        onrampOffered: Bool = true,
+        onrampSettled: Bool = true,
+        currency: CurrencyCode = .usd,
+        wireRate: Double = 1,
+        holdsRate: Bool = true,
+        storesProofOnly: Bool = false,
+        sendLimit: Decimal? = 1000,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout,
         clock: @escaping () -> Date = Date.init
     ) async throws -> Fixture {
@@ -259,21 +266,51 @@ struct PaymentRequestCollectionFundingTests {
         if let jeffy {
             holdings.append(SessionContainer.Holding(mint: Self.jeffyMint, quarks: jeffy))
         }
-        let limit = FiatAmount(value: sendLimit, currency: .usd)
+        // The limit is held for USD and for the request's currency, so a payment in either can go out.
+        let limits = sendLimit.map { value -> Limits in
+            let sendLimit = { (currency: CurrencyCode) -> SendLimit in
+                let limit = FiatAmount(value: value, currency: currency)
+                return SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)
+            }
+            return Limits(
+                sinceDate: .now,
+                fetchDate: .now,
+                sendLimits: Dictionary(uniqueKeysWithValues: Set([.usd, currency]).map { ($0, sendLimit($0)) })
+            )
+        }
         let container = try SessionContainer.makeTest(
             holdings: holdings,
             mints: (dollars == nil ? [.usdf] : []) + (storesJeffyMetadata && jeffy == nil ? [Self.jeffyMint] : []),
-            limits: Limits(
-                sinceDate: .now,
-                fetchDate: .now,
-                sendLimits: [.usd: SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)]
-            )
+            limits: limits,
+            // A proof on disk from an earlier launch: the proof service warm-loads it, and the rate
+            // cache never hears of it.
+            storedProofs: storesProofOnly
+                ? [.freshRate(currencyCode: currency.rawValue.uppercased(), rate: wireRate)]
+                : []
         )
-        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1.0, currency: .usd)])
-        await container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "USD", rate: 1.0)])
+        if storesProofOnly {
+            // The warm load runs in its own task; wait for the proof to be read back.
+            let rates = container.ratesController
+            let deadline = ContinuousClock.now + .seconds(90)
+            while await rates.wireRate(for: currency) != wireRate {
+                try #require(ContinuousClock.now < deadline, "The stored proof was never warm-loaded")
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(rates.rate(for: currency) == nil)
+        }
+        var rates = [Rate(fx: 1.0, currency: .usd)]
+        var verified: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = [.freshRate(currencyCode: "USD", rate: 1.0)]
+        if currency != .usd, holdsRate {
+            // The cache holds the rate as the database does, with no wire double, so a quote has to
+            // read it from the verified proof.
+            rates.append(Rate(fx: Decimal(wireRate), currency: currency))
+            verified.append(.freshRate(currencyCode: currency.rawValue.uppercased(), rate: wireRate))
+        }
+        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: rates)
+        await container.ratesController.verifiedProtoService.saveRates(verified)
         container.ratesController.selectToken(.usdf, source: .user)
 
-        let requests = store(server, amount: amount, viewer: container.session.userID)
+        let requests = store(server, amount: amount, currency: currency, viewer: container.session.userID)
         try await requests.refreshDetails(requestID)
         let payer = FakeRequestPayer()
         let swapper = FakeSwapper()
@@ -294,6 +331,8 @@ struct PaymentRequestCollectionFundingTests {
             swapper: swapper,
             topUpper: topUpper,
             fundingStore: fundingStore,
+            onrampOffered: { onrampOffered },
+            onrampSettled: { onrampSettled },
             submissionTimeout: submissionTimeout,
             deliveryInterval: .zero,
             clock: clock
@@ -321,6 +360,7 @@ struct PaymentRequestCollectionFundingTests {
             swapper: f.swapper,
             topUpper: topUpper,
             fundingStore: f.fundingStore,
+            onrampOffered: { true },
             deliveryInterval: .zero,
             clock: clock
         )
@@ -603,6 +643,690 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.payer.payments.isEmpty)
     }
 
+    // MARK: - Depositing USDC (Apple Pay off)
+
+    @Test("1.2: at a zero balance with Apple Pay off, Pay offers a $10.00 USDC deposit and orders nothing")
+    func zeroBalanceWithoutOnrampNeedsDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+        let suggestion = try #require(deposit.suggestion)
+        #expect(deposit.currency == .usd)
+        #expect(deposit.usdRate == 1)
+        #expect(suggestion.usdcMicros == 10_000_000)
+        #expect(suggestion.cardLabel == "Needed to pay this request")
+        #expect(suggestion.balanceLine(currency: .usd) == nil)
+        #expect(!flow.isPaying)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("1.2: a short balance with Apple Pay off names what it has and what to add")
+    func shortBalanceWithoutOnrampNeedsDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+        let suggestion = try #require(deposit.suggestion)
+        #expect(suggestion.usdcMicros == 4_000_000)
+        #expect(suggestion.balanceLine(currency: .usd) == "You have $6.00. Add $4.00 to pay.")
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("With Apple Pay off the Request button never adds money in place")
+    func noInPlaceTopUpWithoutOnramp() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+        _ = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(flow.inPlaceTopUp(for: requestID) == nil)
+        let result = await tapTopUp(f, flow, micros: 10_000_000)
+        guard case .prepared(.needsDeposit) = result else {
+            Issue.record("Expected the deposit offer, got \(result)")
+            return
+        }
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    /// A top-up an earlier visit ordered is still on its way while the balance reads zero, so a
+    /// USDC offer here would fund the request a second time.
+    @Test("H4: a pending Coinbase order with Apple Pay off opens the sheet to resume it instead of offering a deposit")
+    func pendingTopUpWithoutOnrampResumesBeforeOfferingADeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        f.fundingStore.setPendingTopUp(
+            .init(
+                orderRef: "order-ref", amountUSD: 10, baselineUSD: 0,
+                placedAt: Date(), authorized: true, payingCurrency: nil, orderID: "order-id"
+            ),
+            for: requestID
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.showsFinishing)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    // MARK: - A quote that can't be made (M12)
+
+    /// With no usable rate the Request screen still opens Select Payment Method, so the payer keeps
+    /// the Deposit row and Pay Another Way; the deposit has no amount and its bill is USD 1:1.
+    private func expectQuotedDeposit(_ result: PaymentRequestPayment.Preparation, sourceLocation: SourceLocation = #_sourceLocation) {
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected the deposit, got \(result)", sourceLocation: sourceLocation)
+            return
+        }
+        #expect(deposit.suggestion?.usdcMicros == 10_000_000, sourceLocation: sourceLocation)
+    }
+
+    private func expectUnquotedDeposit(_ result: PaymentRequestPayment.Preparation, sourceLocation: SourceLocation = #_sourceLocation) {
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected the unquoted deposit, got \(result)", sourceLocation: sourceLocation)
+            return
+        }
+        #expect(deposit.suggestion == nil, sourceLocation: sourceLocation)
+        #expect(deposit.currency == .usd, sourceLocation: sourceLocation)
+        #expect(deposit.usdRate == 1, sourceLocation: sourceLocation)
+    }
+
+    @Test("M12: a wire rate the exact math can't use still offers the deposit, with no amount and a USD bill")
+    func unusableRateOffersTheDepositWithoutAQuote() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 0
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("M12: with no rate held for the request's currency the deposit is still offered, with no quote")
+    func absentRateOffersTheDepositWithoutAQuote() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        #expect(await f.payment.depositQuote() == .unavailable)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+    }
+
+    @Test("M12: with no wire proof, a balance that covers the request at the held rate opens the swipe sheet, not a deposit")
+    func noWireProofButCoveredOpensTheSheet() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 20_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        // The CAD rate the cache rehydrated from the database, with no verified proof behind it.
+        f.container.ratesController.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(await f.container.ratesController.wireRate(for: .cad) == nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("M12: with no wire proof, a balance short at the held rate still gets the unquoted deposit")
+    func noWireProofAndShortOffersTheUnquotedDeposit() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 1_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        f.container.ratesController.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+    }
+
+    @Test("A wire proof with no cached rate plans at the proof's rate: a balance that covers the request opens the swipe sheet")
+    func proofWithNoCachedRateCoveredOpensTheSheet() async throws {
+        // CAD 10 at 1.25 is $8, under the $20 held.
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 20_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.25, holdsRate: false, storesProofOnly: true
+        )
+        #expect(f.container.ratesController.rate(for: .cad) == nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.fundingPlan?.payableWithoutTopUp == true)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("A wire proof with no cached rate quotes the deposit at the proof's rate when the balance is short")
+    func proofWithNoCachedRateShortQuotesTheDeposit() async throws {
+        // CAD 10 at 1.25 is $8, and nothing is held.
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.25, holdsRate: false, storesProofOnly: true
+        )
+        #expect(f.container.ratesController.rate(for: .cad) == nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected the quoted deposit, got \(result)")
+            return
+        }
+        // $8 plus the 0.1% exchange-rate buffer, ceiled to the cent.
+        #expect(deposit.suggestion?.usdcMicros == 8_010_000)
+        #expect(deposit.currency == .cad)
+        #expect(deposit.usdRate == 1.25)
+        #expect(!flow.isPaying)
+    }
+
+    /// CAD 28.65 over $20 of Dollars at a CAD rate of 1.4325 the cache rehydrated from the database,
+    /// with no verified proof behind it, so the app holds no wire rate.
+    private func rehydratedRateFixture(dollars: UInt64 = 20_000_000) async throws -> Fixture {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 28.65, dollars: dollars, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        f.container.ratesController.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(await f.container.ratesController.wireRate(for: .cad) == nil)
+        return f
+    }
+
+    @Test("With no wire rate nothing is planned, so no shortfall shows, and a balance that covers the request opens the sheet")
+    func noWireRatePlansNothingAndCoveredOpensTheSheet() async throws {
+        let f = try await rehydratedRateFixture()
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(f.payment.fundingPlan == nil)
+        #expect(f.payment.fundingSheet == nil)
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("With no wire rate a balance one cent short of the request gets the unquoted deposit")
+    func noWireRateAndACentShortOffersTheUnquotedDeposit() async throws {
+        // $19.99 at 1.4325 is CAD 28.635675, short of 28.65 by more than half a cent.
+        let f = try await rehydratedRateFixture(dollars: 19_990_000)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+        #expect(f.payment.fundingPlan == nil)
+    }
+
+    @Test("A swipe with still no wire rate says the rate is unavailable and moves nothing")
+    func noWireRateSwipeSaysRateUnavailable() async throws {
+        let f = try await rehydratedRateFixture()
+        let flow = PaymentRequestPayFlow()
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+
+        #expect(await f.payment.submit() == .failed)
+
+        #expect(f.container.session.dialogItem?.title == "Rate Unavailable")
+        #expect(f.swapper.submitted.isEmpty)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("A proof that arrives before the swipe prices the plan at its wire rate, and the swipe pays")
+    func proofBeforeTheSwipePays() async throws {
+        let f = try await rehydratedRateFixture()
+        let flow = PaymentRequestPayFlow()
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+        let rates = f.container.ratesController
+        await rates.verifiedProtoService.saveRates([
+            .freshRate(currencyCode: "USD", rate: 1.0),
+            .freshRate(currencyCode: "CAD", rate: 1.4325),
+        ])
+        // Only the proof holds the wire rate: the cache it also publishes to is put back to the
+        // rate read from the database.
+        try await waitUntil { rates.rate(for: .cad)?.wireValue != nil }
+        rates.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(f.payment.fundingPlan == nil)
+
+        #expect(await f.payment.submit() == .success)
+
+        #expect(f.payer.payments.count == 1)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("The Request screen's button adds the money when only the proof holds the wire rate")
+    func requestButtonPlansAtTheProofsWireRate() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 28.65, dollars: nil, jeffy: nil,
+            currency: .cad, holdsRate: false
+        )
+        let rates = f.container.ratesController
+        await rates.verifiedProtoService.saveRates([
+            .freshRate(currencyCode: "USD", rate: 1.0),
+            .freshRate(currencyCode: "CAD", rate: 1.4325),
+        ])
+        // The proof also publishes into the cache; once it has, the cache is put back to a rate
+        // read from the database, which carries no wire double.
+        try await waitUntil { rates.rate(for: .cad)?.wireValue != nil }
+        rates.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(rates.rate(for: .cad)?.wireValue == nil)
+        #expect(await rates.wireRate(for: .cad) == 1.4325)
+        let flow = PaymentRequestPayFlow()
+
+        await flow.attach(requestID, sessionContainer: f.container, payment: f.payment)
+
+        #expect(f.payment.fundingPlan != nil)
+        #expect(flow.inPlaceTopUp(for: requestID) != nil)
+    }
+
+    @Test("M12: only an unavailable quote becomes the unquoted deposit")
+    func depositOfferFollowsTheQuote() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        guard case .offer(let quoted) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+        #expect(f.payment.depositOffer(for: .offer(quoted)) == quoted)
+        let unquoted = try #require(f.payment.depositOffer(for: .unavailable))
+        #expect(unquoted.suggestion == nil)
+        #expect(unquoted.currency == .usd)
+        #expect(unquoted.usdRate == 1)
+        #expect(f.payment.depositOffer(for: .covered) == nil)
+        #expect(f.payment.depositOffer(for: .notOffered) == nil)
+    }
+
+    // MARK: - Onramp eligibility still loading (M15)
+
+    @Test("E2: when onramp eligibility can't settle, the onramp reads as off: the deposit is offered and no error shows")
+    func unsettledEligibilityOffersTheDeposit() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, onrampSettled: false
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectQuotedDeposit(result)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("E2: Add and Pay reads an unsettled onramp as off too, so it never orders Apple Pay")
+    func unsettledEligibilityOrdersNoInPlaceTopUp() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, onrampSettled: false
+        )
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.topUpInPlace(
+            requestID, topUpMicros: 10_000_000, sessionContainer: f.container, router: AppRouter(),
+            verified: { true }, refreshed: {}, payment: f.payment
+        )
+
+        guard case .prepared(let preparation) = result else {
+            Issue.record("Expected the preparation to stop at the deposit offer, got \(result)")
+            return
+        }
+        expectQuotedDeposit(preparation)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    // MARK: - The send limit gates funding (M5)
+
+    @Test("M5: a request over the known send limit offers no deposit and orders nothing")
+    func overSendLimitOffersNoDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .overLimit)
+        #expect(!flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("M5: with Apple Pay on, a request over the known send limit adds no money in place")
+    func overSendLimitWithOnrampIsOverLimit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .overLimit)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("M5: a request inside the send limit still offers the deposit")
+    func insideSendLimitStillOffersDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 10)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+    }
+
+    @Test("M5: with no limit known yet the deposit is still offered")
+    func unknownSendLimitStillOffersDeposit() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        guard case .needsDeposit = result else {
+            Issue.record("Expected needsDeposit, got \(result)")
+            return
+        }
+    }
+
+    @Test("M5: the limit dialog offers Pay Another Way then Not Now when a DM can open, and OK alone otherwise")
+    func sendLimitDialogActions() {
+        let plain = PaymentRequestPayment.sendLimitDialog(payAnotherWay: nil)
+        #expect(plain.title == "Transaction Limit Reached")
+        #expect(plain.actions.map(\.title) == ["OK"])
+
+        let withDM = PaymentRequestPayment.sendLimitDialog(payAnotherWay: {})
+        #expect(withDM.title == "Transaction Limit Reached")
+        #expect(withDM.actions.map(\.title) == ["Pay Another Way", "Not Now"])
+        #expect(withDM.actions.first?.kind == .standard)
+    }
+
+    @Test("Pay Another Way opens the DM once the limit dialog has gone, and Not Now opens nothing")
+    func sendLimitDialogOpensAfterDismissal() {
+        var opened = 0
+        let dialog = PaymentRequestPayment.sendLimitDialog(payAnotherWay: { opened += 1 })
+
+        dialog.actions.first { $0.title == "Pay Another Way" }?.action()
+        #expect(opened == 0)
+        dialog.onDismiss?()
+        #expect(opened == 1)
+
+        let declined = PaymentRequestPayment.sendLimitDialog(payAnotherWay: { opened += 1 })
+        declined.actions.first { $0.title == "Not Now" }?.action()
+        declined.onDismiss?()
+        #expect(opened == 1)
+    }
+
+    @Test("Over the known limit, the Request screen's tap shows the limit dialog with Pay Another Way when a DM can open", arguments: [true, false])
+    func overLimitAtPresentOffersAnotherWay(hasDM: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+        var opened = false
+        if hasDM { flow.payAnotherWay = { { opened = true } } }
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .overLimit)
+        let dialog = try #require(f.container.session.dialogItem)
+        #expect(dialog.title == "Transaction Limit Reached")
+        #expect(dialog.actions.map(\.title) == (hasDM ? ["Pay Another Way", "Not Now"] : ["OK"]))
+        tapPayAnotherWay(dialog)
+        #expect(opened == hasDM)
+    }
+
+    @Test("Over the limit, the Request screen's Add and pay shows the limit dialog with Pay Another Way when a DM can open", arguments: [true, false])
+    func overLimitAtAddAndPayOffersAnotherWay(hasDM: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+        var opened = false
+        if hasDM { flow.payAnotherWay = { { opened = true } } }
+
+        #expect(await tapTopUp(f, flow, micros: 10_000_000) == .paid(.failed))
+
+        let dialog = try #require(f.container.session.dialogItem)
+        #expect(dialog.title == "Transaction Limit Reached")
+        #expect(dialog.actions.map(\.title) == (hasDM ? ["Pay Another Way", "Not Now"] : ["OK"]))
+        tapPayAnotherWay(dialog)
+        #expect(opened == hasDM)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("Over the limit, a covered pay from the sheet offers Pay Another Way, which closes the sheet before the DM opens", arguments: [true, false])
+    func overLimitAtSubmitOffersAnotherWay(hasDM: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 20_000_000, jeffy: nil, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+        var opened = false
+        if hasDM { flow.payAnotherWay = { { opened = true } } }
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+        try #require(flow.isPaying)
+
+        #expect(await f.payment.submit() == .failed)
+
+        let dialog = try #require(f.container.session.dialogItem)
+        #expect(dialog.title == "Transaction Limit Reached")
+        #expect(dialog.actions.map(\.title) == (hasDM ? ["Pay Another Way", "Not Now"] : ["OK"]))
+        tapPayAnotherWay(dialog)
+        #expect(!opened)
+        #expect(flow.isPaying == !hasDM)
+        flow.sheetDidDismiss()
+        #expect(opened == hasDM)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    /// Taps Pay Another Way when `dialog` offers it, otherwise its only button, then lets it leave the screen.
+    /// The over-limit taps a payer can make on a request, each from its own wallet.
+    enum OverLimitTap: String, CaseIterable, CustomTestStringConvertible {
+        /// Pay with no balance and Apple Pay off, where the tap would offer a deposit.
+        case methodChoice
+        /// Pay with no balance and Apple Pay on, which would add the money and pay in place.
+        case addAndPay
+        /// Pay with Dollars that cover the request: the tap opens the sheet and the swipe submits.
+        case balanceCovers
+        /// The sheet's Add button over a balance that covers part of the request.
+        case sheetAdd
+
+        var testDescription: String { rawValue }
+
+        var dollars: UInt64? {
+            switch self {
+            case .methodChoice, .addAndPay: nil
+            case .balanceCovers: 20_000_000
+            case .sheetAdd: 6_000_000
+            }
+        }
+    }
+
+    @Test("Over the limit, one tap presents the limit dialog exactly once", arguments: OverLimitTap.allCases)
+    func overLimitTapPresentsTheDialogOnce(tap: OverLimitTap) async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10,
+            dollars: tap.dollars,
+            jeffy: nil,
+            onrampOffered: tap != .methodChoice,
+            sendLimit: 8
+        )
+        let flow = PaymentRequestPayFlow()
+        let sets = DialogSets(f.container.session)
+
+        switch tap {
+        case .methodChoice:
+            #expect(await tapRequestButton(f, flow, topUp: nil) == .prepared(.overLimit))
+        case .addAndPay:
+            let button = try #require(f.payment.fundingSheet?.requestTopUp)
+            #expect(await tapRequestButton(f, flow, topUp: button) == .paid(.failed))
+        case .balanceCovers:
+            #expect(await tapRequestButton(f, flow, topUp: nil) == .prepared(.ready))
+            #expect(await f.payment.submit() == .failed)
+        case .sheetAdd:
+            #expect(await tapRequestButton(f, flow, topUp: nil) == .prepared(.ready))
+            #expect(await f.payment.addAndPay(topUpMicros: 4_000_000) == .failed)
+        }
+
+        #expect(sets.count == 1)
+        #expect(f.container.session.dialogItem?.title == "Transaction Limit Reached")
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    private func tapPayAnotherWay(_ dialog: DialogItem) {
+        (dialog.actions.first { $0.title == "Pay Another Way" } ?? dialog.actions.first)?.action()
+        dialog.onDismiss?()
+    }
+
+    @Test("A covered balance with Apple Pay off opens the sheet as before")
+    func coveredBalanceWithoutOnrampIsReady() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 20_000_000, jeffy: nil, onrampOffered: false)
+        let flow = PaymentRequestPayFlow()
+
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+        #expect(await f.payment.depositQuote() == .covered)
+    }
+
+    /// Vector `balance-floors-to-micro`: $0.019999 of Dollars at 0.5 CAD per USD is 9,999.5 CAD micros.
+    /// Flooring it leaves a 0.010001 shortfall that costs 0.05 USDC; rounding it up would cost 0.03.
+    @Test("M10: a balance's CAD value floors to the micro before the shortfall, with the rate read from the verified proof")
+    func balanceFloorsToMicroBeforeShortfall() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 0.02, dollars: 19_999, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 0.5
+        )
+
+        guard case .offer(let deposit) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+
+        #expect(deposit.currency == .cad)
+        #expect(deposit.usdRate == 0.5)
+        #expect(deposit.suggestion?.usdcMicros == 50_000)
+    }
+
+    /// The vectors' CAD rate has the wire bits 0x3ff6eb851eb851ec, 1.4325. The cache stores it as a
+    /// `Decimal`, which reads back as 1.4324999999999999, so $20 of Dollars would floor to
+    /// 28,649,999 CAD micros and leave a one-micro shortfall on a CAD 28.65 request. At the wire
+    /// rate the $20 is exactly 28.65 CAD and covers it.
+    @Test("The plan restates balances at the wire rate, not the rate the cache stores")
+    func planUsesTheWireRate() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 28.65, dollars: 20_000_000, jeffy: nil,
+            currency: .cad, wireRate: 1.4325
+        )
+        // The rate as it comes back from the database at launch, before the stream sends a new one.
+        f.container.ratesController.configureTestRates(rates: [Rate(fx: Decimal(1.4325), currency: .cad)])
+        try #require(f.container.ratesController.rate(for: .cad)?.exchangeRate.bitPattern != 1.4325.bitPattern)
+
+        #expect(await f.payment.prepare() == .ready)
+        let plan = try #require(f.payment.fundingPlan)
+        #expect(plan.payableWithoutTopUp)
+        #expect(plan.topUpMicros == 0)
+    }
+
+    // MARK: - One quote snapshot (M6)
+
+    @Test("M6: at Copy the quote is read again, kept when nothing changed and replaced when the wire rate moved by even one ulp")
+    func requoteAtCopyFollowsTheWireRate() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: nil, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.4
+        )
+        guard case .offer(let held) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+
+        // Same rate: the held snapshot stands.
+        #expect(await f.payment.refreshedDepositQuote(after: held) == nil)
+
+        // One ulp away is a change, and the card's amount follows the new rate.
+        let ulp = held.usdRate.nextUp
+        await f.container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "CAD", rate: ulp)])
+        let afterUlp = try #require(await f.payment.refreshedDepositQuote(after: held))
+        #expect(afterUlp.usdRate.bitPattern == ulp.bitPattern)
+
+        // A rate that moved a long way is restated at the new rate.
+        await f.container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "CAD", rate: 2)])
+        let moved = try #require(await f.payment.refreshedDepositQuote(after: afterUlp))
+        #expect(moved.usdRate == 2)
+        #expect(moved.suggestion != held.suggestion)
+    }
+
+    @Test("M6: at Copy the quote follows the wallet too: a balance that dropped since the card opened raises the amount at the same rate")
+    func requoteAtCopyFollowsTheBalance() async throws {
+        // CAD 10 at 1.25 is $8; $5 of Dollars is held when the card opens.
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 5_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, wireRate: 1.25
+        )
+        guard case .offer(let held) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+        let heldMicros = try #require(held.suggestion?.usdcMicros)
+
+        // $4 is spent elsewhere before Copy; the rate hasn't moved.
+        try Self.store([.usdf: 1_000_000], in: f.container)
+        #expect(await f.container.ratesController.wireRate(for: .cad) == held.usdRate)
+
+        let fresh = try #require(await f.payment.refreshedDepositQuote(after: held))
+        #expect(fresh.usdRate == held.usdRate)
+        #expect(fresh.currency == .cad)
+        // The $4 that left is now part of the shortfall.
+        #expect(fresh.suggestion?.usdcMicros == heldMicros + 4_000_000)
+    }
+
     @Test("A top-up adds the drawn amount, then pays once when the Dollars land, with no second confirmation")
     func topUpThenPayOnce() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
@@ -641,6 +1365,47 @@ struct PaymentRequestCollectionFundingTests {
 
         #expect(f.topUpper.orders.map(\.amountUSD) == [c.usd])
         #expect(f.payer.payments.count == 1)
+    }
+
+    /// `Decimal(1.372)` reads 1.3720000000000002048, so the $5 minimum at it rounds up to CAD 6.87
+    /// where the wire rate gives 6.86. `Decimal(1.376)` reads 1.3759999999999997952, so CAD 27.52
+    /// at it orders $20.01 where the wire rate orders exactly $20.00.
+    @Test("The minimum top-up and the Apple Pay order follow the wire rate, not the rate the cache stores", arguments: [
+        (wire: 1.372, amount: 3.0, topUp: Int64(6_860_000), usd: Decimal(5)),
+        (wire: 1.376, amount: 27.52, topUp: Int64(27_520_000), usd: Decimal(20)),
+    ])
+    func topUpSizedAtTheWireRate(_ c: (wire: Double, amount: Double, topUp: Int64, usd: Decimal)) async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: c.amount, dollars: nil, jeffy: nil,
+            currency: .cad, wireRate: c.wire
+        )
+        // Once the proof publishes, the cached rate holds both: the wire double, and the Decimal
+        // made from it, which reads a hair off.
+        let rates = f.container.ratesController
+        try await waitUntil { rates.rate(for: .cad)?.wireValue == c.wire }
+        try #require(rates.rate(for: .cad)?.fx != Decimal(string: c.wire.description)!)
+        f.topUpper.delivered = c.usd
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(f.payment.fundingPlan?.topUpMicros == c.topUp)
+        #expect(await f.payment.addAndPay(topUpMicros: c.topUp) == .success)
+
+        #expect(f.topUpper.orders.map(\.amountUSD) == [c.usd])
+        #expect(f.payer.payments.count == 1)
+    }
+
+    @Test("With no wire rate the Request screen's button offers no top-up and orders nothing")
+    func noWireRateOffersNoTopUp() async throws {
+        let f = try await rehydratedRateFixture(dollars: 0)
+        let flow = PaymentRequestPayFlow()
+
+        await flow.attach(requestID, sessionContainer: f.container, payment: f.payment)
+
+        #expect(f.payment.fundingPlan == nil)
+        #expect(flow.inPlaceTopUp(for: requestID) == nil)
+        #expect(await f.payment.addAndPay(topUpMicros: 20_000_000) == .failed)
+        #expect(f.topUpper.orders.isEmpty)
     }
 
     @Test("A top-up the balances no longer match orders nothing and returns the short state")
@@ -1907,7 +2672,7 @@ struct PaymentRequestCollectionFundingTests {
         let screenFlow = PaymentRequestPayFlow()
         #expect(await chatFlow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .fundedByTopUp)
 
-        // The Request screen opens on paysOnOpen and runs its button with its own flow.
+        // The Request screen runs its button with its own flow.
         let tap = Task { await tapRequestButton(f, screenFlow, topUp: screenFlow.inPlaceTopUp(for: requestID)) }
         while f.topUpper.releaseWait == nil { await Task.yield() }
 
@@ -2034,5 +2799,32 @@ struct PaymentRequestCollectionFundingTests {
         #expect(sheetPage(f.payment) == .paid)
         #expect(f.topUpper.orders.map(\.amountUSD) == [10])
         #expect(f.payer.payments.count == 1)
+    }
+}
+
+/// Counts every set of a session's `dialogItem` from its creation on, so a test can tell one
+/// presentation from two that leave the same dialog showing.
+@MainActor
+private final class DialogSets {
+    private(set) var count = 0
+    private let session: Session
+
+    init(_ session: Session) {
+        self.session = session
+        observe()
+    }
+
+    private func observe() {
+        withObservationTracking {
+            _ = session.dialogItem
+        } onChange: { [weak self] in
+            // Observation fires once per registration, so each set registers for the next one.
+            MainActor.assumeIsolated { self?.record() }
+        }
+    }
+
+    private func record() {
+        count += 1
+        observe()
     }
 }

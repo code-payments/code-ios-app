@@ -16,23 +16,60 @@ actor UsdcSweepOperation {
     private let swapper: any StatelessSwapping
     private let ownerKeyPair: KeyPair
     private let timer: AddMoneyTimer?
-    private let onSweepCompleted: @Sendable () async -> Void
+    private let dollarsBalance: @Sendable () async -> UInt64?
+    private let onSweepCompleted: @Sendable (Report) async -> Void
     private let cancellation = SweepCancellation()
 
     private var isRunning = false
 
+    /// What a finished sweep tells its callback.
+    struct Report: Sendable, Equatable {
+        /// The owner whose USDC was swept.
+        let owner: PublicKey
+        /// The USDC quarks swept, the sum of every transfer at the ATA when the sweep read it.
+        let quarks: UInt64
+        /// When the sweep started, before it read the ATA. A wait armed after this moment can't
+        /// own the funds the sweep found.
+        let startedAt: ContinuousClock.Instant
+        /// The owner's Dollars quarks read just before the swap, so a later balance above it
+        /// shows the swap's credit.
+        let dollarsBefore: UInt64
+    }
+
+    /// Creates a sweep for `ownerKeyPair`. `dollarsBalance` reads the owner's Dollars quarks fresh
+    /// from the server and runs once per sweep, just before the swap; `nil` means they couldn't be
+    /// read, and the sweep then leaves the USDC for the next trigger.
     init(
         accountFetcher: any AssociatedTokenAccountFetching,
         swapper: any StatelessSwapping,
         ownerKeyPair: KeyPair,
         timer: AddMoneyTimer? = nil,
-        onSweepCompleted: @escaping @Sendable () async -> Void
+        dollarsBalance: @escaping @Sendable () async -> UInt64?,
+        onSweepCompleted: @escaping @Sendable (_ report: Report) async -> Void
     ) {
         self.accountFetcher = accountFetcher
         self.swapper = swapper
         self.ownerKeyPair = ownerKeyPair
         self.timer = timer
+        self.dollarsBalance = dollarsBalance
         self.onSweepCompleted = onSweepCompleted
+    }
+
+    /// The Dollars quarks `read` finds after `refresh` fetched the balances, for `dollarsBalance`.
+    /// A refresh that fails gives `nil`; one that succeeds with no Dollars account gives zero.
+    static func dollarsAfterRefresh(
+        refresh: () async throws -> Void,
+        read: () async -> UInt64?
+    ) async -> UInt64? {
+        do {
+            try await refresh()
+        } catch {
+            logger.warning("Dollars balance refresh before a USDC sweep failed", metadata: [
+                "error": "\(error)",
+            ])
+            return nil
+        }
+        return await read() ?? 0
     }
 
     /// Spawns the sweep task and returns it. No-op when one is already in flight.
@@ -57,6 +94,7 @@ actor UsdcSweepOperation {
         isRunning = true
         defer { isRunning = false }
 
+        let startedAt = ContinuousClock.now
         do {
             guard let account = try await accountFetcher.fetchAssociatedTokenAccount(
                 owner: ownerKeyPair,
@@ -83,6 +121,19 @@ actor UsdcSweepOperation {
                 "owner": "\(ownerKeyPair.publicKey.base58)",
             ])
 
+            // Read before the swap: any later balance refresh would make a balance above this
+            // mean the swap credited, and a read after the swap could already include the credit.
+            // Without it the credit can't be told apart, so the USDC waits for the next trigger.
+            guard let dollarsBefore = await dollarsBalance() else {
+                logger.info("Dollars balance unreadable — leaving USDC for the next sweep")
+                return
+            }
+
+            guard !cancellation.isCancelled else {
+                logger.info("USDC sweep cancelled before swap")
+                return
+            }
+
             let result = try await swap(quarks: account.quarks)
             timer?.mark(.swapped)
 
@@ -95,7 +146,12 @@ actor UsdcSweepOperation {
                 return
             }
 
-            await onSweepCompleted()
+            await onSweepCompleted(Report(
+                owner: ownerKeyPair.publicKey,
+                quarks: account.quarks,
+                startedAt: startedAt,
+                dollarsBefore: dollarsBefore
+            ))
         } catch {
             logger.error("USDC sweep failed", metadata: [
                 "error": "\(error)",

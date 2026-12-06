@@ -14,14 +14,15 @@ public struct ModalCashReceived: View {
     
     public let title: String
     public let fiat: FiatAmount
-    public let currencyName: String
+    /// The token the amount is in, shown under it; `nil` hides the line.
+    public let currencyName: String?
     public let currencyImageURL: URL?
     public let actionTitle: String
     public let dismissAction: VoidAction
 
     // MARK: - Init -
 
-    public init(title: String, fiat: FiatAmount, currencyName: String, currencyImageURL: URL?, actionTitle: String, dismissAction: @escaping VoidAction) {
+    public init(title: String, fiat: FiatAmount, currencyName: String?, currencyImageURL: URL?, actionTitle: String, dismissAction: @escaping VoidAction) {
         self.title = title
         self.fiat = fiat
         self.currencyName = currencyName
@@ -43,17 +44,19 @@ public struct ModalCashReceived: View {
                 .font(.appDisplayMedium)
                 .foregroundStyle(Color.textMain)
                 
-                HStack(spacing: 2) {
-                    Text("of ")
-                    
-                    RemoteImage(url: currencyImageURL)
-                        .frame(width: 15, height: 15)
-                        .clipShape(Circle())
-                    
-                    Text(currencyName)
+                if let currencyName {
+                    HStack(spacing: 2) {
+                        Text("of ")
+
+                        RemoteImage(url: currencyImageURL)
+                            .frame(width: 15, height: 15)
+                            .clipShape(Circle())
+
+                        Text(currencyName)
+                    }
+                    .font(.appBarButton)
+                    .foregroundStyle(Color.textSecondary)
                 }
-                .font(.appBarButton)
-                .foregroundStyle(Color.textSecondary)
             }
             
             Button(actionTitle, action: dismissAction)

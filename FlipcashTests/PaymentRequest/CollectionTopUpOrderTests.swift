@@ -53,21 +53,27 @@ struct CollectionTopUpOrderTests {
     // MARK: - Amounts
 
     @Test("The $5 minimum in the request currency rounds up to its smallest unit", arguments: [
-        (rate: Rate(fx: 1.0, currency: .usd), digits: 2, micros: Int64(5_000_000)),
-        (rate: Rate(fx: 1.3712, currency: .cad), digits: 2, micros: Int64(6_860_000)),
-        (rate: Rate(fx: 154.27, currency: .jpy), digits: 0, micros: Int64(772_000_000)),
+        (rate: 1.0, digits: 2, micros: Int64(5_000_000)),
+        (rate: 1.3712, digits: 2, micros: Int64(6_860_000)),
+        (rate: 154.27, digits: 0, micros: Int64(772_000_000)),
+        // Decimal(1.372) reads 1.3720000000000002048, which would round this up to 6.87.
+        (rate: 1.372, digits: 2, micros: Int64(6_860_000)),
     ])
-    func minimumTopUp(_ c: (rate: Rate, digits: Int, micros: Int64)) {
-        #expect(PaymentRequestPayment.minimumTopUpMicros(rate: c.rate, minorDigits: c.digits) == c.micros)
+    func minimumTopUp(_ c: (rate: Double, digits: Int, micros: Int64)) throws {
+        let usdRate = try #require(UsdRate(exchangeRate: c.rate))
+        #expect(PaymentRequestPayment.minimumTopUpMicros(usdRate: usdRate, minorDigits: c.digits) == c.micros)
     }
 
     @Test("The USD order for a top-up rounds up to the cent, so it never buys less than the plan counted on", arguments: [
-        (rate: Rate(fx: 1.0, currency: .usd), micros: Int64(12_040_000), usd: Decimal(string: "12.04")!),
-        (rate: Rate(fx: 1.3712, currency: .cad), micros: Int64(6_860_000), usd: Decimal(string: "5.01")!),
-        (rate: Rate(fx: 154.27, currency: .jpy), micros: Int64(772_000_000), usd: Decimal(string: "5.01")!),
+        (rate: 1.0, micros: Int64(12_040_000), usd: Decimal(string: "12.04")!),
+        (rate: 1.3712, micros: Int64(6_860_000), usd: Decimal(string: "5.01")!),
+        (rate: 154.27, micros: Int64(772_000_000), usd: Decimal(string: "5.01")!),
+        // Decimal(1.376) reads 1.3759999999999997952, which would order $20.01.
+        (rate: 1.376, micros: Int64(27_520_000), usd: Decimal(20)),
     ])
-    func orderUSD(_ c: (rate: Rate, micros: Int64, usd: Decimal)) {
-        #expect(PaymentRequestPayment.topUpOrderUSD(topUpMicros: c.micros, rate: c.rate) == c.usd)
+    func orderUSD(_ c: (rate: Double, micros: Int64, usd: Decimal)) throws {
+        let usdRate = try #require(UsdRate(exchangeRate: c.rate))
+        #expect(PaymentRequestPayment.topUpOrderUSD(topUpMicros: c.micros, usdRate: usdRate) == c.usd)
     }
 }
 

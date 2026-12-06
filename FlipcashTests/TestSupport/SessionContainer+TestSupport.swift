@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import FlipcashAPI
 import FlipcashCore
 import FlipcashStore
 @testable import Flipcash
@@ -42,7 +43,14 @@ extension SessionContainer {
     @MainActor
     /// - Parameter mints: metadata to store with no balance row, as for an account the server
     ///   hasn't listed yet.
-    static func makeTest(holdings: [Holding], mints: [MintMetadata] = [], limits: Limits? = nil) throws -> SessionContainer {
+    /// - Parameter storedProofs: verified rate proofs already on disk, as after a relaunch. The
+    ///   proof service warm-loads them without publishing, so the rate cache doesn't see them.
+    static func makeTest(
+        holdings: [Holding],
+        mints: [MintMetadata] = [],
+        limits: Limits? = nil,
+        storedProofs: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = []
+    ) throws -> SessionContainer {
         let database = try Database(
             url: URL(fileURLWithPath: NSTemporaryDirectory())
                 .appendingPathComponent("give-test-\(UUID().uuidString).sqlite")
@@ -63,6 +71,12 @@ extension SessionContainer {
 
         if let limits {
             try database.insertLimits(limits)
+        }
+
+        if !storedProofs.isEmpty {
+            try database.writeRates(storedProofs.map {
+                StoredRateRow(currency: $0.exchangeRate.currencyCode.lowercased(), rateProto: try $0.serializedData())
+            })
         }
 
         // One history controller on this database, as production wires it. Each `HistoryController.mock`
