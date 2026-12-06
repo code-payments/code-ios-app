@@ -9,11 +9,16 @@ import UserNotifications
 /// The priority rule between the Access Key prompt and every push ask (spec B5).
 nonisolated enum PushAskGate {
 
-    /// Whether a push ask or the notifications card may show: never while the Access Key prompt
-    /// is pending or showing, and not again until the app next comes to the foreground after it
-    /// completes.
+    /// Whether a push ask may fire: never while the Access Key prompt is pending or showing, and
+    /// not again until the app next comes to the foreground after it completes.
     static func allows(isBackupPromptPending: Bool, isAwaitingForegroundAfterPrompt: Bool) -> Bool {
         !isBackupPromptPending && !isAwaitingForegroundAfterPrompt
+    }
+
+    /// Whether the notifications card may show: never while the Access Key prompt is pending or
+    /// showing. The wait for the next foreground applies to push asks only.
+    static func allowsNotificationsCard(isBackupPromptPending: Bool) -> Bool {
+        !isBackupPromptPending
     }
 
     /// Whether the Add Money processing screen may ask (spec B2): not while the account owes a

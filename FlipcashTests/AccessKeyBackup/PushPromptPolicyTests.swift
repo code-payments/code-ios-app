@@ -31,6 +31,12 @@ struct PushPromptPolicyTests {
         #expect(PushAskGate.allows(isBackupPromptPending: false, isAwaitingForegroundAfterPrompt: false))
     }
 
+    @Test("B5: the notifications card waits only while the prompt is pending or showing")
+    func gate_notificationsCard() {
+        #expect(!PushAskGate.allowsNotificationsCard(isBackupPromptPending: true))
+        #expect(PushAskGate.allowsNotificationsCard(isBackupPromptPending: false))
+    }
+
     @Test("B2 row 21: Add Money never asks while a backup is owed")
     func gate_addMoney() {
         #expect(!PushAskGate.allowsAddMoneyAsk(owesBackup: true, allowsPushAsk: true))

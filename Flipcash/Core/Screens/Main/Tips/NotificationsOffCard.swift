@@ -26,7 +26,7 @@ struct NotificationsOffCard: View {
 
     var body: some View {
         let status = pushController.authorizationStatus
-        let isVisible = model.isVisible(status: status, allowsPushAsk: accessKeyBackup.allowsPushAsk, cadence: cadence)
+        let isVisible = model.isVisible(status: status, allowsPushAsk: accessKeyBackup.allowsNotificationsCard, cadence: cadence)
         let dueDate = model.dueDate(cadence: cadence)
 
         // A ZStack rather than a Group, so the modifiers below run while the card is hidden.

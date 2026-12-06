@@ -245,6 +245,21 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(!coordinator.isPresenting)
     }
 
+    @Test("B5: the notifications card hides while the prompt is pending or showing, not after it completes")
+    func notificationsCard_heldOnlyWhilePromptOwed() {
+        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        #expect(!coordinator.allowsNotificationsCard)
+
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false)
+        #expect(coordinator.isPresenting)
+        #expect(!coordinator.allowsNotificationsCard)
+
+        coordinator.recordBackup(method: .photos)
+        coordinator.promptDidFinish()
+        #expect(!coordinator.allowsPushAsk)
+        #expect(coordinator.allowsNotificationsCard)
+    }
+
     @Test("B5: an account that owes nothing allows push asks")
     func pushAsk_allowedWhenNotOwed() {
         let (coordinator, _) = makeCoordinator(stored: .backedUp)

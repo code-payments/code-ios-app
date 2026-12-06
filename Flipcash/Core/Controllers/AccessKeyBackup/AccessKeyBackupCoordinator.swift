@@ -65,12 +65,17 @@ final class AccessKeyBackupCoordinator {
         AccessKeyBackupPolicy.isEligible(record)
     }
 
-    /// Whether any push ask or the notifications card may show (B5).
+    /// Whether any push ask may fire (B5).
     var allowsPushAsk: Bool {
         PushAskGate.allows(
             isBackupPromptPending: isEligible || isPresenting,
             isAwaitingForegroundAfterPrompt: isAwaitingForegroundAfterPrompt
         )
+    }
+
+    /// Whether the notifications card may show (B5).
+    var allowsNotificationsCard: Bool {
+        PushAskGate.allowsNotificationsCard(isBackupPromptPending: isEligible || isPresenting)
     }
 
     /// Whether the Add Money processing screen may ask for push (B2).
