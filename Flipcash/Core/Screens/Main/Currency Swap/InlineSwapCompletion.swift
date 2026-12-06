@@ -165,13 +165,14 @@ enum InlineSuccess {
         setButtonState: (ButtonState) -> Void,
         updatePostTransaction: () -> Void,
         finish: () async -> Void,
-        prompt: TransactionNotificationPrompt
+        prompt: TransactionNotificationPrompt,
+        origin: TransactionNotificationPrompt.Origin = .transaction
     ) async {
         setButtonState(.success)
         try? await Task.sleep(for: hold)
         updatePostTransaction()
         await finish()
-        prompt.request()
+        prompt.request(origin)
     }
 }
 
@@ -184,18 +185,27 @@ enum InlineSuccess {
 @MainActor
 final class TransactionNotificationPrompt {
 
-    /// Whether a request is waiting to be presented.
-    private(set) var pending = false
-
-    /// Records that the flow just exited after an in-place success.
-    func request() {
-        pending = true
+    /// Which flow made the request, since Add Money has its own Access Key rule (spec B2).
+    enum Origin: Equatable {
+        case transaction
+        case addMoney
     }
 
-    /// Takes the waiting request, returning whether there was one.
-    func consume() -> Bool {
-        defer { pending = false }
-        return pending
+    /// The flow whose request is waiting to be presented, if any.
+    private(set) var origin: Origin?
+
+    /// Whether a request is waiting to be presented.
+    var pending: Bool { origin != nil }
+
+    /// Records that the flow just exited after an in-place success.
+    func request(_ origin: Origin = .transaction) {
+        self.origin = origin
+    }
+
+    /// Takes the waiting request, returning its origin if there was one.
+    func consume() -> Origin? {
+        defer { origin = nil }
+        return origin
     }
 }
 
@@ -210,11 +220,14 @@ struct NotificationPrompt {
     var defaults: UserDefaults = .standard
     var status: () async -> UNAuthorizationStatus = { await PushController.fetchStatus().authorizationStatus }
     var authorize: () async -> Void = { _ = try? await PushController.authorizeAndRegister() }
+    /// The Access Key gate (spec B5), read again when "Turn On Notifications" is tapped.
+    var allowsAsk: () -> Bool = { true }
 
     var hasShown: Bool { defaults.bool(forKey: Self.shownKey) }
 
     /// Presents the explainer when push authorization is undetermined and it has never been
-    /// shown; "Not Now" and dismissal both count as shown.
+    /// shown; "Not Now" and dismissal both count as shown. "Turn On Notifications" asks only if
+    /// ``allowsAsk`` still holds, and otherwise just dismisses.
     @MainActor
     func presentIfNeeded(present: (DialogItem) -> Void) async {
         guard !hasShown else { return }
@@ -228,11 +241,15 @@ struct NotificationPrompt {
         }
         defaults.set(true, forKey: Self.shownKey)
         let authorize = authorize
+        let allowsAsk = allowsAsk
         present(.info(
             title: "Get Notified",
             subtitle: "We'll let you know when your transactions complete, even if you leave the app",
             actions: {
-                .standard("Turn On Notifications") { Task { await authorize() } };
+                .standard("Turn On Notifications") {
+                    guard allowsAsk() else { return }
+                    Task { await authorize() }
+                };
                 .notNow()
             }
         ))

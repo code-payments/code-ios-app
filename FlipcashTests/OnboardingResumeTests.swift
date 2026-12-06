@@ -7,7 +7,6 @@
 
 import Foundation
 import Testing
-import UserNotifications
 import FlipcashCore
 @testable import Flipcash
 
@@ -23,13 +22,11 @@ struct OnboardingResumeTests {
     }
 
     private func makeViewModel(
-        push: UNAuthorizationStatus,
         named: Bool,
         finished: Finished
     ) -> OnboardingViewModel {
         OnboardingViewModel(
             container: Container(),
-            pushStatus: { push },
             hasDisplayName: { _ in named },
             finishLogin: { finished.accounts.append($0) }
         )
@@ -73,7 +70,7 @@ struct OnboardingResumeTests {
     @Test("Resuming with no display name starts at the name step and does not log in")
     func resume_withoutName_startsAtName() async {
         let finished = Finished()
-        let viewModel = makeViewModel(push: .notDetermined, named: false, finished: finished)
+        let viewModel = makeViewModel(named: false, finished: finished)
 
         await viewModel.resumeOnboarding(with: account())
 
@@ -81,15 +78,15 @@ struct OnboardingResumeTests {
         #expect(finished.accounts.isEmpty)
     }
 
-    @Test("Resuming with a name and undecided push starts at the push step and does not log in")
-    func resume_withName_startsAtPush() async {
+    @Test("B1: resuming with a name finishes login with no push step")
+    func resume_withName_finishes() async {
         let finished = Finished()
-        let viewModel = makeViewModel(push: .notDetermined, named: true, finished: finished)
+        let viewModel = makeViewModel(named: true, finished: finished)
 
         await viewModel.resumeOnboarding(with: account())
 
-        #expect(viewModel.path == [.pushNotifications])
-        #expect(finished.accounts.isEmpty)
+        #expect(viewModel.path.isEmpty)
+        #expect(finished.accounts.count == 1)
     }
 
     /// An unreadable profile is reported as "no name", the same as Android's null-profile check.
@@ -97,7 +94,7 @@ struct OnboardingResumeTests {
     @Test("An unreadable profile holds the user on the name step")
     func resume_unreadableProfile_holdsOnName() async {
         let finished = Finished()
-        let viewModel = makeViewModel(push: .authorized, named: false, finished: finished)
+        let viewModel = makeViewModel(named: false, finished: finished)
 
         await viewModel.resumeOnboarding(with: account())
 
@@ -107,32 +104,18 @@ struct OnboardingResumeTests {
 
     // MARK: - Interactive login -
 
-    @Test("An interactive login with push already decided goes straight home and marks onboarding done")
-    func interactive_pushAuthorized_goesHome() async {
+    @Test("B1: an interactive login with a name goes straight home and marks onboarding done")
+    func interactive_named_goesHome() async {
         OnboardingProgress.setCompleted(false, owner: Self.owner)
         defer { OnboardingProgress.setCompleted(true, owner: Self.owner) }
         let finished = Finished()
-        let viewModel = makeViewModel(push: .authorized, named: true, finished: finished)
+        let viewModel = makeViewModel(named: true, finished: finished)
 
         await viewModel.resumeOnboarding(with: account())
 
         #expect(finished.accounts.count == 1)
         #expect(viewModel.path.isEmpty)
         #expect(OnboardingProgress.isCompleted(owner: Self.owner))
-    }
-
-    @Test("An interactive login with undecided push shows the push step and stays in onboarding")
-    func interactive_pushUndetermined_showsPush() async {
-        OnboardingProgress.setCompleted(false, owner: Self.owner)
-        defer { OnboardingProgress.setCompleted(true, owner: Self.owner) }
-        let finished = Finished()
-        let viewModel = makeViewModel(push: .notDetermined, named: true, finished: finished)
-
-        await viewModel.resumeOnboarding(with: account())
-
-        #expect(viewModel.path == [.pushNotifications])
-        #expect(finished.accounts.isEmpty)
-        #expect(!OnboardingProgress.isCompleted(owner: Self.owner))
     }
 
     @Test("Beginning onboarding holds the account without opening the session")
@@ -149,37 +132,21 @@ struct OnboardingResumeTests {
 
     @Test("A resumed flow's first screen hides its back button, so it can't back out to the intro")
     func resumed_rootHidesBack() async {
-        let viewModel = makeViewModel(push: .notDetermined, named: true, finished: Finished())
+        let viewModel = makeViewModel(named: false, finished: Finished())
 
         await viewModel.resumeOnboarding(with: account())
 
-        #expect(viewModel.path == [.pushNotifications])
-        #expect(viewModel.hidesBackButton(for: .pushNotifications))
-    }
-
-    @Test("In a resumed flow the push step can go back to the name step, and denied back to push")
-    func resumed_pushAfterName_canGoBack() async {
-        let viewModel = makeViewModel(push: .notDetermined, named: false, finished: Finished())
-
-        await viewModel.resumeOnboarding(with: account())
+        #expect(viewModel.path == [.displayName])
         #expect(viewModel.hidesBackButton(for: .displayName))
-
-        viewModel.navigateToPushNotifications()
-        viewModel.navigateToPushNotificationsDenied()
-
-        #expect(viewModel.path == [.displayName, .pushNotifications, .pushNotificationsDenied])
-        #expect(!viewModel.hidesBackButton(for: .pushNotifications))
-        #expect(!viewModel.hidesBackButton(for: .pushNotificationsDenied))
     }
 
     @Test("A new account keeps today's back behavior: only the access key and name steps hide it")
     func freshFlow_backUnchanged() {
-        let viewModel = makeViewModel(push: .notDetermined, named: true, finished: Finished())
+        let viewModel = makeViewModel(named: true, finished: Finished())
 
         #expect(viewModel.hidesBackButton(for: .accessKey))
         #expect(viewModel.hidesBackButton(for: .displayName))
-        #expect(!viewModel.hidesBackButton(for: .pushNotifications))
-        #expect(!viewModel.hidesBackButton(for: .pushNotificationsDenied))
+        #expect(!viewModel.hidesBackButton(for: .accessKeyHelp))
     }
 
     @Test("A Group Money account hides back on phone entry, email and name; the code step keeps it")
@@ -192,7 +159,6 @@ struct OnboardingResumeTests {
         )
         let viewModel = OnboardingViewModel(
             container: container,
-            pushStatus: { .notDetermined },
             hasDisplayName: { _ in false },
             finishLogin: { _ in }
         )
@@ -215,11 +181,11 @@ struct OnboardingResumeTests {
 
     @Test("A resume that starts from a login screen replaces it, so back can't return to the login")
     func resume_replacesLoginPath() async {
-        let viewModel = makeViewModel(push: .notDetermined, named: true, finished: Finished())
+        let viewModel = makeViewModel(named: false, finished: Finished())
         viewModel.path = [.login]
 
         await viewModel.resumeOnboarding(with: account())
 
-        #expect(viewModel.path == [.pushNotifications])
+        #expect(viewModel.path == [.displayName])
     }
 }

@@ -182,6 +182,36 @@ class AccountManager {
         
         return accounts[key]
     }
+
+    /// The account's stored Access Key backup record; nil means nothing was ever written, which
+    /// reads as backed up.
+    static func accessKeyBackupRecord(for owner: PublicKey) -> AccessKeyBackupRecord? {
+        Keychain.accessKeyBackups?[owner.base58]
+    }
+
+    /// Stores the account's Access Key backup record. A `.backedUp` record is never replaced.
+    static func setAccessKeyBackupRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) {
+        var records = Keychain.accessKeyBackups ?? [:]
+        guard records[owner.base58] != .backedUp, records[owner.base58] != record else { return }
+        records[owner.base58] = record
+        Keychain.accessKeyBackups = records
+    }
+
+    /// Drops the account's Access Key backup record, so the owner reads as backed up again.
+    static func removeAccessKeyBackupRecord(for owner: PublicKey) {
+        var records = Keychain.accessKeyBackups ?? [:]
+        guard records.removeValue(forKey: owner.base58) != nil else { return }
+        Keychain.accessKeyBackups = records
+    }
+
+    #if DEBUG
+    /// Puts the account's record back to `.required`, past the never-replace rule, for device testing.
+    static func debugResetAccessKeyBackupRecord(for owner: PublicKey) {
+        var records = Keychain.accessKeyBackups ?? [:]
+        records[owner.base58] = .required
+        Keychain.accessKeyBackups = records
+    }
+    #endif
 }
 
 // MARK: - Keychain -
@@ -192,6 +222,29 @@ private extension Keychain {
 
     @SecureCodable(.historicalAccounts, sync: true)
     static var historicalAccounts: [String: AccountDescription]?
+
+    // Device-only, unlike `historicalAccounts`: a `false` carried to a new device by iCloud would
+    // prompt an account that just logged in with its key. Apart from `userAccount`, which every
+    // relaunch rebuilds from scratch.
+    @SecureCodable(.accessKeyBackups)
+    static var accessKeyBackups: [String: AccessKeyBackupRecord]?
+}
+
+/// Where the Access Key backup record lives, injectable so the coordinator can be tested.
+protocol AccessKeyBackupStoring {
+    func record(for owner: PublicKey) -> AccessKeyBackupRecord?
+    func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey)
+}
+
+/// The Keychain-backed store, through ``AccountManager``.
+struct KeychainAccessKeyBackupStore: AccessKeyBackupStoring {
+    func record(for owner: PublicKey) -> AccessKeyBackupRecord? {
+        AccountManager.accessKeyBackupRecord(for: owner)
+    }
+
+    func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) {
+        AccountManager.setAccessKeyBackupRecord(record, for: owner)
+    }
 }
 
 // MARK: - Container -

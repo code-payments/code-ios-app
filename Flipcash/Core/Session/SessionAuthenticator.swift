@@ -379,7 +379,29 @@ final class SessionAuthenticator {
         wireReactionAlerts(on: sessionContainer, toasts: container.toasts)
         wireChatCashBills(on: sessionContainer)
         wirePhotoPrefetch(on: sessionContainer)
+        wireAccessKeyBackup(on: sessionContainer)
         return sessionContainer
+    }
+
+    /// Feeds balance updates to the Access Key prompt, returns its dismissal to the Groups root, and
+    /// asks for push after the first message the server accepts (spec A2, A6, B3).
+    private func wireAccessKeyBackup(on sessionContainer: SessionContainer) {
+        let accessKeyBackup = sessionContainer.accessKeyBackup
+        let pushController = sessionContainer.pushController
+        sessionContainer.session.observeBalanceHolding { [weak accessKeyBackup] holdsBalance in
+            accessKeyBackup?.balanceDidChange(holdsBalance: holdsBalance)
+        }
+        accessKeyBackup.onPromptFinished = { [weak router = sessionContainer.appRouter] in
+            router?.showTab(.chat)
+        }
+        let firstMessageAsk = FirstMessagePushAsk()
+        sessionContainer.conversationController.messageAccepted = { [weak accessKeyBackup, weak pushController] in
+            guard let accessKeyBackup else { return }
+            let asked = await firstMessageAsk.messageAccepted { accessKeyBackup.allowsPushAsk }
+            if asked {
+                await pushController?.refreshAuthorizationStatus()
+            }
+        }
     }
 
     /// Points the live-stream photo prefetch at this session's blob service, chat keys and network.
@@ -676,6 +698,8 @@ final class SessionAuthenticator {
         // another account's Coinbase orders.
         CoinbaseOrderEmail.unverifiedEmail = nil
 
+        AccessKeyRefusedTapMarker.clear()
+
         pendingOnboarding = nil
         state = .loggedOut
         requiresForceLogout = false
@@ -820,6 +844,9 @@ final class SessionContainer {
     /// The currencies `Discover` last returned, which Chats Search filters by name.
     let discoveredCurrencies: DiscoveredCurrencies
 
+    /// When the blocking Access Key backup prompt presents, and whether push asks may show.
+    let accessKeyBackup: AccessKeyBackupCoordinator
+
     init(
         session: Session,
         database: Database,
@@ -834,6 +861,10 @@ final class SessionContainer {
     ) {
         self.session = session
         self.database = database
+        self.accessKeyBackup = AccessKeyBackupCoordinator(
+            owner: session.keyAccount.ownerPublicKey,
+            startedInGroupMoney: OnboardingProgress.startedInGroupMoney(owner: session.keyAccount.ownerPublicKey)
+        )
         self.walletConnection = walletConnection
         self.ratesController = ratesController
         self.historyController = historyController
@@ -1232,6 +1263,7 @@ final class SessionContainer {
             .environment(conversationController)
             .environment(blocklistController)
             .environment(profileCreationState)
+            .environment(accessKeyBackup)
     }
 }
 

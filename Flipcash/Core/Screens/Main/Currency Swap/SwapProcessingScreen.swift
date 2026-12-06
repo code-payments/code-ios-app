@@ -12,6 +12,7 @@ struct SwapProcessingScreen: View {
     @EnvironmentObject private var client: Client
     @Environment(Session.self) private var session
     @Environment(PushController.self) private var pushController
+    @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
     @Environment(\.dismissParentContainer) private var dismissParentContainer
 
     // MARK: - Init -
@@ -60,7 +61,7 @@ struct SwapProcessingScreen: View {
                     .buttonStyle(.filled)
                     .padding([.horizontal, .top], 20)
                     .bottomEdgePadding()
-                } else {
+                } else if accessKeyBackup.allowsPushAsk {
                     Button {
                         Task {
                             if pushController.authorizationStatus == .denied {
@@ -92,6 +93,7 @@ struct SwapProcessingScreen: View {
         .toolbarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .interactiveDismissDisabled(true)
+        .holdsAccessKeyBackupPrompt()
         .task {
             await viewModel.startPolling(
                 client: client,

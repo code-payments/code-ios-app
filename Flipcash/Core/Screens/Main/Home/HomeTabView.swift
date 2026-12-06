@@ -270,6 +270,13 @@ struct HomeTabView: View {
                     owner: sessionContainer.session.ownerKeyPair
                 )
             }
+            .modifier(AccessKeyBackupReporting(
+                isGroupsRootIdle: selection == .chat && !hasPushedScreen,
+                // A sheet counts until its dismiss animation ends, so the cover never collides with it.
+                hasOpenPresentation: router.presentedSheet != nil || router.isSheetDismissing
+                    || sessionContainer.session.isShowingBill || offBarTab != nil,
+                hasOpenDialog: sessionContainer.session.dialogItem != nil
+            ))
     }
 
     private var profilePicture: ProfilePicture? {
@@ -1083,5 +1090,34 @@ private extension UIViewController {
             if let presented = next.presentedViewController { queue.append(presented) }
         }
         return nil
+    }
+}
+
+/// Reports the shell's state and each app foreground to the Access Key backup coordinator,
+/// which decides when the prompt presents (spec A2).
+private struct AccessKeyBackupReporting: ViewModifier {
+
+    @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
+    @Environment(\.scenePhase) private var scenePhase
+
+    let isGroupsRootIdle: Bool
+    let hasOpenPresentation: Bool
+    let hasOpenDialog: Bool
+
+    func body(content: Content) -> some View {
+        content
+            // Closing a sheet re-reports here, which presents a prompt a foreground left pending.
+            .onChange(of: [isGroupsRootIdle, hasOpenPresentation, hasOpenDialog], initial: true) {
+                accessKeyBackup.updateSurface(
+                    isGroupsRootIdle: isGroupsRootIdle,
+                    hasOpenPresentation: hasOpenPresentation,
+                    hasOpenDialog: hasOpenDialog
+                )
+            }
+            // `initial` counts a cold launch as a foreground, so a killed prompt comes back (row 6).
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                guard phase == .active else { return }
+                accessKeyBackup.appDidBecomeActive()
+            }
     }
 }

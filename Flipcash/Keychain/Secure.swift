@@ -12,6 +12,7 @@ enum SecureKey: String {
     case historicalAccounts = "com.flipcash.account.list"
     case currentUserAccount = "com.flipcash.account.userAccount"
     case betaFlagsEnabled   = "com.flipcash.betaFlags.enabled"
+    case accessKeyBackups   = "com.flipcash.account.accessKeyBackups"
 
     case connectedWalletSession = "com.flipcash.wallet.connectedSession"
 }

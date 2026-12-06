@@ -258,6 +258,7 @@ extension BetaFlags {
         case enableCoinbase
         case chatCashBill
         case leftAlignedTabBar
+        case shortNotificationsCardCadence
 
         var id: String {
             localizedTitle
@@ -273,6 +274,8 @@ extension BetaFlags {
                 return "Chat Cash Bill"
             case .leftAlignedTabBar:
                 return "Left-Aligned Tab Bar"
+            case .shortNotificationsCardCadence:
+                return "Short Notifications Card Cadence"
             }
         }
 
@@ -286,6 +289,8 @@ extension BetaFlags {
                 return "Show the bill when someone sends you cash in the chat you have open."
             case .leftAlignedTabBar:
                 return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center."
+            case .shortNotificationsCardCadence:
+                return "If enabled, the Notifications are off card waits 3 minutes after a denial and 7 minutes after a dismissal, instead of 3 and 7 days."
             }
         }
 
@@ -296,6 +301,7 @@ extension BetaFlags {
             case .enableCoinbase: return .developer
             case .chatCashBill:   return .publicBeta
             case .leftAlignedTabBar: return .developer
+            case .shortNotificationsCardCadence: return .developer
             }
         }
 
@@ -307,6 +313,7 @@ extension BetaFlags {
             case .enableCoinbase: return false
             case .chatCashBill:   return true
             case .leftAlignedTabBar: return false
+            case .shortNotificationsCardCadence: return false
             }
         }
 

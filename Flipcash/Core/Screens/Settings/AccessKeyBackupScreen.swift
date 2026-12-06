@@ -10,7 +10,9 @@ import FlipcashUI
 import FlipcashCore
 
 struct AccessKeyBackupScreen: View {
-    
+
+    @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
+
     @State private var buttonState: ButtonState = .normal
     @State private var dialogItem: DialogItem?
     
@@ -72,7 +74,8 @@ struct AccessKeyBackupScreen: View {
             
             do {
                 try await PhotoLibrary.saveSecretRecoveryPhraseSnapshot(for: mnemonic)
-                
+                accessKeyBackup.recordBackup(method: .settings)
+
                 try await Task.delay(milliseconds: 150)
                 buttonState = .success
                 
