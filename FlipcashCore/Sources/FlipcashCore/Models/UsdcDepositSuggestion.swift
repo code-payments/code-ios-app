@@ -177,7 +177,8 @@ extension UsdcDepositSuggestion {
         guard let rate = UsdRate(exchangeRate: usdRate),
               let scaled = checkedMul(Int128(usdcMicros), rate.numerator) else { return nil }
         let (quotient, remainder) = scaled.quotientAndRemainder(dividingBy: rate.denominator)
-        return Int64(exactly: quotient + (2 * remainder >= rate.denominator ? 1 : 0))
+        guard let twice = checkedMul(remainder, 2) else { return nil }
+        return Int64(exactly: quotient + (twice >= rate.denominator ? 1 : 0))
     }
 
     /// `usdcMicros` restated in the request currency at `usdRate` (the wire double), rounded half-even
@@ -189,7 +190,7 @@ extension UsdcDepositSuggestion {
               let denominator = checkedMul(rate.denominator, Int128(microsPerMinorUnit(minorDigits: currency.maximumFractionDigits)))
         else { return nil }
         let (quotient, remainder) = numerator.quotientAndRemainder(dividingBy: denominator)
-        let twice = 2 * remainder
+        guard let twice = checkedMul(remainder, 2) else { return nil }
         let roundsUp = twice > denominator || (twice == denominator && quotient % 2 == 1)
         return Int64(exactly: quotient + (roundsUp ? 1 : 0))
     }

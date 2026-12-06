@@ -53,4 +53,14 @@ struct UsdcDepositSuggestionRateTests {
     func invalidRate(_ rate: Double) throws {
         #expect(try Self.quote(currency: .cad, rate: rate) == .unavailable(.rate))
     }
+
+    /// The largest remainder the restatement can meet: a 17-digit rate over 10^38 and the largest
+    /// deposit. Doubling it stays far inside 128 bits, and the rounding gives a figure rather than
+    /// trapping.
+    @Test("The restatement's rounding handles the largest remainder")
+    func restatementAtTheEdge() {
+        let rate = 1.2345678901234567e-22
+        #expect(UsdcDepositSuggestion.landedMicros(usdcMicros: .max, usdRate: rate) == 0)
+        #expect(UsdcDepositSuggestion.depositedMinor(usdcMicros: .max, usdRate: 1e-30, currency: .jpy) == 0)
+    }
 }
