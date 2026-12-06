@@ -190,6 +190,25 @@ struct InlineSwapCompletionTests {
         #expect(!prompt.hasShown)
     }
 
+    @Test("B5: an Access Key gate that closes while push status is read keeps the explainer unshown")
+    func notificationPromptRechecksGateAfterStatus() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        var gateOpen = true
+        var presented = 0
+        let prompt = NotificationPrompt(
+            defaults: defaults,
+            status: {
+                gateOpen = false
+                return .notDetermined
+            },
+            authorize: {},
+            allowsAsk: { gateOpen }
+        )
+        await prompt.presentIfNeeded { _ in presented += 1 }
+        #expect(presented == 0)
+        #expect(!prompt.hasShown)
+    }
+
     @Test("B5: Turn On Notifications asks only if the Access Key gate is still open", arguments: [true, false])
     func notificationPromptRechecksGate(_ isOpen: Bool) async throws {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!

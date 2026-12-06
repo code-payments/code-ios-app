@@ -226,8 +226,8 @@ struct NotificationPrompt {
     var hasShown: Bool { defaults.bool(forKey: Self.shownKey) }
 
     /// Presents the explainer when push authorization is undetermined and it has never been
-    /// shown; "Not Now" and dismissal both count as shown. "Turn On Notifications" asks only if
-    /// ``allowsAsk`` still holds, and otherwise just dismisses.
+    /// shown and ``allowsAsk`` holds; "Not Now" and dismissal both count as shown. "Turn On
+    /// Notifications" asks only if ``allowsAsk`` still holds, and otherwise just dismisses.
     @MainActor
     func presentIfNeeded(present: (DialogItem) -> Void) async {
         guard !hasShown else { return }
@@ -239,6 +239,8 @@ struct NotificationPrompt {
         @unknown default:
             return
         }
+        // The gate can close while the push status is read; an explainer it blocks stays unshown.
+        guard allowsAsk() else { return }
         defaults.set(true, forKey: Self.shownKey)
         let authorize = authorize
         let allowsAsk = allowsAsk
