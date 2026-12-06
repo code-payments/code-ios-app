@@ -76,6 +76,13 @@ struct SecureCodable<T> where T: Codable {
         }
     }
 
+    /// Writes `value` as the setter does, returning whether the Keychain stored it.
+    func store(_ value: T) -> Bool {
+        guard let data = encode(value) else { return false }
+        let group = sharedGroup ? Keychain.sharedAccessGroup : nil
+        return Keychain.set(data, for: key.rawValue, useSynchronization: sync, accessGroup: group)
+    }
+
     private let key: SecureKey
     private let sync: Bool
     private let sharedGroup: Bool

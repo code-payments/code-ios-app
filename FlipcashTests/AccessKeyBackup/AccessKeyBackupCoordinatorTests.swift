@@ -18,13 +18,17 @@ struct AccessKeyBackupCoordinatorTests {
     private final class MemoryStore: AccessKeyBackupStoring {
         var records: [PublicKey: AccessKeyBackupRecord] = [:]
         var writes = 0
+        /// When set, every write fails, as a stuck Keychain would.
+        var failsWrites = false
 
         func record(for owner: PublicKey) -> AccessKeyBackupRecord? { records[owner] }
 
-        func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) {
-            guard records[owner] != .backedUp else { return }
+        func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool {
+            guard !failsWrites else { return false }
+            guard records[owner] != .backedUp else { return true }
             writes += 1
             records[owner] = record
+            return true
         }
     }
 
@@ -155,6 +159,37 @@ struct AccessKeyBackupCoordinatorTests {
         holdStore.failsReads = false
         coordinator.appDidBecomeActive()
         await settleHoldTasks()
+
+        #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
+    @Test("Item 5: a backup the store fails to write counts at once and is written on the next foreground")
+    func recordBackup_failedWrite_retriedOnForeground() {
+        let (coordinator, store) = makeCoordinator(stored: .requiredFunded)
+        store.failsWrites = true
+
+        coordinator.recordBackup(method: .photos)
+        #expect(coordinator.record == .backedUp)
+        #expect(!coordinator.isEligible)
+
+        store.failsWrites = false
+        coordinator.appDidBecomeActive()
+
+        #expect(store.records[Self.owner] == .backedUp)
+    }
+
+    @Test("Item 5: funding the store fails to write still prompts and is written on the next foreground")
+    func balanceChange_failedWrite_retriedOnForeground() {
+        let (coordinator, store) = makeCoordinator(stored: .required)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        store.failsWrites = true
+
+        coordinator.balanceDidChange(holdsBalance: true)
+        #expect(coordinator.record == .requiredFunded)
+        #expect(coordinator.isPresenting)
+
+        store.failsWrites = false
+        coordinator.appDidBecomeActive()
 
         #expect(store.records[Self.owner] == .requiredFunded)
     }

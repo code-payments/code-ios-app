@@ -5,6 +5,9 @@
 
 import Foundation
 import FlipcashCore
+import Logging
+
+nonisolated private let logger = Logger(label: "flipcash.access-key-backup")
 
 /// Decides when the blocking Access Key backup prompt presents for the signed-in account, and
 /// holds every push ask while it is owed (spec A1–A3, B5).
@@ -31,6 +34,8 @@ final class AccessKeyBackupCoordinator {
     private var shellHasOpenPresentation = true
     private var localPresentationHolds = 0
     private var lastHoldsBalance = false
+    /// The record in memory failed to write; the next foreground writes it again.
+    private var isRecordUnsaved = false
 
     /// The signed-in account the record belongs to.
     @ObservationIgnored let owner: PublicKey
@@ -60,7 +65,7 @@ final class AccessKeyBackupCoordinator {
         let stored = store.record(for: owner)
         let migrated = AccessKeyBackupPolicy.migrated(stored, startedInGroupMoney: startedInGroupMoney)
         if let migrated, migrated != stored {
-            store.setRecord(migrated, for: owner)
+            isRecordUnsaved = !store.setRecord(migrated, for: owner)
         }
         record = migrated
 
@@ -148,6 +153,7 @@ final class AccessKeyBackupCoordinator {
     func appDidBecomeActive() {
         isAwaitingForegroundAfterPrompt = false
         isForegroundArmed = true
+        retryUnsavedRecord()
         evaluate()
         Task { [holds] in await holds.appDidBecomeActive() }
     }
@@ -169,8 +175,8 @@ final class AccessKeyBackupCoordinator {
     /// state does not lose it.
     func recordBackup(method: AccessKeyBackupMethod) {
         guard record?.needsBackup == true else { return }
-        store.setRecord(.backedUp, for: owner)
         record = .backedUp
+        save(.backedUp)
     }
 
     /// The prompt finished its success state and leaves; push asks wait for the next foreground.
@@ -203,9 +209,21 @@ final class AccessKeyBackupCoordinator {
 
     private func latch(_ updated: AccessKeyBackupRecord?) {
         guard updated != record, let updated else { return }
-        store.setRecord(updated, for: owner)
         record = updated
+        save(updated)
         evaluate()
+    }
+
+    private func save(_ updated: AccessKeyBackupRecord) {
+        isRecordUnsaved = !store.setRecord(updated, for: owner)
+        if isRecordUnsaved {
+            logger.warning("Failed to save the Access Key backup record", metadata: ["record": "\(updated)"])
+        }
+    }
+
+    private func retryUnsavedRecord() {
+        guard isRecordUnsaved, let record else { return }
+        save(record)
     }
 
     private func evaluate() {

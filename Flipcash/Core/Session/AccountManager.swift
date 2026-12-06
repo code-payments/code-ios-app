@@ -189,12 +189,14 @@ class AccountManager {
         Keychain.accessKeyBackups?[owner.base58]
     }
 
-    /// Stores the account's Access Key backup record. A `.backedUp` record is never replaced.
-    static func setAccessKeyBackupRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) {
+    /// Stores the account's Access Key backup record, returning false when the Keychain write
+    /// failed. A `.backedUp` record is never replaced.
+    @discardableResult
+    static func setAccessKeyBackupRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool {
         var records = Keychain.accessKeyBackups ?? [:]
-        guard records[owner.base58] != .backedUp, records[owner.base58] != record else { return }
+        guard records[owner.base58] != .backedUp, records[owner.base58] != record else { return true }
         records[owner.base58] = record
-        Keychain.accessKeyBackups = records
+        return Keychain.storeAccessKeyBackups(records)
     }
 
     /// Drops the account's Access Key backup record, so the owner reads as backed up again.
@@ -228,12 +230,18 @@ private extension Keychain {
     // relaunch rebuilds from scratch.
     @SecureCodable(.accessKeyBackups)
     static var accessKeyBackups: [String: AccessKeyBackupRecord]?
+
+    static func storeAccessKeyBackups(_ records: [String: AccessKeyBackupRecord]) -> Bool {
+        _accessKeyBackups.store(records)
+    }
 }
 
 /// Where the Access Key backup record lives, injectable so the coordinator can be tested.
 protocol AccessKeyBackupStoring {
     func record(for owner: PublicKey) -> AccessKeyBackupRecord?
-    func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey)
+    /// Stores `record`, returning false when the write failed and should be retried.
+    @discardableResult
+    func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool
 }
 
 /// The Keychain-backed store, through ``AccountManager``.
@@ -242,7 +250,8 @@ struct KeychainAccessKeyBackupStore: AccessKeyBackupStoring {
         AccountManager.accessKeyBackupRecord(for: owner)
     }
 
-    func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) {
+    @discardableResult
+    func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool {
         AccountManager.setAccessKeyBackupRecord(record, for: owner)
     }
 }
