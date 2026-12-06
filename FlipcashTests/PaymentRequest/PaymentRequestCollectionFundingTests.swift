@@ -2378,7 +2378,7 @@ struct PaymentRequestCollectionFundingTests {
         let screenFlow = PaymentRequestPayFlow()
         #expect(await chatFlow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .fundedByTopUp)
 
-        // The Request screen opens on paysOnOpen and runs its button with its own flow.
+        // The Request screen runs its button with its own flow.
         let tap = Task { await tapRequestButton(f, screenFlow, topUp: screenFlow.inPlaceTopUp(for: requestID)) }
         while f.topUpper.releaseWait == nil { await Task.yield() }
 

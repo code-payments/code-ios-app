@@ -748,7 +748,7 @@ struct ConversationScreen: View {
             paymentRequestDetails = PaymentRequestSelection(id: openRequest)
         }
         .fullScreenCover(item: $paymentRequestDetails) { selection in
-            PaymentRequestDetailsScreen(requestID: selection.id, paysOnOpen: selection.paysOnOpen)
+            PaymentRequestDetailsScreen(requestID: selection.id)
         }
         .sheet(isPresented: $isShowingMoneyActions, onDismiss: runPendingMoneyAction) {
             MoneyActionsSheet(

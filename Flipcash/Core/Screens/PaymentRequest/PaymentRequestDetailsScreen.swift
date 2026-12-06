@@ -25,9 +25,6 @@ struct PaymentRequestDetailsScreen: View {
     /// Whether the screen is pushed onto an existing navigation stack, which then supplies the back
     /// button in place of the close button.
     var isPushed = false
-    /// Whether the screen runs its Pay button once as it opens, for a Pay tapped in the chat on a
-    /// collection no balance funds (1.1, 2.1).
-    var paysOnOpen = false
 
     @State private var dialogItem: DialogItem?
     /// A confirm queued behind an options sheet, shown once that sheet is gone.
@@ -37,7 +34,6 @@ struct PaymentRequestDetailsScreen: View {
     @State private var payFlow = PaymentRequestPayFlow()
     @State private var isUpdating = false
     @State private var verificationViewModel: OnrampVerification?
-    @State private var didPayOnOpen = false
     /// The Select Payment Method tray, opened when Pay finds the balances short and Apple Pay isn't
     /// offered (1.2).
     @State private var paymentMethods: PaymentMethodOffer?
@@ -79,10 +75,6 @@ struct PaymentRequestDetailsScreen: View {
                 payAnotherWayDM.map { dm in { chosenMethod = .payAnotherWay(dm); actOnChosenMethod() } }
             }
             payFlow.attach(requestID, sessionContainer: sessionContainer)
-            if paysOnOpen, !didPayOnOpen {
-                didPayOnOpen = true
-                pay(topUp: payFlow.inPlaceTopUp(for: requestID))
-            }
         }
         .dialog(item: $dialogItem)
         .sheet(item: $verificationViewModel.cancellingOnDismiss()) { viewModel in

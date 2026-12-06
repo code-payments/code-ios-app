@@ -23,8 +23,8 @@ struct SelectPaymentMethodSheet: View {
 
     /// What the payer has and what to add, over the rows; `nil` when they hold nothing.
     let balanceLine: String?
-    /// The requester's name, as the chat shows it; `nil` leaves out Pay Another Way, which can't
-    /// open a DM without knowing who to message.
+    /// The requester's name for Pay Another Way, as the chat shows it, or "Flipcash User" while the
+    /// roster has no name for them. `nil` leaves the row out: the request has no DM to open.
     let requesterName: String?
     let choose: (Choice) -> Void
 
