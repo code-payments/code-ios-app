@@ -476,12 +476,12 @@ final class PaymentRequestPayment {
 
     private func prepareCollection() async -> Preparation {
         // Whether Apple Pay is offered picks the route (deposit, top-up or pay sheet), so a viewer
-        // whose eligibility is still loading waits for it rather than reading as "off". A debug
-        // override or an account grant already read applies at once and waits for nothing.
-        if fundsCollection, !(await onrampSettled()) {
-            showSendError()
-            return .failed
-        }
+        // whose eligibility is still loading waits for it. A debug override or an account grant
+        // already read applies at once and waits for nothing. When the flags still can't be read
+        // after the retry (the session reports the failure), the onramp reads as off, so the
+        // payer reaches the deposit instead of an error; an eligible payer misses the card
+        // option until the flags load.
+        if fundsCollection { _ = await onrampSettled() }
         do {
             intentID = try await requests.paymentIntentID(for: requestID)
         } catch let error as ErrorGetPaymentIntentID {

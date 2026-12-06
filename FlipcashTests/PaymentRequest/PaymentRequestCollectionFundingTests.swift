@@ -706,6 +706,14 @@ struct PaymentRequestCollectionFundingTests {
 
     /// With no usable rate the Request screen still opens Select Payment Method, so the payer keeps
     /// the Deposit row and Pay Another Way; the deposit has no amount and its bill is USD 1:1.
+    private func expectQuotedDeposit(_ result: PaymentRequestPayment.Preparation, sourceLocation: SourceLocation = #_sourceLocation) {
+        guard case .needsDeposit(let deposit) = result else {
+            Issue.record("Expected the deposit, got \(result)", sourceLocation: sourceLocation)
+            return
+        }
+        #expect(deposit.suggestion?.usdcMicros == 10_000_000, sourceLocation: sourceLocation)
+    }
+
     private func expectUnquotedDeposit(_ result: PaymentRequestPayment.Preparation, sourceLocation: SourceLocation = #_sourceLocation) {
         guard case .needsDeposit(let deposit) = result else {
             Issue.record("Expected the unquoted deposit, got \(result)", sourceLocation: sourceLocation)
@@ -765,8 +773,8 @@ struct PaymentRequestCollectionFundingTests {
 
     // MARK: - Onramp eligibility still loading (M15)
 
-    @Test("M15: while onramp eligibility is loading, nothing routes: no deposit sheet, no top-up, no pay sheet")
-    func loadingEligibilityDefersRouting() async throws {
+    @Test("E2: when onramp eligibility can't settle, the onramp reads as off: the deposit is offered and no error shows")
+    func unsettledEligibilityOffersTheDeposit() async throws {
         let f = try await fixture(
             Server(intentResult: .success(intentID)),
             amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, onrampSettled: false
@@ -775,13 +783,14 @@ struct PaymentRequestCollectionFundingTests {
 
         let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
 
-        #expect(result == .failed)
+        expectQuotedDeposit(result)
+        #expect(f.container.session.dialogItem == nil)
         #expect(!flow.isPaying)
         #expect(f.topUpper.orders.isEmpty)
     }
 
-    @Test("M15: Add and Pay waits for eligibility too, so a loading onramp never reads as off")
-    func loadingEligibilityDefersTheInPlaceTopUp() async throws {
+    @Test("E2: Add and Pay reads an unsettled onramp as off too, so it never orders Apple Pay")
+    func unsettledEligibilityOrdersNoInPlaceTopUp() async throws {
         let f = try await fixture(
             Server(intentResult: .success(intentID)),
             amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, onrampSettled: false
@@ -793,10 +802,12 @@ struct PaymentRequestCollectionFundingTests {
             verified: { true }, refreshed: {}, payment: f.payment
         )
 
-        guard case .prepared(.failed) = result else {
-            Issue.record("Expected the preparation to fail while eligibility loads, got \(result)")
+        guard case .prepared(let preparation) = result else {
+            Issue.record("Expected the preparation to stop at the deposit offer, got \(result)")
             return
         }
+        expectQuotedDeposit(preparation)
+        #expect(f.container.session.dialogItem == nil)
         #expect(f.topUpper.orders.isEmpty)
     }
 
