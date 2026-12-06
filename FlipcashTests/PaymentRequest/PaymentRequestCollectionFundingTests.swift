@@ -8,6 +8,7 @@ import Testing
 import FlipcashAPI
 @testable import FlipcashCore
 import FlipcashStore
+import FlipcashUI
 @testable import Flipcash
 
 @MainActor
@@ -903,7 +904,7 @@ struct PaymentRequestCollectionFundingTests {
         }
     }
 
-    @Test("M5: the limit dialog offers Pay Another Way beside OK when a DM can open, and OK alone otherwise")
+    @Test("M5: the limit dialog offers Pay Another Way then Not Now when a DM can open, and OK alone otherwise")
     func sendLimitDialogActions() {
         let plain = PaymentRequestPayment.sendLimitDialog(payAnotherWay: nil)
         #expect(plain.title == "Transaction Limit Reached")
@@ -911,7 +912,86 @@ struct PaymentRequestCollectionFundingTests {
 
         let withDM = PaymentRequestPayment.sendLimitDialog(payAnotherWay: {})
         #expect(withDM.title == "Transaction Limit Reached")
-        #expect(withDM.actions.map(\.title) == ["Pay Another Way", "OK"])
+        #expect(withDM.actions.map(\.title) == ["Pay Another Way", "Not Now"])
+        #expect(withDM.actions.first?.kind == .standard)
+    }
+
+    @Test("Pay Another Way opens the DM once the limit dialog has gone, and Not Now opens nothing")
+    func sendLimitDialogOpensAfterDismissal() {
+        var opened = 0
+        let dialog = PaymentRequestPayment.sendLimitDialog(payAnotherWay: { opened += 1 })
+
+        dialog.actions.first { $0.title == "Pay Another Way" }?.action()
+        #expect(opened == 0)
+        dialog.onDismiss?()
+        #expect(opened == 1)
+
+        let declined = PaymentRequestPayment.sendLimitDialog(payAnotherWay: { opened += 1 })
+        declined.actions.first { $0.title == "Not Now" }?.action()
+        declined.onDismiss?()
+        #expect(opened == 1)
+    }
+
+    @Test("Over the known limit, the Request screen's tap shows the limit dialog with Pay Another Way when a DM can open", arguments: [true, false])
+    func overLimitAtPresentOffersAnotherWay(hasDM: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+        var opened = false
+        if hasDM { flow.payAnotherWay = { { opened = true } } }
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .overLimit)
+        let dialog = try #require(f.container.session.dialogItem)
+        #expect(dialog.title == "Transaction Limit Reached")
+        #expect(dialog.actions.map(\.title) == (hasDM ? ["Pay Another Way", "Not Now"] : ["OK"]))
+        tapPayAnotherWay(dialog)
+        #expect(opened == hasDM)
+    }
+
+    @Test("Over the limit, the Request screen's Add and pay shows the limit dialog with Pay Another Way when a DM can open", arguments: [true, false])
+    func overLimitAtAddAndPayOffersAnotherWay(hasDM: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+        var opened = false
+        if hasDM { flow.payAnotherWay = { { opened = true } } }
+
+        #expect(await tapTopUp(f, flow, micros: 10_000_000) == .paid(.failed))
+
+        let dialog = try #require(f.container.session.dialogItem)
+        #expect(dialog.title == "Transaction Limit Reached")
+        #expect(dialog.actions.map(\.title) == (hasDM ? ["Pay Another Way", "Not Now"] : ["OK"]))
+        tapPayAnotherWay(dialog)
+        #expect(opened == hasDM)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("Over the limit, a covered pay from the sheet offers Pay Another Way, which closes the sheet before the DM opens", arguments: [true, false])
+    func overLimitAtSubmitOffersAnotherWay(hasDM: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 20_000_000, jeffy: nil, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+        var opened = false
+        if hasDM { flow.payAnotherWay = { { opened = true } } }
+        #expect(await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment) == .ready)
+        try #require(flow.isPaying)
+
+        #expect(await f.payment.submit() == .failed)
+
+        let dialog = try #require(f.container.session.dialogItem)
+        #expect(dialog.title == "Transaction Limit Reached")
+        #expect(dialog.actions.map(\.title) == (hasDM ? ["Pay Another Way", "Not Now"] : ["OK"]))
+        tapPayAnotherWay(dialog)
+        #expect(!opened)
+        #expect(flow.isPaying == !hasDM)
+        flow.sheetDidDismiss()
+        #expect(opened == hasDM)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    /// Taps Pay Another Way when `dialog` offers it, otherwise its only button, then lets it leave the screen.
+    private func tapPayAnotherWay(_ dialog: DialogItem) {
+        (dialog.actions.first { $0.title == "Pay Another Way" } ?? dialog.actions.first)?.action()
+        dialog.onDismiss?()
     }
 
     @Test("A covered balance with Apple Pay off opens the sheet as before")

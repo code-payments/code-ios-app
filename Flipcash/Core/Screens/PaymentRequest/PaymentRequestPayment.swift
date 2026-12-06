@@ -92,6 +92,9 @@ final class PaymentRequestPayment {
     private(set) var pickedCurrency: PublicKey?
     /// Set when the insufficient-funds dialog's Add Money is tapped; the presenter routes to the deposit and clears it.
     var depositMint: PublicKey?
+    /// What Pay Another Way runs when the send limit stops this payment, or nil when the request
+    /// has no DM to open and the limit dialog offers OK alone. The pay flow sets it.
+    @ObservationIgnored var payAnotherWay: () -> (() -> Void)? = { nil }
     /// True from Apple Pay finishing until the payment ends, while the sheet shows "Finishing Payment".
     private(set) var isFinishing = false
     /// True from the sheet opening over a top-up an earlier attempt ordered until its pickup
@@ -1148,8 +1151,14 @@ final class PaymentRequestPayment {
     private func exceedsSendLimit(_ fiat: FiatAmount) -> Bool {
         let sendLimit = session.sendLimitFor(currency: fiat.currency) ?? .zero
         guard fiat.value > sendLimit.nextTransaction.value else { return false }
-        session.dialogItem = Self.sendLimitDialog(payAnotherWay: nil)
+        showSendLimit()
         return true
+    }
+
+    /// Shows "Transaction Limit Reached", with Pay Another Way when `payAnotherWay` has a DM to open.
+    /// Every place the limit stops this payment shows it from here.
+    func showSendLimit() {
+        session.dialogItem = Self.sendLimitDialog(payAnotherWay: payAnotherWay())
     }
 
     /// Whether the request's amount is over a send limit the app already holds. Unlike
@@ -1161,17 +1170,24 @@ final class PaymentRequestPayment {
         return fiat.value > limit.nextTransaction.value
     }
 
-    /// The "Transaction Limit Reached" dialog. With `payAnotherWay`, it also offers that, so a payer
-    /// who can't pay inside the app can still message the requester.
+    /// The "Transaction Limit Reached" dialog. With `payAnotherWay`, it offers that ahead of Not Now,
+    /// so a payer who can't pay inside the app can still message the requester; the DM opens once
+    /// the dialog has left the screen. Without it, OK alone.
     static func sendLimitDialog(payAnotherWay: (() -> Void)?) -> DialogItem {
-        .error(
-            title: "Transaction Limit Reached",
-            subtitle: "Flipcash is designed for small, every day transactions. Send limits reset daily"
-        ) {
-            if let payAnotherWay {
-                DialogAction.standard("Pay Another Way", action: payAnotherWay)
+        let title = "Transaction Limit Reached"
+        let subtitle = "Flipcash is designed for small, every day transactions. Send limits reset daily"
+        guard let payAnotherWay else {
+            return .error(title: title, subtitle: subtitle) {
+                DialogAction.okay(kind: .destructive)
             }
-            DialogAction.okay(kind: payAnotherWay == nil ? .destructive : .subtle)
+        }
+        var chosen = false
+        return DialogItem.error(title: title, subtitle: subtitle) {
+            DialogAction.standard("Pay Another Way") { chosen = true }
+            DialogAction.notNow()
+        }
+        .onDismiss {
+            if chosen { payAnotherWay() }
         }
     }
 

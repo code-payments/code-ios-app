@@ -74,6 +74,10 @@ struct PaymentRequestDetailsScreen: View {
         }
         // The Request button reads the plan, so the payment exists before the first tap.
         .task(id: requestID) {
+            // Wherever the send limit stops the payment, its dialog offers the requester's DM.
+            payFlow.payAnotherWay = {
+                payAnotherWayDM.map { dm in { chosenMethod = .payAnotherWay(dm); actOnChosenMethod() } }
+            }
             payFlow.attach(requestID, sessionContainer: sessionContainer)
             if paysOnOpen, !didPayOnOpen {
                 didPayOnOpen = true
@@ -351,14 +355,11 @@ struct PaymentRequestDetailsScreen: View {
             )
             guard case .prepared(let preparation) = result else { return }
             switch preparation {
-            case .ready, .noBalance, .fundedByTopUp:
+            // The flow showed the limit dialog, with Pay Another Way when a DM can open.
+            case .ready, .noBalance, .fundedByTopUp, .overLimit:
                 break
             case .needsDeposit(let deposit):
                 paymentMethods = PaymentMethodOffer(deposit: deposit, anotherWay: payAnotherWayDM)
-            case .overLimit:
-                present(PaymentRequestPayment.sendLimitDialog(payAnotherWay: payAnotherWayDM.map { dm in
-                    { chosenMethod = .payAnotherWay(dm); actOnChosenMethod() }
-                }))
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
             }
@@ -505,6 +506,26 @@ final class PaymentRequestPayFlow {
     /// True from a tap on the Request screen's top-up button until its run, and the refetch after
     /// a payment, are done. A second tap meanwhile does nothing.
     private(set) var isToppingUp = false
+    /// What Pay Another Way runs when the send limit stops the payment, or nil when the request has
+    /// no DM to open. The screen that owns the flow sets it.
+    @ObservationIgnored var payAnotherWay: () -> (() -> Void)? = { nil }
+    /// Pay Another Way chosen while the swipe sheet was up; runs once the sheet has dismissed.
+    @ObservationIgnored private var afterSheet: (() -> Void)?
+
+    /// Runs what was held for the swipe sheet's dismissal. The sheet's presenter calls it.
+    func sheetDidDismiss() {
+        let action = afterSheet
+        afterSheet = nil
+        action?()
+    }
+
+    /// Runs `action` now, or once the swipe sheet has closed when it is up, so a push never lands
+    /// beneath the sheet.
+    private func afterClosingSheet(_ action: @escaping () -> Void) {
+        guard isPaying else { action(); return }
+        afterSheet = action
+        isPaying = false
+    }
 
     /// What happened to a tap on the Request screen's top-up button.
     enum TopUpInPlaceResult: Equatable {
@@ -540,6 +561,10 @@ final class PaymentRequestPayFlow {
         let payment = injected
             ?? self.payment.flatMap { $0.requestID == requestID ? $0 : nil }
             ?? PaymentRequestPayment(requestID: requestID, sessionContainer: sessionContainer, requests: requests)
+        payment.payAnotherWay = { [weak self] in
+            guard let self, let open = self.payAnotherWay() else { return nil }
+            return { [weak self] in self?.afterClosingSheet(open) }
+        }
         self.payment = payment
         return payment
     }
@@ -664,7 +689,10 @@ final class PaymentRequestPayFlow {
             let deposit = payment.depositOffer(for: quote)
             let funds = deposit != nil || payment.fundingSheet?.requestTopUp != nil
             // Money added for a request over the known send limit could never pay it, so none is offered.
-            if funds, payment.exceedsKnownSendLimit { return .overLimit }
+            if funds, payment.exceedsKnownSendLimit {
+                payment.showSendLimit()
+                return .overLimit
+            }
             if let deposit { return .needsDeposit(deposit) }
             if funds { return .fundedByTopUp }
         }
@@ -732,6 +760,7 @@ private struct PaymentRequestPaySheetPresenter: ViewModifier {
                 }
             }
             .sheet(isPresented: $flow.isPaying, onDismiss: {
+                flow.sheetDidDismiss()
                 guard let mint = pendingDeposit else { return }
                 pendingDeposit = nil
                 router.navigate(to: .currencyInfoForDeposit(mint))
