@@ -391,9 +391,10 @@ final class SessionAuthenticator {
         sessionContainer.session.observeBalanceHolding { [weak accessKeyBackup] holdsBalance in
             accessKeyBackup?.balanceDidChange(holdsBalance: holdsBalance)
         }
+        let firstMessageAsk = FirstMessagePushAsk()
         sessionContainer.conversationController.messageAccepted = { [weak accessKeyBackup, weak pushController] in
             guard let accessKeyBackup else { return }
-            let asked = await FirstMessagePushAsk().messageAccepted(allowsPushAsk: accessKeyBackup.allowsPushAsk)
+            let asked = await firstMessageAsk.messageAccepted { accessKeyBackup.allowsPushAsk }
             if asked {
                 await pushController?.refreshAuthorizationStatus()
             }

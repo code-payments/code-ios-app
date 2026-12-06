@@ -65,26 +65,45 @@ nonisolated struct NotificationsCardCadence: Equatable, Sendable {
 /// The one-time push ask after the first message the server accepts (spec B3).
 ///
 /// Its dependencies are injected so the decision can be tested without a real permission prompt.
-struct FirstMessagePushAsk {
+/// One instance serves the session, so only one decision runs at a time.
+final class FirstMessagePushAsk {
 
     /// Per-install key for `firstMessagePushAskDone`.
     static let doneKey = DefaultsKey.firstMessagePushAskDone.rawValue
 
-    var defaults: UserDefaults = .standard
-    var status: () async -> UNAuthorizationStatus = { await PushController.fetchStatus().authorizationStatus }
-    var authorize: () async throws -> Bool = { try await PushController.authorizeAndRegister() }
+    private let defaults: UserDefaults
+    private let status: () async -> UNAuthorizationStatus
+    private let authorize: () async throws -> Bool
+    private var isInFlight = false
+
+    /// Creates the ask over its permission dependencies.
+    init(
+        defaults: UserDefaults = .standard,
+        status: @escaping () async -> UNAuthorizationStatus = { await PushController.fetchStatus().authorizationStatus },
+        authorize: @escaping () async throws -> Bool = { try await PushController.authorizeAndRegister() }
+    ) {
+        self.defaults = defaults
+        self.status = status
+        self.authorize = authorize
+    }
 
     /// Whether the ask has already run on this install.
     var isDone: Bool { defaults.bool(forKey: Self.doneKey) }
 
-    /// What a send accepted by the server does: nothing once done, nothing while the Access Key
-    /// prompt holds push asks (so the next send asks), otherwise the native prompt when the status
-    /// is undetermined, then marks the ask done. Returns whether the native prompt was requested.
+    /// What a send accepted by the server does: nothing once done or while another send's decision
+    /// runs, nothing while the Access Key prompt holds push asks (so the next send asks), otherwise
+    /// the native prompt when the status is undetermined, then marks the ask done. The gate is read
+    /// again after the status lookup. Returns whether the native prompt was requested.
     @discardableResult
-    func messageAccepted(allowsPushAsk: Bool) async -> Bool {
-        guard !isDone, allowsPushAsk else { return false }
-        defer { defaults.set(true, forKey: Self.doneKey) }
-        guard await status() == .notDetermined else { return false }
+    func messageAccepted(allowsPushAsk: () -> Bool) async -> Bool {
+        guard !isDone, !isInFlight, allowsPushAsk() else { return false }
+        isInFlight = true
+        defer { isInFlight = false }
+        let status = await status()
+        // The backup prompt can become due during the lookup; it wins, and the next send asks.
+        guard allowsPushAsk() else { return false }
+        defaults.set(true, forKey: Self.doneKey)
+        guard status == .notDetermined else { return false }
         _ = try? await authorize()
         return true
     }

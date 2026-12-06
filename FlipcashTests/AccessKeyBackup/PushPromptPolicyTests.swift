@@ -138,11 +138,11 @@ struct PushPromptPolicyTests {
         let prompts = Prompts()
         let ask = makeAsk(status: .notDetermined, prompts: prompts)
 
-        #expect(await ask.messageAccepted(allowsPushAsk: true))
+        #expect(await ask.messageAccepted { true })
         #expect(prompts.count == 1)
         #expect(ask.isDone)
 
-        #expect(!(await ask.messageAccepted(allowsPushAsk: true)))
+        #expect(!(await ask.messageAccepted { true }))
         #expect(prompts.count == 1)
     }
 
@@ -151,11 +151,11 @@ struct PushPromptPolicyTests {
         let prompts = Prompts()
         let ask = makeAsk(status: .notDetermined, prompts: prompts)
 
-        #expect(!(await ask.messageAccepted(allowsPushAsk: false)))
+        #expect(!(await ask.messageAccepted { false }))
         #expect(prompts.count == 0)
         #expect(!ask.isDone)
 
-        #expect(await ask.messageAccepted(allowsPushAsk: true))
+        #expect(await ask.messageAccepted { true })
         #expect(prompts.count == 1)
     }
 
@@ -166,8 +166,66 @@ struct PushPromptPolicyTests {
         let prompts = Prompts()
         let ask = makeAsk(status: status, prompts: prompts)
 
-        #expect(!(await ask.messageAccepted(allowsPushAsk: true)))
+        #expect(!(await ask.messageAccepted { true }))
         #expect(prompts.count == 0)
         #expect(ask.isDone)
+    }
+
+    /// A status lookup that waits until ``release(_:)``, so a test can act while a decision runs.
+    private final class HeldStatus {
+        private var waiter: CheckedContinuation<UNAuthorizationStatus, Never>?
+        var isHeld: Bool { waiter != nil }
+
+        func lookup() async -> UNAuthorizationStatus {
+            await withCheckedContinuation { waiter = $0 }
+        }
+
+        func release(_ status: UNAuthorizationStatus) {
+            waiter?.resume(returning: status)
+            waiter = nil
+        }
+    }
+
+    private func makeAsk(held: HeldStatus, prompts: Prompts) -> FirstMessagePushAsk {
+        let defaults = UserDefaults(suiteName: "PushPromptPolicyTests.\(UUID().uuidString)")!
+        return FirstMessagePushAsk(
+            defaults: defaults,
+            status: { await held.lookup() },
+            authorize: { prompts.count += 1; return true }
+        )
+    }
+
+    @Test("B3: a second send while the first decision runs does not ask again")
+    func firstMessage_oneDecisionInFlight() async {
+        let prompts = Prompts()
+        let held = HeldStatus()
+        let ask = makeAsk(held: held, prompts: prompts)
+
+        let first = Task { await ask.messageAccepted { true } }
+        while !held.isHeld { await Task.yield() }
+
+        #expect(!(await ask.messageAccepted { true }))
+        held.release(.notDetermined)
+
+        #expect(await first.value)
+        #expect(prompts.count == 1)
+        #expect(ask.isDone)
+    }
+
+    @Test("B3, B5: a backup prompt that becomes due during the lookup wins and leaves the ask for the next send")
+    func firstMessage_gateClosesDuringLookup() async {
+        let prompts = Prompts()
+        let held = HeldStatus()
+        let ask = makeAsk(held: held, prompts: prompts)
+        var gateOpen = true
+
+        let first = Task { await ask.messageAccepted { gateOpen } }
+        while !held.isHeld { await Task.yield() }
+        gateOpen = false
+        held.release(.notDetermined)
+
+        #expect(!(await first.value))
+        #expect(prompts.count == 0)
+        #expect(!ask.isDone)
     }
 }
