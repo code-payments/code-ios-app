@@ -399,6 +399,7 @@ final class SessionAuthenticator {
             database: sessionContainer.database,
             flipClient: sessionContainer.flipClient,
             paymentRequests: sessionContainer.paymentRequests,
+            coinbaseService: sessionContainer.coinbaseService,
             treatsAsFunded: treatsAsFunded
         ))
         sessionContainer.paymentRequests.didRefresh = { [weak holds] requestID in

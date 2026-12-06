@@ -21,16 +21,19 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
     private let database: Database
     private let flipClient: FlipClient
     private let paymentRequests: PaymentRequests
+    private let coinbaseService: CoinbaseService
     private let now: () -> Date
     private let treatsAsFunded: () -> Bool
 
-    /// Reads through `session`'s account, `database`'s activity and `paymentRequests`' requests;
-    /// `treatsAsFunded` adds a funded holding to every balance read, for the debug flag.
+    /// Reads through `session`'s account, `database`'s activity, `paymentRequests`' requests and
+    /// `coinbaseService`'s orders; `treatsAsFunded` adds a funded holding to every balance read, for
+    /// the debug flag.
     init(
         session: Session,
         database: Database,
         flipClient: FlipClient,
         paymentRequests: PaymentRequests,
+        coinbaseService: CoinbaseService,
         now: @escaping () -> Date = Date.init,
         treatsAsFunded: @escaping () -> Bool = { false }
     ) {
@@ -38,6 +41,7 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
         self.database = database
         self.flipClient = flipClient
         self.paymentRequests = paymentRequests
+        self.coinbaseService = coinbaseService
         self.now = now
         self.treatsAsFunded = treatsAsFunded
     }
@@ -91,6 +95,24 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
             logger.warning("Failed to read balances for an Access Key hold", metadata: ["error": "\(error)"])
             return nil
         }
+    }
+
+    func dollarsBalance() async -> Decimal? {
+        do {
+            try await session.fetchBalance()
+            return session.balance(for: .usdf)?.usdf.value ?? 0
+        } catch {
+            logger.warning("Failed to read Dollars for an Access Key hold's top-up", metadata: ["error": "\(error)"])
+            return nil
+        }
+    }
+
+    func topUpOrderFailed(orderID: String) async -> Bool {
+        await SessionCollectionTopUpper.orderFailed(
+            orderID: orderID,
+            ordering: coinbaseService.coinbase,
+            timeout: SessionCollectionTopUpper.orderLookupTimeout
+        )
     }
 
     // MARK: - Private -

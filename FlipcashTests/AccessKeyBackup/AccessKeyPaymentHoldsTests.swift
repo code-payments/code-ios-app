@@ -206,6 +206,107 @@ struct AccessKeyPaymentHoldsTests {
         #expect(h.server.statusCalls == 1)
     }
 
+    // MARK: - Abandoned pending top-up -
+
+    private func topUp(
+        orderRef: String = "ref-1",
+        authorized: Bool = true,
+        orderID: String? = "order-1",
+        placedAt: Date
+    ) -> CollectionFundingStore.PendingTopUp {
+        CollectionFundingStore.PendingTopUp(
+            orderRef: orderRef,
+            amountUSD: 10,
+            baselineUSD: 5,
+            placedAt: placedAt,
+            authorized: authorized,
+            payingCurrency: nil,
+            orderID: orderID
+        )
+    }
+
+    @Test("An abandoned top-up whose Dollars landed clears at the next attempt, moves the anchor, then times out")
+    func abandonedTopUp_landed_clearsAndMovesAnchor() async throws {
+        let h = make()
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+
+        h.clock.advance(minutes: 30)
+        h.server.dollars = Decimal(string: "14.8")!
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.store.pendingTopUp(for: Self.requestA) == nil)
+        let hold = try #require(h.stored(Self.requestA))
+        #expect(hold.isOpen)
+        #expect(hold.anchor == h.clock.now)
+
+        h.clock.advance(minutes: 10)
+        await h.holds.appDidBecomeActive()
+        #expect(h.stored(Self.requestA)?.resolution == .timedOut)
+    }
+
+    @Test("An abandoned top-up whose order failed clears and resolves the hold not charged")
+    func abandonedTopUp_orderFailed_resolvesNotCharged() async {
+        let h = make()
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+        h.server.dollars = 5
+        h.server.failedOrders = ["order-1"]
+
+        h.clock.advance(minutes: 30)
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.store.pendingTopUp(for: Self.requestA) == nil)
+        #expect(h.stored(Self.requestA)?.resolution == .notCharged)
+    }
+
+    @Test("An abandoned top-up neither landed nor known failed stays pending and keeps holding")
+    func abandonedTopUp_unsettled_staysPending() async {
+        let h = make()
+        h.holds.begin(Self.requestA)
+        let start = h.clock.now
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: start)
+        h.server.dollars = Decimal(string: "14.7")!
+
+        h.clock.advance(minutes: 30)
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.store.pendingTopUp(for: Self.requestA) != nil)
+        #expect(h.stored(Self.requestA)?.isOpen == true)
+        #expect(h.stored(Self.requestA)?.anchor == start)
+    }
+
+    @Test("A Dollars read that fails leaves an abandoned top-up pending")
+    func abandonedTopUp_dollarsReadFails_staysPending() async {
+        let h = make()
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+        h.server.dollars = nil
+
+        h.clock.advance(minutes: 30)
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.store.pendingTopUp(for: Self.requestA) != nil)
+        #expect(h.stored(Self.requestA)?.isOpen == true)
+    }
+
+    @Test("A top-up record replaced while its landing check runs isn't cleared")
+    func abandonedTopUp_replacedDuringCheck_kept() async {
+        let h = make()
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+        h.clock.advance(minutes: 30)
+        let replacement = topUp(orderRef: "ref-2", authorized: false, orderID: nil, placedAt: h.clock.now)
+        h.server.dollars = 15
+        h.server.onDollars = { [store = h.store] in
+            store.topUpRecords[Self.requestA.data] = replacement
+        }
+
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.store.pendingTopUp(for: Self.requestA) == replacement)
+    }
+
     // MARK: - Item 1: fresh balances -
 
     @Test("Row 3h: a holding worth less than one cent prompts")

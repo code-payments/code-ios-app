@@ -12,6 +12,8 @@ import FlipcashCore
 final class MemoryAccessKeyHoldStore: AccessKeyHoldStoring {
     var holds: [String: AccessKeyHold] = [:]
     var pendingTopUps: Set<Data> = []
+    /// Full pending top-up records; a request here also counts as pending.
+    var topUpRecords: [Data: CollectionFundingStore.PendingTopUp] = [:]
 
     func accessKeyHolds(account: String) -> [AccessKeyHold] {
         holds.values.filter { $0.account == account }.sorted { $0.start < $1.start }
@@ -26,7 +28,16 @@ final class MemoryAccessKeyHoldStore: AccessKeyHoldStoring {
     }
 
     func hasPendingTopUp(for requestID: PaymentRequestID) -> Bool {
-        pendingTopUps.contains(requestID.data)
+        pendingTopUps.contains(requestID.data) || topUpRecords[requestID.data] != nil
+    }
+
+    func pendingTopUp(for requestID: PaymentRequestID) -> CollectionFundingStore.PendingTopUp? {
+        topUpRecords[requestID.data]
+    }
+
+    func clearPendingTopUp(for requestID: PaymentRequestID) {
+        pendingTopUps.remove(requestID.data)
+        topUpRecords[requestID.data] = nil
     }
 }
 
@@ -60,6 +71,20 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
     func balances() async -> [UInt64]? {
         balanceCalls += 1
         return balanceResult
+    }
+
+    var dollars: Decimal? = 0
+    var failedOrders: Set<String> = []
+    /// Runs inside each Dollars read, before it answers.
+    var onDollars: (() async -> Void)?
+
+    func dollarsBalance() async -> Decimal? {
+        await onDollars?()
+        return dollars
+    }
+
+    func topUpOrderFailed(orderID: String) async -> Bool {
+        failedOrders.contains(orderID)
     }
 }
 

@@ -44,6 +44,10 @@ protocol AccessKeyHoldStoring: AnyObject {
     func removeAccessKeyHold(account: String, requestID: Data)
     /// Whether a top-up ordered for `requestID` hasn't been seen landing yet.
     func hasPendingTopUp(for requestID: PaymentRequestID) -> Bool
+    /// The top-up ordered for `requestID` that hasn't been seen landing yet, if any.
+    func pendingTopUp(for requestID: PaymentRequestID) -> CollectionFundingStore.PendingTopUp?
+    /// Forgets the pending top-up for `requestID`.
+    func clearPendingTopUp(for requestID: PaymentRequestID)
 }
 
 /// What the server answered about a held request's payment.
@@ -75,6 +79,10 @@ protocol AccessKeyHoldServing: AnyObject {
     func feed(after cursor: PublicKey?) async -> AccessKeyHoldFeed?
     /// Every holding's raw quarks, read from the server and stored locally; nil when the read failed.
     func balances() async -> [UInt64]?
+    /// The Dollars balance in USD, read from the server; nil when the read failed.
+    func dollarsBalance() async -> Decimal?
+    /// Whether Coinbase reads the order `orderID` back as failed; false when it can't tell.
+    func topUpOrderFailed(orderID: String) async -> Bool
 }
 
 /// The open pass-through payment holds for one account (spec "Pass-through payments"): while any
@@ -211,8 +219,10 @@ final class AccessKeyPaymentHolds {
     /// including when its calls fail.
     private func attempt(_ requestID: PaymentRequestID) async {
         // The attempt's own request refresh notifies the holds; that trigger is this attempt.
-        guard let asked = hold(for: requestID), asked.isOpen, attempting.insert(requestID.data).inserted else { return }
+        guard hold(for: requestID)?.isOpen == true, attempting.insert(requestID.data).inserted else { return }
         defer { attempting.remove(requestID.data) }
+        await settlePendingTopUp(requestID)
+        guard let asked = hold(for: requestID), asked.isOpen else { return }
         let status = await server?.paymentStatus(for: requestID)
             ?? AccessKeyHoldPaymentStatus(intentStatus: nil, payerRecordPaid: false, requestState: .unknown)
         // A Pay tap, a resume or a charge report during the call moved the hold on; the trigger
@@ -232,6 +242,33 @@ final class AccessKeyPaymentHolds {
         case .paid, .notCharged, .notPaid, .timedOut:
             resolve(requestID, as: resolution)
         }
+    }
+
+    /// Checks whether `requestID`'s pending top-up landed or failed, for a record whose payment
+    /// attempt is gone: a landed one moves the anchor to when it was seen, a failed one marks the
+    /// charge failed, and either clears the record. Anything else leaves it pending.
+    private func settlePendingTopUp(_ requestID: PaymentRequestID) async {
+        guard let server, let topUp = store.pendingTopUp(for: requestID) else { return }
+        let target = CollectionTopUpTarget.target(baselineUSD: topUp.baselineUSD, amountUSD: topUp.amountUSD)
+        let landed: Bool
+        if let dollars = await server.dollarsBalance(), dollars >= target {
+            landed = true
+        } else if topUp.authorized, let orderID = topUp.orderID, await server.topUpOrderFailed(orderID: orderID) {
+            landed = false
+        } else {
+            return
+        }
+        // A new order or an authorization report during the reads replaced the record; the next
+        // attempt checks that one.
+        guard store.pendingTopUp(for: requestID) == topUp, var hold = hold(for: requestID), hold.isOpen else { return }
+        store.clearPendingTopUp(for: requestID)
+        if landed {
+            hold.anchor = now()
+        } else {
+            hold.charge = .topUpFailed
+        }
+        write(hold)
+        logger.info("Access Key hold's pending top-up settled", metadata: ["landed": "\(landed)"])
     }
 
     private func resolve(_ requestID: PaymentRequestID, as resolution: AccessKeyFunding.Resolution) {
