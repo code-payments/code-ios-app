@@ -36,14 +36,15 @@ actor UsdcSweepOperation {
         let dollarsBefore: UInt64
     }
 
-    /// Creates a sweep for `ownerKeyPair`. `dollarsBalance` reads the owner's Dollars quarks and
-    /// runs once per sweep, just before the swap; `nil` counts as zero.
+    /// Creates a sweep for `ownerKeyPair`. `dollarsBalance` reads the owner's Dollars quarks fresh
+    /// from the server and runs once per sweep, just before the swap; `nil` means they couldn't be
+    /// read, and the sweep then leaves the USDC for the next trigger.
     init(
         accountFetcher: any AssociatedTokenAccountFetching,
         swapper: any StatelessSwapping,
         ownerKeyPair: KeyPair,
         timer: AddMoneyTimer? = nil,
-        dollarsBalance: @escaping @Sendable () async -> UInt64? = { nil },
+        dollarsBalance: @escaping @Sendable () async -> UInt64?,
         onSweepCompleted: @escaping @Sendable (_ report: Report) async -> Void
     ) {
         self.accountFetcher = accountFetcher
@@ -52,6 +53,23 @@ actor UsdcSweepOperation {
         self.timer = timer
         self.dollarsBalance = dollarsBalance
         self.onSweepCompleted = onSweepCompleted
+    }
+
+    /// The Dollars quarks `read` finds after `refresh` fetched the balances, for `dollarsBalance`.
+    /// A refresh that fails gives `nil`; one that succeeds with no Dollars account gives zero.
+    static func dollarsAfterRefresh(
+        refresh: () async throws -> Void,
+        read: () async -> UInt64?
+    ) async -> UInt64? {
+        do {
+            try await refresh()
+        } catch {
+            logger.warning("Dollars balance refresh before a USDC sweep failed", metadata: [
+                "error": "\(error)",
+            ])
+            return nil
+        }
+        return await read() ?? 0
     }
 
     /// Spawns the sweep task and returns it. No-op when one is already in flight.
@@ -105,7 +123,16 @@ actor UsdcSweepOperation {
 
             // Read before the swap: any later balance refresh would make a balance above this
             // mean the swap credited, and a read after the swap could already include the credit.
-            let dollarsBefore = await dollarsBalance() ?? 0
+            // Without it the credit can't be told apart, so the USDC waits for the next trigger.
+            guard let dollarsBefore = await dollarsBalance() else {
+                logger.info("Dollars balance unreadable — leaving USDC for the next sweep")
+                return
+            }
+
+            guard !cancellation.isCancelled else {
+                logger.info("USDC sweep cancelled before swap")
+                return
+            }
 
             let result = try await swap(quarks: account.quarks)
             timer?.mark(.swapped)

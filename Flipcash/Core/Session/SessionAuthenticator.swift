@@ -894,7 +894,14 @@ final class SessionContainer {
             swapper: client,
             ownerKeyPair: owner,
             timer: session.addMoneyTimer,
-            dollarsBalance: { [weak session] in await session?.balance(for: .usdf)?.quarks },
+            // Fetched from the server, not the cached balance: the credit is a rise above it.
+            dollarsBalance: { [weak session] in
+                guard let session else { return nil }
+                return await UsdcSweepOperation.dollarsAfterRefresh(
+                    refresh: { try await session.fetchBalance() },
+                    read: { await session.balance(for: .usdf)?.quarks }
+                )
+            },
             onSweepCompleted: { [weak session] report in
                 await session?.updatePostTransaction()
                 await depositWait.sweepLanded(report)
