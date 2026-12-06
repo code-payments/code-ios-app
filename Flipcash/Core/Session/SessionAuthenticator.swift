@@ -389,7 +389,7 @@ final class SessionAuthenticator {
         let accessKeyBackup = sessionContainer.accessKeyBackup
         let pushController = sessionContainer.pushController
         let treatsAsFunded = { BetaFlags.shared.hasEnabled(.treatAccessKeyBackupAsFunded) }
-        accessKeyBackup.treatsAsFunded = treatsAsFunded
+        accessKeyBackup.observeFundingOverride(treatsAsFunded)
         sessionContainer.session.observeBalanceHolding { [weak accessKeyBackup] holdsBalance in
             accessKeyBackup?.balanceDidChange(holdsBalance: holdsBalance)
         }

@@ -47,7 +47,7 @@ final class AccessKeyBackupCoordinator {
     /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
     @ObservationIgnored var onPromptFinished: () -> Void = {}
     /// Whether a balance update counts the account as funded whatever it holds, for the debug flag.
-    @ObservationIgnored var treatsAsFunded: () -> Bool = { false }
+    @ObservationIgnored private(set) var treatsAsFunded: () -> Bool = { false }
 
     /// Loads the account's record and its payment holds, and runs the one-time upgrade migration (A1).
     init(
@@ -148,6 +148,13 @@ final class AccessKeyBackupCoordinator {
         latch(AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance || treatsAsFunded(), inDirectPayment: holds.isHolding))
     }
 
+    /// Counts the account as funded whenever `isOn` reads true, for the debug flag, and checks
+    /// funding again each time an observable value `isOn` reads changes.
+    func observeFundingOverride(_ isOn: @escaping () -> Bool) {
+        treatsAsFunded = isOn
+        trackFundingOverride()
+    }
+
     /// The app came to the foreground: the prompt may present over the restored screen, and push
     /// asks held after a completed prompt are released.
     func appDidBecomeActive() {
@@ -212,6 +219,19 @@ final class AccessKeyBackupCoordinator {
         record = updated
         save(updated)
         evaluate()
+    }
+
+    private func trackFundingOverride() {
+        withObservationTracking {
+            _ = treatsAsFunded()
+        } onChange: {
+            // Runs before the change lands; the check reads the new value on the main actor.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                balanceDidChange(holdsBalance: lastHoldsBalance)
+                trackFundingOverride()
+            }
+        }
     }
 
     private func save(_ updated: AccessKeyBackupRecord) {

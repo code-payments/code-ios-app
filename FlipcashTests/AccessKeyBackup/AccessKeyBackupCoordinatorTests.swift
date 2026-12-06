@@ -194,6 +194,31 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .requiredFunded)
     }
 
+    @Test("Item 11: turning the debug funding flag on re-checks funding at once")
+    func debugFlagTurnedOn_latchesAtOnce() async {
+        var storedOptions = Defaults<Set<String>>(.betaFlags)
+        var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
+        let savedOptions = storedOptions.wrappedValue
+        let savedDefaults = appliedDefaults.wrappedValue
+        defer {
+            storedOptions.wrappedValue = savedOptions
+            appliedDefaults.wrappedValue = savedDefaults
+        }
+        let flags = BetaFlags()
+        flags.set(.treatAccessKeyBackupAsFunded, enabled: false)
+        let (coordinator, store) = makeCoordinator(stored: .required)
+        coordinator.observeFundingOverride { flags.hasEnabled(.treatAccessKeyBackupAsFunded) }
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        coordinator.balanceDidChange(holdsBalance: false)
+        #expect(store.records[Self.owner] == .required)
+
+        flags.set(.treatAccessKeyBackupAsFunded, enabled: true)
+        await settleHoldTasks()
+
+        #expect(store.records[Self.owner] == .requiredFunded)
+        #expect(coordinator.isPresenting)
+    }
+
     @Test("Row 3m: a prompt already owed still shows after a held payment sends and empties the wallet")
     func passThrough_owedPromptSurvivesLaterPayment() async {
         let sleeper = TailSleeper()
@@ -230,7 +255,7 @@ struct AccessKeyBackupCoordinatorTests {
     @Test("The Treat Access Key Backup as Funded flag counts an empty wallet as funded")
     func treatAsFundedFlag_latchesWithoutBalance() {
         let (coordinator, store) = makeCoordinator(stored: .required)
-        coordinator.treatsAsFunded = { true }
+        coordinator.observeFundingOverride { true }
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
 
         coordinator.balanceDidChange(holdsBalance: false)
