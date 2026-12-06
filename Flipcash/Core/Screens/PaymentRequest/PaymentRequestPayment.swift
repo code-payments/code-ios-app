@@ -99,6 +99,10 @@ final class PaymentRequestPayment {
     private var isPickingUp = false
     /// True while a swipe's payment runs.
     private var isSubmitting = false
+    /// The request currency's rate as the double the server sent, read when the collection is
+    /// prepared or quoted. The cached rate can come from the database, whose `Decimal` doesn't
+    /// always read back as the wire double, so the plan restates balances at this one when held.
+    private var heldWireRate: (currency: CurrencyCode, usdRate: Double)?
     /// True once a top-up run pays, from the Add button, the Request screen's button or a pickup as
     /// the sheet opens. No swipe drew a checkmark then, so the sheet draws one until it closes.
     private(set) var hasPaidFromTopUp = false
@@ -244,7 +248,23 @@ final class PaymentRequestPayment {
     /// The planner's inputs from the balances held now, or nil when the collection can't be planned.
     private var fundingInputs: FundingInputs? {
         guard let fiat = requestFiat, let rate = ratesController.rate(for: fiat.currency) else { return nil }
-        return fundingInputs(fiat: fiat, rate: rate, usdRate: fiat.currency == .usd ? 1 : rate.exchangeRate)
+        return fundingInputs(fiat: fiat, rate: rate, usdRate: usdRate(for: fiat.currency, cached: rate))
+    }
+
+    /// The rate the plan restates balances at: one for USD, else the wire double, from the cached
+    /// rate or the one held since the last prepare or quote, else the cached rate's own value.
+    private func usdRate(for currency: CurrencyCode, cached: Rate) -> Double {
+        if currency == .usd { return 1 }
+        if let wire = cached.wireValue { return wire }
+        if let held = heldWireRate, held.currency == currency { return held.usdRate }
+        return cached.exchangeRate
+    }
+
+    /// Reads and holds the request currency's wire rate for the plan.
+    private func holdWireRate() async {
+        guard let currency = requestFiat?.currency, currency != .usd,
+              let wire = await ratesController.wireRate(for: currency) else { return }
+        heldWireRate = (currency, wire)
     }
 
     /// The planner's inputs with every balance restated at `usdRate`: its USD micros times the rate,
@@ -310,6 +330,7 @@ final class PaymentRequestPayment {
         guard let rate = ratesController.rate(for: fiat.currency),
               let wire = await ratesController.wireRate(for: fiat.currency) else { return .unavailable }
         let currency = fiat.currency
+        if currency != .usd { heldWireRate = (currency, wire) }
         guard let amountMicros = Self.microsIfRepresentable(fiat.value),
               let inputs = fundingInputs(fiat: fiat, rate: rate, usdRate: wire) else { return .unavailable }
         do {
@@ -514,6 +535,7 @@ final class PaymentRequestPayment {
             intentID = nil
             return .nothingToPay
         }
+        await holdWireRate()
         sheetSnapshot = SheetSnapshot(request: request, payable: payable)
         return .ready
     }

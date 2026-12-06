@@ -219,12 +219,7 @@ struct DestinationView: View {
             DepositScreen.usdcDeposit(session: sessionContainer.session)
 
         case .moneyDeposit:
-            let display = sessionContainer.session.displayCurrency
-            if display.currency != .usd, let rate = display.rates[display.currency] {
-                UsdcDepositScreen.owner(sessionContainer, purpose: .money, billCurrency: display.currency, usdRate: rate.exchangeRate)
-            } else {
-                UsdcDepositScreen.owner(sessionContainer, purpose: .money, billCurrency: .usd, usdRate: 1)
-            }
+            UsdcDepositScreen.money(sessionContainer)
 
         // MARK: - Tips flow
 

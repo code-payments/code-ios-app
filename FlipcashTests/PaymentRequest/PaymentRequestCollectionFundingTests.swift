@@ -903,6 +903,27 @@ struct PaymentRequestCollectionFundingTests {
         #expect(deposit.suggestion?.usdcMicros == 50_000)
     }
 
+    /// The vectors' CAD rate has the wire bits 0x3ff6eb851eb851ec, 1.4325. The cache stores it as a
+    /// `Decimal`, which reads back as 1.4324999999999999, so $20 of Dollars would floor to
+    /// 28,649,999 CAD micros and leave a one-micro shortfall on a CAD 28.65 request. At the wire
+    /// rate the $20 is exactly 28.65 CAD and covers it.
+    @Test("The plan restates balances at the wire rate, not the rate the cache stores")
+    func planUsesTheWireRate() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 28.65, dollars: 20_000_000, jeffy: nil,
+            currency: .cad, wireRate: 1.4325
+        )
+        // The rate as it comes back from the database at launch, before the stream sends a new one.
+        f.container.ratesController.configureTestRates(rates: [Rate(fx: Decimal(1.4325), currency: .cad)])
+        try #require(f.container.ratesController.rate(for: .cad)?.exchangeRate.bitPattern != 1.4325.bitPattern)
+
+        #expect(await f.payment.prepare() == .ready)
+        let plan = try #require(f.payment.fundingPlan)
+        #expect(plan.payableWithoutTopUp)
+        #expect(plan.topUpMicros == 0)
+    }
+
     // MARK: - One quote snapshot (M6)
 
     @Test("M6: at Copy the quote is read again and replaced only when the wire rate changed bit for bit")

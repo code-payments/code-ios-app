@@ -240,20 +240,20 @@ private struct PulsingDot: View {
 
 extension UsdcDepositScreen {
 
-    /// The screen for the owner's USDC deposit address: the authority key, never the derived ATA
-    /// (see ``DepositScreen/usdcDeposit(session:)``). A copy arms the container's deposit wait, whose
-    /// bill restates the deposit in `billCurrency` at the wire rate `usdRate`; the screen sweeps
-    /// while open.
-    static func owner(
-        _ container: SessionContainer,
-        purpose: UsdcDepositPurpose,
-        billCurrency: CurrencyCode,
-        usdRate: Double
-    ) -> some View {
+    /// The screen for the owner's USDC deposit address from Money: the authority key, never the
+    /// derived ATA (see ``DepositScreen/usdcDeposit(session:)``). A copy reads the balance currency's
+    /// wire rate and arms the container's deposit wait with it, so the bill restates the deposit in
+    /// that currency, or at USD 1:1 when the rate isn't usable. The screen sweeps while open.
+    static func money(_ container: SessionContainer) -> some View {
         OwnerUsdcDepositScreen(
             container: container,
-            quote: .init(purpose: purpose, currency: billCurrency, usdRate: usdRate),
-            requote: nil
+            quote: .init(purpose: .money, currency: .usd, usdRate: 1),
+            requote: nil,
+            billRate: {
+                let display = container.session.displayCurrency.currency
+                let wire = await container.ratesController.wireRate(for: display)
+                return MoneyDepositBill.rate(display: display, wireRate: wire)
+            }
         )
     }
 
@@ -268,6 +268,17 @@ extension UsdcDepositScreen {
         requote: @escaping (RequestDeposit) async -> RequestDeposit?
     ) -> some View {
         OwnerUsdcDepositScreen(container: container, quote: .init(deposit), requote: requote)
+    }
+}
+
+/// The currency and rate a deposit from Money restates its bill in.
+nonisolated enum MoneyDepositBill {
+
+    /// The balance currency at `wireRate` when that rate is usable, else USD 1:1. Usable is what the
+    /// quote accepts: finite, above zero, and a fraction inside signed 128 bits.
+    static func rate(display: CurrencyCode, wireRate: Double?) -> (currency: CurrencyCode, usdRate: Double) {
+        guard display != .usd, let wireRate, UsdRate(exchangeRate: wireRate) != nil else { return (.usd, 1) }
+        return (display, wireRate)
     }
 }
 
@@ -299,13 +310,21 @@ private struct OwnerUsdcDepositScreen: View {
 
     let container: SessionContainer
     let requote: ((RequestDeposit) async -> RequestDeposit?)?
+    /// Reads the bill's currency and rate at copy time, for a deposit with no quote on its card.
+    let billRate: (() async -> (currency: CurrencyCode, usdRate: Double))?
 
     @State private var quote: Quote
     @Environment(\.dismiss) private var dismiss
 
-    init(container: SessionContainer, quote: Quote, requote: ((RequestDeposit) async -> RequestDeposit?)?) {
+    init(
+        container: SessionContainer,
+        quote: Quote,
+        requote: ((RequestDeposit) async -> RequestDeposit?)?,
+        billRate: (() async -> (currency: CurrencyCode, usdRate: Double))? = nil
+    ) {
         self.container = container
         self.requote = requote
+        self.billRate = billRate
         _quote = State(initialValue: quote)
     }
 
@@ -333,6 +352,15 @@ private struct OwnerUsdcDepositScreen: View {
     /// meanwhile, so a landed deposit is never re-armed.
     private func copied(_ wait: DepositWait) {
         let owner = container.session.ownerKeyPair.publicKey
+        if let billRate {
+            Task {
+                let bill = await billRate()
+                quote.currency = bill.currency
+                quote.usdRate = bill.usdRate
+                wait.arm(currency: bill.currency, usdRate: bill.usdRate, owner: owner)
+            }
+            return
+        }
         wait.arm(currency: quote.currency, usdRate: quote.usdRate, owner: owner)
         guard let requote, case .request(let suggestion?, _) = quote.purpose else { return }
         let held = RequestDeposit(suggestion: suggestion, currency: quote.currency, usdRate: quote.usdRate)
