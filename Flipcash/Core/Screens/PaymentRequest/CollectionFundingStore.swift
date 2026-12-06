@@ -6,6 +6,8 @@
 import Foundation
 import FlipcashCore
 
+nonisolated private let logger = Logger(label: "flipcash.collection-funding")
+
 /// What a collection payment remembers across launches, per user: the swap id and funding intent
 /// id each funding leg started under, with the currency it converts from and into, so a retry for
 /// the same pair finds that swap instead of starting a second one and never funds it under a second
@@ -195,15 +197,29 @@ final class CollectionFundingStore: AccessKeyHoldStoring {
     struct UnreadableHolds: Error {}
 
     /// Every pass-through payment hold stored for `account`, oldest start first; throws when the
-    /// entries or one of `account`'s holds can't be read, so a bad read never reads as no holds.
+    /// entries can't be read, and drops a hold of `account`'s that doesn't decode as no hold.
     func accessKeyHolds(account: String) throws -> [AccessKeyHold] {
         let stored = defaults.object(forKey: holdsKey)
         guard stored == nil || stored is [String: Data] else { throw UnreadableHolds() }
         let prefix = "\(account)|"
-        return try holds
-            .filter { $0.key.hasPrefix(prefix) }
-            .map { try JSONDecoder().decode(AccessKeyHold.self, from: $0.value) }
-            .sorted { $0.start < $1.start }
+        var decoded: [AccessKeyHold] = []
+        var undecodable: [String] = []
+        for (key, data) in holds where key.hasPrefix(prefix) {
+            if let hold = try? JSONDecoder().decode(AccessKeyHold.self, from: data) {
+                decoded.append(hold)
+            } else {
+                undecodable.append(key)
+            }
+        }
+        if !undecodable.isEmpty {
+            var holds = holds
+            for key in undecodable { holds[key] = nil }
+            self.holds = holds
+            logger.warning("Removed undecodable Access Key holds", metadata: [
+                "count": "\(undecodable.count)",
+            ])
+        }
+        return decoded.sorted { $0.start < $1.start }
     }
 
     /// Writes `hold` as its own entry, apart from the pending top-up it outlives.

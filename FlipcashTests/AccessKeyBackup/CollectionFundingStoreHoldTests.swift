@@ -31,15 +31,22 @@ struct CollectionFundingStoreHoldTests {
         )
     }
 
-    @Test("A stored hold for the account that doesn't decode fails the read instead of reading as no holds")
-    func undecodableHold_throws() {
+    @Test("A stored hold for the account that doesn't decode is removed and read as no hold, leaving the account's other holds")
+    func undecodableHold_removedAsNoHold() throws {
         let account = PublicKey.mock.base58
-        defaults.set(["\(account)|01": Data("not json".utf8)], forKey: holdsKey)
         let store = CollectionFundingStore(userID: userID, defaults: defaults)
+        let kept = hold(account: account, requestID: Data([0x02]))
+        store.setAccessKeyHold(kept)
+        var stored = try #require(defaults.dictionary(forKey: holdsKey) as? [String: Data])
+        stored["\(account)|01"] = Data("not json".utf8)
+        defaults.set(stored, forKey: holdsKey)
 
-        #expect(throws: (any Error).self) {
-            try store.accessKeyHolds(account: account)
-        }
+        let holds = try store.accessKeyHolds(account: account)
+
+        #expect(holds == [kept])
+        let after = try #require(defaults.dictionary(forKey: holdsKey) as? [String: Data])
+        #expect(after["\(account)|01"] == nil)
+        #expect(after.count == 1)
     }
 
     @Test("A stored hold for another account that doesn't decode leaves this account's read intact")
