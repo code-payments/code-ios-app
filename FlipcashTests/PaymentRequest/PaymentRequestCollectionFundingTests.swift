@@ -1283,6 +1283,47 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.payer.payments.count == 1)
     }
 
+    /// `Decimal(1.372)` reads 1.3720000000000002048, so the $5 minimum at it rounds up to CAD 6.87
+    /// where the wire rate gives 6.86. `Decimal(1.376)` reads 1.3759999999999997952, so CAD 27.52
+    /// at it orders $20.01 where the wire rate orders exactly $20.00.
+    @Test("The minimum top-up and the Apple Pay order follow the wire rate, not the rate the cache stores", arguments: [
+        (wire: 1.372, amount: 3.0, topUp: Int64(6_860_000), usd: Decimal(5)),
+        (wire: 1.376, amount: 27.52, topUp: Int64(27_520_000), usd: Decimal(20)),
+    ])
+    func topUpSizedAtTheWireRate(_ c: (wire: Double, amount: Double, topUp: Int64, usd: Decimal)) async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: c.amount, dollars: nil, jeffy: nil,
+            currency: .cad, wireRate: c.wire
+        )
+        // Once the proof publishes, the cached rate holds both: the wire double, and the Decimal
+        // made from it, which reads a hair off.
+        let rates = f.container.ratesController
+        try await waitUntil { rates.rate(for: .cad)?.wireValue == c.wire }
+        try #require(rates.rate(for: .cad)?.fx != Decimal(string: c.wire.description)!)
+        f.topUpper.delivered = c.usd
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(f.payment.fundingPlan?.topUpMicros == c.topUp)
+        #expect(await f.payment.addAndPay(topUpMicros: c.topUp) == .success)
+
+        #expect(f.topUpper.orders.map(\.amountUSD) == [c.usd])
+        #expect(f.payer.payments.count == 1)
+    }
+
+    @Test("With no wire rate the Request screen's button offers no top-up and orders nothing")
+    func noWireRateOffersNoTopUp() async throws {
+        let f = try await rehydratedRateFixture(dollars: 0)
+        let flow = PaymentRequestPayFlow()
+
+        await flow.attach(requestID, sessionContainer: f.container, payment: f.payment)
+
+        #expect(f.payment.fundingPlan == nil)
+        #expect(flow.inPlaceTopUp(for: requestID) == nil)
+        #expect(await f.payment.addAndPay(topUpMicros: 20_000_000) == .failed)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
     @Test("A top-up the balances no longer match orders nothing and returns the short state")
     func replanDiffersOrdersNothing() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 3_000_000, jeffy: nil)

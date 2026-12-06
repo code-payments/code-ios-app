@@ -235,7 +235,8 @@ final class PaymentRequestPayment {
     /// it, and every balance restated in it.
     private struct FundingInputs {
         let fiat: FiatAmount
-        let rate: Rate
+        /// The wire rate's exact fraction, which every figure the payer sees is priced at.
+        let usdRate: UsdRate
         let selected: String?
         let lastPaid: String?
         let balances: [CollectionFundingBalance]
@@ -327,17 +328,18 @@ final class PaymentRequestPayment {
         }
         let selected = pickedCurrency.map(\.base58).flatMap(named)
         let lastPaid = fundingStore.lastPaidCurrency.flatMap(named)
-        return FundingInputs(fiat: fiat, rate: rate, selected: selected, lastPaid: lastPaid, balances: inputs)
+        return FundingInputs(fiat: fiat, usdRate: usd, selected: selected, lastPaid: lastPaid, balances: inputs)
     }
 
     /// How the payment would be funded from the balances held now, or nil when it can't be planned.
     var fundingPlan: CollectionFundingPlan? {
         guard let inputs = fundingInputs else { return nil }
         let minorDigits = inputs.fiat.currency.maximumFractionDigits
+        guard let minimumTopUpMicros = Self.minimumTopUpMicros(usdRate: inputs.usdRate, minorDigits: minorDigits) else { return nil }
         return try? planCollectionFunding(
             amountMicros: Self.micros(inputs.fiat.value),
             minorDigits: minorDigits,
-            minimumTopUpMicros: Self.minimumTopUpMicros(rate: inputs.rate, minorDigits: minorDigits),
+            minimumTopUpMicros: minimumTopUpMicros,
             selected: inputs.selected,
             lastPaid: inputs.lastPaid,
             dollars: PublicKey.usdf.base58,
@@ -488,18 +490,40 @@ final class PaymentRequestPayment {
         return NSDecimalNumber(decimal: rounded).int64Value
     }
 
-    /// Apple Pay's minimum purchase in `rate`'s currency, rounded up to its smallest unit, so a
-    /// top-up at the minimum converts back to an order the deposit's own check accepts.
-    static func minimumTopUpMicros(rate: Rate, minorDigits: Int) -> Int64 {
-        let minimum = FiatAmount.usd(CoinbaseDepositOperation.minimumPurchaseUSD).converting(to: rate).value
-        return micros(roundedUp(minimum, places: minorDigits))
+    /// Apple Pay's minimum purchase in the request's currency at `usdRate`, rounded up to its
+    /// smallest unit, so a top-up at the minimum converts back to an order the deposit's own check
+    /// accepts. `usdRate` is the wire rate's exact fraction, never the cached `Decimal`, which can
+    /// read a hair off and round the minimum up a unit. `nil` when the figure passes 64 bits.
+    static func minimumTopUpMicros(usdRate: UsdRate, minorDigits: Int) -> Int64? {
+        // One unit of the currency's smallest digit, in micros: 10^(6 - minorDigits).
+        let unit = (0..<(6 - min(max(minorDigits, 0), 6))).reduce(Int128(1)) { power, _ in power * 10 }
+        guard let minimumUSDMicros = microsIfRepresentable(CoinbaseDepositOperation.minimumPurchaseUSD),
+              let scaled = multiplied(Int128(minimumUSDMicros), usdRate.numerator),
+              let divisor = multiplied(usdRate.denominator, unit),
+              let units = multiplied(ceilDiv(scaled, divisor), unit) else { return nil }
+        return Int64(exactly: units)
     }
 
-    /// The USD order for a top-up of `topUpMicros` in `rate`'s currency, rounded up to the cent so
-    /// what lands is never less than the plan counted on.
-    static func topUpOrderUSD(topUpMicros: Int64, rate: Rate) -> Decimal {
-        let native = FiatAmount(value: Decimal(topUpMicros) / 1_000_000, currency: rate.currency)
-        return roundedUp(native.convertingToUSD(rate: rate).value, places: 2)
+    /// The USD order for a top-up of `topUpMicros` in the request's currency at `usdRate`, rounded
+    /// up to the cent so what lands is never less than the plan counted on. `nil` when the figure
+    /// passes 64 bits.
+    static func topUpOrderUSD(topUpMicros: Int64, usdRate: UsdRate) -> Decimal? {
+        guard topUpMicros >= 0,
+              let scaled = multiplied(Int128(topUpMicros), usdRate.denominator),
+              let divisor = multiplied(usdRate.numerator, 10_000),
+              let cents = Int64(exactly: ceilDiv(scaled, divisor)) else { return nil }
+        return Decimal(cents) / 100
+    }
+
+    private static func multiplied(_ lhs: Int128, _ rhs: Int128) -> Int128? {
+        let (product, overflow) = lhs.multipliedReportingOverflow(by: rhs)
+        return overflow ? nil : product
+    }
+
+    /// `numerator / denominator` rounded up, for a non-negative numerator and a positive denominator.
+    private static func ceilDiv(_ numerator: Int128, _ denominator: Int128) -> Int128 {
+        let (quotient, remainder) = numerator.quotientAndRemainder(dividingBy: denominator)
+        return remainder == 0 ? quotient : quotient + 1
     }
 
     private static func roundedUp(_ value: Decimal, places: Int) -> Decimal {
@@ -671,7 +695,7 @@ final class PaymentRequestPayment {
         }
 
         guard let request, let payable, let fiat = payableFiat(payable, of: request),
-              let rate = ratesController.rate(for: fiat.currency) else {
+              ratesController.rate(for: fiat.currency) != nil else {
             showSendError()
             return .failed
         }
@@ -716,7 +740,12 @@ final class PaymentRequestPayment {
         guard plan.topUpMicros > 0 else { return await submitFundedCollection(afterTopUp: false) }
         guard plan.topUpMicros == topUpMicros else { return .short }
 
-        let amountUSD = Self.topUpOrderUSD(topUpMicros: plan.topUpMicros, rate: rate)
+        // Priced at the wire rate the plan used; with none there is no plan, so this always holds.
+        guard let wire = wireUsdRate(for: fiat.currency), let usdRate = UsdRate(exchangeRate: wire),
+              let amountUSD = Self.topUpOrderUSD(topUpMicros: plan.topUpMicros, usdRate: usdRate) else {
+            showSendError()
+            return .failed
+        }
         // A sheet opened on an earlier top-up's "Finishing Payment" shows the short state behind
         // Apple Pay, as it does for the sheet's own Add button.
         isPickingUp = false
@@ -988,13 +1017,14 @@ final class PaymentRequestPayment {
     /// Pin reads after funding, waiting for a pin that includes what the conversions delivered.
     private static let pinChecks = 10
 
-    /// What the balances fall short by, for today's short state.
+    /// What the balances fall short by, for today's short state, priced at the wire rate the plan
+    /// used. With no wire rate there is no plan, so no figure shows.
     private func fundingShortfall(in currency: CurrencyCode) -> ExchangedFiat? {
         guard let plan = fundingPlan, plan.shortfallMicros > 0,
-              let rate = ratesController.rate(for: currency) else { return nil }
+              let wire = wireUsdRate(for: currency) else { return nil }
         return ExchangedFiat(
             nativeAmount: FiatAmount(value: Decimal(plan.shortfallMicros) / 1_000_000, currency: currency),
-            rate: rate
+            rate: Rate(exchangeRate: wire, currency: currency)
         )
     }
 
