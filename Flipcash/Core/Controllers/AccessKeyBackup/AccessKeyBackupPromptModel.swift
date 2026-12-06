@@ -64,8 +64,9 @@ final class AccessKeyBackupPromptModel {
 
     /// The system reported a screenshot while the prompt shows: the backup is recorded at once and
     /// the success state runs after the settle wait, and after the app is active again (spec A5).
+    /// A screenshot while one of the prompt's dialogs covers the key is ignored.
     func screenshotTaken() async {
-        guard acceptsInput else { return }
+        guard acceptsInput, dialogItem == nil else { return }
         isAwaitingScreenshotSuccess = true
         record(method: .screenshot)
         await dependencies.pause(Self.screenshotSettleMilliseconds)

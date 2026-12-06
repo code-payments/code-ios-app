@@ -356,4 +356,34 @@ struct AccessKeyBackupPromptModelTests {
         #expect(model.dialogItem?.title == "Failed to Save")
         #expect(!model.showsScreenshotLink)
     }
+
+    @Test("A5: a screenshot while Failed to Save covers the key is ignored")
+    func screenshotUnderFailedToSaveIgnored() async {
+        let fake = Fake(access: .denied)
+        let model = fake.model()
+        await model.saveTapped()
+        #expect(model.dialogItem?.title == "Failed to Save")
+
+        await model.screenshotTaken()
+        #expect(fake.methods.isEmpty)
+        #expect(fake.finished == 0)
+
+        model.dialogItem = nil
+        await model.screenshotTaken()
+        #expect(fake.methods == [.screenshot])
+    }
+
+    @Test("A5: a screenshot while the confirmation covers the key is ignored")
+    func screenshotUnderConfirmationIgnored() async {
+        let fake = Fake(access: .restricted)
+        let model = fake.model()
+        await model.saveTapped()
+        model.dialogItem = nil
+        model.screenshotLinkTapped()
+        #expect(model.dialogItem?.title == "Did You Save Your Access Key?")
+
+        await model.screenshotTaken()
+        #expect(fake.methods.isEmpty)
+        #expect(fake.finished == 0)
+    }
 }
