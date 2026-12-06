@@ -128,7 +128,23 @@ struct DepositCreditObserverTests {
         #expect(wait.receipt != nil)
     }
 
-    @Test("Leaving the flow stops the run and keeps the deposit pending")
+    @Test("The foreground starts a run for a pending credit even when no run was paused")
+    func resumeStartsAnyPendingCredit() async throws {
+        let wait = DepositWait()
+        Self.arm(wait)
+        let balance = FakeBalance(start: 5_000_000, upcoming: [15_000_000])
+        let observer = Self.observer(wait, balance)
+        Self.sweep(wait, quarks: 10_000_000, before: 5_000_000)
+
+        // The app went to the background and came back with no run live.
+        observer.pause()
+        await observer.resume()?.value
+
+        #expect(wait.receipt != nil)
+        #expect(wait.pendingCredit == nil)
+    }
+
+    @Test("Signing out stops the run and keeps the deposit pending")
     func stopEndsTheRun() async throws {
         let wait = DepositWait()
         Self.arm(wait)
@@ -145,8 +161,6 @@ struct DepositCreditObserverTests {
         #expect(wait.pendingCredit != nil)
         #expect(wait.receipt == nil)
         #expect(!observer.isRunning)
-        // A stopped observer has nothing to resume: the user left.
-        #expect(observer.resume() == nil)
     }
 
     @Test("Pausing for the background stops the run and the foreground continues it")
@@ -173,7 +187,7 @@ struct DepositCreditObserverTests {
         #expect(wait.pendingCredit == nil)
     }
 
-    @Test("The foreground resumes nothing when no run was paused")
+    @Test("The foreground starts nothing when no credit is pending")
     func resumeWithoutPause() {
         let wait = DepositWait()
         let balance = FakeBalance(start: 0, upcoming: [])

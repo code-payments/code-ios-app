@@ -322,22 +322,22 @@ private struct OwnerUsdcDepositScreen: View {
                 container.depositCredit.start()
             }
         )
+        // Leaving keeps the wait and the observer running: the bill then shows over whatever
+        // screen is in front.
         .depositReceiptHost(wait, onPutInWallet: { dismiss() })
-        // The user left the flow: stop refreshing. The deposit stays pending, and the next sweep
-        // or coming back to this screen starts the observer again.
-        .onDisappear { container.depositCredit.stop() }
     }
 
     /// Arms the wait at the quote on the card, then reads the rate again. When the rate moved, the
-    /// card takes the new quote and the wait is armed again with it. The wait is left alone if it
-    /// finished meanwhile, so a landed deposit is never re-armed.
+    /// card takes the new quote and the wait is armed again with it, which also moves a swept
+    /// deposit still waiting for its credit to the new rate. The wait is left alone if it finished
+    /// meanwhile, so a landed deposit is never re-armed.
     private func copied(_ wait: DepositWait) {
         let owner = container.session.ownerKeyPair.publicKey
         wait.arm(currency: quote.currency, usdRate: quote.usdRate, owner: owner)
         guard let requote, case .request(let suggestion?, _) = quote.purpose else { return }
         let held = RequestDeposit(suggestion: suggestion, currency: quote.currency, usdRate: quote.usdRate)
         Task {
-            guard let fresh = await requote(held), wait.armed != nil else { return }
+            guard let fresh = await requote(held), wait.armed != nil || wait.pendingCredit != nil else { return }
             quote = Quote(fresh)
             wait.arm(currency: fresh.currency, usdRate: fresh.usdRate, owner: owner)
         }

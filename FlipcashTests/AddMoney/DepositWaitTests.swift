@@ -247,6 +247,88 @@ struct DepositWaitTests {
         #expect(receipt.amount.value == 10)
     }
 
+    // MARK: - Two sweeps, one bill (ASK 1) -
+
+    @Test("Two pending sweeps of 10 show no bill when the balance rises by 10, and one bill for 20 once it rises by 20")
+    func twoPendingSweepsBillOnceTheirTotalCredits() throws {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(10_000_000, before: 0))
+        wait.sweepLanded(Self.report(10_000_000, before: 0))
+
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 10_000_000)
+
+        #expect(wait.receipt == nil)
+        #expect(wait.pendingCredit?.usdcMicros == 20_000_000)
+
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 20_000_000)
+
+        let receipt = try #require(wait.receipt)
+        #expect(receipt.amount.value == 20)
+        #expect(wait.pendingCredit == nil)
+    }
+
+    @Test("Pending sweeps of 10 and 1 show one bill for 11 once the balance rises by 11")
+    func unevenPendingSweepsBillTheirTotal() throws {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(10_000_000, before: 0))
+        wait.sweepLanded(Self.report(1_000_000, before: 0))
+
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 10_000_000)
+        #expect(wait.receipt == nil)
+
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 11_000_000)
+
+        let receipt = try #require(wait.receipt)
+        #expect(receipt.amount.value == 11)
+    }
+
+    @Test("A rise larger than the sweep bills the swept amount; the extra stays in Dollars")
+    func largerRiseBillsTheSweptAmount() throws {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(10_000_000, before: 0))
+
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 15_000_000)
+
+        let receipt = try #require(wait.receipt)
+        #expect(receipt.amount.value == 10)
+    }
+
+    // MARK: - Copying again while the credit is pending -
+
+    @Test("Copying again while the credit is pending restates the bill at the newly copied currency and rate")
+    func copyWhilePendingTakesTheNewRate() throws {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(6_990_000, before: 0))
+
+        Self.arm(wait, .cad, rate: 1.4325)
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 6_990_000)
+
+        let receipt = try #require(wait.receipt)
+        #expect(receipt.amount.currency == .cad)
+        #expect(receipt.amount.value == Decimal(string: "10.01"))
+    }
+
+    @Test("The bill clears every arm, so a sweep after it shows no second bill")
+    func settlementClearsEveryArm() {
+        let wait = DepositWait()
+        Self.arm(wait, .usd, rate: 1)
+        wait.sweepLanded(Self.report(10_000_000, before: 0))
+        Self.arm(wait, .cad, rate: 1.4325)
+        wait.balanceObserved(owner: Self.owner, dollarsQuarks: 10_000_000)
+        wait.putInWallet()
+
+        #expect(wait.armed == nil)
+
+        Self.land(wait, quarks: 5_000_000, before: 10_000_000)
+
+        #expect(wait.pendingCredit == nil)
+        #expect(wait.receipt == nil)
+    }
+
     // MARK: - A deposit the bill can't restate -
 
     @Test("A landed deposit that overflows the restatement keeps its amount and shows no bill")

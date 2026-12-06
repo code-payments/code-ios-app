@@ -10,8 +10,8 @@ private let logger = Logger(label: "flipcash.deposit-credit")
 
 /// Refreshes the balance until a swept deposit's credit shows, then lets the wait show its bill.
 /// It has no attempt limit: a run ends when the credit lands, or when ``stop()`` or ``pause()``
-/// cancels it. The container owns it, so it keeps checking after the deposit screen is gone unless
-/// that screen stops it.
+/// cancels it. The container owns it, so it keeps checking after the deposit screen is gone, and
+/// the bill shows over whatever screen is in front.
 @MainActor
 final class DepositCreditObserver {
 
@@ -43,8 +43,6 @@ final class DepositCreditObserver {
     /// Tells a finished run whether it is still the current one, so a run that was stopped and
     /// replaced doesn't clear its replacement.
     private var generation = 0
-    /// Set by ``pause()`` when it cut a run short, so ``resume()`` continues only what it paused.
-    private var resumesOnForeground = false
 
     /// Whether a run is refreshing the balance now.
     var isRunning: Bool { task != nil }
@@ -73,7 +71,6 @@ final class DepositCreditObserver {
     func start() -> Task<Void, Never>? {
         if let task { return task }
         guard wait.pendingCredit != nil else { return nil }
-        resumesOnForeground = false
         generation += 1
         let current = generation
         let task = Task { [weak self] in
@@ -85,27 +82,22 @@ final class DepositCreditObserver {
         return task
     }
 
-    /// Ends the run because the user left the flow or signed out. The deposit stays pending, so
-    /// the next sweep or re-entering the flow starts a new run, and ``resume()`` does nothing.
+    /// Ends the run because the user signed out. Leaving the deposit screen doesn't stop it.
     func stop() {
-        resumesOnForeground = false
         cancelRun()
     }
 
     /// Ends the run because the app went to the background, where it can't refresh. ``resume()``
-    /// continues it, and does so only for a run that was live.
+    /// starts it again.
     func pause() {
-        guard task != nil else { return }
-        resumesOnForeground = true
         cancelRun()
     }
 
-    /// Starts again the run ``pause()`` ended, or returns nil when none was paused.
+    /// Starts a run as the app comes to the foreground while a swept deposit still waits for its
+    /// credit, or returns nil when none does.
     @discardableResult
     func resume() -> Task<Void, Never>? {
-        guard resumesOnForeground else { return nil }
-        resumesOnForeground = false
-        return start()
+        start()
     }
 
     private func cancelRun() {
@@ -135,7 +127,9 @@ final class DepositCreditObserver {
                 }
             }
             guard !Task.isCancelled else { return }
-            wait.balanceObserved(owner: owner, dollarsQuarks: dollarsBalance() ?? 0)
+            if let dollars = dollarsBalance() {
+                wait.balanceObserved(owner: owner, dollarsQuarks: dollars)
+            }
             guard wait.pendingCredit != nil else { return }
             do {
                 try await Task.sleep(for: Self.delay(afterAttempt: attempt, interval: interval, slowInterval: slowInterval))
