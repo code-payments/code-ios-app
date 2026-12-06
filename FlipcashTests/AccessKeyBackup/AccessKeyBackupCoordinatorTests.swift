@@ -123,6 +123,38 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .required)
     }
 
+    @Test("Item 7: a beta flag change after the check doesn't replay a balance dropped during the hold")
+    func passThrough_staleBalance_notReplayedOnFlagChange() async {
+        var storedOptions = Defaults<Set<String>>(.betaFlags)
+        var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
+        let savedOptions = storedOptions.wrappedValue
+        let savedDefaults = appliedDefaults.wrappedValue
+        let flags = BetaFlags()
+        flags.set(.treatAccessKeyBackupAsFunded, enabled: false)
+        storedOptions.wrappedValue = savedOptions
+        appliedDefaults.wrappedValue = savedDefaults
+        let sleeper = TailSleeper()
+        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
+        coordinator.observeFundingOverride { flags.hasEnabled(.treatAccessKeyBackupAsFunded) }
+        let server = FakeAccessKeyHoldServer()
+        server.balanceResult = [0]
+        coordinator.holds.attach(server: server)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.waitForPending(1)
+        await sleeper.endAll()
+        flags.set(.vibrateOnScan, enabled: !flags.hasEnabled(.vibrateOnScan))
+        storedOptions.wrappedValue = savedOptions
+        appliedDefaults.wrappedValue = savedDefaults
+        await settleHoldTasks()
+
+        #expect(!coordinator.isPresenting)
+        #expect(store.records[Self.owner] == .required)
+    }
+
     @Test("Item 7: a hold stored before a kill holds the first balance update after launch")
     func passThrough_restoredHold_holdsFirstBalance() {
         let holdStore = MemoryAccessKeyHoldStore()
@@ -200,10 +232,6 @@ struct AccessKeyBackupCoordinatorTests {
         var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
         let savedOptions = storedOptions.wrappedValue
         let savedDefaults = appliedDefaults.wrappedValue
-        defer {
-            storedOptions.wrappedValue = savedOptions
-            appliedDefaults.wrappedValue = savedDefaults
-        }
         let flags = BetaFlags()
         flags.set(.treatAccessKeyBackupAsFunded, enabled: false)
         let (coordinator, store) = makeCoordinator(stored: .required)
@@ -213,6 +241,9 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .required)
 
         flags.set(.treatAccessKeyBackupAsFunded, enabled: true)
+        // The stored copy goes back before any suspension; the in-memory flag keeps the change.
+        storedOptions.wrappedValue = savedOptions
+        appliedDefaults.wrappedValue = savedDefaults
         await settleHoldTasks()
 
         #expect(store.records[Self.owner] == .requiredFunded)
