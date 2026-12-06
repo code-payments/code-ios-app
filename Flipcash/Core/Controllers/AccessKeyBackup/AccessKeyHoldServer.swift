@@ -75,15 +75,13 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
     }
 
     func feed(after cursor: PublicKey?) async -> AccessKeyHoldFeed? {
-        do {
-            return try await readFeed(after: cursor)
-        } catch let error as ErrorFetchTransactionHistory where cursor != nil && error.warrantsFullResync {
-            // The server dropped the notification the cursor names; read from the start instead.
-            logger.warning("Access Key hold cursor rejected, reading the whole feed", metadata: ["error": "\(error)"])
-            return try? await readFeed(after: nil)
-        } catch {
-            logger.warning("Failed to read the activity feed for an Access Key hold", metadata: ["error": "\(error)"])
-            return nil
+        await Self.readFeed(after: cursor, pageSize: Self.feedPageSize) { [flipClient, session] since in
+            let activities = try await flipClient.fetchTransactionHistory(
+                owner: session.ownerKeyPair,
+                pageSize: Self.feedPageSize,
+                since: since
+            )
+            return FeedPage(items: activities.map { Self.feedItem($0) }, lastID: activities.last?.id)
         }
     }
 
@@ -156,24 +154,63 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
         }
     }
 
-    private func readFeed(after cursor: PublicKey?) async throws -> AccessKeyHoldFeed {
+    /// One page of the activity feed, with the id the next page reads after.
+    struct FeedPage {
+        let items: [AccessKeyFunding.FeedItem]
+        let lastID: PublicKey?
+    }
+
+    /// Reads every feed page after `cursor`; nil means a page failed and the check stays owed.
+    static func readFeed(
+        after cursor: PublicKey?,
+        pageSize: Int,
+        fetchPage: (PublicKey?) async throws -> FeedPage
+    ) async -> AccessKeyHoldFeed? {
+        do {
+            return try await pages(after: cursor, pageSize: pageSize, fetchPage: fetchPage)
+        } catch CursorRead.rejected(let error) {
+            // The server dropped the notification the cursor names; read from the start instead.
+            logger.warning("Access Key hold cursor rejected, reading the whole feed", metadata: ["error": "\(error)"])
+            return try? await pages(after: nil, pageSize: pageSize, fetchPage: fetchPage)
+        } catch {
+            logger.warning("Failed to read the activity feed for an Access Key hold", metadata: ["error": "\(error)"])
+            return nil
+        }
+    }
+
+    /// The stored cursor's own page was refused, as the server answers a notification it dropped.
+    private enum CursorRead: Error {
+        case rejected(ErrorFetchTransactionHistory)
+    }
+
+    private static func pages(
+        after cursor: PublicKey?,
+        pageSize: Int,
+        fetchPage: (PublicKey?) async throws -> FeedPage
+    ) async throws -> AccessKeyHoldFeed {
         var items: [AccessKeyFunding.FeedItem] = []
         var page = cursor
+        var isFirstPage = true
         var hasMore = true
         while hasMore {
-            let activities = try await flipClient.fetchTransactionHistory(
-                owner: session.ownerKeyPair,
-                pageSize: Self.feedPageSize,
-                since: page
-            )
-            items += activities.map { Self.feedItem($0, isAfterCursor: cursor != nil) }
-            page = activities.last?.id ?? page
-            hasMore = activities.count == Self.feedPageSize
+            let fetched: FeedPage
+            do {
+                fetched = try await fetchPage(page)
+            } catch let error as ErrorFetchTransactionHistory where isFirstPage && cursor != nil && error.warrantsFullResync {
+                // Only the stored cursor can be dead; a later page names an id the server just sent.
+                throw CursorRead.rejected(error)
+            }
+            isFirstPage = false
+            items += fetched.items.map {
+                AccessKeyFunding.FeedItem(kind: $0.kind, isCompleted: $0.isCompleted, date: $0.date, isAfterCursor: cursor != nil)
+            }
+            page = fetched.lastID ?? page
+            hasMore = fetched.items.count == pageSize
         }
         return AccessKeyHoldFeed(items: items, cursorKnown: cursor != nil)
     }
 
-    private static func feedItem(_ activity: Activity, isAfterCursor: Bool) -> AccessKeyFunding.FeedItem {
+    private static func feedItem(_ activity: Activity) -> AccessKeyFunding.FeedItem {
         let kind: AccessKeyFunding.FeedKind
         switch activity.kind {
         case .received:
@@ -192,6 +229,6 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
         case .pending, .unknown:
             isCompleted = false
         }
-        return AccessKeyFunding.FeedItem(kind: kind, isCompleted: isCompleted, date: activity.date, isAfterCursor: isAfterCursor)
+        return AccessKeyFunding.FeedItem(kind: kind, isCompleted: isCompleted, date: activity.date, isAfterCursor: false)
     }
 }
