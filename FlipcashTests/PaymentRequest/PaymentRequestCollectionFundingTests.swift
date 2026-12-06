@@ -755,6 +755,46 @@ struct PaymentRequestCollectionFundingTests {
         expectUnquotedDeposit(result)
     }
 
+    @Test("M12: with no wire proof, a balance that covers the request at the held rate opens the swipe sheet, not a deposit")
+    func noWireProofButCoveredOpensTheSheet() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 20_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        // The CAD rate the cache rehydrated from the database, with no verified proof behind it.
+        f.container.ratesController.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        #expect(await f.container.ratesController.wireRate(for: .cad) == nil)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("M12: with no wire proof, a balance short at the held rate still gets the unquoted deposit")
+    func noWireProofAndShortOffersTheUnquotedDeposit() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)),
+            amount: 10, dollars: 1_000_000, jeffy: nil, onrampOffered: false,
+            currency: .cad, holdsRate: false
+        )
+        f.container.ratesController.configureTestRates(rates: [
+            Rate(fx: 1.0, currency: .usd),
+            Rate(fx: Decimal(string: "1.4325")!, currency: .cad),
+        ])
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.start(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        expectUnquotedDeposit(result)
+    }
+
     @Test("M12: only an unavailable quote becomes the unquoted deposit")
     func depositOfferFollowsTheQuote() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)

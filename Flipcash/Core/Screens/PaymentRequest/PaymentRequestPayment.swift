@@ -326,6 +326,14 @@ final class PaymentRequestPayment {
     /// wait that restates the deposit never read the rate twice.
     func depositQuote() async -> DepositQuoteResult {
         guard !offersOnramp, let fiat = requestFiat else { return .notOffered }
+        let quote = await quotedDeposit(for: fiat)
+        // With no figure to quote, the deposit is offered only when the plan at the rate held now
+        // falls short. A balance that already covers the request pays from the swipe sheet.
+        if quote == .unavailable, fundingPlan?.payableWithoutTopUp == true { return .covered }
+        return quote
+    }
+
+    private func quotedDeposit(for fiat: FiatAmount) async -> DepositQuoteResult {
         // A request whose rate the app doesn't hold can't be quoted, but it can still be funded.
         guard let rate = ratesController.rate(for: fiat.currency),
               let wire = await ratesController.wireRate(for: fiat.currency) else { return .unavailable }
