@@ -63,7 +63,8 @@ struct AccessKeyBackupCoordinatorTests {
         startedInGroupMoney: Bool = true,
         store: MemoryStore = MemoryStore(),
         clock: Clock = Clock(),
-        sleeper: TailSleeper = TailSleeper()
+        sleeper: TailSleeper = TailSleeper(),
+        holdStore: MemoryAccessKeyHoldStore = MemoryAccessKeyHoldStore()
     ) -> (AccessKeyBackupCoordinator, MemoryStore) {
         if let stored {
             store.records[Self.owner] = stored
@@ -71,7 +72,7 @@ struct AccessKeyBackupCoordinatorTests {
         let coordinator = AccessKeyBackupCoordinator(
             owner: Self.owner,
             store: store,
-            holdStore: MemoryAccessKeyHoldStore(),
+            holdStore: holdStore,
             startedInGroupMoney: startedInGroupMoney,
             now: { clock.now },
             sleep: { await sleeper.sleep($0) }
@@ -93,6 +94,71 @@ struct AccessKeyBackupCoordinatorTests {
         let (coordinator, store) = makeCoordinator(stored: nil, startedInGroupMoney: false)
         #expect(coordinator.record == nil)
         #expect(store.writes == 0)
+    }
+
+    // MARK: - Pass-through payments -
+
+    private static let heldRequest = PaymentRequestID(data: Data([9]))
+
+    @Test("Item 1: a balance reported during the hold isn't replayed when the server shows the wallet empty")
+    func passThrough_staleBalance_notReplayed() async {
+        let sleeper = TailSleeper()
+        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
+        let server = FakeAccessKeyHoldServer()
+        server.balanceResult = [0]
+        coordinator.holds.attach(server: server)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.waitForPending(1)
+        await sleeper.endAll()
+
+        #expect(!coordinator.isPresenting)
+        #expect(store.records[Self.owner] == .required)
+    }
+
+    @Test("Item 7: a hold stored before a kill holds the first balance update after launch")
+    func passThrough_restoredHold_holdsFirstBalance() {
+        let holdStore = MemoryAccessKeyHoldStore()
+        let start = Clock().now
+        holdStore.setAccessKeyHold(AccessKeyHold(
+            account: Self.owner.base58,
+            requestID: Self.heldRequest.data,
+            start: start,
+            anchor: start,
+            cursor: nil,
+            charge: .authorized,
+            resolvedAt: nil,
+            resolution: nil
+        ))
+        let (coordinator, store) = makeCoordinator(stored: .required, holdStore: holdStore)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdsBalance: true)
+
+        #expect(!coordinator.isPresenting)
+        #expect(store.records[Self.owner] == .required)
+    }
+
+    @Test("Row 3m: a prompt already owed still shows after a held payment sends and empties the wallet")
+    func passThrough_owedPromptSurvivesLaterPayment() async {
+        let sleeper = TailSleeper()
+        let (coordinator, store) = makeCoordinator(stored: .requiredFunded, sleeper: sleeper)
+        let server = FakeAccessKeyHoldServer()
+        server.balanceResult = [0]
+        coordinator.holds.attach(server: server)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.waitForPending(1)
+        await sleeper.endAll()
+        coordinator.balanceDidChange(holdsBalance: false)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        #expect(coordinator.isPresenting)
+        #expect(store.records[Self.owner] == .requiredFunded)
     }
 
     // MARK: - A2 -

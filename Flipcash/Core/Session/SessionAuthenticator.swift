@@ -391,6 +391,17 @@ final class SessionAuthenticator {
         sessionContainer.session.observeBalanceHolding { [weak accessKeyBackup] holdsBalance in
             accessKeyBackup?.balanceDidChange(holdsBalance: holdsBalance)
         }
+        let holds = accessKeyBackup.holds
+        holds.attach(server: AccessKeyHoldServer(
+            session: sessionContainer.session,
+            database: sessionContainer.database,
+            flipClient: sessionContainer.flipClient,
+            paymentRequests: sessionContainer.paymentRequests
+        ))
+        sessionContainer.paymentRequests.didRefresh = { [weak holds] requestID in
+            guard let holds else { return }
+            Task { await holds.requestDidRefresh(requestID) }
+        }
         accessKeyBackup.onPromptFinished = { [weak router = sessionContainer.appRouter] in
             router?.showTab(.chat)
         }

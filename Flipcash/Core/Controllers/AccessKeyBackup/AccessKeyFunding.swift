@@ -55,7 +55,7 @@ nonisolated enum AccessKeyFunding {
     }
 
     /// How a hold resolves; ``unknown`` keeps holding.
-    enum Resolution: Sendable {
+    enum Resolution: String, Codable, Sendable {
         case paid
         case notCharged
         case notPaid

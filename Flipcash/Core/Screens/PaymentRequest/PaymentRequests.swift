@@ -80,6 +80,9 @@ final class PaymentRequests {
     /// The collections' payers read this session.
     let payers = CollectionPayers()
 
+    /// Runs after ``refresh(_:in:)`` reads a request, so an Access Key hold on it can resolve.
+    @ObservationIgnored var didRefresh: (PaymentRequestID) -> Void = { _ in }
+
     @ObservationIgnored private let getChatPage: GetChatPage
     @ObservationIgnored private let getRequest: GetRequest
     @ObservationIgnored private let openingSeal: OpeningSeal
@@ -458,6 +461,7 @@ final class PaymentRequests {
             ingest([fetched.request])
             if fetched.request.collection != nil { payers.record(caller: fetched.callerPayer, for: id) }
             if let chatID = fetched.request.chatID { await loadSeal(for: chatID) }
+            didRefresh(id)
             return fetched.paymentIntentID
         } catch let error as ErrorGetPaymentRequest {
             switch error {

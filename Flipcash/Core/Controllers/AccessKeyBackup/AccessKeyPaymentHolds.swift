@@ -5,6 +5,9 @@
 
 import Foundation
 import FlipcashCore
+import Logging
+
+nonisolated private let logger = Logger(label: "flipcash.access-key-holds")
 
 /// One pass-through payment hold, kept in the per-user store until its end-of-hold check writes a
 /// result.
@@ -23,6 +26,8 @@ nonisolated struct AccessKeyHold: Codable, Equatable, Sendable {
     var charge: AccessKeyFunding.Charge
     /// When the hold resolved; nil while it is open.
     var resolvedAt: Date?
+    /// How the hold resolved; nil while it is open.
+    var resolution: AccessKeyFunding.Resolution?
 
     /// Whether the hold has not resolved yet.
     var isOpen: Bool { resolvedAt == nil }
@@ -85,17 +90,17 @@ final class AccessKeyPaymentHolds {
     /// Runs when an end-of-hold check finds the account funded, before its holds are deleted.
     @ObservationIgnored var onEligible: () -> Void = {}
 
-    /// The latest balance report, replayed when the last hold ends.
-    @ObservationIgnored var localHoldsBalance: () -> Bool = { false }
-
     @ObservationIgnored private let account: String
     @ObservationIgnored private let store: any AccessKeyHoldStoring
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let sleep: (TimeInterval) async -> Void
     @ObservationIgnored private var server: (any AccessKeyHoldServing)?
     @ObservationIgnored private var checkTask: Task<Void, Never>?
+    @ObservationIgnored private var deadlineTask: Task<Void, Never>?
+    @ObservationIgnored private var isChecking = false
+    @ObservationIgnored private var attempting: Set<Data> = []
 
-    /// Loads `account`'s holds from `store`.
+    /// Loads `account`'s holds from `store`, so a hold written before a kill holds again at launch.
     init(
         account: PublicKey,
         store: any AccessKeyHoldStoring,
@@ -106,6 +111,7 @@ final class AccessKeyPaymentHolds {
         self.store = store
         self.now = now
         self.sleep = sleep
+        self.holds = store.accessKeyHolds(account: account.base58)
     }
 
     /// Whether balance updates are held back from making the account eligible.
@@ -116,6 +122,7 @@ final class AccessKeyPaymentHolds {
     /// Connects the server reads that resolve holds and run the end-of-hold check.
     func attach(server: any AccessKeyHoldServing) {
         self.server = server
+        scheduleDeadline()
     }
 
     // MARK: - Payment events -
@@ -127,7 +134,7 @@ final class AccessKeyPaymentHolds {
         if var hold = hold(for: requestID) {
             hold.anchor = time
             hold.charge = .authorized
-            hold.resolvedAt = nil
+            reopen(&hold)
             write(hold)
         } else {
             write(AccessKeyHold(
@@ -137,74 +144,136 @@ final class AccessKeyPaymentHolds {
                 anchor: time,
                 cursor: server?.latestActivityID()?.base58,
                 charge: .authorized,
-                resolvedAt: nil
+                resolvedAt: nil,
+                resolution: nil
             ))
         }
         cancelCheck()
+        scheduleDeadline()
     }
 
     /// A Pay tap or a landed top-up for `requestID`: moves the anchor of a hold it already has.
     func renew(_ requestID: PaymentRequestID) {
         guard var hold = hold(for: requestID) else { return }
         hold.anchor = now()
-        hold.resolvedAt = nil
+        reopen(&hold)
         write(hold)
         cancelCheck()
+        scheduleDeadline()
     }
 
     /// Records that the top-up for `requestID` charged nothing; the hold resolves when the attempt ends.
     func setCharge(_ charge: AccessKeyFunding.Charge, for requestID: PaymentRequestID) {
-        guard var hold = hold(for: requestID) else { return }
+        guard var hold = hold(for: requestID), hold.charge != charge else { return }
         hold.charge = charge
         write(hold)
     }
 
     /// The payment of `requestID` went through.
     func paymentDidSucceed(_ requestID: PaymentRequestID) {
-        resolve(requestID)
+        resolve(requestID, as: .paid)
     }
 
-    /// The payment of `requestID` stopped short of going through.
+    /// The payment of `requestID` stopped short of going through: asks the server how it stands.
     func paymentDidStop(_ requestID: PaymentRequestID) async {
-        resolve(requestID)
+        await attempt(requestID)
     }
 
     // MARK: - Triggers -
 
-    /// The app came to the foreground.
-    func appDidBecomeActive() async {}
-
-    /// The request `requestID` was read from the server.
-    func requestDidRefresh(_ requestID: PaymentRequestID) async {}
-
-    // MARK: - Private -
-
-    private func hold(for requestID: PaymentRequestID) -> AccessKeyHold? {
-        holds.first { $0.requestID == requestID.data }
-    }
-
-    private func write(_ hold: AccessKeyHold) {
-        if let index = holds.firstIndex(where: { $0.requestID == hold.requestID }) {
-            holds[index] = hold
-        } else {
-            holds.append(hold)
+    /// The app came to the foreground, or launched: tries to resolve every open hold, then reruns
+    /// an end-of-hold check a failed fetch left owed.
+    func appDidBecomeActive() async {
+        await attemptAll()
+        if checkTask == nil, !isChecking, isAwaitingCheck {
+            await runCheck()
         }
     }
 
-    private func resolve(_ requestID: PaymentRequestID) {
+    /// The request `requestID` was read from the server: tries to resolve its hold.
+    func requestDidRefresh(_ requestID: PaymentRequestID) async {
+        await attempt(requestID)
+    }
+
+    // MARK: - Resolve -
+
+    private var isAwaitingCheck: Bool {
+        !holds.isEmpty && !holds.contains(where: \.isOpen)
+    }
+
+    private func attemptAll() async {
+        for hold in holds where hold.isOpen {
+            await attempt(PaymentRequestID(data: hold.requestID))
+        }
+    }
+
+    /// Asks the server first; timed out applies only when the server doesn't settle the hold,
+    /// including when its calls fail.
+    private func attempt(_ requestID: PaymentRequestID) async {
+        // The attempt's own request refresh notifies the holds; that trigger is this attempt.
+        guard let asked = hold(for: requestID), asked.isOpen, attempting.insert(requestID.data).inserted else { return }
+        defer { attempting.remove(requestID.data) }
+        let status = await server?.paymentStatus(for: requestID)
+            ?? AccessKeyHoldPaymentStatus(intentStatus: nil, payerRecordPaid: false, requestState: .unknown)
+        // A Pay tap, a resume or a charge report during the call moved the hold on; the trigger
+        // that comes with it asks again.
+        guard let hold = hold(for: requestID), hold == asked else { return }
+        let resolution = AccessKeyFunding.resolve(
+            intentStatus: status.intentStatus,
+            payerRecordPaid: status.payerRecordPaid,
+            charge: hold.charge,
+            requestState: status.requestState,
+            topUpPending: store.hasPendingTopUp(for: requestID),
+            sinceAnchor: now().timeIntervalSince(hold.anchor)
+        )
+        switch resolution {
+        case .unknown:
+            scheduleDeadline()
+        case .paid, .notCharged, .notPaid, .timedOut:
+            resolve(requestID, as: resolution)
+        }
+    }
+
+    private func resolve(_ requestID: PaymentRequestID, as resolution: AccessKeyFunding.Resolution) {
         guard var hold = hold(for: requestID), hold.isOpen else { return }
         hold.resolvedAt = now()
+        hold.resolution = resolution
         write(hold)
+        logger.info("Access Key hold resolved", metadata: [
+            "resolution": "\(resolution.rawValue)",
+            "openHolds": "\(holds.filter(\.isOpen).count)",
+        ])
+        scheduleDeadline()
         scheduleCheckIfDone()
     }
 
+    /// Wakes when the earliest open hold without a pending top-up passes its deadline.
+    private func scheduleDeadline() {
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        let deadline = holds
+            .filter { $0.isOpen && !store.hasPendingTopUp(for: PaymentRequestID(data: $0.requestID)) }
+            .map { $0.anchor.addingTimeInterval(AccessKeyFunding.holdTimeout) }
+            .min()
+        guard let deadline else { return }
+        let delay = max(1, deadline.timeIntervalSince(now()))
+        deadlineTask = Task { [weak self, sleep] in
+            await sleep(delay)
+            guard !Task.isCancelled else { return }
+            await self?.attemptAll()
+        }
+    }
+
+    // MARK: - End-of-hold check -
+
     private func scheduleCheckIfDone() {
-        guard !holds.isEmpty, !holds.contains(where: \.isOpen) else { return }
+        guard isAwaitingCheck else { return }
         cancelCheck()
         checkTask = Task { [weak self, sleep] in
             await sleep(AccessKeyFunding.endOfHoldDelay)
-            guard !Task.isCancelled else { return }
-            self?.runCheck()
+            guard !Task.isCancelled, let self else { return }
+            checkTask = nil
+            await runCheck()
         }
     }
 
@@ -213,12 +282,63 @@ final class AccessKeyPaymentHolds {
         checkTask = nil
     }
 
-    private func runCheck() {
-        checkTask = nil
+    /// Reads the feed after the oldest hold's cursor and the balances from the server; the holds
+    /// are deleted only once the result is written, and a failed read leaves the check owed.
+    private func runCheck() async {
+        guard !isChecking, isAwaitingCheck, let oldest = holds.min(by: { $0.start < $1.start }) else { return }
+        isChecking = true
+        defer { isChecking = false }
         let snapshot = holds
-        let funded = localHoldsBalance()
+        let cursor = oldest.cursor.flatMap { try? PublicKey(base58: $0) }
+        let feed = await server?.feed(after: cursor)
+        let balances = await server?.balances()
+        // A hold began or reopened during the reads; its own check follows when it resolves.
         guard holds == snapshot else { return }
-        if funded { onEligible() }
+        let check = AccessKeyFunding.endOfHold(
+            holdStart: oldest.start,
+            cursorKnown: feed?.cursorKnown ?? false,
+            feed: feed?.items,
+            balances: balances
+        )
+        switch check {
+        case .owed:
+            logger.warning("Access Key end-of-hold check owed", metadata: [
+                "feedRead": "\(feed != nil)",
+                "balancesRead": "\(balances != nil)",
+            ])
+            return
+        case .eligible:
+            onEligible()
+        case .notEligible:
+            break
+        }
+        logger.info("Access Key end-of-hold check ran", metadata: [
+            "eligible": "\(check == .eligible)",
+            "holds": "\(snapshot.count)",
+        ])
+        for hold in snapshot {
+            store.removeAccessKeyHold(account: hold.account, requestID: hold.requestID)
+        }
         holds.removeAll()
+    }
+
+    // MARK: - Private -
+
+    private func hold(for requestID: PaymentRequestID) -> AccessKeyHold? {
+        holds.first { $0.requestID == requestID.data }
+    }
+
+    private func reopen(_ hold: inout AccessKeyHold) {
+        hold.resolvedAt = nil
+        hold.resolution = nil
+    }
+
+    private func write(_ hold: AccessKeyHold) {
+        if let index = holds.firstIndex(where: { $0.requestID == hold.requestID }) {
+            holds[index] = hold
+        } else {
+            holds.append(hold)
+        }
+        store.setAccessKeyHold(hold)
     }
 }

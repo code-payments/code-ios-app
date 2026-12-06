@@ -38,6 +38,8 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
     var statuses: [Data: AccessKeyHoldPaymentStatus] = [:]
     var feedItems: [AccessKeyFunding.FeedItem]? = []
     var balanceResult: [UInt64]? = [0]
+    /// Runs inside each status call, as a request refresh that notifies the holds would.
+    var onStatus: (() async -> Void)?
     private(set) var statusCalls = 0
     private(set) var feedCursors: [PublicKey?] = []
     private(set) var balanceCalls = 0
@@ -46,6 +48,7 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
 
     func paymentStatus(for requestID: PaymentRequestID) async -> AccessKeyHoldPaymentStatus {
         statusCalls += 1
+        await onStatus?()
         return statuses[requestID.data] ?? status
     }
 
@@ -73,6 +76,7 @@ final class ManualSleeper {
 
     /// Wakes every pending sleep and lets the woken tasks run.
     func wakeAll() async {
+        await settleHoldTasks()
         let woken = waiting
         waiting.removeAll()
         woken.forEach { $0.resume() }
