@@ -189,8 +189,8 @@ class AccountManager {
         Keychain.accessKeyBackups?[owner.base58]
     }
 
-    /// Stores the account's Access Key backup record, returning false when the Keychain write
-    /// failed. A `.backedUp` record is never replaced.
+    /// Stores the account's Access Key backup record, returning false when the Keychain read or
+    /// write failed. A `.backedUp` record is never replaced.
     @discardableResult
     static func setAccessKeyBackupRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool {
         setAccessKeyBackupRecord(record, for: owner, read: Keychain.loadAccessKeyBackups, write: Keychain.storeAccessKeyBackups)
