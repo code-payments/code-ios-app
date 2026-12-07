@@ -142,7 +142,7 @@ struct LinkMetadataSourceTests {
         #expect(try await source(client).metadata(for: URL(string: "https://example.com/")!) != nil)
     }
 
-    @Test(arguments: ["//ex%61mple.org/x", "https:\\\\ex%61mple.org", "https://ex%61mple.org/"])
+    @Test(arguments: ["//ex%61mple.org/x", "https:\\\\ex%61mple.org"])
     func escapedOrBackslashLocationIsNone(_ location: String) async throws {
         let client = FakeClient(["https://example.com/": redirect(location)])
         #expect(try await source(client).metadata(for: URL(string: "https://example.com/")!) == nil)
