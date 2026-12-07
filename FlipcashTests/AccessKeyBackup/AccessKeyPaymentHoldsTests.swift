@@ -728,4 +728,81 @@ struct AccessKeyPaymentHoldsTests {
         #expect(h.stored(Self.requestA)?.resolution == .timedOut)
         #expect(store.pendingTopUp(for: Self.requestA) != nil)
     }
+
+    // MARK: - Bounded end-of-hold check -
+
+    @Test("A feed read that never answers times out, so the next foreground runs the check again")
+    func check_hungFeed_timesOutAndReruns() async {
+        let h = make()
+        h.server.balanceResult = [5]
+        let hang = ManualSleeper()
+        h.server.onFeed = { await hang.sleep(0) }
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+        await h.sleeper.wakeAll()
+        #expect(h.server.feedCursors.count == 1)
+
+        h.server.onFeed = nil
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.server.feedCursors.count == 2)
+        #expect(h.prompts.count == 1)
+        #expect(!h.holds.isHolding)
+        await hang.wakeAll()
+        await hang.wakeAll()
+    }
+
+    @Test("ak-hold-04: an end-of-hold check still owed 1 hour after the anchor clears the holds without a foreground")
+    func check_owedPastCap_clearsHolds() async {
+        let h = make()
+        h.server.feedItems = nil
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+        #expect(h.holds.isHolding)
+
+        h.clock.advance(minutes: 60)
+        await h.sleeper.wakeAll()
+        await h.sleeper.wakeAll()
+
+        #expect(!h.holds.isHolding)
+        #expect(h.stored(Self.requestA) == nil)
+        #expect(h.prompts.count == 0)
+    }
+
+    @Test("ak-hold-04: an end-of-hold check owed before the cap keeps holding")
+    func check_owedUnderCap_holds() async {
+        let h = make()
+        h.server.feedItems = nil
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+
+        h.clock.advance(minutes: 59)
+        await h.holds.appDidBecomeActive()
+        await h.sleeper.wakeAll()
+
+        #expect(h.holds.isHolding)
+        #expect(h.stored(Self.requestA) != nil)
+    }
+
+    @Test("ak-hold-04: a feed read that hangs past the cap clears the holds at its timeout")
+    func check_hungFeedPastCap_clearsHolds() async {
+        let h = make()
+        let hang = ManualSleeper()
+        h.server.onFeed = { await hang.sleep(0) }
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+
+        h.clock.advance(minutes: 60)
+        await h.sleeper.wakeAll()
+        await h.sleeper.wakeAll()
+
+        #expect(!h.holds.isHolding)
+        #expect(h.prompts.count == 0)
+        await hang.wakeAll()
+        await hang.wakeAll()
+    }
 }

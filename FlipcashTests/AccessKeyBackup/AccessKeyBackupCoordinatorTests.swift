@@ -219,6 +219,31 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(coordinator.isPresenting)
     }
 
+    @Test("ak-hold-04: a funded account prompts on the next balance update once an owed check clears its holds at the cap")
+    func owedCheckPastCap_nextBalancePrompts() async {
+        let clock = Clock()
+        let sleeper = TailSleeper()
+        let (coordinator, store) = makeCoordinator(stored: .required, clock: clock, sleeper: sleeper)
+        let server = FakeAccessKeyHoldServer()
+        server.feedItems = nil
+        coordinator.holds.attach(server: server)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.endAll()
+        coordinator.balanceDidChange(holdsBalance: true)
+        #expect(!coordinator.isPresenting)
+
+        clock.now = clock.now.addingTimeInterval(AccessKeyFunding.holdCap)
+        await sleeper.endAll()
+        await sleeper.endAll()
+        coordinator.balanceDidChange(holdsBalance: true)
+
+        #expect(store.records[Self.owner] == .requiredFunded)
+        #expect(coordinator.isPresenting)
+    }
+
     @Test("Round 5 item 1: a balance seen while the record can't be read latches once a later read succeeds")
     func unreadRecord_balanceLatchesAfterRead() async {
         let store = MemoryStore()

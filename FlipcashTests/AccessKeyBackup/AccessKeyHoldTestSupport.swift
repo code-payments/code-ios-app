@@ -69,8 +69,12 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
         return statuses[requestID.data] ?? status
     }
 
+    /// Runs inside each feed read, before it answers.
+    var onFeed: (() async -> Void)?
+
     func feed(after cursor: PublicKey?) async -> AccessKeyHoldFeed? {
         feedCursors.append(cursor)
+        await onFeed?()
         return feedItems.map { AccessKeyHoldFeed(items: $0, cursorKnown: cursor != nil, isTruncated: feedTruncated) }
     }
 

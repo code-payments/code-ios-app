@@ -127,19 +127,22 @@ final class AccessKeyPaymentHolds {
     @ObservationIgnored private var readRetryTask: Task<Void, Never>?
     @ObservationIgnored private let readRetries: Int
     @ObservationIgnored private let readRetryDelay: TimeInterval
+    @ObservationIgnored private let checkCallTimeout: TimeInterval
+    @ObservationIgnored private var owedCheckTask: Task<Void, Never>?
     @ObservationIgnored private var isChecking = false
     @ObservationIgnored private var attempting: Set<Data> = []
 
     /// Loads `account`'s holds from `store`, so a hold written before a kill holds again at launch;
     /// a failed read is retried `readRetries` times `readRetryDelay` seconds apart, then read as no
-    /// holds.
+    /// holds. Each end-of-hold server read gives up after `checkCallTimeout` seconds.
     init(
         account: PublicKey,
         store: any AccessKeyHoldStoring,
         now: @escaping () -> Date,
         sleep: @escaping (TimeInterval) async -> Void,
         readRetries: Int = 3,
-        readRetryDelay: TimeInterval = 2
+        readRetryDelay: TimeInterval = 2,
+        checkCallTimeout: TimeInterval = 30
     ) {
         self.account = account.base58
         self.store = store
@@ -147,6 +150,7 @@ final class AccessKeyPaymentHolds {
         self.sleep = sleep
         self.readRetries = readRetries
         self.readRetryDelay = readRetryDelay
+        self.checkCallTimeout = checkCallTimeout
         self.isUnread = true
         readStoredHolds()
         if isUnread {
@@ -381,21 +385,60 @@ final class AccessKeyPaymentHolds {
         }
     }
 
+    // A check owed while the app stays in the foreground runs again at the cap, so a server that
+    // keeps failing can't hold the account past it.
+    private func scheduleOwedCheck(at cap: Date) {
+        owedCheckTask?.cancel()
+        let delay = max(1, cap.timeIntervalSince(now()))
+        owedCheckTask = Task { [weak self, sleep] in
+            await sleep(delay)
+            guard !Task.isCancelled, let self else { return }
+            owedCheckTask = nil
+            if checkTask == nil {
+                await runCheck()
+            }
+        }
+    }
+
+    // Unstructured, so a call that never answers is left running instead of awaited; either way
+    // the check goes on after `checkCallTimeout`.
+    private func withinCheckTimeout<T: Sendable>(
+        _ call: @escaping @MainActor (any AccessKeyHoldServing) async -> T?
+    ) async -> T? {
+        guard let server else { return nil }
+        let once = ResumeOnce<T?>()
+        return await withCheckedContinuation { continuation in
+            once.continuation = continuation
+            let timeout = Task { @MainActor [sleep, checkCallTimeout] in
+                await sleep(checkCallTimeout)
+                once.resume(nil)
+            }
+            Task { @MainActor in
+                let value = await call(server)
+                timeout.cancel()
+                once.resume(value)
+            }
+        }
+    }
+
     private func cancelCheck() {
         checkTask?.cancel()
         checkTask = nil
     }
 
     /// Reads the feed after the oldest hold's cursor and the balances from the server; the holds
-    /// are deleted only once the result is written, and a failed read leaves the check owed.
+    /// are deleted only once the result is written. A failed or timed-out read leaves the check
+    /// owed until 1 hour after the latest anchor, when the holds are deleted without a result.
     private func runCheck() async {
         guard !isChecking, isAwaitingCheck, let oldest = holds.min(by: { $0.start < $1.start }) else { return }
         isChecking = true
         defer { isChecking = false }
+        owedCheckTask?.cancel()
+        owedCheckTask = nil
         let snapshot = holds
         let cursor = oldest.cursor.flatMap { try? PublicKey(base58: $0) }
-        let feed = await server?.feed(after: cursor)
-        let balances = await server?.balances()
+        let feed = await withinCheckTimeout { await $0.feed(after: cursor) }
+        let balances = await withinCheckTimeout { await $0.balances() }
         // A hold began or reopened during the reads; its own check follows when it resolves.
         guard holds == snapshot else { return }
         // A feed cut off at the page cap may hide a receipt, so the check errs toward the prompt.
@@ -411,7 +454,14 @@ final class AccessKeyPaymentHolds {
                 "feedRead": "\(feed != nil)",
                 "balancesRead": "\(balances != nil)",
             ])
-            return
+            let cap = (snapshot.map(\.anchor).max() ?? oldest.anchor).addingTimeInterval(AccessKeyFunding.holdCap)
+            guard now() >= cap else {
+                scheduleOwedCheck(at: cap)
+                return
+            }
+            logger.warning("Cleared Access Key holds with an owed check at the cap", metadata: [
+                "holds": "\(snapshot.count)",
+            ])
         case .eligible:
             onEligible()
         case .notEligible:
@@ -493,5 +543,16 @@ final class AccessKeyPaymentHolds {
             holds.append(hold)
         }
         store.setAccessKeyHold(hold)
+    }
+}
+
+/// Resumes a continuation with the first value given and ignores the rest.
+@MainActor
+private final class ResumeOnce<T: Sendable> {
+    var continuation: CheckedContinuation<T, Never>?
+
+    func resume(_ value: T) {
+        continuation?.resume(returning: value)
+        continuation = nil
     }
 }
