@@ -12,37 +12,29 @@ import FlipcashStore
 
 nonisolated private let logger = Logger(label: "flipcash.group-list-search")
 
-/// Which listed rows a Groups list query keeps, and the message line a row shows when only a message matched.
+/// What a Groups list query finds among the listed chats: the chats it names, and the messages it matches.
 nonisolated enum GroupListSearch {
 
-    /// A listed row the query kept, with the message that matched when nothing else did.
-    struct Match: Equatable {
-        let conversation: Conversation
-        let messageHit: ChatSearchMessageHit?
-    }
-
-    /// The rows of `listed` that `query` matches by name or by a message in `messageHits`, in the order given.
-    static func filter(
+    /// The chats of `listed` whose `names` match `query`, in the order given.
+    static func chats(
         _ listed: [Conversation],
         query: String,
-        names: (Conversation) -> [String],
-        messageHits: [ConversationID: ChatSearchMessageHit]
-    ) -> [Match] {
-        listed.compactMap { conversation in
-            if names(conversation).contains(where: { ChatSearchQuery.matches($0, query) }) {
-                return Match(conversation: conversation, messageHit: nil)
-            }
-            return messageHits[conversation.id].map { Match(conversation: conversation, messageHit: $0) }
+        names: (Conversation) -> [String]
+    ) -> [Conversation] {
+        listed.filter { conversation in
+            names(conversation).contains { ChatSearchQuery.matches($0, query) }
         }
     }
 
-    /// Each chat's newest message containing `query`, from `messages` sorted newest first.
-    static func newestHits(in messages: [SearchableMessage], query: String) -> [ConversationID: ChatSearchMessageHit] {
-        var hits: [ConversationID: ChatSearchMessageHit] = [:]
-        for hit in ChatSearchMessages.hits(in: messages, query: query) where hits[hit.conversationID] == nil {
-            hits[hit.conversationID] = hit
-        }
-        return hits
+    /// The hits that sit in one of the `listed` chats, in the order given.
+    static func messageHits(_ hits: [ChatSearchMessageHit], in listed: [Conversation]) -> [ChatSearchMessageHit] {
+        let ids = Set(listed.map(\.id))
+        return hits.filter { ids.contains($0.conversationID) }
+    }
+
+    /// Every message in `messages` containing `query`, newest first.
+    static func hits(in messages: [SearchableMessage], query: String) -> [ChatSearchMessageHit] {
+        ChatSearchMessages.hits(in: messages, query: query).sorted { $0.date > $1.date }
     }
 
     /// The names and handles of a chat's members and of its `senders`, the viewer left out.
@@ -70,8 +62,11 @@ nonisolated enum GroupListSearch {
 
     /// A message hit's line on its row: its author, where the preview would name one, and the text around the match.
     struct Snippet: Equatable {
+        /// Who wrote the message, or nil where the preview names no one.
         let author: String?
+        /// The message text, trimmed to sit around the match.
         let text: String
+        /// What was searched for.
         let query: String
 
         /// Where `query` first matches in `text`, for the row to set apart.
@@ -135,10 +130,10 @@ final class GroupListSearchModel {
     /// The query to filter by, or nil when the field is blank and the full list shows.
     var normalizedQuery: String? { ChatSearchQuery.normalized(query) }
 
-    /// The newest matching message per chat for the current query, or the earlier query's hits that still match until its scan lands.
-    var messageHits: [ConversationID: ChatSearchMessageHit] {
-        guard let query = normalizedQuery else { return [:] }
-        return hitsQuery == query ? hits : hits.filter { ChatSearchQuery.matches($0.value.text, query) }
+    /// The messages matching the current query, newest first, or the earlier query's hits that still match until its scan lands.
+    var messageHits: [ChatSearchMessageHit] {
+        guard let query = normalizedQuery else { return [] }
+        return hitsQuery == query ? hits : hits.filter { ChatSearchQuery.matches($0.text, query) }
     }
 
     /// Whether the message hits are in for the current query, so "No Results" never shows early.
@@ -151,7 +146,7 @@ final class GroupListSearchModel {
 
     private var hasLoaded = false
 
-    private var hits: [ConversationID: ChatSearchMessageHit] = [:]
+    private var hits: [ChatSearchMessageHit] = []
     /// The query `hits` were found for, so hits from an earlier query never pass for this one.
     private var hitsQuery: String?
 
@@ -181,7 +176,7 @@ final class GroupListSearchModel {
             // Found here rather than in a task, so the read never shows as settled with no hits yet.
             self.hitsTask?.cancel()
             if let query = self.normalizedQuery {
-                self.hits = GroupListSearch.newestHits(in: self.messages, query: query)
+                self.hits = GroupListSearch.hits(in: self.messages, query: query)
                 self.hitsQuery = query
             }
         }
@@ -196,14 +191,14 @@ final class GroupListSearchModel {
         messages = []
         senders = [:]
         hasLoaded = false
-        hits = [:]
+        hits = []
         hitsQuery = nil
     }
 
     private func scheduleHits(debounce: Bool = true) {
         hitsTask?.cancel()
         guard let query = normalizedQuery else {
-            hits = [:]
+            hits = []
             hitsQuery = nil
             return
         }
@@ -212,8 +207,34 @@ final class GroupListSearchModel {
                 try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled, let self else { return }
-            self.hits = GroupListSearch.newestHits(in: self.messages, query: query)
+            self.hits = GroupListSearch.hits(in: self.messages, query: query)
             self.hitsQuery = query
         }
+    }
+}
+
+/// Where the Groups list's top sits while a search hides the bar, so the field moves with the bar
+/// rather than when the bar's inset lands one layout pass later.
+@MainActor
+@Observable
+final class GroupListSearchChrome {
+
+    /// Whether the bar is out of the way for a search.
+    private(set) var hidesBar = false
+    /// The top inset the list lays out from, nil until first measured.
+    private(set) var topInset: CGFloat?
+    /// The live top inset last seen with the bar shown (false) and hidden (true).
+    private var measured: [Bool: CGFloat] = [:]
+
+    /// Shows or hides the bar, moving the top in the same change when the inset there is known.
+    func setHidesBar(_ hides: Bool) {
+        hidesBar = hides
+        if let inset = measured[hides] { topInset = inset }
+    }
+
+    /// Records the live top inset for the bar's current state and moves the top to it.
+    func measure(_ inset: CGFloat) {
+        measured[hidesBar] = inset
+        topInset = inset
     }
 }

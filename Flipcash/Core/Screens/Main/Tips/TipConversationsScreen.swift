@@ -39,6 +39,8 @@ struct TipConversationsScreen: View {
 
     /// Whether a search is open: the field focused, or holding a query after the keyboard went down.
     private var isSearching: Bool { isSearchFocused || !search.query.isEmpty }
+    /// The bar and the list's top for a search, moved together inside one animation.
+    @State private var searchChrome = GroupListSearchChrome()
 
     /// The projection once per body pass: rows, the Archived row and the badge agree.
     private var projection: ChatListProjection<ConversationID> {
@@ -60,9 +62,8 @@ struct TipConversationsScreen: View {
         let nothingAtAll = projection.main.isEmpty && !projection.archivedRowVisible
         let query = search.normalizedQuery
         // Only the listed rows are searched: archived chats stay behind the Archived row.
-        let matches: [GroupListSearch.Match] = query.map { query in
-            GroupListSearch.filter(conversations, query: query, names: searchNames, messageHits: search.messageHits)
-        } ?? conversations.map { GroupListSearch.Match(conversation: $0, messageHit: nil) }
+        let chatMatches = query.map { GroupListSearch.chats(conversations, query: $0, names: searchNames) } ?? []
+        let messageMatches = query == nil ? [] : GroupListSearch.messageHits(search.messageHits, in: conversations)
 
         Background(color: .backgroundMain) {
             if nothingAtAll {
@@ -85,71 +86,100 @@ struct TipConversationsScreen: View {
                 }
             } else {
                 List {
-                        // The first row, so it scrolls away with the chats.
-                        if showsNotificationsCard, !isSelecting {
-                            NotificationsOffCard(model: notificationsCard)
-                                .listRowInsets(Self.notificationsCardInsets)
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
+                        if let query {
+                            searchResults(
+                                chats: chatMatches,
+                                messages: messageMatches,
+                                in: conversations,
+                                query: query
+                            )
+                        } else {
+                            Section {
+                                // The first row, so it scrolls away with the chats.
+                                if showsNotificationsCard, !isSelecting {
+                                    NotificationsOffCard(model: notificationsCard)
+                                        .listRowInsets(Self.notificationsCardInsets)
+                                        .listRowSeparator(.hidden)
+                                        .listRowBackground(Color.clear)
+                                }
+                                if projection.archivedRowVisible {
+                                    ArchivedRow(count: projection.archivedRowCount) {
+                                        // As in ``openChat(_:)``: down first, or the keyboard returns over the list.
+                                        isSearchFocused = false
+                                        router.push(.archivedChats)
+                                    }
+                                    .listRowSeparator(.hidden, edges: .top)
+                                    .listRowBackground(Color.clear)
+                                }
+                                ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
+                                    TipConversationRow(
+                                        conversation: conversation,
+                                        selection: isSelecting ? selection.selected.contains(conversation.id) : nil
+                                    ) {
+                                        if isSelecting {
+                                            selection.toggle(conversation.id)
+                                        } else {
+                                            openChat(conversation.id)
+                                        }
+                                    }
+                                    // The tap closure is new on every pass; comparing the row's data instead
+                                    // keeps a list update from redrawing rows that didn't change.
+                                    .equatable()
+                                    // Separators divide rows from each other; the first
+                                    // row's leading one just draws a line under the bar.
+                                    .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        if !isSelecting {
+                                            // First is outermost and takes the full swipe: Archive, the
+                                            // action that takes the row out of the list.
+                                            archiveAction(for: conversation)
+                                            muteAction(for: conversation)
+                                        }
+                                    }
+                                    .chatRowActions(
+                                        for: conversation,
+                                        in: .main,
+                                        isEnabled: !isSelecting,
+                                        onMute: { muteTarget = MuteTarget(ids: [conversation.id]) },
+                                        onArchive: { archive([conversation.id]) },
+                                        // The shell has no "…" menu, so a row's long press is its way in.
+                                        onSelect: { setSelecting(true, picking: conversation.id) }
+                                    )
+                                }
+                            }
                         }
-                        // With every chat archived there is nothing here to search.
-                        if !conversations.isEmpty {
+                    }
+                    // Outside the list, so results replacing the rows never rebuild the field and
+                    // take its keyboard, and it stays on top while results scroll.
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        // With every chat archived there is nothing here to search. The `.tips` sheet
+                        // keeps its own search button instead.
+                        if !conversations.isEmpty, !showsSearchButton {
                             GroupListSearchField(
                                 query: $search.query,
                                 isFocused: $isSearchFocused,
-                                isSearching: isSearching,
+                                isSearching: searchChrome.hidesBar,
                                 onCancel: endSearch
                             )
                             .disabled(isSelecting)
-                            .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 8)
+                            .background(Color.backgroundMain)
                         }
-                        if projection.archivedRowVisible, query == nil {
-                            ArchivedRow(count: projection.archivedRowCount) {
-                                router.push(.archivedChats)
-                            }
-                            .listRowSeparator(.hidden, edges: .top)
-                            .listRowBackground(Color.clear)
+                    }
+                    // The top comes from `searchChrome` rather than the live inset, which a search's
+                    // bar hide changes in one pass while the bar itself is still sliding.
+                    .padding(.top, searchChrome.topInset ?? 0)
+                    .ignoresSafeArea(.container, edges: searchChrome.topInset == nil ? [] : .top)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.safeAreaInsets.top
+                    } action: { inset in
+                        guard searchChrome.topInset != nil else {
+                            searchChrome.measure(inset)
+                            return
                         }
-                        ForEach(Array(matches.enumerated()), id: \.element.conversation.id) { index, match in
-                            let conversation = match.conversation
-                            TipConversationRow(
-                                conversation: conversation,
-                                selection: isSelecting ? selection.selected.contains(conversation.id) : nil,
-                                searchSnippet: query.flatMap { query in
-                                    match.messageHit.map { snippet(for: $0, in: conversation, query: query) }
-                                }
-                            ) {
-                                if isSelecting {
-                                    selection.toggle(conversation.id)
-                                } else {
-                                    open(match)
-                                }
-                            }
-                            // The tap closure is new on every pass; comparing the row's data instead
-                            // keeps a list update from redrawing rows that didn't change.
-                            .equatable()
-                            // Separators divide rows from each other; the first
-                            // row's leading one just draws a line under the bar.
-                            .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                if !isSelecting {
-                                    // First is outermost and takes the full swipe: Archive, the
-                                    // action that takes the row out of the list.
-                                    archiveAction(for: conversation)
-                                    muteAction(for: conversation)
-                                }
-                            }
-                            .chatRowActions(
-                                for: conversation,
-                                in: .main,
-                                isEnabled: !isSelecting,
-                                onMute: { muteTarget = MuteTarget(ids: [conversation.id]) },
-                                onArchive: { archive([conversation.id]) },
-                                // The shell has no "…" menu, so a row's long press is its way in.
-                                onSelect: { setSelecting(true, picking: conversation.id) }
-                            )
+                        withAnimation(GroupListSearchMotion.animation(opening: searchChrome.hidesBar, reduceMotion: reduceMotion)) {
+                            searchChrome.measure(inset)
                         }
                     }
                     .animation(.easeInOut(duration: 0.2), value: isSelecting)
@@ -196,7 +226,7 @@ struct TipConversationsScreen: View {
                         // Over the List rather than a row in it, so it centres in the whole screen.
                         // Over rather than instead of the List, too, so the field keeps its focus.
                         if query != nil {
-                            if matches.isEmpty, search.isSettled {
+                            if chatMatches.isEmpty, messageMatches.isEmpty, search.isSettled {
                                 SearchResultsUnavailableView(searchText: search.query)
                                     .allowsHitTesting(false)
                             }
@@ -220,6 +250,13 @@ struct TipConversationsScreen: View {
         .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : "Groups")
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: isSelecting ? nil : .title)
+        // A search takes the screen: the title and its buttons give way, and the field rises to the top.
+        .toolbar(searchChrome.hidesBar ? .hidden : .automatic, for: .navigationBar)
+        .onChange(of: isSearching) { _, isSearching in
+            withAnimation(GroupListSearchMotion.animation(opening: isSearching, reduceMotion: reduceMotion)) {
+                searchChrome.setHidesBar(isSearching)
+            }
+        }
         // An archived or left chat drops out of the picks, so no action reaches a chat no longer listed.
         .onChange(of: conversationController.chatListProjection.main) { _, ids in
             selection.retain(Set(ids))
@@ -249,7 +286,7 @@ struct TipConversationsScreen: View {
                         .foregroundStyle(Color.textMain)
                         .accessibilityIdentifier("chat-select-done")
                 }
-            } else {
+            } else if !searchChrome.hidesBar {
                 toolbarTrailingItems
             }
         }
@@ -353,9 +390,10 @@ struct TipConversationsScreen: View {
     }
 
     /// Enters or leaves select mode, cross-fading the tab bar and the capsules in one animation.
-    /// Entering from a row's long press picks that row in the same transaction.
+    /// Entering from a row's long press picks that row in the same transaction, and ends any search,
+    /// whose hidden bar would otherwise take select mode's Done with it.
     private func setSelecting(_ isOn: Bool, picking picked: ConversationID? = nil) {
-        if isOn { isSearchFocused = false }
+        if isOn { endSearch() }
         let animation: Animation = reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.4, bounce: 0.15)
         withAnimation(animation) {
             if isOn {
@@ -435,16 +473,62 @@ struct TipConversationsScreen: View {
         )
     }
 
-    /// Opens a row: at the matched message for a message hit, else at the chat's bottom. The
-    /// keyboard goes down first, or UIKit restores the field's focus on the way back while the chat
-    /// is still on top, and the keyboard comes back over the list.
-    private func open(_ match: GroupListSearch.Match) {
-        isSearchFocused = false
-        if let hit = match.messageHit {
-            router.push(.chatMessage(hit.conversationID, MessageLanding(messageID: hit.messageID, returnTo: nil)))
-        } else {
-            router.push(.tipConversation(match.conversation.id))
+    /// A query's results: the chats it names, then every message it matches, newest first.
+    @ViewBuilder
+    private func searchResults(
+        chats: [Conversation],
+        messages: [ChatSearchMessageHit],
+        in listed: [Conversation],
+        query: String
+    ) -> some View {
+        if !chats.isEmpty {
+            searchResultsHeader("Chats")
+            ForEach(Array(chats.enumerated()), id: \.element.id) { index, conversation in
+                TipConversationRow(conversation: conversation) {
+                    openChat(conversation.id)
+                }
+                .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+            }
         }
+        if !messages.isEmpty {
+            let byID = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            searchResultsHeader("Messages")
+            ForEach(Array(messages.enumerated()), id: \.element.id) { index, hit in
+                if let conversation = byID[hit.conversationID] {
+                    GroupListMessageRow(
+                        hit: hit,
+                        conversation: conversation,
+                        snippet: snippet(for: hit, in: conversation, query: query)
+                    ) {
+                        openMessage(hit)
+                    }
+                    .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                }
+            }
+        }
+    }
+
+    private func searchResultsHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.appTextMedium)
+            .foregroundStyle(Color.textSecondary)
+            .accessibilityAddTraits(.isHeader)
+            .listRowInsets(EdgeInsets(top: 16, leading: 20, bottom: 8, trailing: 20))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+
+    /// Opens a chat at its bottom. The keyboard goes down first, or UIKit restores the field's
+    /// focus on the way back while the chat is still on top, and the keyboard comes back over the list.
+    private func openChat(_ id: ConversationID) {
+        isSearchFocused = false
+        router.push(.tipConversation(id))
+    }
+
+    /// Opens a chat at the message a search found, putting the keyboard down first as ``openChat(_:)`` does.
+    private func openMessage(_ hit: ChatSearchMessageHit) {
+        isSearchFocused = false
+        router.push(.chatMessage(hit.conversationID, MessageLanding(messageID: hit.messageID, returnTo: nil)))
     }
 
     /// The picks, in list order, limited to rows still listed.
@@ -653,9 +737,6 @@ struct TipConversationRow: View {
     let conversation: Conversation
     /// Select mode: nil outside it; otherwise whether the row is picked.
     var selection: Bool? = nil
-    /// The matched message, shown in place of the last-message preview while a search keeps the row
-    /// for a message alone.
-    var searchSnippet: GroupListSearch.Snippet? = nil
     let onTap: () -> Void
 
     @Environment(ConversationController.self) private var conversationController
@@ -685,8 +766,7 @@ struct TipConversationRow: View {
         let joinRequests = ChatRowJoinRequests(conversationController.joinRequests(for: conversation.id))
         let hasUnreadMessages = conversationController.hasUnreadMessages(conversation)
         let unreadMessageCount = hasUnreadMessages ? conversationController.unreadCount(for: conversation) : nil
-        // A search snippet always follows a request line: it is why the row is in the results.
-        let subtitle = joinRequests.subtitle(preview: self.subtitle, hasUnreadMessages: hasUnreadMessages || searchSnippet != nil)
+        let subtitle = joinRequests.subtitle(preview: self.subtitle, hasUnreadMessages: hasUnreadMessages)
         // Marked unread counts only when nothing is unread: it draws the dot when no request adds a
         // number, and a real unread count still goes to VoiceOver.
         let isMarkedUnread = !hasUnreadMessages && conversationController.isMarkedUnread(conversation.id)
@@ -715,12 +795,8 @@ struct TipConversationRow: View {
             accessoryPlacement: .titleLine,
             mute: conversation.viewerState?.mute,
             selection: selection,
-            animatesSubtitle: searchSnippet == nil,
             accessibilityLabel: accessibilityLabel(
                 title: title,
-                searchSnippet: searchSnippet.map { snippet in
-                    snippet.author.map { "\($0): \(snippet.text)" } ?? snippet.text
-                },
                 joinRequests: joinRequests.line,
                 hasUnreadMessages: hasUnreadMessages || isMarkedUnread,
                 unreadMessageCount: unreadMessageCount,
@@ -775,18 +851,6 @@ struct TipConversationRow: View {
     /// loading. Only a chat that never had a message gets the placeholder — a last message the preview
     /// declines to quote (a tombstone, an empty body) is not nothing, so it leaves the line off.
     private var subtitle: AttributedString? {
-        if let searchSnippet {
-            let emphasis = AppFont.appTextSmall.font(at: dynamicTypeSize)
-            var text = AttributedString(searchSnippet.text)
-            if let match = searchSnippet.match,
-               let range = Range(NSRange(match, in: searchSnippet.text), in: text) {
-                text[range].font = emphasis
-            }
-            guard let author = searchSnippet.author else { return text }
-            var name = AttributedString("\(author): ")
-            name.font = emphasis
-            return name + text
-        }
         let knownAuthors = sessionContainer.knownAuthors.snapshot
         if let preview = conversationController.lastMessagePreview(
             for: conversation,
@@ -857,13 +921,12 @@ struct TipConversationRow: View {
     /// The row reads as one element, so the bell's own label is discarded — it has to be said here.
     private func accessibilityLabel(
         title: String,
-        searchSnippet: String?,
         joinRequests: String?,
         hasUnreadMessages: Bool,
         unreadMessageCount: Int?,
         isMuted: Bool
     ) -> String {
-        [title, searchSnippet, joinRequests, hasUnreadMessages ? unreadLabel(count: unreadMessageCount) : nil, isMuted ? "muted" : nil]
+        [title, joinRequests, hasUnreadMessages ? unreadLabel(count: unreadMessageCount) : nil, isMuted ? "muted" : nil]
             .compactMap { $0 }
             .joined(separator: ", ")
     }

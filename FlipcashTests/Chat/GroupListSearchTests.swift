@@ -84,62 +84,73 @@ struct GroupListSearchTests {
         id == carol ? "Carol" : nil
     }
 
-    /// What the screen does: match on the chat's name and its people.
-    private func search(_ listed: [Conversation], _ query: String) -> [GroupListSearch.Match] {
+    /// What the screen does: match chats on their name and their people.
+    private func chats(_ listed: [Conversation], _ query: String) -> [ConversationID] {
         let senders = GroupListSearch.senders(in: messages)
-        return GroupListSearch.filter(
-            listed,
-            query: query,
-            names: { conversation in
-                [conversation.title ?? ""] + GroupListSearch.people(
-                    in: conversation,
-                    selfUserID: me,
-                    senders: senders[conversation.id] ?? [],
-                    knownName: knownName
-                )
-            },
-            messageHits: GroupListSearch.newestHits(in: messages, query: query)
-        )
+        return GroupListSearch.chats(listed, query: query) { conversation in
+            [conversation.title ?? ""] + GroupListSearch.people(
+                in: conversation,
+                selfUserID: me,
+                senders: senders[conversation.id] ?? [],
+                knownName: knownName
+            )
+        }.map(\.id)
     }
 
-    // MARK: - Filtering
+    /// What the screen does: the matching messages in listed chats.
+    private func messageIDs(_ listed: [Conversation], _ query: String, in stored: [SearchableMessage]? = nil) -> [MessageID] {
+        let hits = GroupListSearch.hits(in: stored ?? messages, query: query)
+        return GroupListSearch.messageHits(hits, in: listed).map(\.messageID)
+    }
 
-    @Test("A query matching a chat's name keeps that row, with no message line")
+    // MARK: - Chats
+
+    @Test("A query matching a chat's name finds that chat")
     func matchesGroupName() {
-        let matches = search([hiking, bookClub], "book")
-        #expect(matches.map(\.conversation.id) == [bookClubID])
-        #expect(matches.first?.messageHit == nil)
+        #expect(chats([hiking, bookClub], "book") == [bookClubID])
     }
 
-    @Test("A query matching a member's name or handle keeps the row")
+    @Test("A query matching a member's name or handle finds the chat")
     func matchesMember() {
-        #expect(search([hiking, bookClub], "ALICE").map(\.conversation.id) == [hikingID])
-        #expect(search([hiking, bookClub], "alicew").map(\.conversation.id) == [hikingID])
+        #expect(chats([hiking, bookClub], "ALICE") == [hikingID])
+        #expect(chats([hiking, bookClub], "alicew") == [hikingID])
     }
 
     @Test("A sender outside the roster subset is found by the name the directory gives them")
     func matchesSenderOutsideRoster() {
-        #expect(search([hiking, bookClub], "carol").map(\.conversation.id) == [bookClubID])
+        #expect(chats([hiking, bookClub], "carol") == [bookClubID])
     }
 
     @Test("The viewer's own name matches nothing, or every group would")
     func viewerNameMatchesNothing() {
-        #expect(search([hiking, bookClub], "Brandon").isEmpty)
+        #expect(chats([hiking, bookClub], "Brandon").isEmpty)
     }
 
-    @Test("A query matching only a message keeps the row with that chat's newest matching message")
-    func matchesMessage() {
-        let matches = search([hiking, bookClub], "trailhead")
-        #expect(matches.map(\.conversation.id) == [hikingID])
-        #expect(matches.first?.messageHit?.messageID == MessageID(value: 6))
+    @Test("Chats keep the list's order")
+    func keepsListOrder() {
+        #expect(chats([bookClub, hiking], "c") == [bookClubID, hikingID])
     }
 
-    @Test("A query matching nothing keeps no rows")
+    // MARK: - Messages
+
+    @Test("Every matching message is found, one each, newest first, and a message alone does not make a chat match")
+    func matchesEveryMessage() {
+        #expect(messageIDs([hiking, bookClub], "trailhead") == [MessageID(value: 6), MessageID(value: 4)])
+        #expect(chats([hiking, bookClub], "trailhead").isEmpty)
+    }
+
+    @Test("Messages come newest first whatever order they are read in")
+    func messagesNewestFirst() {
+        #expect(messageIDs([hiking, bookClub], "trailhead", in: messages.reversed()) == [MessageID(value: 6), MessageID(value: 4)])
+    }
+
+    @Test("A query matching nothing finds nothing")
     func noMatch() {
-        #expect(search([hiking, bookClub], "zzzq").isEmpty)
+        #expect(chats([hiking, bookClub], "zzzq").isEmpty)
+        #expect(messageIDs([hiking, bookClub], "zzzq").isEmpty)
     }
 
-    @Test("Archived chats are not searched, even when their messages match")
+    @Test("Archived chats are not searched, by name or by message")
     func archivedExcluded() {
         let conversations = [hiking, bookClub, archived]
         let projection = ChatListProjection.project(conversations.map { conversation in
@@ -155,26 +166,19 @@ struct GroupListSearchTests {
         })
         let listed = projection.main.compactMap { id in conversations.first { $0.id == id } }
 
-        #expect(search(listed, "photos").isEmpty)
-        #expect(search(listed, "Old Trip").isEmpty)
-        #expect(search(listed, "bob").map(\.conversation.id) == [bookClubID])
-    }
-
-    @Test("Rows keep the list's order")
-    func keepsListOrder() {
-        let matches = search([bookClub, hiking], "c")
-        #expect(matches.map(\.conversation.id) == [bookClubID, hikingID])
+        #expect(messageIDs(listed, "photos").isEmpty)
+        #expect(chats(listed, "Old Trip").isEmpty)
+        #expect(chats(listed, "bob") == [bookClubID])
     }
 
     // MARK: - Snippet
 
     @Test("A message line names its group sender, or You for the viewer")
     func snippetAuthor() throws {
-        let hits = GroupListSearch.newestHits(in: messages, query: "snacks")
-        let mine = try #require(hits[hikingID])
+        let mine = try #require(GroupListSearch.hits(in: messages, query: "snacks").first)
         #expect(GroupListSearch.snippet(for: mine, in: hiking, query: "snacks", selfUserID: me, knownName: knownName).author == "You")
 
-        let carols = try #require(GroupListSearch.newestHits(in: messages, query: "dune")[bookClubID])
+        let carols = try #require(GroupListSearch.hits(in: messages, query: "dune").first)
         #expect(GroupListSearch.snippet(for: carols, in: bookClub, query: "dune", selfUserID: me, knownName: knownName).author == "Carol")
     }
 
@@ -205,18 +209,18 @@ struct GroupListSearchTests {
         model.begin(loading: { stored })
         model.query = "trail"
         try await waitUntil { model.isSettled }
-        #expect(model.messageHits[hikingID] != nil)
+        #expect(model.messageHits.contains { $0.conversationID == hikingID })
 
-        // Typing on: the row matched by a message stays put instead of blinking out.
+        // Typing on: a message that still matches stays put instead of blinking out.
         model.query = "trailhead"
         #expect(!model.isSettled)
-        #expect(Set(model.messageHits.keys) == [hikingID, archivedID])
+        #expect(Set(model.messageHits.map(\.conversationID)) == [hikingID, archivedID])
 
         model.query = "dune"
         #expect(model.messageHits.isEmpty)
         #expect(!model.isSettled)
         try await waitUntil { model.isSettled }
-        #expect(Set(model.messageHits.keys) == [bookClubID])
+        #expect(Set(model.messageHits.map(\.conversationID)) == [bookClubID])
     }
 
     @Test("Ending a search clears the query and the messages read for it")
@@ -269,8 +273,8 @@ struct GroupListSearchTests {
 
         let newer = stored + [text(900, "bring the lantern", in: bookClubID, from: bob)]
         model.begin(loading: { newer })
-        try await waitUntil { model.messageHits[bookClubID] != nil }
-        #expect(model.messageHits[bookClubID]?.messageID == MessageID(value: 900))
+        try await waitUntil { !model.messageHits.isEmpty }
+        #expect(model.messageHits.map(\.messageID) == [MessageID(value: 900)])
     }
 
     @Test("A failed read keeps the earlier messages")
@@ -280,12 +284,12 @@ struct GroupListSearchTests {
         model.begin(loading: { stored })
         model.query = "dune"
         try await waitUntil { model.isSettled }
-        #expect(Set(model.messageHits.keys) == [bookClubID])
+        #expect(Set(model.messageHits.map(\.conversationID)) == [bookClubID])
 
         model.begin(loading: { throw CancellationError() })
         try await Task.sleep(for: .milliseconds(300))
         #expect(model.isSettled)
-        #expect(Set(model.messageHits.keys) == [bookClubID])
+        #expect(Set(model.messageHits.map(\.conversationID)) == [bookClubID])
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
@@ -293,5 +297,60 @@ struct GroupListSearchTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(condition())
+    }
+}
+
+@MainActor
+@Suite("Groups list search chrome")
+struct GroupListSearchChromeTests {
+
+    @Test("Before any measurement the top is unknown, so the list keeps its own safe area")
+    func unmeasured() {
+        let chrome = GroupListSearchChrome()
+        #expect(chrome.topInset == nil)
+        #expect(chrome.hidesBar == false)
+    }
+
+    @Test("The first search moves the top only once the hidden bar's inset is measured")
+    func firstSearchWaitsForMeasurement() {
+        let chrome = GroupListSearchChrome()
+        chrome.measure(118)
+
+        chrome.setHidesBar(true)
+        #expect(chrome.hidesBar)
+        #expect(chrome.topInset == 118)
+
+        chrome.measure(62)
+        #expect(chrome.topInset == 62)
+    }
+
+    @Test("Once both insets are known, hiding and showing the bar move the top in the same change")
+    func learnedInsetsMoveWithTheBar() {
+        let chrome = GroupListSearchChrome()
+        chrome.measure(118)
+        chrome.setHidesBar(true)
+        chrome.measure(62)
+
+        chrome.setHidesBar(false)
+        #expect(chrome.topInset == 118)
+
+        chrome.setHidesBar(true)
+        #expect(chrome.topInset == 62)
+    }
+
+    @Test("A new measurement replaces the learned inset for the bar's current state only")
+    func measurementUpdatesCurrentState() {
+        let chrome = GroupListSearchChrome()
+        chrome.measure(118)
+        chrome.setHidesBar(true)
+        chrome.measure(62)
+        chrome.setHidesBar(false)
+
+        // Rotation, say: the shown bar's inset changes.
+        chrome.measure(80)
+        chrome.setHidesBar(true)
+        #expect(chrome.topInset == 62)
+        chrome.setHidesBar(false)
+        #expect(chrome.topInset == 80)
     }
 }
