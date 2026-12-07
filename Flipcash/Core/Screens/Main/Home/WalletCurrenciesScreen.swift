@@ -146,6 +146,8 @@ struct WalletCurrenciesScreen: View {
                 shortcutTile(shortcut)
             }
         }
+        // Both tiles take the taller one's height when large text wraps a title.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func shortcutTile(_ shortcut: CurrencyShortcut) -> some View {
@@ -163,8 +165,7 @@ struct WalletCurrenciesScreen: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 96)
+            .frame(maxWidth: .infinity, minHeight: 96, maxHeight: .infinity, alignment: .leading)
             .padding(16)
             .background(Color.fillControl)
             .clipShape(RoundedRectangle(cornerRadius: Metrics.buttonRadius, style: .continuous))
