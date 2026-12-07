@@ -163,18 +163,14 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Money actions
 
-    @Test("6.1 Add Money opens the sheet the wallet's Add Money opens today")
-    func addMoney_matchesToday() {
+    @Test("6.1 Add Money pushes Deposit USDC directly, with no Add Dollars With picker (Q5)")
+    func addMoney_pushesUsdcDeposit() {
         let router = AppRouter()
         router.activeTabStack = .balance
         MoneyAction.addMoney.perform(on: router)
 
-        let today = AppRouter()
-        today.activeTabStack = .balance
-        today.presentAddMoney(.general, source: .balance)
-
-        #expect(router.presentedSheet != nil)
-        #expect(router.presentedSheet == today.presentedSheet)
+        #expect(router[.balance] == Self.path(.moneyDeposit))
+        #expect(router.presentedSheet == nil)
     }
 
     @Test("6.2 Withdraw pushes the withdraw flow the wallet's Withdraw tile pushes today")
@@ -336,7 +332,7 @@ struct GroupMoneyShellSpecTests {
     /// not only drawn transparent, but out of the accessibility tree, where activating its items
     /// still switched tabs.
     @Test(
-        "8.5 flag on: Select from a row swaps the tab bar for the select capsules",
+        "8.5: Select from a row swaps the tab bar for the select capsules",
         arguments: [false, true]
     )
     func groupsList_rowSelectSwapsTabBar(leftAligned: Bool) async throws {
@@ -426,7 +422,7 @@ struct GroupMoneyShellSpecTests {
     /// one title and one control, counting views drawn fully transparent, and draws them as a
     /// switch without the fade leaves them.
     @Test(
-        "8.34 flag on: a switch through the bar fades the title in over the one left, and settles on one title and one control",
+        "8.34: a switch through the bar fades the title in over the one left, and settles on one title and one control",
         arguments: [false, true]
     )
     func barSwitch_fadesTitleAndSettlesOnOne(leftAligned: Bool) async throws {
@@ -454,7 +450,7 @@ struct GroupMoneyShellSpecTests {
     }
 
     @Test(
-        "8.35 flag on: Money and straight back to Groups through the bar ends on Groups' title and Add alone, drawn as without the fade",
+        "8.35: Money and straight back to Groups through the bar ends on Groups' title and Add alone, drawn as without the fade",
         arguments: [false, true]
     )
     func barSwitch_backBeforeTheFadeEndsSettlesOnGroups(leftAligned: Bool) async throws {
@@ -486,7 +482,7 @@ struct GroupMoneyShellSpecTests {
     /// of Money's over it, however soon after the switch that is. Popped without animation at
     /// once, so a frame that mixes the two headers can only come from a fade.
     @Test(
-        "8.36 flag on: through the bar into Groups with a screen pushed, a pop at once shows Groups' header without Money's",
+        "8.36: through the bar into Groups with a screen pushed, a pop at once shows Groups' header without Money's",
         arguments: [false, true]
     )
     func barSwitch_intoPushedStackFadesNothingOnPop(leftAligned: Bool) async throws {
@@ -530,7 +526,7 @@ struct GroupMoneyShellSpecTests {
     /// second the shell keeps the switch, so a frame that mixes the two headers can only come
     /// from a fade.
     @Test(
-        "8.37 flag on: a push and pop on Groups just after a switch into it shows Groups' header without Money's",
+        "8.37: a push and pop on Groups just after a switch into it shows Groups' header without Money's",
         arguments: [false, true]
     )
     func barSwitch_thenPushAndPopFadesNothing(leftAligned: Bool) async throws {
@@ -645,7 +641,7 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Currencies as the card stack
 
-    @Test("8.13a flag on: the Recent Activity header is plain text, and See More sits under the rows")
+    @Test("8.13a: the Recent Activity header is plain text, and See More sits under the rows")
     func moneyActivity_seeMoreUnderRows() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 11)
         defer { window.isHidden = true }
@@ -660,7 +656,7 @@ struct GroupMoneyShellSpecTests {
         #expect(headerButton == nil, "the header still reads as a button")
     }
 
-    @Test("8.13d flag on: with exactly ten rows and nothing behind them, there is no See More")
+    @Test("8.13d: with exactly ten rows and nothing behind them, there is no See More")
     func moneyActivity_noSeeMoreAtTheCap() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 10)
         defer { window.isHidden = true }
@@ -669,7 +665,7 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.element(identified: "recent-activity-see-more", in: window) == nil)
     }
 
-    @Test("8.13e flag on: with a row past the ten listed, See More shows and reads as seeing all activity")
+    @Test("8.13e: with a row past the ten listed, See More shows and reads as seeing all activity")
     func moneyActivity_seeMoreAboveTheCap() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 11)
         defer { window.isHidden = true }
@@ -679,7 +675,7 @@ struct GroupMoneyShellSpecTests {
         #expect(seeMore.accessibilityLabel == MoneyHeaderContent.seeMoreAccessibilityLabel)
     }
 
-    @Test("8.13f flag on: a single row has no See More")
+    @Test("8.13f: a single row has no See More")
     func moneyActivity_noSeeMoreForOneRow() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 1)
         defer { window.isHidden = true }
@@ -688,7 +684,7 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.element(identified: "recent-activity-see-more", in: window) == nil)
     }
 
-    @Test("8.13b flag on: with no activity, there is no See More")
+    @Test("8.13b: with no activity, there is no See More")
     func moneyActivity_noSeeMoreWhenEmpty() async throws {
         let (window, _) = try await Self.hostedMoney(activities: 0)
         defer { window.isHidden = true }
@@ -738,7 +734,7 @@ struct GroupMoneyShellSpecTests {
     }
 
     @Test(
-        "8.16 flag on: a token link while a card is open on the currencies screen opens it on Money, whose tab bar returns on close",
+        "8.16: a token link while a card is open on the currencies screen opens it on Money, whose tab bar returns on close",
         arguments: [false, true]
     )
     func currencies_deepLinkFromOpenCardLandsOnMoney(leftAligned: Bool) async throws {

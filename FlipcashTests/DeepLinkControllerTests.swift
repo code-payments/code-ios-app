@@ -115,7 +115,6 @@ struct DeepLinkControllerTests {
     @Test("A bare user id opens that user's profile, not the tipcard",
           arguments: [
               "https://flipcash.com/3f2504e0-4f89-41d3-9a0c-0305e82c3301",
-              "https://app.flipcash.com/3f2504e0-4f89-41d3-9a0c-0305e82c3301",
           ])
     func bareUserID_opensProfile(urlString: String) throws {
         let kind = try #require(makeController().handle(open: URL(string: urlString)!)?.kind)

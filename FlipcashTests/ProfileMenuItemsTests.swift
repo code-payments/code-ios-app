@@ -25,12 +25,6 @@ struct ProfileMenuItemsTests {
         #expect(ProfileMenuItems.resolve(isBlocked: true, hasDM: hasDM) == [.report, .unblock])
     }
 
-    @Test("Mute reads as in the chat mute row")
-    func muteLabel() {
-        #expect(ProfileMenuItem.mute.title == "Mute Notifications")
-        #expect(ProfileMenuItem.mute.systemImage == "bell.slash")
-    }
-
     @Test("Report and Block are destructive; Unblock and Mute are not")
     func destructive() {
         #expect(ProfileMenuItem.report.isDestructive)

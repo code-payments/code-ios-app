@@ -27,7 +27,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: { await completion.bump() }
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in await completion.bump() }
         )
 
         // Park the first fetch on a continuation so the second start() lands
@@ -72,7 +73,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: { await completion.bump() }
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in await completion.bump() }
         )
 
         await fetcher.setImmediateHandler {
@@ -98,7 +100,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: { await completion.bump() }
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in await completion.bump() }
         )
 
         await fetcher.setImmediateHandler {
@@ -109,6 +112,133 @@ struct UsdcSweepOperationTests {
         #expect(await fetcher.callCount == 1)
         #expect(await swapper.callCount == 1)
         #expect(await completion.value == 1)
+    }
+
+    @Test("onSweepCompleted receives the swept quarks")
+    func start_passesSweptQuarksToCompletion() async throws {
+        let fetcher = MockAccountFetcher()
+        let swept = SweptQuarks()
+
+        let op = UsdcSweepOperation(
+            accountFetcher: fetcher,
+            swapper: MockSwapper(),
+            ownerKeyPair: .mock,
+            dollarsBalance: { 0 },
+            onSweepCompleted: { report in await swept.record(report.quarks) }
+        )
+
+        await fetcher.setImmediateHandler {
+            try AccountInfo(.usdcAtaInfo(quarks: 6_990_000))
+        }
+        await op.start().value
+
+        #expect(await swept.values == [6_990_000])
+    }
+
+    @Test("The report carries the owner and the Dollars read before the swap, not after it")
+    func start_reportsTheBalanceReadBeforeTheSwap() async throws {
+        let fetcher = MockAccountFetcher()
+        let swapper = MockSwapper()
+        let reads = SweptQuarks()
+        let reports = ReportRecorder()
+        let begin = ContinuousClock.now
+
+        let op = UsdcSweepOperation(
+            accountFetcher: fetcher,
+            swapper: swapper,
+            ownerKeyPair: .mock,
+            // Swaps done when the balance is read: zero means the read came first.
+            dollarsBalance: {
+                await reads.record(UInt64(await swapper.callCount))
+                return 2_500_000
+            },
+            onSweepCompleted: { report in await reports.record(report) }
+        )
+
+        await fetcher.setImmediateHandler {
+            try AccountInfo(.usdcAtaInfo(quarks: 6_990_000))
+        }
+        await op.start().value
+
+        #expect(await reads.values == [0])
+        let report = try #require(await reports.values.first)
+        #expect(report.owner == KeyPair.mock.publicKey)
+        #expect(report.quarks == 6_990_000)
+        #expect(report.dollarsBefore == 2_500_000)
+        #expect(report.startedAt >= begin)
+    }
+
+    // MARK: - The Dollars baseline
+
+    @Test("A Dollars balance that can't be read leaves the USDC unswapped, and the next trigger swaps with the balance it reads")
+    func start_withUnreadableDollars_waitsForTheNextTrigger() async throws {
+        let fetcher = MockAccountFetcher()
+        let swapper = MockSwapper()
+        let reports = ReportRecorder()
+        let readings = DollarsReadings([nil, 3_000_000])
+
+        let op = UsdcSweepOperation(
+            accountFetcher: fetcher,
+            swapper: swapper,
+            ownerKeyPair: .mock,
+            dollarsBalance: { await readings.next() },
+            onSweepCompleted: { report in await reports.record(report) }
+        )
+        await fetcher.setImmediateHandler {
+            try AccountInfo(.usdcAtaInfo(quarks: 10_000_000))
+        }
+
+        await op.start().value
+
+        #expect(await swapper.callCount == 0)
+        #expect(await reports.values.isEmpty)
+
+        await op.start().value
+
+        #expect(await swapper.callCount == 1)
+        let report = try #require(await reports.values.first)
+        #expect(report.dollarsBefore == 3_000_000)
+    }
+
+    @Test("Signing out while the Dollars balance is read stops the swap")
+    func start_cancelledDuringTheBalanceRead_skipsTheSwap() async throws {
+        let fetcher = MockAccountFetcher()
+        let swapper = MockSwapper()
+        let completion = Counter()
+        let box = OperationBox()
+
+        let op = UsdcSweepOperation(
+            accountFetcher: fetcher,
+            swapper: swapper,
+            ownerKeyPair: .mock,
+            dollarsBalance: {
+                box.operation?.cancel()
+                return 1_000_000
+            },
+            onSweepCompleted: { _ in await completion.bump() }
+        )
+        box.operation = op
+        await fetcher.setImmediateHandler {
+            try AccountInfo(.usdcAtaInfo(quarks: 10_000_000))
+        }
+
+        await op.start().value
+
+        #expect(await swapper.callCount == 0)
+        #expect(await completion.value == 0)
+    }
+
+    @Test("A refreshed account with no Dollars row reads as zero; a refresh that fails reads as unknown")
+    func dollarsAfterRefresh() async {
+        struct RefreshFailed: Error {}
+
+        let empty = await UsdcSweepOperation.dollarsAfterRefresh(refresh: {}, read: { nil })
+        let held = await UsdcSweepOperation.dollarsAfterRefresh(refresh: {}, read: { 4_000_000 })
+        let failed = await UsdcSweepOperation.dollarsAfterRefresh(refresh: { throw RefreshFailed() }, read: { 4_000_000 })
+
+        #expect(empty == 0)
+        #expect(held == 4_000_000)
+        #expect(failed == nil)
     }
 
     // MARK: - Re-entry after completion
@@ -126,7 +256,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: { await completion.bump() }
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in await completion.bump() }
         )
 
         await fetcher.setImmediateHandler {
@@ -162,7 +293,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: { await completion.bump() }
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in await completion.bump() }
         )
 
         await fetcher.setImmediateHandler {
@@ -192,7 +324,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: { await completion.bump() }
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in await completion.bump() }
         )
 
         await fetcher.setImmediateHandler {
@@ -217,7 +350,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: {}
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in }
         )
 
         await fetcher.setImmediateHandler { nil }
@@ -238,7 +372,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: {}
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in }
         )
 
         // Empty on the first poll, funded on the second — the sweep must fire
@@ -265,7 +400,8 @@ struct UsdcSweepOperationTests {
             accountFetcher: fetcher,
             swapper: swapper,
             ownerKeyPair: .mock,
-            onSweepCompleted: {}
+            dollarsBalance: { 0 },
+            onSweepCompleted: { _ in }
         )
 
         // 3_000 quarks present but the caller requires at least 5_000 — the first
@@ -298,7 +434,7 @@ struct UsdcSweepOperationTests {
         let swapper = MockSwapper()
         await fetcher.setImmediateHandler { try AccountInfo(.usdcAtaInfo(quarks: 10_000)) }
         let sweep = UsdcSweepOperation(
-            accountFetcher: fetcher, swapper: swapper, ownerKeyPair: .mock, timer: timer, onSweepCompleted: {}
+            accountFetcher: fetcher, swapper: swapper, ownerKeyPair: .mock, timer: timer, dollarsBalance: { 0 }, onSweepCompleted: { _ in }
         )
 
         _ = await sweep.sweepUntilConverted(maxAttempts: 1, backoff: .zero)
@@ -318,7 +454,7 @@ struct UsdcSweepOperationTests {
         let swapper = MockSwapper()
         await fetcher.setImmediateHandler { try AccountInfo(.usdcAtaInfo(quarks: 10_000)) }
         let sweep = UsdcSweepOperation(
-            accountFetcher: fetcher, swapper: swapper, ownerKeyPair: .mock, timer: timer, onSweepCompleted: {}
+            accountFetcher: fetcher, swapper: swapper, ownerKeyPair: .mock, timer: timer, dollarsBalance: { 0 }, onSweepCompleted: { _ in }
         )
 
         await sweep.start().value
@@ -337,7 +473,7 @@ struct UsdcSweepOperationTests {
         let fetcher = MockAccountFetcher()
         await fetcher.setImmediateHandler { try AccountInfo(.usdcAtaInfo(quarks: 0)) }
         let sweep = UsdcSweepOperation(
-            accountFetcher: fetcher, swapper: MockSwapper(), ownerKeyPair: .mock, timer: timer, onSweepCompleted: {}
+            accountFetcher: fetcher, swapper: MockSwapper(), ownerKeyPair: .mock, timer: timer, dollarsBalance: { 0 }, onSweepCompleted: { _ in }
         )
 
         await sweep.start().value
@@ -427,9 +563,31 @@ private actor MockSwapper: StatelessSwapping {
     }
 }
 
+private actor SweptQuarks {
+    private(set) var values: [UInt64] = []
+    func record(_ quarks: UInt64) { values.append(quarks) }
+}
+
+private actor ReportRecorder {
+    private(set) var values: [UsdcSweepOperation.Report] = []
+    func record(_ report: UsdcSweepOperation.Report) { values.append(report) }
+}
+
 private actor Counter {
     private(set) var value = 0
     func bump() { value += 1 }
+}
+
+/// Dollars balances a sweep reads, one per read; `nil` is a read that failed.
+private actor DollarsReadings {
+    private var upcoming: [UInt64?]
+    init(_ upcoming: [UInt64?]) { self.upcoming = upcoming }
+    func next() -> UInt64? { upcoming.isEmpty ? nil : upcoming.removeFirst() }
+}
+
+/// Lets a sweep's own closures reach the operation they were passed to.
+private final class OperationBox: @unchecked Sendable {
+    var operation: UsdcSweepOperation?
 }
 
 /// Async one-shot expectation used to coordinate a test's `await` with a

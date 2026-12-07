@@ -53,10 +53,10 @@ struct ConversationBarBottomRowTests {
         )
     }
 
-    @Test("Where the chat takes media, the row holds `+` with the camera and photos")
+    @Test("Where the chat takes media, the row holds `+` with photos and the camera")
     func plus() {
         let row = row()
-        #expect(row.plusItems == [.camera, .photos])
+        #expect(row.plusItems == [.photos, .camera])
         #expect(!row.isEmpty)
     }
 
@@ -82,7 +82,7 @@ struct ConversationBarBottomRowTests {
     func followsTheComposer() throws {
         let composer = ComposerModel()
         let uploader = ChatMediaUploader(blob: MockChatMediaBlobStore())
-        #expect(ConversationBarBottomRow(composer: composer, acceptsMedia: true).plusItems == [.camera, .photos])
+        #expect(ConversationBarBottomRow(composer: composer, acceptsMedia: true).plusItems == [.photos, .camera])
 
         let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).image { _ in }
         for _ in 0..<ComposerModel.maxAttachments {

@@ -93,7 +93,9 @@ struct AddMoneyProcessingScreen: View {
                 swapper: client,
                 ownerKeyPair: session.ownerKeyPair,
                 timer: session.addMoneyTimer,
-                onSweepCompleted: {}
+                // Only `sweepUntilConverted` runs here, and it reads no Dollars baseline.
+                dollarsBalance: { nil },
+                onSweepCompleted: { _ in }
             )
 
             await viewModel.run(settlement: session, timer: session.addMoneyTimer) {

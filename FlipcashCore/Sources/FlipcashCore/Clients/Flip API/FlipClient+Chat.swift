@@ -182,6 +182,14 @@ extension FlipClient {
         }
     }
 
+    /// Starts a DM with `recipient`, proved by the private group `rosterProof` both belong to, and
+    /// returns it; an existing DM comes back as is. `idempotencyKey` follows `startChat`'s rules.
+    public func startDmChat(owner: KeyPair, recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> Conversation {
+        try await withCheckedThrowingContinuation { c in
+            chatService.startDmChat(owner: owner, recipient: recipient, rosterProof: rosterProof, idempotencyKey: idempotencyKey) { c.resume(with: $0) }
+        }
+    }
+
     /// Joins an existing group chat. Fails with `.rulesNotSatisfied` when the caller doesn't meet the
     /// chat's `ConversationRules`.
     public func joinChat(owner: KeyPair, conversationID: ConversationID) async throws -> Conversation {

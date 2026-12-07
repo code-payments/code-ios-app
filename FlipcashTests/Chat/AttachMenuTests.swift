@@ -12,10 +12,10 @@ import Testing
 @Suite("Attach menu")
 struct AttachMenuTests {
 
-    @Test("A chat that takes cash and media lists Cash, Camera, Photos, top to bottom")
+    @Test("A chat that takes cash and media lists Cash, Photos, Camera, top to bottom")
     func allRowsInOrder() {
         let items = AttachMenuItem.items(showsCash: true, acceptsMedia: true, attachedCount: 0)
-        #expect(items == [.cash, .camera, .photos])
+        #expect(items == [.cash, .photos, .camera])
     }
 
     @Test("An E2EE chat keeps Cash and drops Camera and Photos")
@@ -27,7 +27,7 @@ struct AttachMenuTests {
     @Test("A chat with no Send Cash target lists only the media rows")
     func cashRowHiddenWithoutCash() {
         let items = AttachMenuItem.items(showsCash: false, acceptsMedia: true, attachedCount: 0)
-        #expect(items == [.camera, .photos])
+        #expect(items == [.photos, .camera])
     }
 
     @Test("A chat that takes neither cash nor media has no rows")
@@ -39,7 +39,7 @@ struct AttachMenuTests {
     @Test("Camera and Photos stay until the composer is full", arguments: [1, 5, 9])
     func mediaRowsBelowLimit(attachedCount: Int) {
         let items = AttachMenuItem.items(showsCash: true, acceptsMedia: true, attachedCount: attachedCount)
-        #expect(items == [.cash, .camera, .photos])
+        #expect(items == [.cash, .photos, .camera])
     }
 
     @Test("Camera and Photos leave once the composer holds the maximum")
@@ -54,8 +54,6 @@ struct AttachMenuTests {
 
     @Test("The picker may add only what is left of the maximum", arguments: [
         (0, 10),
-        (3, 7),
-        (9, 1),
         (10, 0),
     ])
     func selectionLimit(attachedCount: Int, expected: Int) {

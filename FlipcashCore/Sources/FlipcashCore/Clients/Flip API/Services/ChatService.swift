@@ -178,6 +178,22 @@ final class ChatService: Sendable {
         startChat(request, completion: completion)
     }
 
+    /// Starts a DM with `recipient`, free of the tip a DM otherwise costs, because both belong to
+    /// the private group `rosterProof`. A DM that already exists comes back as `.ok`; a proof the
+    /// server can't match to both members fails with `.denied`. `idempotencyKey` follows the same
+    /// rules as `startChat(owner:title:…)`.
+    func startDmChat(owner: KeyPair, recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID, completion: @Sendable @escaping (Result<Conversation, ErrorStartChat>) -> Void) {
+        let request = Flipcash_Chat_V1_StartChatRequest.with {
+            $0.dm = .with {
+                $0.recipient = recipient.proto
+                $0.rosterProof = rosterProof.proto
+            }
+            $0.idempotencyKey = .with { $0.value = idempotencyKey.data }
+            $0.auth = owner.authFor(message: $0)
+        }
+        startChat(request, completion: completion)
+    }
+
     private func startChat(_ request: Flipcash_Chat_V1_StartChatRequest, completion: @Sendable @escaping (Result<Conversation, ErrorStartChat>) -> Void) {
         Task {
             do {

@@ -110,15 +110,6 @@ struct ConversationScreen: View {
     @State private var groupSendDetails: GroupSendDetails?
     /// The payment request whose details sheet is open.
     @State private var paymentRequestDetails: PaymentRequestSelection?
-    @State private var paymentRequestDeck = PaymentRequestDeckState()
-    @State private var deckWindow = PaymentRequestDeckWindow()
-    @State private var requestDeckPresence = PaymentRequestDeckPresence()
-    /// The instant the request deck is worded at; it advances each minute and at every deadline it holds.
-    @State private var requestDeckClock = Date.now
-    /// Paying a share from the request stack's Pay button.
-    @State private var requestPayFlow = PaymentRequestPayFlow()
-    /// The request stack's measured height, reserved at the transcript's top; 0 while hidden.
-    @State private var stackHeight: CGFloat = 0
     /// The pin bar's measured height, reserved at the transcript's top; 0 while hidden.
     @State private var pinBarHeight: CGFloat = 0
     /// The pinned list sheet and the jump a row asks for.
@@ -171,9 +162,9 @@ struct ConversationScreen: View {
     }
 
     /// Where the title starts: clear of the back button.
-    private static let titleLeadingInset: CGFloat = 72
+    static let titleLeadingInset: CGFloat = 72
     /// Where the title ends: the bar's trailing margin, since nothing sits on that side.
-    private static let titleTrailingInset: CGFloat = 16
+    static let titleTrailingInset: CGFloat = 16
 
     /// The synced contact for the counterpart, resolved live from the directory
     /// so a `dmChatID` stored after the first payment flows in. Falls back to
@@ -571,7 +562,7 @@ struct ConversationScreen: View {
             mintMediaURL: mintMediaURL,
             mediaBlobDecrypt: mediaBlobDecrypt,
             onMediaTap: openMediaViewer,
-            transcriptTopInset: Self.transcriptTopInset(slots: [anchorHeight, stackHeight, showsPinBar ? pinBarHeight : 0]),
+            transcriptTopInset: Self.transcriptTopInset(slots: [anchorHeight, showsPinBar ? pinBarHeight : 0]),
             messageJump: messageJump,
             keyboardHandle: keyboardHandle
         )
@@ -715,17 +706,6 @@ struct ConversationScreen: View {
             guard let hostedConversationID else { return }
             Task { await sessionContainer.hostedLobbies.refresh(hostedConversationID) }
         }
-        .onChange(of: requestDeckItems, initial: true) { _, items in
-            requestDeckPresence.update(items, completed: completedDeckItem, animates: !reduceMotion)
-        }
-        // Wakes at the deck's next deadline, so a request leaves at its `ends_at`, and at least once a
-        // minute so the time left stays current.
-        .task(id: requestDeckWake) {
-            let wake = requestDeckWake
-            try? await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow)) + .milliseconds(50))
-            guard !Task.isCancelled else { return }
-            requestDeckClock = max(.now, wake)
-        }
         .onChange(of: conversationController.reactions.error) { _, _ in
             scheduleReactionErrorDismissal()
         }
@@ -768,7 +748,7 @@ struct ConversationScreen: View {
             paymentRequestDetails = PaymentRequestSelection(id: openRequest)
         }
         .fullScreenCover(item: $paymentRequestDetails) { selection in
-            PaymentRequestDetailsScreen(requestID: selection.id, paysOnOpen: selection.paysOnOpen)
+            PaymentRequestDetailsScreen(requestID: selection.id)
         }
         .sheet(isPresented: $isShowingMoneyActions, onDismiss: runPendingMoneyAction) {
             MoneyActionsSheet(
@@ -851,7 +831,7 @@ struct ConversationScreen: View {
                     .onDisappear { anchorHeight = 0 }
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                requestAndPinSlot
+                pinSlot
                 if let reactionToastText {
                     ToastLabel(reactionToastText)
                         .allowsHitTesting(false)
@@ -861,7 +841,6 @@ struct ConversationScreen: View {
             .padding(.top, 8)
             .animation(Self.slotMotion, value: showsPinBar)
         }
-        .paymentRequestPaySheet(requestPayFlow)
         .background(Color.backgroundMain)
         .navigationTitle("")
         .toolbarTitleDisplayMode(.inline)
@@ -869,8 +848,7 @@ struct ConversationScreen: View {
         // What it holds changes: the counterpart's name and avatar go, since the edit is about one
         // message rather than the person, and the back button backs out of the edit rather than the
         // chat — leaving the chevron alone in the bar.
-        // An expanded request deck takes the back button the same way: back collapses it first.
-        .navigationBarBackButtonHidden(composer.isEditing || paymentRequestDeck.isOpen)
+        .navigationBarBackButtonHidden(composer.isEditing)
         .toolbar {
             if composer.isEditing {
                 ToolbarItem(placement: .topBarLeading) {
@@ -884,19 +862,6 @@ struct ConversationScreen: View {
                     .accessibilityLabel("Stop editing")
                 }
             } else {
-                // Follows the target, so the bar changes as the deck starts to close, not as it lands.
-                if paymentRequestDeck.isOpen {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            paymentRequestDeck.collapse()
-                        } label: {
-                            Image.icon(.arrowLeft)
-                                .iconSize(22)
-                                .foregroundStyle(Color.textMain)
-                        }
-                        .accessibilityLabel("Collapse requests")
-                    }
-                }
                 ToolbarItem(placement: .principal) {
                     ConversationTitleItem(
                         title: title,
@@ -919,102 +884,21 @@ struct ConversationScreen: View {
                         opensProfile: profileTapAction != nil
                     )
                 }
-                if paymentRequestDeck.phase != .collapsed {
-                    // The expanded deck's window draws its close button here, over the backdrop
-                    // that frosts the bar; the item only holds the slot, so the platter stays off.
-                    if #available(iOS 26.0, *) {
-                        ToolbarItem(placement: .topBarTrailing) { closeSlot }
-                            .sharedBackgroundVisibility(.hidden)
-                    } else {
-                        ToolbarItem(placement: .topBarTrailing) { closeSlot }
-                    }
-                }
             }
         }
-        // The expanded deck goes in a window of its own so the backdrop covers the app bar too.
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { deckWindow.listFrame = $0 }
-        .onChange(of: paymentRequestDeck.phase != .collapsed) { _, isUp in
-            if isUp {
-                deckWindow.items = requestDeckPresence.listItems(requestDeckItems)
-                deckWindow.present(state: paymentRequestDeck) { id in
-                    PaymentRequestDetailsScreen(requestID: id)
-                        .injectingEnvironment(from: sessionContainer)
-                        .injectingEnvironment(from: container)
-                }
-            } else {
-                deckWindow.dismiss()
-            }
-        }
-        .onChange(of: requestDeckPresence.listItems(requestDeckItems)) { _, items in
-            deckWindow.items = items
-            // An expanded list that loses its last card collapses as the stack fades out. Details
-            // opened from it stay up; closing them puts the deck back at rest.
-            if items.isEmpty, paymentRequestDeck.isOpen, deckWindow.details == nil {
-                paymentRequestDeck.collapse()
-            }
-        }
-        .onChange(of: scenePhase, initial: true) { _, phase in deckWindow.scenePhase = phase }
-        .onDisappear { deckWindow.dismiss() }
-        // Each refetch puts the deck back in its default order.
-        .onChange(of: groupConversation.map { sessionContainer.paymentRequests.chatRefreshes[$0.id] }) {
-            paymentRequestDeck.order.reset()
-        }
-    }
-
-    /// The private group's open requests, worded for the viewer, in deck order.
-    private var requestDeckItems: [PaymentRequestDeckItem] {
-        guard let group = groupConversation, group.isPrivate else { return [] }
-        return sessionContainer.paymentRequests.deckItems(
-            for: group.id,
-            viewer: session.userID,
-            order: paymentRequestDeck.order,
-            copy: PaymentRequestCopy(session.displayCurrency),
-            now: requestDeckClock
-        )
-    }
-
-    /// When the deck's clock next advances: the nearest deadline it holds, or a minute on.
-    private var requestDeckWake: Date {
-        let minute = requestDeckClock.addingTimeInterval(60)
-        guard let expiry = GroupPaymentRequest.nextExpiry(of: requestDeckItems.map(\.request), after: requestDeckClock) else {
-            return minute
-        }
-        return min(expiry, minute)
-    }
-
-    /// A request that just left the deck, as its card reads now that it completed.
-    private func completedDeckItem(_ id: PaymentRequestID) -> PaymentRequestDeckItem? {
-        sessionContainer.paymentRequests.completedDeckItem(
-            id,
-            viewer: session.userID,
-            copy: PaymentRequestCopy(session.displayCurrency),
-            now: requestDeckClock
-        )
     }
 
     private static let slotMotion = Animation.spring(duration: 0.4, bounce: 0.12)
 
     /// The transcript's top inset for the slots stacked under the bar (the join-requests anchor, the
-    /// request stack, the pin bar): each one showing takes its height and the stack's 8-point gap.
+    /// pin bar): each one showing takes its height and the stack's 8-point gap.
     static func transcriptTopInset(slots: [CGFloat]) -> CGFloat {
         slots.filter { $0 > 0 }.reduce(0) { $0 + $1 + 8 }
     }
 
-    /// The request stack, then the pin bar directly below it. Neither moves the other.
-    private var requestAndPinSlot: some View {
+    /// The pin bar under the app bar.
+    private var pinSlot: some View {
         VStack(spacing: 8) {
-            if requestDeckPresence.isMounted {
-                PaymentRequestStack(
-                    items: requestDeckPresence.items(requestDeckItems),
-                    accessibilityLabel: requestDeckAccessibilityLabel,
-                    state: paymentRequestDeck,
-                    pay: payRequest
-                )
-                .modifier(PaymentRequestDeckAppearance(presence: requestDeckPresence))
-                .padding(.horizontal, BarMetrics.edgeInset)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stackHeight = $0 }
-                .onDisappear { stackHeight = 0 }
-            }
             if let conversationID, let pin = conversationController.pins.barPin(in: conversationID) {
                 PinBar(
                     quote: pinQuote(pin),
@@ -1139,41 +1023,6 @@ struct ConversationScreen: View {
                 mediaURLResolver: pinnedList.mediaURLResolver,
                 onSelect: { pinnedList.pendingJump = $0 }
             )
-        }
-    }
-
-    /// Holds the bar's trailing slot while the deck is expanded and reports where it is, so the
-    /// deck's window can put its close button there.
-    private var closeSlot: some View {
-        Color.clear
-            .frame(width: 44, height: 44)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { paymentRequestDeck.closeSlot = $0 }
-            .accessibilityHidden(true)
-    }
-
-    private var requestDeckAccessibilityLabel: String {
-        guard let front = requestDeckItems.first else { return "" }
-        if let share = front.owedShare {
-            return PaymentRequestCopy.owedAccessibilityLabel(
-                share: share,
-                title: front.card.title,
-                deadline: front.request.deadline(at: requestDeckClock),
-                count: requestDeckItems.count
-            )
-        }
-        return PaymentRequestCopy(session.displayCurrency)
-            .deckAccessibilityLabel(front: front.request, title: front.card.title, viewerStatus: front.viewerStatus, count: requestDeckItems.count, now: requestDeckClock)
-    }
-
-    private func payRequest(_ id: PaymentRequestID) {
-        afterKeyboardLowered {
-            Task {
-                // With no balance there is no sheet; the Request screen adds the money and pays, and
-                // shows Finishing Payment while it lands (1.1-1.3, 2.1).
-                if await requestPayFlow.start(id, sessionContainer: sessionContainer, router: router) == .fundedByTopUp {
-                    paymentRequestDetails = PaymentRequestSelection(id: id, paysOnOpen: true)
-                }
-            }
         }
     }
 
@@ -2431,7 +2280,8 @@ private struct ConversationTitleItem: View {
     }
 }
 
-private struct ConversationTitleLabel: View {
+/// A chat's avatar and name as its navigation bar shows them, laid out across `width`.
+struct ConversationTitleLabel: View {
 
     let title: String
     let subtitle: String?

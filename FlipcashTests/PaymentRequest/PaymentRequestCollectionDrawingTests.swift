@@ -10,8 +10,7 @@ import Testing
 import FlipcashCore
 @testable import Flipcash
 
-/// A collection draws as its card and taps through from its payment rows, and no request is in the
-/// deck.
+/// A collection draws as its card and taps through from its payment rows.
 @MainActor
 @Suite("Group payment requests: drawing a collection")
 struct PaymentRequestCollectionDrawingTests {
@@ -128,13 +127,11 @@ struct PaymentRequestCollectionDrawingTests {
         #expect(content.rows.first { $0.userID == viewer }?.action == .markPaid)
     }
 
-    @Test("Nothing is in the deck, and a collection's rows tap through with no title")
-    func drawsDeckAndTimelines() {
+    @Test("A collection's rows tap through with no title")
+    func drawsTimelines() {
         let collection = collection()
         let store = store(holding: [collection, split])
 
-        #expect(store.deck(for: chat, viewer: viewer, at: now).isEmpty)
-        #expect(store.deckItems(for: chat, viewer: viewer, order: PaymentRequestDeckOrder(), copy: copy, now: now).isEmpty)
         let timelines = store.timelines(in: chat)
         #expect(Set(timelines.keys) == [collection.id, split.id])
         #expect(timelines[collection.id]?.title == nil)

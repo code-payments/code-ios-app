@@ -195,6 +195,7 @@ struct AppRouterCrossStackTests {
             (AppRouter.Destination.withdrawCurrency(.usdc),         AppRouter.Stack.balance),
             (AppRouter.Destination.usdcDepositEducation,            AppRouter.Stack.balance),
             (AppRouter.Destination.usdcDepositAddress,              AppRouter.Stack.balance),
+            (AppRouter.Destination.moneyDeposit,                    AppRouter.Stack.balance),
             (AppRouter.Destination.settings,                        AppRouter.Stack.you),
             (AppRouter.Destination.accountInfo,                     AppRouter.Stack.you),
             (AppRouter.Destination.changeDisplayName,               AppRouter.Stack.you),

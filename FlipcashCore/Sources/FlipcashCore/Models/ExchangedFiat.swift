@@ -300,7 +300,7 @@ extension ExchangedFiat {
         self.init(
             onChainAmount: TokenAmount(quarks: proto.quarks, mint: mint),
             nativeAmount: FiatAmount(value: Decimal(proto.nativeAmount), currency: currency),
-            currencyRate: Rate(fx: Decimal(proto.exchangeRate), currency: currency),
+            currencyRate: Rate(exchangeRate: proto.exchangeRate, currency: currency),
         )
     }
 

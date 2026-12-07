@@ -22,6 +22,8 @@ struct BillOverlayView: View {
 
     var body: some View {
         BillOverlayContent(sessionContainer: sessionContainer)
+            // The "You deposited" bill, when no screen above the root hosts it.
+            .depositReceiptHost(sessionContainer.depositWait)
     }
 }
 

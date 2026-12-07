@@ -260,6 +260,9 @@ extension BetaFlags {
         case leftAlignedTabBar
         case shortNotificationsCardCadence
         case treatAccessKeyBackupAsFunded
+        #if DEBUG
+        case forceOnrampOff
+        #endif
 
         var id: String {
             localizedTitle
@@ -279,6 +282,10 @@ extension BetaFlags {
                 return "Short Notifications Card Cadence"
             case .treatAccessKeyBackupAsFunded:
                 return "Treat Access Key Backup as Funded"
+            #if DEBUG
+            case .forceOnrampOff:
+                return "Force Onramp Off"
+            #endif
             }
         }
 
@@ -296,6 +303,10 @@ extension BetaFlags {
                 return "If enabled, the Notifications are off card waits 3 minutes after a denial and 7 minutes after a dismissal, instead of 3 and 7 days."
             case .treatAccessKeyBackupAsFunded:
                 return "When enabled, the Access Key backup prompt counts this account as funded, so it can be checked without a balance."
+            #if DEBUG
+            case .forceOnrampOff:
+                return "Debug builds only. If enabled, Apple Pay through Coinbase is never offered, even with Enable Coinbase on, so the USDC deposit paths show."
+            #endif
             }
         }
 
@@ -308,6 +319,9 @@ extension BetaFlags {
             case .leftAlignedTabBar: return .developer
             case .shortNotificationsCardCadence: return .developer
             case .treatAccessKeyBackupAsFunded: return .developer
+            #if DEBUG
+            case .forceOnrampOff: return .developer
+            #endif
             }
         }
 
@@ -321,6 +335,9 @@ extension BetaFlags {
             case .leftAlignedTabBar: return false
             case .shortNotificationsCardCadence: return false
             case .treatAccessKeyBackupAsFunded: return false
+            #if DEBUG
+            case .forceOnrampOff: return false
+            #endif
             }
         }
 

@@ -29,7 +29,7 @@ enum MoneyHeaderContent {
 enum MoneyAction {
     /// The avatar: You, as tapping the You tab would.
     case profile
-    /// Add Money: today's Add Money row and Add Dollars tile.
+    /// Add Money: Deposit USDC directly, in place of the Add Dollars With picker (Q5).
     case addMoney
     /// Withdraw: today's Withdraw Dollars tile.
     case withdraw
@@ -41,7 +41,8 @@ enum MoneyAction {
         case .profile:
             router.showOwnTipCard()
         case .addMoney:
-            router.presentAddMoney(.general, source: .balance)
+            Analytics.addMoneyOpened(source: .balance)
+            router.push(.moneyDeposit)
         case .withdraw:
             router.push(.withdrawCurrency(nil))
         case .currencies:
