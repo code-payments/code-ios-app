@@ -35,6 +35,8 @@ struct RecipientRowScaffold<Trailing: View>: View {
     /// Select mode: nil outside it; otherwise whether this row is picked. A leading circle shows it
     /// and the row tints while picked.
     var selection: Bool? = nil
+    /// Whether a new subtitle cross-fades in. Off for a line that follows typing, such as a search snippet.
+    var animatesSubtitle = true
     let accessibilityLabel: String
     let onTap: () -> Void
     @ViewBuilder let trailing: Trailing
@@ -55,7 +57,8 @@ struct RecipientRowScaffold<Trailing: View>: View {
                 imageData: imageData,
                 blurhash: blurhash,
                 accessoryPlacement: accessoryPlacement,
-                mute: mute
+                mute: mute,
+                animatesSubtitle: animatesSubtitle
                 ) {
                     trailing
                 }
@@ -143,6 +146,8 @@ struct RecipientRowBody<Trailing: View>: View {
     var blurhash: String? = nil
     var accessoryPlacement: RecipientRowAccessoryPlacement = .trailingColumn
     var mute: ConversationMuteState? = nil
+    /// Whether a new subtitle cross-fades in.
+    var animatesSubtitle = true
     @ViewBuilder let trailing: Trailing
 
     var body: some View {
@@ -183,7 +188,7 @@ struct RecipientRowBody<Trailing: View>: View {
             }
             // Cross-fade the subtitle when it changes — notably the "Typing…" ⇄ last-message swap, but
             // also a fresh message preview replacing the previous one.
-            .animation(.easeInOut(duration: 0.2), value: subtitle)
+            .animation(animatesSubtitle ? .easeInOut(duration: 0.2) : nil, value: subtitle)
             if accessoryPlacement == .trailingColumn {
                 Spacer(minLength: 12)
                 trailing
