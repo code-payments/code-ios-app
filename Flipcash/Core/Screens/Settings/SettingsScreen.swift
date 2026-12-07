@@ -39,7 +39,7 @@ struct SettingsScreen: View {
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(SettingsSection.visible, id: \.self) { section in
+                    ForEach(SettingsSection.visible(showsCurrencies: betaFlags.hasEnabled(.currencySettingsRows)), id: \.self) { section in
                         switch section {
                         case .security:   securitySection
                         case .privacy:    privacySection
@@ -116,19 +116,19 @@ struct SettingsScreen: View {
         }
     }
 
-    /// The wallet tiles the Group Money shell's Money screen leaves out.
+    /// The Currencies page's tiles as rows, behind ``BetaFlags/Option/currencySettingsRows``.
     private var currenciesSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsSectionHeader("Currencies")
 
-            ForEach(SettingsCurrencyRow.allCases, id: \.self) { row in
+            ForEach(CurrencyShortcut.allCases, id: \.self) { row in
                 let settingsRow = SettingsRow(icon: row.icon, title: LocalizedStringKey(row.title), insets: insets) {
                     row.open(using: router)
                 }
                 Group {
-                    if row == SettingsCurrencyRow.allCases.last { settingsRow.lastInSection() } else { settingsRow }
+                    if row == CurrencyShortcut.allCases.last { settingsRow.lastInSection() } else { settingsRow }
                 }
-                .accessibilityIdentifier(row.accessibilityIdentifier)
+                .accessibilityIdentifier(row.settingsRowAccessibilityIdentifier)
             }
         }
     }

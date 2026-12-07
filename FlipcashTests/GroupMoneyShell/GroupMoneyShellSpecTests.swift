@@ -939,9 +939,9 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Currencies in Settings
 
-    @Test("8.31 Settings lists Create Your Own Currency, then Currency Leaderboard, between Privacy and Advanced")
+    @Test("8.31 with Currencies in Settings on, Settings lists Create Your Own Currency, then Currency Leaderboard, between Privacy and Advanced")
     func settings_listsCurrenciesBetweenPrivacyAndAdvanced() async throws {
-        let (window, container) = try await Self.hostedMoney(activities: 0)
+        let (window, container) = try await Self.hostedMoney(activities: 0, currencySettingsRows: true)
         defer { window.isHidden = true }
         let router = container.appRouter
 
@@ -964,6 +964,79 @@ struct GroupMoneyShellSpecTests {
         }
         #expect(tops == tops.sorted(), "\(Array(zip(order, tops)))")
     }
+
+    @Test("8.38 with Currencies in Settings off, Settings has no Currencies rows")
+    func settings_flagOff_leavesOutCurrencies() async throws {
+        let (window, container) = try await Self.hostedMoney(activities: 0)
+        defer { window.isHidden = true }
+        let router = container.appRouter
+
+        try await Self.activate(identified: "money-profile-button", in: window)
+        try await waitUntil(timeout: .seconds(30)) { router.activeTabStack == .you }
+        router.push(.settings)
+
+        // Advanced is below where Currencies would be, so once it shows, Currencies would have too.
+        _ = try #require(try await Self.waitForElement(identified: "settings-notifications-row", in: window))
+        for shortcut in CurrencyShortcut.allCases {
+            #expect(Self.element(identified: shortcut.settingsRowAccessibilityIdentifier, in: window) == nil, "\(shortcut)")
+        }
+    }
+
+    // MARK: - Currency tiles
+
+    @Test("8.39 the currencies screen shows Create Your Own Currency, then Currency Leaderboard, below the stack")
+    func currencies_showShortcutTilesBelowStack() async throws {
+        let (window, _) = try await Self.hostedCurrencies()
+        defer { window.isHidden = true }
+
+        let card = try #require(try await Self.waitForElement(identified: "currency-row", in: window))
+        let create = try #require(try await Self.waitForElement(identified: "wallet-tile-create-currency", in: window))
+        let leaderboard = try #require(try await Self.waitForElement(identified: "wallet-tile-discover-currencies", in: window))
+        #expect(create.accessibilityFrame.minY > card.accessibilityFrame.minY, "create \(create.accessibilityFrame), card \(card.accessibilityFrame)")
+        #expect(create.accessibilityFrame.maxX <= leaderboard.accessibilityFrame.minX, "create \(create.accessibilityFrame), leaderboard \(leaderboard.accessibilityFrame)")
+    }
+
+    @Test(
+        "8.40 each tile pushes its screen over the currencies screen, on the Money stack",
+        arguments: [
+            (CurrencyShortcut.createCurrency, AppRouter.Destination.currencyCreationSummary),
+            (CurrencyShortcut.leaderboard, AppRouter.Destination.discoverCurrencies),
+        ]
+    )
+    func currencies_tilePushesItsScreen(_ shortcut: CurrencyShortcut, _ destination: AppRouter.Destination) async throws {
+        let (window, container) = try await Self.hostedCurrencies()
+        defer { window.isHidden = true }
+        let router = container.appRouter
+
+        try await Self.activate(identified: shortcut.tileAccessibilityIdentifier, in: window)
+
+        var expected = Self.path(.walletCurrencies)
+        expected.append(destination)
+        try await waitUntil(timeout: .seconds(30)) { router[.balance] == expected }
+        #expect(router[.you].isEmpty)
+    }
+
+    @Test("8.41 one currency held still reaches the currencies screen and its tiles")
+    func currencies_oneCurrency_showsTiles() async throws {
+        let (window, container) = try await Self.hostedCurrencies(holdings: Array(Self.currencyHoldings.suffix(1)))
+        defer { window.isHidden = true }
+
+        #expect(try await Self.waitForElement(identified: "currency-row", in: window) != nil)
+        #expect(try await Self.waitForElement(identified: "wallet-tile-create-currency", in: window) != nil)
+        #expect(try await Self.waitForElement(identified: "wallet-tile-discover-currencies", in: window) != nil)
+        #expect(container.appRouter[.balance] == Self.path(.walletCurrencies))
+    }
+
+    @Test("8.42 with no currency held, the currencies screen shows its empty message and no tiles")
+    func currencies_noCurrency_showsEmptyWithoutTiles() async throws {
+        let (window, _) = try await Self.hostedCurrencies(holdings: [])
+        defer { window.isHidden = true }
+
+        #expect(try await Self.waitForElement(identified: "wallet-currencies-empty", in: window) != nil)
+        for shortcut in CurrencyShortcut.allCases {
+            #expect(Self.element(identified: shortcut.tileAccessibilityIdentifier, in: window) == nil, "\(shortcut)")
+        }
+    }
 }
 
 // MARK: - Hosted tab bar -
@@ -980,15 +1053,21 @@ struct GroupMoneyShellSpecTests {
 private final class GateFlags: BetaFlags {
     let switchesAccounts: Bool
     let leftAligned: Bool
+    let currencySettingsRows: Bool
 
-    init(canSwitchAccounts: Bool = false, leftAligned: Bool = false) {
+    init(canSwitchAccounts: Bool = false, leftAligned: Bool = false, currencySettingsRows: Bool = false) {
         self.switchesAccounts = canSwitchAccounts
         self.leftAligned = leftAligned
+        self.currencySettingsRows = currencySettingsRows
         super.init()
     }
 
     override func hasEnabled(_ option: Option) -> Bool {
-        option == .leftAlignedTabBar && leftAligned
+        switch option {
+        case .leftAlignedTabBar: leftAligned
+        case .currencySettingsRows: currencySettingsRows
+        default: false
+        }
     }
 
     override var canSwitchAccounts: Bool {
@@ -1096,7 +1175,8 @@ extension GroupMoneyShellSpecTests {
         activities count: Int,
         holdings: [SessionContainer.Holding] = [],
         canSwitchAccounts: Bool = false,
-        leftAligned: Bool = false
+        leftAligned: Bool = false,
+        currencySettingsRows: Bool = false
     ) async throws -> (UIWindow, SessionContainer) {
         let sessionContainer = try SessionContainer.makeTest(holdings: holdings)
         if !holdings.isEmpty {
@@ -1115,7 +1195,7 @@ extension GroupMoneyShellSpecTests {
         })
         let window = try hostWindow(
             HomeTabView()
-                .environment(GateFlags(canSwitchAccounts: canSwitchAccounts, leftAligned: leftAligned) as BetaFlags)
+                .environment(GateFlags(canSwitchAccounts: canSwitchAccounts, leftAligned: leftAligned, currencySettingsRows: currencySettingsRows) as BetaFlags)
                 .injectingEnvironment(from: sessionContainer)
                 .injectingEnvironment(from: Container.mock)
         )
@@ -1134,10 +1214,13 @@ extension GroupMoneyShellSpecTests {
         ]
     }
 
-    /// Money with ``currencyHoldings``, with the currencies screen pushed from "N currencies".
+    /// Money with `holdings`, with the currencies screen pushed from "N currencies".
     /// The caller hides the window.
-    fileprivate static func hostedCurrencies(leftAligned: Bool = false) async throws -> (UIWindow, SessionContainer) {
-        let (window, container) = try await hostedMoney(activities: 0, holdings: currencyHoldings, leftAligned: leftAligned)
+    fileprivate static func hostedCurrencies(
+        holdings: [SessionContainer.Holding] = currencyHoldings,
+        leftAligned: Bool = false
+    ) async throws -> (UIWindow, SessionContainer) {
+        let (window, container) = try await hostedMoney(activities: 0, holdings: holdings, leftAligned: leftAligned)
         _ = try await waitForElement(identified: "money-currencies-button", in: window)
         MoneyAction.currencies.perform(on: container.appRouter)
         return (window, container)

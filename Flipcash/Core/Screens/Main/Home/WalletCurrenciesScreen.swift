@@ -9,7 +9,8 @@ import FlipcashCore
 
 /// Every currency the wallet holds, behind "N currencies" on the Money screen,
 /// as the wallet drew them: a ``TokenCardStack``, where tapping a card
-/// opens its page over the deck and closing puts it back.
+/// opens its page over the deck and closing puts it back. Below the deck sit
+/// the ``CurrencyShortcut`` tiles, as they sat below the wallet's.
 ///
 /// The system bar shows "Currencies" and the back button, as any pushed screen
 /// does, so going back hands the bar to Money's title and avatar in one
@@ -31,6 +32,7 @@ struct WalletCurrenciesScreen: View {
 
     @Environment(Session.self) private var session
     @Environment(RatesController.self) private var ratesController
+    @Environment(AppRouter.self) private var router
 
     /// One card per currency, resolved off the body (a DB read per token).
     /// `nil` until first read, so the empty message never flashes ahead of it.
@@ -107,19 +109,25 @@ struct WalletCurrenciesScreen: View {
                 .accessibilityIdentifier("wallet-currencies-empty")
         } else if let cards {
             ScrollView(.vertical, showsIndicators: false) {
-                TokenCardStack(
-                    items: cards,
-                    pinInset: deckTop,
-                    namespace: cardNamespace,
-                    expandingMint: deck.expandingMint,
-                    expansionProgress: deck.expansionProgress,
-                    containerHeight: viewportHeight,
-                    hiddenMint: deck.hiddenMint,
-                    // The page's hero card rests this far below the status bar.
-                    openTopInset: WalletCardGeometry.statusBarInset + WalletCardGeometry.openCardTopInset,
-                    openExtraOffset: deck.releasedPullOffset,
-                    onCardTap: open
-                )
+                VStack(spacing: 0) {
+                    TokenCardStack(
+                        items: cards,
+                        pinInset: deckTop,
+                        namespace: cardNamespace,
+                        expandingMint: deck.expandingMint,
+                        expansionProgress: deck.expansionProgress,
+                        containerHeight: viewportHeight,
+                        hiddenMint: deck.hiddenMint,
+                        // The page's hero card rests this far below the status bar.
+                        openTopInset: WalletCardGeometry.statusBarInset + WalletCardGeometry.openCardTopInset,
+                        openExtraOffset: deck.releasedPullOffset,
+                        onCardTap: open
+                    )
+
+                    shortcutTiles
+                        .padding(.top, 24)
+                        .opacity(deck.deckOpacity)
+                }
                 .padding(.top, deckTop)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 20)
@@ -130,6 +138,39 @@ struct WalletCurrenciesScreen: View {
             // Locked while the page is up, as on the wallet.
             .scrollDisabled(deck.pageIsBuilt)
         }
+    }
+
+    private var shortcutTiles: some View {
+        HStack(spacing: 12) {
+            ForEach(CurrencyShortcut.allCases, id: \.self) { shortcut in
+                shortcutTile(shortcut)
+            }
+        }
+    }
+
+    private func shortcutTile(_ shortcut: CurrencyShortcut) -> some View {
+        Button {
+            shortcut.open(using: router)
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Image.icon(shortcut.icon)
+                    .iconSize(24)
+                    .foregroundStyle(Color.textMain)
+                Spacer(minLength: 24)
+                Text(shortcut.title)
+                    .font(.appTextMedium)
+                    .foregroundStyle(Color.textMain)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 96)
+            .padding(16)
+            .background(Color.fillControl)
+            .clipShape(RoundedRectangle(cornerRadius: Metrics.buttonRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(shortcut.tileAccessibilityIdentifier)
     }
 
     private func open(_ item: TokenCardData, currentTop: CGFloat) {
