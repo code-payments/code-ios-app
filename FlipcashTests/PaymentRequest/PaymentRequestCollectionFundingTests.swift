@@ -124,12 +124,15 @@ struct PaymentRequestCollectionFundingTests {
         }
 
         /// Overrides a quote by source: what it signs in micros and how it was priced. A source
-        /// not listed prices as asked.
+        /// not listed signs what was asked, priced as a drain when the plan drains its balance.
         var quotes: [PublicKey: CollectionLegQuote] = [:]
 
-        func quote(_ swap: CollectionFundingSwap) async throws -> CollectionLegQuote {
+        func quote(_ swap: CollectionFundingSwap, drainsBalance: Bool) async throws -> CollectionLegQuote {
             if let quote = quotes[swap.source] { return quote }
-            return CollectionLegQuote(nativeMicros: NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value, pricing: .asked)
+            return CollectionLegQuote(
+                nativeMicros: NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value,
+                pricing: drainsBalance ? .drain : .asked
+            )
         }
     }
 

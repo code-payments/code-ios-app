@@ -64,8 +64,9 @@ protocol CollectionSwapping: AnyObject {
     /// The owner's balance of `mint` as last read, in quarks; zero when it holds none.
     func balanceQuarks(of mint: PublicKey) -> UInt64
 
-    /// Prices `swap` as `start` would sign it, without starting it.
-    func quote(_ swap: CollectionFundingSwap) async throws -> CollectionLegQuote
+    /// Prices `swap` as `start` would sign it, without starting it. `drainsBalance` is the plan's
+    /// word that the swap sells its source's whole balance, so it prices as a drain.
+    func quote(_ swap: CollectionFundingSwap, drainsBalance: Bool) async throws -> CollectionLegQuote
 }
 
 /// Runs a collection payment's funding legs by one plan: each conversion swaps into the paying
@@ -282,6 +283,8 @@ final class CollectionFundingExecutor {
         let source: String
         let soldMicros: Int64
         let feeMicros: Int64
+        /// Whether the plan sells the source's whole balance with this leg.
+        let drainsBalance: Bool
     }
 
     /// One leg's preflight is kept per source and amount within a run.
@@ -303,8 +306,9 @@ final class CollectionFundingExecutor {
     /// so none starts under it:
     /// - Legs under it that together add less than half a unit are left out. The payment covers
     ///   to within the half unit the server allows.
-    /// - Otherwise a Dollars leg under it is raised to one unit when Dollars holds that much.
-    /// A leg under it that is needed and can't be raised is below the minimum.
+    /// - Otherwise a leg under it is raised to one unit, its fee scaled with it, and its preflight
+    ///   checks the source can sign that much. A USD Dollars leg is checked here instead: when
+    ///   Dollars holds less than one unit it is below the minimum.
     private func legSwaps(
         for plan: CollectionFundingPlan,
         currency: CurrencyCode,
@@ -321,16 +325,16 @@ final class CollectionFundingExecutor {
             var fee = leg.feeMicros
             if sold < minorUnit {
                 guard needsSmall else { continue }
-                // USDF has 6 decimals, so its quarks are USD micros. The minimum outside USD is
-                // unverified, so only a USD leg is raised.
-                guard leg.source == PublicKey.usdf.base58, currency == .usd,
-                      swapper.balanceQuarks(of: .usdf) >= UInt64(minorUnit) else {
+                // USDF has 6 decimals, so its quarks are USD micros and a USD Dollars leg can be
+                // checked here. Any other source is raised and its preflight prices what it holds.
+                if leg.source == PublicKey.usdf.base58, currency == .usd,
+                   swapper.balanceQuarks(of: .usdf) < UInt64(minorUnit) {
                     return .belowMinimum(source: leg.source)
                 }
                 fee = leg.feeMicros * minorUnit / sold
                 sold = minorUnit
             }
-            legs.append(Leg(source: leg.source, soldMicros: sold, feeMicros: fee))
+            legs.append(Leg(source: leg.source, soldMicros: sold, feeMicros: fee, drainsBalance: leg.drainsBalance && sold == leg.soldMicros))
         }
         return .send(legs)
     }
@@ -354,7 +358,9 @@ final class CollectionFundingExecutor {
                 destination: paying,
                 amount: FiatAmount(value: Decimal(sold) / 1_000_000, currency: currency)
             )
-            let quote = try await bounded { @MainActor [swapper] in try await swapper.quote(swap) }
+            let quote = try await bounded { @MainActor [swapper] in
+                try await swapper.quote(swap, drainsBalance: leg.drainsBalance)
+            }
             let verdict = CollectionLegPreflight.verdict(
                 soldMicros: sold,
                 feeMicros: fee,
@@ -772,7 +778,7 @@ final class SessionCollectionSwapper: CollectionSwapping {
     }
 
     func start(_ swap: CollectionFundingSwap, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        let (amount, pin, _) = try await priced(swap)
+        let (amount, pin) = try await priced(swap)
         if swap.destination == .usdf {
             _ = try await session.sell(amount: amount, verifiedState: pin, in: swap.source, swapId: swapID, fundingIntentID: fundingIntentID)
         } else if swap.source == .usdf {
@@ -782,20 +788,28 @@ final class SessionCollectionSwapper: CollectionSwapping {
         }
     }
 
-    func quote(_ swap: CollectionFundingSwap) async throws -> CollectionLegQuote {
-        let (amount, _, pricing) = try await priced(swap)
+    /// Prices `swap` as `start` signs it: as a drain when the plan sells the whole balance, as a
+    /// stand-in when the amount priced reaches every quark held, else as asked.
+    func quote(_ swap: CollectionFundingSwap, drainsBalance: Bool) async throws -> CollectionLegQuote {
+        let (amount, _) = try await priced(swap)
+        let pricing: CollectionLegPreflight.Pricing
+        if drainsBalance {
+            pricing = .drain
+        } else if amount.onChainAmount.quarks >= balanceQuarks(of: swap.source) {
+            pricing = .standIn
+        } else {
+            pricing = .asked
+        }
         var scaled = amount.nativeAmount.value * 1_000_000
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .down)
         return CollectionLegQuote(nativeMicros: NSDecimalNumber(decimal: rounded).int64Value, pricing: pricing)
     }
 
-    /// `swap`'s amount priced in its source at a fresh pin, as `start` signs it, and how:
-    /// - A leg asking at least what its source holds is worth sells all of it (`drain`).
-    /// - A leg asking more quarks than are held is capped at them (`standIn`): a bonded price caps
-    ///   there already, and Dollars, priced one quark per micro, is capped here.
-    /// - Any other leg is priced as asked.
-    private func priced(_ swap: CollectionFundingSwap) async throws -> (amount: ExchangedFiat, pin: VerifiedState, pricing: CollectionLegPreflight.Pricing) {
+    /// `swap`'s amount priced in its source at a fresh pin, as `start` signs it. A leg asking more
+    /// quarks than are held is capped at them: a bonded price caps there already, and Dollars,
+    /// priced one quark per micro, is capped here.
+    private func priced(_ swap: CollectionFundingSwap) async throws -> (amount: ExchangedFiat, pin: VerifiedState) {
         guard let pin = await ratesController.currentPinnedState(for: swap.amount.currency, mint: swap.source),
               var amount = session.price(swap.amount, mint: swap.source, at: pin) else {
             throw Error.rateUnavailable
@@ -804,16 +818,7 @@ final class SessionCollectionSwapper: CollectionSwapping {
         if swap.source == .usdf, amount.onChainAmount.quarks > held {
             amount = ExchangedFiat.compute(onChainAmount: TokenAmount(quarks: held, mint: .usdf), rate: pin.rate, supplyQuarks: nil)
         }
-        let heldValue = session.balance(for: swap.source)?.usdf.value ?? 0
-        let pricing: CollectionLegPreflight.Pricing
-        if swap.amount.convertingToUSD(rate: pin.rate).value >= heldValue {
-            pricing = .drain
-        } else if amount.onChainAmount.quarks >= held {
-            pricing = .standIn
-        } else {
-            pricing = .asked
-        }
-        return (amount, pin, pricing)
+        return (amount, pin)
     }
 
     func pendingSwaps() async throws -> [PendingCollectionSwap] {

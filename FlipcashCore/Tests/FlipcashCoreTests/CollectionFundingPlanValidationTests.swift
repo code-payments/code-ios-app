@@ -130,6 +130,20 @@ struct CollectionFundingPlanValidationTests {
         #expect(plan.legs.first { $0.source == "crumb" }?.soldMicros == 5_000)
     }
 
+    /// The funder prices a leg that sells its whole balance as a drain, so the plan says which
+    /// legs do rather than the funder guessing from a balance read later.
+    @Test("A conversion that sells its whole balance drains it; one that sells part doesn't")
+    func drainsBalance() throws {
+        let plan = try Self.plan(balances: [
+            CollectionFundingBalance(id: Self.dollars, fiatMicros: 5_000_000, sellFeeBps: 0),
+            CollectionFundingBalance(id: "crumb", fiatMicros: 5_000, sellFeeBps: 100),
+            CollectionFundingBalance(id: "jeffy", fiatMicros: 6_000_000, sellFeeBps: 100),
+        ])
+        let conversions = plan.legs.filter(\.conversion)
+        #expect(conversions.map(\.source) == ["crumb", "jeffy"])
+        #expect(conversions.map(\.drainsBalance) == [true, false])
+    }
+
     /// Dust Dollars count as zero, so the top-up's split has nothing from the balance.
     @Test("Dust Dollars count as zero in the top-up split")
     func dustDollarsCountAsZero() throws {
