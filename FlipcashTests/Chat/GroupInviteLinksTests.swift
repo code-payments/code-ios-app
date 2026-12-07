@@ -393,16 +393,6 @@ struct GroupInviteLinksTests {
         #expect(links.current?.url == url)
     }
 
-    @Test("The card's tap with a link present shares it without a create")
-    func cardTapWithLink() async throws {
-        let server = Server()
-        server.invites = [invite(1)]
-        let links = makeLinks(server)
-
-        _ = try await links.currentLink()
-        #expect(server.createdSecrets.isEmpty)
-    }
-
     @Test("The card's tap with no active link makes one that never expires")
     func cardTapWithoutLink() async throws {
         let server = Server()

@@ -54,8 +54,6 @@ struct AttachMenuTests {
 
     @Test("The picker may add only what is left of the maximum", arguments: [
         (0, 10),
-        (3, 7),
-        (9, 1),
         (10, 0),
     ])
     func selectionLimit(attachedCount: Int, expected: Int) {

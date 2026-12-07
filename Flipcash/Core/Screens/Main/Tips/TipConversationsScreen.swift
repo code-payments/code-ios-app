@@ -18,19 +18,11 @@ struct TipConversationsScreen: View {
     var showsSearchButton = true
 
     @State private var muteTarget: MuteTarget?
-    @State private var filter: ChatListFilter = .all
     @Environment(ToastController.self) private var toasts
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.floatingTabBar) private var floatingTabBar
     @Environment(\.colorScheme) private var colorScheme
-    /// Set by a pull down that starts at the top of the list; cleared when the screen goes away.
-    @State private var chipsRevealed = false
     @State private var isTabBarOnSide = false
-    /// The chip row's height: while hidden, the list rests scrolled down by exactly this much.
-    @State private var chipsHeight: CGFloat = 0
-    /// The hidden chips' fade, set per frame by the scroll view. Only the chip row reads it, so a
-    /// pull doesn't re-render the whole list every frame.
-    @State private var chipFade = ChipFade()
     /// Select mode, owned by the tab view so it can swap the tab bar for the action capsules. Where no
     /// tab view provides one (the `.tips` sheet), the screen keeps its own.
     @Environment(ChatSelection.self) private var sharedSelection: ChatSelection?
@@ -38,22 +30,19 @@ struct TipConversationsScreen: View {
 
     private var selection: ChatSelection { sharedSelection ?? localSelection }
 
-    /// The projection once per body pass: rows, chips, the Archived row and the badge agree.
+    /// The projection once per body pass: rows, the Archived row and the badge agree.
     private var projection: ChatListProjection<ConversationID> {
         conversationController.chatListProjection
     }
 
-    /// Rows for the selected filter, in the projection's order.
+    /// Rows in the projection's order.
     private func rows(_ projection: ChatListProjection<ConversationID>) -> [Conversation] {
         let byID = Dictionary(
             conversationController.chatListConversations.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        return filter.ids(in: projection).compactMap { byID[$0] }
+        return projection.main.compactMap { byID[$0] }
     }
-
-    /// A selected filter keeps the chips in view: they explain the list.
-    private var showsChips: Bool { chipsRevealed || filter != .all }
 
     var body: some View {
         let projection = self.projection
@@ -69,29 +58,7 @@ struct TipConversationsScreen: View {
                 }
             } else {
                 List {
-                        // Always the first row, so the chips scroll with the list. Hidden means the
-                        // list rests scrolled just past them, so a pull drags them on with the
-                        // finger. The chips use a custom button style, which keeps each chip's tap
-                        // its own inside the row.
-                        FadingChips(fade: chipFade, isShown: showsChips) {
-                            ChatListChips(selection: $filter, projection: projection)
-                        }
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                chipsHeight = $0
-                            }
-                            .background {
-                                ChipRevealScrollHook(
-                                    chipsHeight: chipsHeight,
-                                    isRevealed: showsChips,
-                                    fade: chipFade,
-                                    reveal: { chipsRevealed = true }
-                                )
-                            }
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                        // Only under All: the other filters narrow the list, and archived chats aren't in it.
-                        if projection.archivedRowVisible, filter == .all {
+                        if projection.archivedRowVisible {
                             ArchivedRow(count: projection.archivedRowCount) {
                                 router.push(.archivedChats)
                             }
@@ -165,10 +132,9 @@ struct TipConversationsScreen: View {
                         }
                     }
                     .overlay {
-                        // Over the List rather than a row in it, so it centres in the whole
-                        // screen and the List keeps the pull that reveals the chips.
+                        // Over the List rather than a row in it, so it centres in the whole screen.
                         if conversations.isEmpty {
-                            Text(filter.emptyMessage)
+                            Text("All your chats are archived")
                                 .font(.appTextMedium)
                                 .foregroundStyle(Color.textSecondary)
                                 .allowsHitTesting(false)
@@ -723,168 +689,5 @@ private struct UnreadCountSubject: Equatable {
     init(conversation: Conversation, selfUserID: UserID?) {
         readPointer = conversation.selfReadPointer(for: selfUserID)
         lastMessageID = conversation.lastMessage?.id
-    }
-}
-
-/// Drives the hidden chip row through the UIKit scroll view behind the chat List, whose scroll
-/// position and release target SwiftUI's scroll modifiers don't reach. While the chips are hidden
-/// it opens the list scrolled just past them, lands a release on the chips or just past them
-/// rather than between, and stops a fling from mid-list just past them.
-private struct ChipRevealScrollHook: UIViewRepresentable {
-    let chipsHeight: CGFloat
-    let isRevealed: Bool
-    let fade: ChipFade
-    let reveal: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> HookView {
-        let view = HookView()
-        view.isUserInteractionEnabled = false
-        view.coordinator = context.coordinator
-        return view
-    }
-
-    func updateUIView(_ view: HookView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.chipsHeight = chipsHeight
-        coordinator.isRevealed = isRevealed
-        coordinator.fade = fade
-        coordinator.reveal = reveal
-        coordinator.attach(from: view)
-    }
-
-    /// Attaches as soon as it joins the List's hierarchy, so the list is parked before its first
-    /// frame draws rather than a run-loop turn later, with the chips briefly on screen.
-    final class HookView: UIView {
-        weak var coordinator: Coordinator?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil { coordinator?.attach(from: self) }
-        }
-    }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        var chipsHeight: CGFloat = 0
-        var isRevealed = false
-        var reveal: () -> Void = {}
-        var fade: ChipFade?
-        /// Set when a release commits to the chips; applied once the list comes to rest on them,
-        /// so the state change doesn't re-render the list mid-motion.
-        private var pendingReveal = false
-
-        private weak var scrollView: UIScrollView?
-        private var observations: [NSKeyValueObservation] = []
-        private var parked = false
-        private var pullStartedAtTop = false
-
-        func attach(from view: UIView) {
-            if scrollView == nil {
-                guard let found = Self.enclosingScrollView(of: view) else { return }
-                scrollView = found
-                found.panGestureRecognizer.addTarget(self, action: #selector(pan(_:)))
-                observations = [
-                    found.observe(\.contentSize) { [weak self] _, _ in
-                        MainActor.assumeIsolated { self?.parkIfNeeded() }
-                    },
-                    found.observe(\.contentOffset) { [weak self] _, _ in
-                        MainActor.assumeIsolated { self?.offsetChanged() }
-                    },
-                ]
-            }
-            parkIfNeeded()
-        }
-
-        /// Scroll distance from the list's top, in points.
-        private func distance(_ scrollView: UIScrollView) -> CGFloat {
-            scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-        }
-
-        private func setDistance(_ value: CGFloat, animated: Bool) {
-            guard let scrollView else { return }
-            let y = value - scrollView.adjustedContentInset.top
-            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: y), animated: animated)
-        }
-
-        /// Opens the list with the chips scrolled just out of view, once.
-        private func parkIfNeeded() {
-            guard !parked, !isRevealed, chipsHeight > 0,
-                  let scrollView, scrollView.contentSize.height > chipsHeight else { return }
-            parked = true
-            if distance(scrollView) < chipsHeight { setDistance(chipsHeight, animated: false) }
-        }
-
-        @objc private func pan(_ gesture: UIPanGestureRecognizer) {
-            guard let scrollView, !isRevealed, chipsHeight > 0 else { return }
-            switch gesture.state {
-            case .began:
-                pullStartedAtTop = distance(scrollView) <= chipsHeight + 1
-            case .ended, .cancelled:
-                // Where the release is heading, so a flick counts as well as a slow drag.
-                let velocity = gesture.velocity(in: scrollView).y
-                let projected = distance(scrollView) - velocity * 0.1
-                guard distance(scrollView) < chipsHeight || projected < chipsHeight else { return }
-                if pullStartedAtTop, projected < chipsHeight / 2 {
-                    pendingReveal = true
-                    // Pulled past the top, the system's bounce already lands on the chips; moving
-                    // the offset under it would stack a second motion on the bounce.
-                    if distance(scrollView) > 0 { setDistance(0, animated: true) }
-                } else if distance(scrollView) < chipsHeight {
-                    setDistance(chipsHeight, animated: true)
-                }
-            default:
-                break
-            }
-        }
-
-        /// A fling that didn't start at the top stops just past the hidden chips, as if they weren't there.
-        private func offsetChanged() {
-            guard let scrollView, chipsHeight > 0 else { return }
-            let distance = distance(scrollView)
-            if !isRevealed {
-                let progress = (min(max(1 - distance / chipsHeight, 0), 1) * 100).rounded() / 100
-                if fade?.progress != progress { fade?.progress = progress }
-            }
-            if pendingReveal, abs(distance) < 0.5 {
-                pendingReveal = false
-                reveal()
-            }
-            stopFlingAtChips()
-        }
-
-        private func stopFlingAtChips() {
-            guard let scrollView, !isRevealed, parked, chipsHeight > 0,
-                  scrollView.isDecelerating, !pullStartedAtTop,
-                  distance(scrollView) < chipsHeight else { return }
-            setDistance(chipsHeight, animated: false)
-        }
-
-        private static func enclosingScrollView(of view: UIView) -> UIScrollView? {
-            var current = view.superview
-            while let candidate = current {
-                if let scrollView = candidate as? UIScrollView { return scrollView }
-                current = candidate.superview
-            }
-            return nil
-        }
-    }
-}
-
-/// How much of the hidden chip row a pull has brought on screen, from 0 to 1.
-@Observable
-private final class ChipFade {
-    var progress: Double = 0
-}
-
-/// Reads the fade on its own, so the per-frame changes re-render only the chips.
-private struct FadingChips<Content: View>: View {
-    let fade: ChipFade
-    let isShown: Bool
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        content.opacity(isShown ? 1 : fade.progress)
     }
 }
