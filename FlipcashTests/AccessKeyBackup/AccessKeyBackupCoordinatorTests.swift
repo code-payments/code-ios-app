@@ -20,11 +20,18 @@ struct AccessKeyBackupCoordinatorTests {
         var writes = 0
         /// When set, every write fails, as a stuck Keychain would.
         var failsWrites = false
+        /// When set, every read throws and every write is deferred, as a failed Keychain read does.
+        var failsReads = false
 
-        func record(for owner: PublicKey) -> AccessKeyBackupRecord? { records[owner] }
+        struct ReadFailure: Error {}
+
+        func record(for owner: PublicKey) throws -> AccessKeyBackupRecord? {
+            guard !failsReads else { throw ReadFailure() }
+            return records[owner]
+        }
 
         func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool {
-            guard !failsWrites else { return false }
+            guard !failsWrites, !failsReads else { return false }
             guard records[owner] != .backedUp else { return true }
             writes += 1
             records[owner] = record
@@ -193,6 +200,83 @@ struct AccessKeyBackupCoordinatorTests {
         await settleHoldTasks()
 
         #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
+    @Test("Round 5 item 1: a balance seen while the record can't be read latches once a later read succeeds")
+    func unreadRecord_balanceLatchesAfterRead() async {
+        let store = MemoryStore()
+        store.records[Self.owner] = .required
+        store.failsReads = true
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdsBalance: true)
+        #expect(!coordinator.isEligible)
+
+        store.failsReads = false
+        coordinator.appDidBecomeActive()
+        await settleHoldTasks()
+
+        #expect(coordinator.isEligible)
+        #expect(coordinator.isPresenting)
+        #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
+    @Test("Round 5 item 1: a balance seen during a hold while the record can't be read isn't replayed when the server shows the wallet empty")
+    func unreadRecord_staleHoldBalance_notReplayed() async {
+        let store = MemoryStore()
+        store.records[Self.owner] = .required
+        store.failsReads = true
+        let sleeper = TailSleeper()
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store, sleeper: sleeper)
+        let server = FakeAccessKeyHoldServer()
+        server.balanceResult = [0]
+        coordinator.holds.attach(server: server)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.waitForPending(1)
+        await sleeper.endAll()
+
+        store.failsReads = false
+        coordinator.appDidBecomeActive()
+        await settleHoldTasks()
+
+        #expect(!coordinator.isEligible)
+        #expect(store.records[Self.owner] == .required)
+    }
+
+    @Test("Round 5 item 1: an unread record runs no migration, and a later read keeps a stored funded record")
+    func unreadRecord_noMigrationUntilRead() async {
+        let store = MemoryStore()
+        store.records[Self.owner] = .requiredFunded
+        store.failsReads = true
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: true, store: store)
+        #expect(!coordinator.isEligible)
+
+        store.failsReads = false
+        coordinator.appDidBecomeActive()
+
+        #expect(coordinator.isEligible)
+        #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
+    @Test("Round 5 item 1: a backup made while the record can't be read stands once the read succeeds")
+    func unreadRecord_backupKept() async {
+        let store = MemoryStore()
+        store.records[Self.owner] = .requiredFunded
+        store.failsReads = true
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store)
+
+        coordinator.recordBackup(method: .settings)
+        store.failsReads = false
+        coordinator.appDidBecomeActive()
+
+        #expect(!coordinator.isEligible)
+        #expect(coordinator.record == .backedUp)
+        #expect(store.records[Self.owner] == .backedUp)
     }
 
     @Test("Item 5: a backup the store fails to write counts at once and is written on the next foreground")

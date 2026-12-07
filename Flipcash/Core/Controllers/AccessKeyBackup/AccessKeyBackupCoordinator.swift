@@ -33,14 +33,18 @@ final class AccessKeyBackupCoordinator {
     private var settlingHolds = 0
     private var shellHasOpenPresentation = true
     private var localPresentationHolds = 0
-    /// The latest balance seen while the stored holds were unreadable, replayed once they read.
+    /// The latest balance seen outside a hold while the record or the stored holds were unreadable,
+    /// replayed once both read.
     private var balanceSeenUnread: Bool?
     /// The record in memory failed to write; the next foreground writes it again.
     private var isRecordUnsaved = false
+    /// The stored record couldn't be read; the account owes nothing until a foreground reads it.
+    private var isRecordUnread = false
 
     /// The signed-in account the record belongs to.
     @ObservationIgnored let owner: PublicKey
     @ObservationIgnored private let store: any AccessKeyBackupStoring
+    @ObservationIgnored private let startedInGroupMoney: Bool
 
     /// The account's pass-through payment holds, which keep balance updates from making it eligible.
     @ObservationIgnored let holds: AccessKeyPaymentHolds
@@ -61,22 +65,13 @@ final class AccessKeyBackupCoordinator {
     ) {
         self.owner = owner
         self.store = store
+        self.startedInGroupMoney = startedInGroupMoney
         self.holds = AccessKeyPaymentHolds(account: owner, store: holdStore, now: now, sleep: sleep)
 
-        let stored = store.record(for: owner)
-        let migrated = AccessKeyBackupPolicy.migrated(stored, startedInGroupMoney: startedInGroupMoney)
-        if let migrated, migrated != stored {
-            isRecordUnsaved = !store.setRecord(migrated, for: owner)
-        }
-        record = migrated
+        readRecord()
 
         holds.onEligible = { [weak self] in self?.latchFunded() }
-        // A balance seen while the stored holds were unreadable was held; it counts once they read.
-        holds.onLateRead = { [weak self] in
-            guard let self, let seen = balanceSeenUnread else { return }
-            balanceSeenUnread = nil
-            balanceDidChange(holdsBalance: seen)
-        }
+        holds.onLateRead = { [weak self] in self?.replayBalanceSeenUnread() }
     }
 
     // MARK: - Reads -
@@ -146,7 +141,8 @@ final class AccessKeyBackupCoordinator {
 
     /// Latches funding from a balance update, outside a pass-through payment hold.
     func balanceDidChange(holdsBalance: Bool) {
-        if holds.isUnread { balanceSeenUnread = holdsBalance }
+        // A balance seen during a hold is the end-of-hold check's to decide, so it isn't replayed.
+        if (isRecordUnread || holds.isUnread) && holds.holds.isEmpty { balanceSeenUnread = holdsBalance }
         latch(AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance || treatsAsFunded(), inDirectPayment: holds.isHolding))
     }
 
@@ -162,6 +158,10 @@ final class AccessKeyBackupCoordinator {
     func appDidBecomeActive() {
         isAwaitingForegroundAfterPrompt = false
         isForegroundArmed = true
+        if isRecordUnread {
+            readRecord()
+            replayBalanceSeenUnread()
+        }
         retryUnsavedRecord()
         evaluate()
         Task { [holds] in await holds.appDidBecomeActive() }
@@ -183,7 +183,9 @@ final class AccessKeyBackupCoordinator {
     /// The Access Key was backed up; the flag is written at once so a kill during the success
     /// state does not lose it.
     func recordBackup(method: AccessKeyBackupMethod) {
-        guard record?.needsBackup == true else { return }
+        // An unread record may owe a backup; the backup stands over whatever a later read finds.
+        guard isRecordUnread || record?.needsBackup == true else { return }
+        isRecordUnread = false
         record = .backedUp
         save(.backedUp)
     }
@@ -211,8 +213,36 @@ final class AccessKeyBackupCoordinator {
 
     // MARK: - Private -
 
+    /// Reads the stored record and runs the upgrade migration (A1); a failed read leaves the record
+    /// unread, so nothing is migrated, written or latched until a later read succeeds.
+    private func readRecord() {
+        let stored: AccessKeyBackupRecord?
+        do {
+            stored = try store.record(for: owner)
+        } catch {
+            isRecordUnread = true
+            logger.warning("Failed to read the Access Key backup record", metadata: ["error": "\(error)"])
+            return
+        }
+        isRecordUnread = false
+        let migrated = AccessKeyBackupPolicy.migrated(stored, startedInGroupMoney: startedInGroupMoney)
+        if let migrated, migrated != stored {
+            isRecordUnsaved = !store.setRecord(migrated, for: owner)
+        }
+        record = migrated
+    }
+
+    /// Checks the balance seen while the record or the holds were unreadable, once both have read.
+    private func replayBalanceSeenUnread() {
+        guard !isRecordUnread, !holds.isUnread, let seen = balanceSeenUnread else { return }
+        balanceSeenUnread = nil
+        latch(AccessKeyBackupPolicy.funded(record, holdsBalance: seen || treatsAsFunded(), inDirectPayment: false))
+    }
+
     /// An end-of-hold check found the account funded.
     private func latchFunded() {
+        // The holds are deleted after this; an unread record latches the finding once it reads.
+        if isRecordUnread { balanceSeenUnread = true }
         latch(AccessKeyBackupPolicy.funded(record, holdsBalance: true, inDirectPayment: false))
     }
 

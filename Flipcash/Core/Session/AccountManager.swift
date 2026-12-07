@@ -261,7 +261,8 @@ private extension Keychain {
 
 /// Where the Access Key backup record lives, injectable so the coordinator can be tested.
 protocol AccessKeyBackupStoring {
-    func record(for owner: PublicKey) -> AccessKeyBackupRecord?
+    /// The account's stored record, nil when none was written; throws when the store can't be read.
+    func record(for owner: PublicKey) throws -> AccessKeyBackupRecord?
     /// Stores `record`, returning false when the write failed and should be retried.
     @discardableResult
     func setRecord(_ record: AccessKeyBackupRecord, for owner: PublicKey) -> Bool
@@ -269,8 +270,8 @@ protocol AccessKeyBackupStoring {
 
 /// The Keychain-backed store, through ``AccountManager``.
 struct KeychainAccessKeyBackupStore: AccessKeyBackupStoring {
-    func record(for owner: PublicKey) -> AccessKeyBackupRecord? {
-        AccountManager.accessKeyBackupRecord(for: owner)
+    func record(for owner: PublicKey) throws -> AccessKeyBackupRecord? {
+        try Keychain.loadAccessKeyBackups()?[owner.base58]
     }
 
     @discardableResult
