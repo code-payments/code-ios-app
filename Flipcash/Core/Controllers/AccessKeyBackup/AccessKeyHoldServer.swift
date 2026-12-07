@@ -162,6 +162,8 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
         /// How many notifications the server sent for this page, counting any that failed to parse.
         let notificationCount: Int
 
+        /// A page of `items` ending at `lastID`, from `notificationCount` notifications, or as many
+        /// as `items` when nil.
         init(items: [AccessKeyFunding.FeedItem], lastID: PublicKey?, notificationCount: Int? = nil) {
             self.items = items
             self.lastID = lastID
@@ -224,11 +226,14 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
             }
             // The response carries no has-more flag or next token: a full page, counted before any
             // notification is dropped for failing to parse, may have more after its last id.
-            guard fetched.notificationCount == pageSize, let lastID = fetched.lastID else {
+            guard fetched.notificationCount == pageSize else {
                 return AccessKeyHoldFeed(items: items, cursorKnown: cursor != nil)
             }
-            guard pagesRead < feedPageCap else {
-                logger.warning("Access Key hold feed read stopped at the page cap", metadata: ["pages": "\(pagesRead)"])
+            guard pagesRead < feedPageCap, let lastID = fetched.lastID else {
+                logger.warning("Access Key hold feed read stopped before its end", metadata: [
+                    "pages": "\(pagesRead)",
+                    "hasLastID": "\(fetched.lastID != nil)",
+                ])
                 return AccessKeyHoldFeed(items: items, cursorKnown: cursor != nil, isTruncated: true)
             }
             page = lastID

@@ -185,6 +185,19 @@ struct AccessKeyHoldFeedTests {
         #expect(!feed.isTruncated)
     }
 
+    @Test("Round 5 item 5: a full page whose last id can't be read stops there and reads as truncated")
+    func fullPageWithoutLastID_truncated() async throws {
+        let pages = Pages { _, _ in
+            Page(items: [Self.item(.other), Self.item(.other)], lastID: nil)
+        }
+
+        let read = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+        let feed = try #require(read)
+
+        #expect(pages.reads == [Self.cursor])
+        #expect(feed.isTruncated)
+    }
+
     @Test("Round 5 item 5: a feed still full at the page cap stops there and reads as truncated")
     func pageCap_truncated() async throws {
         let pages = Self.endlessPages()

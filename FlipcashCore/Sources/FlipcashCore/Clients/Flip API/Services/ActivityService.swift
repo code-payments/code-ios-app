@@ -192,6 +192,7 @@ public struct ActivityPage: Sendable {
         self.lastNotificationID = lastNotificationID
     }
 
+    /// The page for a response's `notifications`, dropping any that fail to parse.
     init(_ notifications: [Flipcash_Activity_V1_Notification]) {
         let activities = notifications.compactMap { notification -> Activity? in
             do {

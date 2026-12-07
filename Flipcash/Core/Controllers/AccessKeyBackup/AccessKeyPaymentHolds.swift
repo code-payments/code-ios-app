@@ -66,9 +66,12 @@ struct AccessKeyHoldFeed: Sendable {
     let items: [AccessKeyFunding.FeedItem]
     /// Whether the feed was read after the hold's cursor, rather than from the start.
     let cursorKnown: Bool
-    /// Whether the read stopped at the page cap before the feed's end.
+    /// Whether the read stopped before the feed's end, at the page cap or on a full page with no
+    /// id to read after.
     let isTruncated: Bool
 
+    /// A feed of `items`, read after the hold's cursor when `cursorKnown`, cut off before its end
+    /// when `isTruncated`.
     init(items: [AccessKeyFunding.FeedItem], cursorKnown: Bool, isTruncated: Bool = false) {
         self.items = items
         self.cursorKnown = cursorKnown
