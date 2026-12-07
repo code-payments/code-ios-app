@@ -596,6 +596,27 @@ struct AccessKeyPaymentHoldsTests {
         #expect(!h.holds.isHolding)
     }
 
+    @Test("Row 3o: a foreground past the cap ends the hold while an earlier attempt's call still hangs")
+    func row3o_foregroundPastCap_resolvesBesideHungAttempt() async {
+        let h = make()
+        let hang = ManualSleeper()
+        h.server.onDollars = { await hang.sleep(0) }
+        h.server.onStatus = { await hang.sleep(0) }
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+        let stuck = Task { await h.holds.paymentDidStop(Self.requestA) }
+        await settleHoldTasks()
+
+        h.clock.advance(minutes: 60)
+        await h.holds.appDidBecomeActive()
+        #expect(h.stored(Self.requestA)?.resolution == .timedOut)
+        #expect(h.store.pendingTopUp(for: Self.requestA) != nil)
+
+        await hang.wakeAll()
+        await hang.wakeAll()
+        await stuck.value
+    }
+
     @Test("Row 3o: a pending top-up whose server calls fail keeps holding under 1 hour and ends at it")
     func row3o_pendingTopUp_failingCalls_holdsUntilCap() async {
         let h = make()
