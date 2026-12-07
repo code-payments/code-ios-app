@@ -124,6 +124,28 @@ struct AccessKeyPaymentHoldsTests {
         #expect(h.store.holds.isEmpty)
     }
 
+    @Test("Round 5 item 6: a declined charge resolves paid when the server says the request was already paid")
+    func declinedCharge_alreadyPaid_resolvesPaid() async {
+        let h = make()
+        h.server.status = AccessKeyHoldPaymentStatus(intentStatus: .alreadyPaid, payerRecordPaid: false, requestState: .open)
+        h.holds.begin(Self.requestA)
+        h.holds.setCharge(.declined, for: Self.requestA)
+        await h.holds.paymentDidStop(Self.requestA)
+
+        #expect(h.stored(Self.requestA)?.resolution == .paid)
+    }
+
+    @Test("Round 5 item 6: a declined charge resolves not charged when the server can't be asked")
+    func declinedCharge_serverUnreachable_resolvesNotCharged() async {
+        let h = make()
+        h.server.status = AccessKeyHoldPaymentStatus(intentStatus: nil, payerRecordPaid: false, requestState: .unknown)
+        h.holds.begin(Self.requestA)
+        h.holds.setCharge(.declined, for: Self.requestA)
+        await h.holds.paymentDidStop(Self.requestA)
+
+        #expect(h.stored(Self.requestA)?.resolution == .notCharged)
+    }
+
     @Test("Row 3j: a second Pay tap 8 min after a failure restarts the 10 min")
     func row3j_secondTap_restartsDeadline() async {
         let h = make()
