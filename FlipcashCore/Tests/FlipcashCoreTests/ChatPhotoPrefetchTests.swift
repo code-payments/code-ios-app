@@ -82,21 +82,23 @@ struct ChatPhotoPrefetchTests {
 /// The bubble width a prefetch picks its copy for, which must be the width the transcript lays out.
 @Suite("Chat photo bubble layout")
 struct ChatPhotoBubbleLayoutTests {
+    // Within a tolerance: the product differs in its last bit between toolchains, which an exact
+    // comparison reported on CI as "312.0 == 312.0".
 
     @Test("A DM photo spans the fraction of the row")
     func directMessage() {
-        #expect(ChatPhotoBubbleLayout.maxWidth(rowWidth: 400, attributedIncoming: false) == 400 * 0.78)
+        #expect(abs(ChatPhotoBubbleLayout.maxWidth(rowWidth: 400, attributedIncoming: false) - (400 * 0.78)) < 1e-9)
     }
 
     @Test("A group member's photo leaves the avatar gutter out")
     func attributedIncoming() {
-        #expect(ChatPhotoBubbleLayout.maxWidth(rowWidth: 400, attributedIncoming: true) == (400 - 36) * 0.78)
+        #expect(abs(ChatPhotoBubbleLayout.maxWidth(rowWidth: 400, attributedIncoming: true) - ((400 - 36) * 0.78)) < 1e-9)
     }
 
     @Test("A row wider than a phone is sized as a phone-width row")
     func wideRow() {
-        #expect(ChatPhotoBubbleLayout.maxWidth(rowWidth: 1024, attributedIncoming: false) == 440 * 0.78)
-        #expect(ChatPhotoBubbleLayout.maxWidth(rowWidth: 1024, attributedIncoming: true) == (440 - 36) * 0.78)
+        #expect(abs(ChatPhotoBubbleLayout.maxWidth(rowWidth: 1024, attributedIncoming: false) - (440 * 0.78)) < 1e-9)
+        #expect(abs(ChatPhotoBubbleLayout.maxWidth(rowWidth: 1024, attributedIncoming: true) - ((440 - 36) * 0.78)) < 1e-9)
     }
 
     @Test("The target is the bubble width in pixels, rounded")
