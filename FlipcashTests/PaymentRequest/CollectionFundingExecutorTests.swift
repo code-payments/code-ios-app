@@ -390,8 +390,9 @@ struct CollectionFundingExecutorTests {
         }
 
         #expect(outcome == .funded)
-        #expect(swapper.quoted.map(\.source) == [jeffy, bogey])
-        #expect(swapper.quotedDrains == [true, false])
+        // Each leg is quoted once to preflight it and once more just before it starts.
+        #expect(swapper.quoted.map(\.source) == [jeffy, bogey, jeffy, bogey])
+        #expect(swapper.quotedDrains == [true, false, false, false])
     }
 
     @Test("A later leg failing its preflight leaves the earlier cleared leg unkept and unstarted")
@@ -829,6 +830,47 @@ struct CollectionFundingExecutorTests {
         #expect(swapper.started.map(\.ids) == [first])
         #expect(swapper.funded.map(\.fundingIntentID) == [first.fundingIntentID])
         #expect(store.legIDs(for: requestID, source: jeffy.base58, destination: dollars) == first)
+    }
+
+    @Test("A leg that re-prices under one minor unit before it starts keeps no ids and submits nothing")
+    func legRepricedUnderMinimumNeverStarts() async {
+        let store = makeStore()
+        let swapper = FakeSwapper()
+        // The preflight prices the leg as asked; the price has fallen by the time it starts.
+        var quotes = 0
+        swapper.quoteNative = { swap in
+            quotes += 1
+            return quotes == 1 ? NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value : 9_999
+        }
+        let executor = CollectionFundingExecutor(swapper: swapper, store: store)
+
+        let outcome = await executor.fund(requestID, currency: .usd) {
+            plan(paying: .usdf, [balance(.usdf, 4_000_000), balance(jeffy, 20_000_000)])
+        }
+
+        #expect(outcome == .failed)
+        #expect(quotes == 2)
+        #expect(swapper.started.isEmpty)
+        #expect(swapper.events.isEmpty)
+        #expect(store.legIDs(for: requestID, source: jeffy.base58, destination: dollars) == nil)
+        #expect(store.keptLegs(for: requestID).isEmpty)
+    }
+
+    @Test("A leg that re-prices at exactly one minor unit still starts")
+    func legRepricedAtMinimumStarts() async {
+        let swapper = FakeSwapper()
+        var quotes = 0
+        swapper.quoteNative = { swap in
+            quotes += 1
+            return quotes == 1 ? NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value : 10_000
+        }
+        let executor = CollectionFundingExecutor(swapper: swapper, store: makeStore())
+
+        _ = await executor.fund(requestID, currency: .usd) {
+            plan(paying: .usdf, [balance(.usdf, 4_000_000), balance(jeffy, 20_000_000)])
+        }
+
+        #expect(swapper.started.count == 1)
     }
 
     @Test("A start that throws keeps both ids it recorded first")

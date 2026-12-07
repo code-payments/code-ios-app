@@ -258,7 +258,7 @@ final class CollectionFundingExecutor {
                 "excluded": "\(excluded.count)",
             ])
             for (source, swap) in swaps {
-                switch await run(swap, source: source, destination: paying.base58, for: requestID, left: left) {
+                switch await run(swap, source: source, destination: paying.base58, minimum: unit, for: requestID, left: left) {
                 case .landed, .settled: continue
                 case .failed: return .failed
                 case .pending: return .pending
@@ -518,6 +518,7 @@ final class CollectionFundingExecutor {
         _ swap: CollectionFundingSwap,
         source: String,
         destination: String,
+        minimum: Int64,
         for requestID: PaymentRequestID,
         left: [SwapId: SwapState?]
     ) async -> LegResult {
@@ -556,6 +557,23 @@ final class CollectionFundingExecutor {
 
         if start {
             guard let fundingIntentID = ids.fundingIntentID else { return .failed }
+            // `start` prices the leg at a fresh pin, and a leg that cleared preflight can sign under
+            // the minimum by now. The server refuses that swap and leaves it CREATED, so it is
+            // checked before its ids are kept or anything is submitted, as Android does.
+            do {
+                let signed = try await bounded { @MainActor [swapper] in
+                    try await swapper.quote(swap, drainsBalance: false)
+                }
+                guard signed.nativeMicros >= minimum else {
+                    logger.warning("Collection funding leg fell under the minimum before it started", metadata: [
+                        "requestID": "\(requestID)",
+                        "source": "\(source)",
+                    ])
+                    return .failed
+                }
+            } catch {
+                return .failed
+            }
             store.setLegIDs(ids, for: requestID, source: source, destination: destination)
             do {
                 try await bounded { [swapper] in
