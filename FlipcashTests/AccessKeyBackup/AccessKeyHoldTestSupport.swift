@@ -53,6 +53,8 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
     var statuses: [Data: AccessKeyHoldPaymentStatus] = [:]
     var feedItems: [AccessKeyFunding.FeedItem]? = []
     var balanceResult: [UInt64]? = [0]
+    /// Whether each feed read stopped at the page cap.
+    var feedTruncated = false
     /// Runs inside each status call, as a request refresh that notifies the holds would.
     var onStatus: (() async -> Void)?
     private(set) var statusCalls = 0
@@ -69,7 +71,7 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
 
     func feed(after cursor: PublicKey?) async -> AccessKeyHoldFeed? {
         feedCursors.append(cursor)
-        return feedItems.map { AccessKeyHoldFeed(items: $0, cursorKnown: cursor != nil) }
+        return feedItems.map { AccessKeyHoldFeed(items: $0, cursorKnown: cursor != nil, isTruncated: feedTruncated) }
     }
 
     func balances() async -> [UInt64]? {

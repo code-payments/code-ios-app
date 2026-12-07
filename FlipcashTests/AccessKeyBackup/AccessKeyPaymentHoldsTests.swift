@@ -322,6 +322,20 @@ struct AccessKeyPaymentHoldsTests {
         #expect(h.prompts.count == 1)
     }
 
+    @Test("Round 5 item 5: a feed read that stops at the page cap counts as eligible")
+    func truncatedFeed_prompts() async {
+        let h = make()
+        h.server.feedItems = []
+        h.server.feedTruncated = true
+        h.server.balanceResult = [0]
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+
+        #expect(h.prompts.count == 1)
+        #expect(!h.holds.isHolding)
+    }
+
     @Test("Row 3g: a failed end-of-hold fetch keeps the hold and reruns on the next foreground")
     func row3g_failedFetch_rerunsOnForeground() async {
         let h = make()

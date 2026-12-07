@@ -16,6 +16,8 @@ nonisolated private let logger = Logger(label: "flipcash.access-key-hold-server"
 final class AccessKeyHoldServer: AccessKeyHoldServing {
 
     private static let feedPageSize = 1024
+    /// The most feed pages an end-of-hold check reads before it counts the account as funded.
+    static let feedPageCap = 10
 
     private let session: Session
     private let database: Database
@@ -76,12 +78,11 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
 
     func feed(after cursor: PublicKey?) async -> AccessKeyHoldFeed? {
         await Self.readFeed(after: cursor, pageSize: Self.feedPageSize) { [flipClient, session] since in
-            let activities = try await flipClient.fetchTransactionHistory(
+            Self.feedPage(try await flipClient.fetchTransactionHistoryPage(
                 owner: session.ownerKeyPair,
                 pageSize: Self.feedPageSize,
                 since: since
-            )
-            return FeedPage(items: activities.map { Self.feedItem($0) }, lastID: activities.last?.id)
+            ))
         }
     }
 
@@ -158,9 +159,27 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
     struct FeedPage {
         let items: [AccessKeyFunding.FeedItem]
         let lastID: PublicKey?
+        /// How many notifications the server sent for this page, counting any that failed to parse.
+        let notificationCount: Int
+
+        init(items: [AccessKeyFunding.FeedItem], lastID: PublicKey?, notificationCount: Int? = nil) {
+            self.items = items
+            self.lastID = lastID
+            self.notificationCount = notificationCount ?? items.count
+        }
     }
 
-    /// Reads every feed page after `cursor`; nil means a page failed and the check stays owed.
+    /// The feed page for a page of transaction history.
+    static func feedPage(_ page: ActivityPage) -> FeedPage {
+        FeedPage(
+            items: page.activities.map { feedItem($0) },
+            lastID: page.lastNotificationID,
+            notificationCount: page.notificationCount
+        )
+    }
+
+    /// Reads the feed pages after `cursor`, up to ``feedPageCap`` of them; nil means a page failed
+    /// and the check stays owed.
     static func readFeed(
         after cursor: PublicKey?,
         pageSize: Int,
@@ -190,24 +209,30 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
     ) async throws -> AccessKeyHoldFeed {
         var items: [AccessKeyFunding.FeedItem] = []
         var page = cursor
-        var isFirstPage = true
-        var hasMore = true
-        while hasMore {
+        var pagesRead = 0
+        while true {
             let fetched: FeedPage
             do {
                 fetched = try await fetchPage(page)
-            } catch let error as ErrorFetchTransactionHistory where isFirstPage && cursor != nil && rejectsCursor(error) {
+            } catch let error as ErrorFetchTransactionHistory where pagesRead == 0 && cursor != nil && rejectsCursor(error) {
                 // Only the stored cursor can be dead; a later page names an id the server just sent.
                 throw CursorRead.rejected(error)
             }
-            isFirstPage = false
+            pagesRead += 1
             items += fetched.items.map {
                 AccessKeyFunding.FeedItem(kind: $0.kind, isCompleted: $0.isCompleted, date: $0.date, isAfterCursor: cursor != nil)
             }
-            page = fetched.lastID ?? page
-            hasMore = fetched.items.count == pageSize
+            // The response carries no has-more flag or next token: a full page, counted before any
+            // notification is dropped for failing to parse, may have more after its last id.
+            guard fetched.notificationCount == pageSize, let lastID = fetched.lastID else {
+                return AccessKeyHoldFeed(items: items, cursorKnown: cursor != nil)
+            }
+            guard pagesRead < feedPageCap else {
+                logger.warning("Access Key hold feed read stopped at the page cap", metadata: ["pages": "\(pagesRead)"])
+                return AccessKeyHoldFeed(items: items, cursorKnown: cursor != nil, isTruncated: true)
+            }
+            page = lastID
         }
-        return AccessKeyHoldFeed(items: items, cursorKnown: cursor != nil)
     }
 
     /// A refusal or an INTERNAL names a dead cursor; other failures say nothing about it and stay owed.

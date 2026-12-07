@@ -66,6 +66,14 @@ struct AccessKeyHoldFeed: Sendable {
     let items: [AccessKeyFunding.FeedItem]
     /// Whether the feed was read after the hold's cursor, rather than from the start.
     let cursorKnown: Bool
+    /// Whether the read stopped at the page cap before the feed's end.
+    let isTruncated: Bool
+
+    init(items: [AccessKeyFunding.FeedItem], cursorKnown: Bool, isTruncated: Bool = false) {
+        self.items = items
+        self.cursorKnown = cursorKnown
+        self.isTruncated = isTruncated
+    }
 }
 
 /// The server reads that resolve holds and run the end-of-hold check.
@@ -346,7 +354,8 @@ final class AccessKeyPaymentHolds {
         let balances = await server?.balances()
         // A hold began or reopened during the reads; its own check follows when it resolves.
         guard holds == snapshot else { return }
-        let check = AccessKeyFunding.endOfHold(
+        // A feed cut off at the page cap may hide a receipt, so the check errs toward the prompt.
+        let check = feed?.isTruncated == true ? .eligible : AccessKeyFunding.endOfHold(
             holdStart: oldest.start,
             cursorKnown: feed?.cursorKnown ?? false,
             feed: feed?.items,

@@ -128,5 +128,99 @@ struct AccessKeyHoldFeedTests {
         #expect(feed.cursorKnown)
         #expect(feed.items.count == 3)
         #expect(feed.items.allSatisfy { $0.isAfterCursor })
+        #expect(!feed.isTruncated)
+    }
+
+    // MARK: - Round 5 item 5 -
+
+    private static let droppedID = PublicKey.usdf
+
+    private static func activity(id: PublicKey, kind: Activity.Kind) -> Activity {
+        Activity(
+            id: id,
+            state: .completed,
+            kind: kind,
+            title: "",
+            exchangedFiat: .mockOne,
+            date: Date(timeIntervalSince1970: 1_800_000_000),
+            metadata: nil
+        )
+    }
+
+    /// Answers every page full, and refuses to answer past `limit` reads so a missing cap fails
+    /// instead of hanging.
+    private static func endlessPages(limit: Int = 25, rejectingCursor: Bool = false) -> Pages {
+        Pages { index, since in
+            if rejectingCursor, since == Self.cursor { throw ErrorFetchTransactionHistory.rejected }
+            guard index < limit else { throw ErrorFetchTransactionHistory.unknown }
+            return Page(items: [Self.item(.other), Self.item(.other)], lastID: Self.pageEnd)
+        }
+    }
+
+    @Test("Round 5 item 5: a notification that fails to parse still counts toward a full page, and the next page reads after it")
+    func droppedNotification_pagesFromServerCursor() async throws {
+        let pages = Pages { index, _ in
+            switch index {
+            case 0:
+                // The server sent two notifications; the second, its last, failed to parse.
+                AccessKeyHoldServer.feedPage(ActivityPage(
+                    activities: [Self.activity(id: Self.pageEnd, kind: .gave)],
+                    notificationCount: 2,
+                    lastNotificationID: Self.droppedID
+                ))
+            default:
+                AccessKeyHoldServer.feedPage(ActivityPage(
+                    activities: [Self.activity(id: Self.pageEnd, kind: .received)],
+                    notificationCount: 1,
+                    lastNotificationID: Self.pageEnd
+                ))
+            }
+        }
+
+        let read = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+        let feed = try #require(read)
+
+        #expect(pages.reads == [Self.cursor, Self.droppedID])
+        #expect(feed.items.map(\.kind) == [.other, .received])
+        #expect(!feed.isTruncated)
+    }
+
+    @Test("Round 5 item 5: a feed still full at the page cap stops there and reads as truncated")
+    func pageCap_truncated() async throws {
+        let pages = Self.endlessPages()
+
+        let read = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+        let feed = try #require(read)
+
+        #expect(pages.reads.count == AccessKeyHoldServer.feedPageCap)
+        #expect(feed.isTruncated)
+        #expect(feed.cursorKnown)
+    }
+
+    @Test("Round 5 item 5: the by-date read after a refused cursor stops at the page cap too")
+    func pageCap_byDateRead_truncated() async throws {
+        let pages = Self.endlessPages(rejectingCursor: true)
+
+        let read = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+        let feed = try #require(read)
+
+        #expect(pages.reads.count == 1 + AccessKeyHoldServer.feedPageCap)
+        #expect(feed.isTruncated)
+        #expect(!feed.cursorKnown)
+    }
+
+    @Test("Round 5 item 5: a feed that ends on the cap's last page isn't truncated")
+    func pageCap_endsOnLastPage_notTruncated() async throws {
+        let pages = Pages { index, _ in
+            index < AccessKeyHoldServer.feedPageCap - 1
+                ? Page(items: [Self.item(.other), Self.item(.other)], lastID: Self.pageEnd)
+                : Page(items: [Self.item(.other)], lastID: Self.pageEnd)
+        }
+
+        let read = await AccessKeyHoldServer.readFeed(after: Self.cursor, pageSize: 2) { try pages.fetch($0) }
+        let feed = try #require(read)
+
+        #expect(pages.reads.count == AccessKeyHoldServer.feedPageCap)
+        #expect(!feed.isTruncated)
     }
 }

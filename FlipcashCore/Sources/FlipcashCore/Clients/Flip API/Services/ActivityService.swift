@@ -20,7 +20,7 @@ final class ActivityService: Sendable {
         self.service = Flipcash_Activity_V1_ActivityFeed.Client(wrapping: client)
     }
 
-    func fetchTransactionHistory(owner: KeyPair, pageSize: Int, since cursor: PublicKey?, completion: @Sendable @escaping (Result<[Activity], ErrorFetchTransactionHistory>) -> Void) {
+    func fetchTransactionHistory(owner: KeyPair, pageSize: Int, since cursor: PublicKey?, completion: @Sendable @escaping (Result<ActivityPage, ErrorFetchTransactionHistory>) -> Void) {
         logger.info("Fetching transaction history", metadata: [
             "owner": "\(owner.publicKey.base58)",
             "cursor": "\(cursor?.base58 ?? "nil")"
@@ -47,16 +47,12 @@ final class ActivityService: Sendable {
                     await MainActor.run { completion(.failure(error)) }
                     return
                 }
-                let activities = response.notifications.compactMap {
-                    do {
-                        return try Activity($0)
-                    } catch {
-                        logger.error("Failed to parse activity", metadata: ["error": "\(error)"])
-                        return nil
-                    }
-                }
-                logger.info("Fetched activities", metadata: ["count": "\(activities.count)"])
-                await MainActor.run { completion(.success(activities)) }
+                let page = ActivityPage(response.notifications)
+                logger.info("Fetched activities", metadata: [
+                    "count": "\(page.activities.count)",
+                    "notifications": "\(page.notificationCount)",
+                ])
+                await MainActor.run { completion(.success(page)) }
             } catch let error as RPCError {
                 logger.error("Transaction history RPC failed", metadata: [
                     "code": "\(error.code)",
@@ -176,5 +172,39 @@ extension ErrorFetchTransactionHistoryItemsByID: ServerError, TransportClassifia
         case .denied, .notFound: .info
         case .unknown, .rejected: .error
         }
+    }
+}
+
+/// One page of transaction history, with the paging facts taken from what the server sent.
+public struct ActivityPage: Sendable {
+    /// The notifications that parsed; one that fails to parse is dropped.
+    public let activities: [Activity]
+    /// How many notifications the server sent, counting any that failed to parse.
+    public let notificationCount: Int
+    /// The id of the last notification the server sent, which the next page reads after.
+    public let lastNotificationID: PublicKey?
+
+    /// A page of `activities` from a response of `notificationCount` notifications ending at
+    /// `lastNotificationID`.
+    public init(activities: [Activity], notificationCount: Int, lastNotificationID: PublicKey?) {
+        self.activities = activities
+        self.notificationCount = notificationCount
+        self.lastNotificationID = lastNotificationID
+    }
+
+    init(_ notifications: [Flipcash_Activity_V1_Notification]) {
+        let activities = notifications.compactMap { notification -> Activity? in
+            do {
+                return try Activity(notification)
+            } catch {
+                logger.error("Failed to parse activity", metadata: ["error": "\(error)"])
+                return nil
+            }
+        }
+        self.init(
+            activities: activities,
+            notificationCount: notifications.count,
+            lastNotificationID: notifications.last.flatMap { try? PublicKey($0.id.value) }
+        )
     }
 }

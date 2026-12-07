@@ -59,6 +59,21 @@ struct ActivityProtoMappingTests {
         #expect(activity.id.bytes == [Byte](Self.notificationId))
     }
 
+    // MARK: Paging
+
+    @Test("A page counts and ends at what the server sent, including a notification that fails to parse")
+    func pageKeepsDroppedNotificationForPaging() throws {
+        var unparseable = Flipcash_Activity_V1_Notification()
+        let unparseableID = Data(repeating: 7, count: 32)
+        unparseable.id.value = unparseableID
+
+        let page = ActivityPage([baseNotification(), unparseable])
+
+        #expect(page.activities.count == 1)
+        #expect(page.notificationCount == 2)
+        #expect(page.lastNotificationID == (try PublicKey(unparseableID)))
+    }
+
     // MARK: State mapping
     //
     // `Flipcash_Activity_V1_NotificationState` is not `Sendable`, so it can't be
