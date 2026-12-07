@@ -122,6 +122,15 @@ struct PaymentRequestCollectionFundingTests {
         func balanceQuarks(of mint: PublicKey) -> UInt64 {
             container?.session.balance(for: mint)?.quarks ?? 0
         }
+
+        /// Overrides a quote by source: what it signs in micros and how it was priced. A source
+        /// not listed prices as asked.
+        var quotes: [PublicKey: CollectionLegQuote] = [:]
+
+        func quote(_ swap: CollectionFundingSwap) async throws -> CollectionLegQuote {
+            if let quote = quotes[swap.source] { return quote }
+            return CollectionLegQuote(nativeMicros: NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value, pricing: .asked)
+        }
     }
 
     /// Top-ups that never reach Coinbase. An order that lands adds `delivered` USD to the Dollars
@@ -373,6 +382,71 @@ struct PaymentRequestCollectionFundingTests {
 
     /// 2,000 Jeffy, worth over $20 on the test curve.
     private static let plentyOfJeffy: UInt64 = 20_000_000_000_000
+
+    // MARK: - Excluded sources
+
+    /// A $10 payment over $3 of Dollars and plenty of Jeffy, whose sale prices at $0.003 against
+    /// what is held, as a balance read ahead of the chain does.
+    private func excludingJeffy(onrampOffered: Bool = true) async throws -> Fixture {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 3_000_000, jeffy: Self.plentyOfJeffy, onrampOffered: onrampOffered)
+        try #require(f.payment.fundingPlan?.payableWithoutTopUp == true)
+        f.swapper.quotes[.jeffy] = CollectionLegQuote(nativeMicros: 3_000, pricing: .standIn)
+        return f
+    }
+
+    @Test("A source funding excludes leaves the payment short, and the sheet then plans without it")
+    func excludedSourceShowsShort() async throws {
+        let f = try await excludingJeffy()
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.submit() == .short)
+
+        #expect(f.swapper.submitted.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+        #expect(f.payment.fundingPlan?.payableWithoutTopUp == false)
+        #expect(f.payment.fundingPlan?.topUpMicros == 7_000_000)
+    }
+
+    @Test("The deposit offer and its re-quote at Copy leave out a source funding excluded")
+    func excludedSourceLeftOutOfDeposit() async throws {
+        let f = try await excludingJeffy(onrampOffered: false)
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.submit() == .short)
+
+        guard case .offer(let deposit) = await f.payment.depositQuote() else {
+            Issue.record("Expected a deposit offer")
+            return
+        }
+        // The $7 Jeffy was to cover is asked of the deposit.
+        #expect((deposit.suggestion?.usdcMicros ?? 0) >= 7_000_000)
+        #expect(await f.payment.refreshedDepositQuote(after: deposit) == nil)
+    }
+
+    @Test("A source funding excluded is planned again once it holds more")
+    func excludedSourceGrownPlannedAgain() async throws {
+        let f = try await excludingJeffy()
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.submit() == .short)
+
+        try Self.store([.usdf: 3_000_000, .jeffy: Self.plentyOfJeffy + 1_000_000_000], in: f.container)
+
+        #expect(f.payment.fundingPlan?.payableWithoutTopUp == true)
+    }
+
+    @Test("Paying again prices every source afresh: a source excluded before funds the payment once it clears")
+    func excludedSourceRetried() async throws {
+        let f = try await excludingJeffy()
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.submit() == .short)
+
+        f.swapper.quotes = [:]
+        f.swapper.balancesAfterRefresh = [.usdf: 10_500_000]
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.submit() == .success)
+
+        #expect(f.swapper.submitted.map(\.swap.source) == [.jeffy])
+        #expect(f.payer.payments.count == 1)
+    }
 
     // MARK: - Paying currency
 

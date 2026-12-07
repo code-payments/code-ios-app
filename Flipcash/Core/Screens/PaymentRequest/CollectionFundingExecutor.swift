@@ -28,6 +28,14 @@ struct PendingCollectionSwap: Equatable, Sendable {
     let fundingQuarks: UInt64
 }
 
+/// A funding leg priced as `start` would sign it.
+struct CollectionLegQuote: Equatable, Sendable {
+    /// What the leg signs in the request's currency, in micros.
+    let nativeMicros: Int64
+    /// Whether it was priced at the amount asked or at every quark its source holds.
+    let pricing: CollectionLegPreflight.Pricing
+}
+
 /// The swap operations a collection payment's funding legs run, so the executor can be tested
 /// without a network.
 @MainActor
@@ -55,6 +63,9 @@ protocol CollectionSwapping: AnyObject {
 
     /// The owner's balance of `mint` as last read, in quarks; zero when it holds none.
     func balanceQuarks(of mint: PublicKey) -> UInt64
+
+    /// Prices `swap` as `start` would sign it, without starting it.
+    func quote(_ swap: CollectionFundingSwap) async throws -> CollectionLegQuote
 }
 
 /// Runs a collection payment's funding legs by one plan: each conversion swaps into the paying
@@ -99,6 +110,10 @@ final class CollectionFundingExecutor {
     /// The pause between those reads.
     static let deliveryInterval: Duration = .seconds(1)
 
+    /// The sources the last `fund` left out of its plan, or nil when it stopped before planning.
+    /// Empty when it left none out.
+    private(set) var lastExclusion: Set<String>?
+
     private let swapper: any CollectionSwapping
     private let store: CollectionFundingStore
     private let timeout: Duration
@@ -125,11 +140,16 @@ final class CollectionFundingExecutor {
     /// covers the payment. A read is never planned from again: one valued at a mint's supply from
     /// before the buy reads a fraction of a cent short, and converting that remainder started a
     /// buy the server refused as under its minimum transfer.
+    ///
+    /// Before any leg is kept or started, each is priced as it will be signed (`preflight`). A
+    /// source with a leg no form of which clears is excluded and the plan made again without it,
+    /// with `plan` given every source excluded so far; `lastExclusion` holds them afterwards.
     func fund(
         _ requestID: PaymentRequestID,
         currency: CurrencyCode,
-        plan: () -> CollectionFundingPlan?
+        plan: (_ excluding: Set<String>) -> CollectionFundingPlan?
     ) async -> Outcome {
+        lastExclusion = nil
         let left: [SwapId: SwapState?]
         do {
             switch try await settleKept(for: requestID, fundingIn: nil) {
@@ -143,76 +163,227 @@ final class CollectionFundingExecutor {
             return .failed
         }
 
-        guard let current = plan(), let paying = try? PublicKey(base58: current.payingCurrency) else { return .short }
         let unit = Self.minorUnitMicros(currency)
-        // Checked before the top-up: a buy into an empty holding can land a micro short, and the
-        // plan asks a top-up for it that the server's tolerance makes unnecessary.
-        guard !Self.covers(current, minorUnit: unit) else {
+        var excluded: Set<String> = []
+        // Each leg is priced once per amount: a plan made again sends the other legs unchanged.
+        var checked: [LegKey: CollectionFundingSwap?] = [:]
+        // Each pass excludes a source or returns, so there are at most as many passes as sources.
+        while true {
+            guard let current = plan(excluded), let paying = try? PublicKey(base58: current.payingCurrency) else {
+                lastExclusion = excluded
+                return .short
+            }
+            // Checked before the top-up: a buy into an empty holding can land a micro short, and the
+            // plan asks a top-up for it that the server's tolerance makes unnecessary.
+            guard !Self.covers(current, minorUnit: unit) else {
+                lastExclusion = excluded
+                logger.info("Collection funding planned", metadata: [
+                    "requestID": "\(requestID)",
+                    "conversions": "0",
+                    "excluded": "\(excluded.count)",
+                ])
+                return .funded
+            }
+            // A short plan's legs describe the payment after a top-up, so none of them runs.
+            guard current.payableWithoutTopUp else {
+                lastExclusion = excluded
+                logger.info("Collection funding short", metadata: [
+                    "requestID": "\(requestID)",
+                    "excluded": "\(excluded.count)",
+                ])
+                return .short
+            }
+            // A plan that still spends an excluded source would only repeat this pass.
+            guard current.legs.allSatisfy({ !$0.conversion || !excluded.contains($0.source) }) else {
+                lastExclusion = excluded
+                return .short
+            }
+
+            let legs: [Leg]
+            switch legSwaps(for: current, currency: currency, minorUnit: unit) {
+            case .send(let send):
+                legs = send
+            case .belowMinimum(let source):
+                // A needed leg whose source holds under the minimum can't run, so its source goes.
+                logger.info("Collection funding source excluded", metadata: [
+                    "requestID": "\(requestID)",
+                    "source": "\(source)",
+                    "reason": "belowMinimum",
+                ])
+                excluded.insert(source)
+                continue
+            }
+
+            var swaps: [(source: String, swap: CollectionFundingSwap)] = []
+            var failed: String?
+            for leg in legs {
+                let key = LegKey(source: leg.source, soldMicros: leg.soldMicros)
+                let swap: CollectionFundingSwap?
+                if let known = checked[key] {
+                    swap = known
+                } else {
+                    do {
+                        swap = try await preflight(leg, into: paying, currency: currency, minimum: unit, for: requestID)
+                    } catch {
+                        logger.warning("Collection funding leg couldn't be priced", metadata: [
+                            "requestID": "\(requestID)",
+                            "source": "\(leg.source)",
+                            "error": "\(error)",
+                        ])
+                        return .failed
+                    }
+                    checked[key] = swap
+                }
+                guard let swap else {
+                    failed = leg.source
+                    break
+                }
+                swaps.append((leg.source, swap))
+            }
+            if let failed {
+                logger.info("Collection funding source excluded", metadata: [
+                    "requestID": "\(requestID)",
+                    "source": "\(failed)",
+                    "reason": "preflight",
+                ])
+                excluded.insert(failed)
+                continue
+            }
+
+            lastExclusion = excluded
             logger.info("Collection funding planned", metadata: [
                 "requestID": "\(requestID)",
-                "conversions": "0",
+                "conversions": "\(swaps.count)",
+                "excluded": "\(excluded.count)",
             ])
-            return .funded
-        }
-        guard current.payableWithoutTopUp else { return .short }
-        guard let swaps = legSwaps(for: current, paying: paying, currency: currency, minorUnit: unit) else {
-            logger.warning("Collection funding leg under the minimum transfer", metadata: [
-                "requestID": "\(requestID)",
-            ])
-            return .failed
-        }
-        logger.info("Collection funding planned", metadata: [
-            "requestID": "\(requestID)",
-            "conversions": "\(swaps.count)",
-        ])
-
-        for (source, swap) in swaps {
-            switch await run(swap, source: source, destination: paying.base58, for: requestID, left: left) {
-            case .landed, .settled: continue
-            case .failed: return .failed
-            case .pending: return .pending
+            for (source, swap) in swaps {
+                switch await run(swap, source: source, destination: paying.base58, for: requestID, left: left) {
+                case .landed, .settled: continue
+                case .failed: return .failed
+                case .pending: return .pending
+                }
             }
+            return await awaitCoverage(into: paying, minorUnit: unit, for: requestID, plan: { plan(excluded) })
         }
-        return await awaitCoverage(into: paying, minorUnit: unit, for: requestID, plan: plan)
     }
 
-    /// The plan's conversions as swaps, in plan order. The server refuses to fund a swap worth
+    /// Funds `requestID`'s payment by the plan `plan` builds, as `fund(_:currency:plan:)` does for
+    /// a plan that can't leave a source out: a source preflight excludes leaves the payment short.
+    func fund(
+        _ requestID: PaymentRequestID,
+        currency: CurrencyCode,
+        plan: () -> CollectionFundingPlan?
+    ) async -> Outcome {
+        await fund(requestID, currency: currency, plan: { _ in plan() })
+    }
+
+    /// A conversion as it is priced and sent: what leaves `source` before its sell fee, and the fee.
+    private struct Leg {
+        let source: String
+        let soldMicros: Int64
+        let feeMicros: Int64
+    }
+
+    /// One leg's preflight is kept per source and amount within a run.
+    private struct LegKey: Hashable {
+        let source: String
+        let soldMicros: Int64
+    }
+
+    /// What `legSwaps` makes of a plan's conversions.
+    private enum LegSends {
+        /// The legs to preflight and send, in plan order.
+        case send([Leg])
+        /// A leg under the minimum the payment needs can't be raised, so `source` can't fund it.
+        case belowMinimum(source: String)
+    }
+
+    /// The plan's conversions as legs, in plan order. The server refuses to fund a swap worth
     /// under one minor unit, and OCP has no call to cancel the swap that refusal leaves behind,
     /// so none starts under it:
     /// - Legs under it that together add less than half a unit are left out. The payment covers
     ///   to within the half unit the server allows.
     /// - Otherwise a Dollars leg under it is raised to one unit when Dollars holds that much.
-    /// Nil when a leg under it is needed and can't be raised.
+    /// A leg under it that is needed and can't be raised is below the minimum.
     private func legSwaps(
         for plan: CollectionFundingPlan,
-        paying: PublicKey,
         currency: CurrencyCode,
         minorUnit: Int64
-    ) -> [(source: String, swap: CollectionFundingSwap)]? {
+    ) -> LegSends {
         let conversions = plan.legs.filter { $0.conversion && $0.soldMicros > 0 }
         let full = conversions.filter { $0.soldMicros >= minorUnit }
         let covered = Self.payingMicros(plan) + full.reduce(Int64(0)) { $0 + $1.deliveredMicros }
         let needsSmall = 2 * (plan.amountMicros - covered) >= minorUnit
 
-        var swaps: [(source: String, swap: CollectionFundingSwap)] = []
+        var legs: [Leg] = []
         for leg in conversions {
             var sold = leg.soldMicros
+            var fee = leg.feeMicros
             if sold < minorUnit {
                 guard needsSmall else { continue }
                 // USDF has 6 decimals, so its quarks are USD micros. The minimum outside USD is
                 // unverified, so only a USD leg is raised.
                 guard leg.source == PublicKey.usdf.base58, currency == .usd,
-                      swapper.balanceQuarks(of: .usdf) >= UInt64(minorUnit) else { return nil }
+                      swapper.balanceQuarks(of: .usdf) >= UInt64(minorUnit) else {
+                    return .belowMinimum(source: leg.source)
+                }
+                fee = leg.feeMicros * minorUnit / sold
                 sold = minorUnit
             }
-            guard let source = try? PublicKey(base58: leg.source) else { return nil }
-            swaps.append((leg.source, CollectionFundingSwap(
+            legs.append(Leg(source: leg.source, soldMicros: sold, feeMicros: fee))
+        }
+        return .send(legs)
+    }
+
+    /// `leg` as it can be sent into `paying`, priced as the server will sign it, or nil when no
+    /// form of it clears `CollectionLegPreflight`, so its source is excluded. A leg under the
+    /// floor is priced again once, raised. Throws when the leg can't be priced at all.
+    private func preflight(
+        _ leg: Leg,
+        into paying: PublicKey,
+        currency: CurrencyCode,
+        minimum: Int64,
+        for requestID: PaymentRequestID
+    ) async throws -> CollectionFundingSwap? {
+        guard let source = try? PublicKey(base58: leg.source) else { return nil }
+        var sold = leg.soldMicros
+        var fee = leg.feeMicros
+        for attempt in 0..<CollectionLegPreflight.attempts {
+            let swap = CollectionFundingSwap(
                 source: source,
                 destination: paying,
                 amount: FiatAmount(value: Decimal(sold) / 1_000_000, currency: currency)
-            )))
+            )
+            let quote = try await bounded { @MainActor [swapper] in try await swapper.quote(swap) }
+            let verdict = CollectionLegPreflight.verdict(
+                soldMicros: sold,
+                feeMicros: fee,
+                nativeMicros: quote.nativeMicros,
+                pricing: quote.pricing,
+                attempt: attempt,
+                minimumMicros: minimum
+            )
+            // A leg's amounts can be a whole holding, so they stay out of release logs.
+            logger.debug("Collection funding leg priced", metadata: [
+                "requestID": "\(requestID)",
+                "source": "\(leg.source)",
+                "attempt": "\(attempt)",
+                "soldMicros": "\(sold)",
+                "nativeMicros": "\(quote.nativeMicros)",
+                "pricing": "\(quote.pricing)",
+                "verdict": "\(verdict)",
+            ])
+            switch verdict {
+            case .clears:
+                return swap
+            case .excluded:
+                return nil
+            case .raise(let raisedSold, let raisedFee):
+                sold = raisedSold
+                fee = raisedFee
+            }
         }
-        return swaps
+        return nil
     }
 
     /// Reads the balances until the paying currency covers the payment to within half a minor
@@ -242,10 +413,14 @@ final class CollectionFundingExecutor {
             logger.info("Collection funding coverage read", metadata: [
                 "requestID": "\(requestID)",
                 "check": "\(check)",
+                "covered": "\(covered)",
+            ])
+            // The paying holding's balance stays out of release logs.
+            logger.debug("Collection funding coverage balance", metadata: [
+                "requestID": "\(requestID)",
                 "quarks": "\(swapper.balanceQuarks(of: paying))",
                 "payingMicros": "\(latest.map(Self.payingMicros) ?? 0)",
                 "amountMicros": "\(latest?.amountMicros ?? 0)",
-                "covered": "\(covered)",
             ])
             if covered { return .funded }
         }
@@ -597,10 +772,7 @@ final class SessionCollectionSwapper: CollectionSwapping {
     }
 
     func start(_ swap: CollectionFundingSwap, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        guard let pin = await ratesController.currentPinnedState(for: swap.amount.currency, mint: swap.source),
-              let amount = session.price(swap.amount, mint: swap.source, at: pin) else {
-            throw Error.rateUnavailable
-        }
+        let (amount, pin, _) = try await priced(swap)
         if swap.destination == .usdf {
             _ = try await session.sell(amount: amount, verifiedState: pin, in: swap.source, swapId: swapID, fundingIntentID: fundingIntentID)
         } else if swap.source == .usdf {
@@ -608,6 +780,40 @@ final class SessionCollectionSwapper: CollectionSwapping {
         } else {
             _ = try await session.buy(amount: amount, with: swap.source, verifiedState: pin, of: swap.destination, swapId: swapID, fundingIntentID: fundingIntentID)
         }
+    }
+
+    func quote(_ swap: CollectionFundingSwap) async throws -> CollectionLegQuote {
+        let (amount, _, pricing) = try await priced(swap)
+        var scaled = amount.nativeAmount.value * 1_000_000
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .down)
+        return CollectionLegQuote(nativeMicros: NSDecimalNumber(decimal: rounded).int64Value, pricing: pricing)
+    }
+
+    /// `swap`'s amount priced in its source at a fresh pin, as `start` signs it, and how:
+    /// - A leg asking at least what its source holds is worth sells all of it (`drain`).
+    /// - A leg asking more quarks than are held is capped at them (`standIn`): a bonded price caps
+    ///   there already, and Dollars, priced one quark per micro, is capped here.
+    /// - Any other leg is priced as asked.
+    private func priced(_ swap: CollectionFundingSwap) async throws -> (amount: ExchangedFiat, pin: VerifiedState, pricing: CollectionLegPreflight.Pricing) {
+        guard let pin = await ratesController.currentPinnedState(for: swap.amount.currency, mint: swap.source),
+              var amount = session.price(swap.amount, mint: swap.source, at: pin) else {
+            throw Error.rateUnavailable
+        }
+        let held = balanceQuarks(of: swap.source)
+        if swap.source == .usdf, amount.onChainAmount.quarks > held {
+            amount = ExchangedFiat.compute(onChainAmount: TokenAmount(quarks: held, mint: .usdf), rate: pin.rate, supplyQuarks: nil)
+        }
+        let heldValue = session.balance(for: swap.source)?.usdf.value ?? 0
+        let pricing: CollectionLegPreflight.Pricing
+        if swap.amount.convertingToUSD(rate: pin.rate).value >= heldValue {
+            pricing = .drain
+        } else if amount.onChainAmount.quarks >= held {
+            pricing = .standIn
+        } else {
+            pricing = .asked
+        }
+        return (amount, pin, pricing)
     }
 
     func pendingSwaps() async throws -> [PendingCollectionSwap] {

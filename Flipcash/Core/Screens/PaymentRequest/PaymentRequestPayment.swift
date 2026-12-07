@@ -109,6 +109,9 @@ final class PaymentRequestPayment {
     /// True once a top-up run pays, from the Add button, the Request screen's button or a pickup as
     /// the sheet opens. No swipe drew a checkmark then, so the sheet draws one until it closes.
     private(set) var hasPaidFromTopUp = false
+    /// The sources the last funding run excluded, left out of the plan, the deposit offer and its
+    /// re-quote until the payment is paid or a source holds more.
+    private var fundingExclusion: CollectionFundingExclusion?
 
     /// Whether the sheet shows "Finishing Payment": added Dollars landing and paying, or a pickup due as it opens.
     var showsFinishing: Bool { isFinishing || isPickingUp }
@@ -240,6 +243,20 @@ final class PaymentRequestPayment {
         let selected: String?
         let lastPaid: String?
         let balances: [CollectionFundingBalance]
+
+        /// The currency the plan pays in, by the planner's rule.
+        var paying: String { selected ?? lastPaid ?? PublicKey.usdf.base58 }
+
+        /// These inputs without the `ids` sources. Dollars stays, at zero, as the planner reads it.
+        func leavingOut(_ ids: Set<String>) -> FundingInputs {
+            guard !ids.isEmpty else { return self }
+            let dollars = PublicKey.usdf.base58
+            var kept = balances.filter { !ids.contains($0.id) }
+            if !kept.contains(where: { $0.id == dollars }) {
+                kept.append(CollectionFundingBalance(id: dollars, fiatMicros: 0, sellFeeBps: 0))
+            }
+            return FundingInputs(fiat: fiat, usdRate: usdRate, selected: selected, lastPaid: lastPaid, balances: kept)
+        }
     }
 
     /// The request's amount in its currency, nil when this isn't a funded collection or its amount
@@ -296,9 +313,22 @@ final class PaymentRequestPayment {
         heldWireRate = (currency, wire)
     }
 
+    /// The planner's inputs at `usdRate`, as `allFundingInputs` reads them, without the sources the
+    /// last funding run excluded.
+    private func fundingInputs(fiat: FiatAmount, usdRate: Double) -> FundingInputs? {
+        guard let inputs = allFundingInputs(fiat: fiat, usdRate: usdRate) else { return nil }
+        guard let fundingExclusion else { return inputs }
+        return inputs.leavingOut(fundingExclusion.leftOut(
+            amountMicros: Self.micros(fiat.value),
+            currency: fiat.currency,
+            paying: inputs.paying,
+            balances: inputs.balances
+        ))
+    }
+
     /// The planner's inputs with every balance restated at `usdRate`: its USD micros times the rate,
     /// floored to the micro, the same rule on both platforms. Nil when a balance can't be restated.
-    private func fundingInputs(fiat: FiatAmount, usdRate: Double) -> FundingInputs? {
+    private func allFundingInputs(fiat: FiatAmount, usdRate: Double) -> FundingInputs? {
         guard let usd = UsdRate(exchangeRate: usdRate) else { return nil }
         let dollars = PublicKey.usdf.base58
         var inputs: [CollectionFundingBalance] = []
@@ -335,6 +365,35 @@ final class PaymentRequestPayment {
     /// How the payment would be funded from the balances held now, or nil when it can't be planned.
     var fundingPlan: CollectionFundingPlan? {
         guard let inputs = fundingInputs else { return nil }
+        return plan(inputs)
+    }
+
+    /// How a funding run plans the payment from every balance held now but the `excluded` sources.
+    private func fundingPlan(excluding excluded: Set<String>) -> CollectionFundingPlan? {
+        guard let fiat = requestFiat, let usdRate = wireUsdRate(for: fiat.currency),
+              let inputs = allFundingInputs(fiat: fiat, usdRate: usdRate) else { return nil }
+        return plan(inputs.leavingOut(excluded))
+    }
+
+    /// Remembers the sources a funding run excluded, as each was valued then; none forgets them.
+    private func rememberExclusion(_ excluded: Set<String>) {
+        guard !excluded.isEmpty, let fiat = requestFiat, let usdRate = wireUsdRate(for: fiat.currency),
+              let inputs = allFundingInputs(fiat: fiat, usdRate: usdRate) else {
+            fundingExclusion = nil
+            return
+        }
+        fundingExclusion = CollectionFundingExclusion(
+            amountMicros: Self.micros(fiat.value),
+            currency: fiat.currency,
+            paying: inputs.paying,
+            sources: Dictionary(
+                inputs.balances.filter { excluded.contains($0.id) }.map { ($0.id, $0.fiatMicros) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        )
+    }
+
+    private func plan(_ inputs: FundingInputs) -> CollectionFundingPlan? {
         let minorDigits = inputs.fiat.currency.maximumFractionDigits
         guard let minimumTopUpMicros = Self.minimumTopUpMicros(usdRate: inputs.usdRate, minorDigits: minorDigits) else { return nil }
         return try? planCollectionFunding(
@@ -575,6 +634,7 @@ final class PaymentRequestPayment {
                 return .closed
             case .alreadyPaid, .notAPayer:
                 fundingStore.clearSwapIDs(for: requestID)
+                fundingExclusion = nil
                 // Any top-up still on its way stays in the Dollars balance.
                 fundingStore.clearPendingTopUp(for: requestID)
                 _ = try? await requests.refreshDetails(requestID)
@@ -945,7 +1005,8 @@ final class PaymentRequestPayment {
             return .failed
         }
 
-        let funding = await fundingExecutor.fund(requestID, currency: fiat.currency, plan: { self.fundingPlan })
+        let funding = await fundingExecutor.fund(requestID, currency: fiat.currency, plan: { self.fundingPlan(excluding: $0) })
+        if let excluded = fundingExecutor.lastExclusion { rememberExclusion(excluded) }
         logger.info("Collection funding finished", metadata: [
             "requestID": "\(requestID)",
             "outcome": "\(funding)",
@@ -987,6 +1048,7 @@ final class PaymentRequestPayment {
         if outcome == .success {
             fundingStore.recordPaid(currency: paying.stored.mint.base58)
             fundingStore.clearSwapIDs(for: requestID)
+            fundingExclusion = nil
         }
         return outcome
     }
@@ -1007,9 +1069,13 @@ final class PaymentRequestPayment {
             logger.info("Collection payment pin read", metadata: [
                 "requestID": "\(requestID)",
                 "check": "\(check + 1)",
-                "priced": "\(amount.nativeAmount.value)",
                 "pinTimestamp": "\(pin.timestamp)",
                 "covered": "\(covered)",
+            ])
+            // Priced capped at the balance, so a short read is the holding's value: debug only.
+            logger.debug("Collection payment pin priced", metadata: [
+                "requestID": "\(requestID)",
+                "priced": "\(amount.nativeAmount.value)",
             ])
             if covered { return true }
         }
