@@ -169,8 +169,9 @@ struct TipConversationsScreen: View {
                     }
                     // The top comes from `searchChrome` rather than the live inset, which a search's
                     // bar hide changes in one pass while the bar itself is still sliding.
-                    .padding(.top, searchChrome.topInset ?? 0)
-                    .ignoresSafeArea(.container, edges: searchChrome.topInset == nil ? [] : .top)
+                    // The `.tips` sheet has no field, so its list keeps the live inset.
+                    .padding(.top, showsSearchButton ? 0 : searchChrome.topInset ?? 0)
+                    .ignoresSafeArea(.container, edges: showsSearchButton || searchChrome.topInset == nil ? [] : .top)
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.safeAreaInsets.top
                     } action: { inset in

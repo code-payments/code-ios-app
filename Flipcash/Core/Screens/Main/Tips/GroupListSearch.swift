@@ -232,8 +232,12 @@ final class GroupListSearchChrome {
         if let inset = measured[hides] { topInset = inset }
     }
 
-    /// Records the live top inset for the bar's current state and moves the top to it.
+    /// Records the live top inset for the bar's current state and moves the top to it. A change to a
+    /// known inset (a rotation, say) forgets the other state's, which is relearned on its next showing.
     func measure(_ inset: CGFloat) {
+        if let known = measured[hidesBar], known != inset {
+            measured[!hidesBar] = nil
+        }
         measured[hidesBar] = inset
         topInset = inset
     }

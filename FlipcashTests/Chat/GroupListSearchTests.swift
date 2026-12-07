@@ -338,8 +338,8 @@ struct GroupListSearchChromeTests {
         #expect(chrome.topInset == 62)
     }
 
-    @Test("A new measurement replaces the learned inset for the bar's current state only")
-    func measurementUpdatesCurrentState() {
+    @Test("A changed inset forgets the other state's, so the next search relearns it rather than jumping to a stale top")
+    func changedInsetForgetsTheOtherState() {
         let chrome = GroupListSearchChrome()
         chrome.measure(118)
         chrome.setHidesBar(true)
@@ -349,7 +349,9 @@ struct GroupListSearchChromeTests {
         // Rotation, say: the shown bar's inset changes.
         chrome.measure(80)
         chrome.setHidesBar(true)
-        #expect(chrome.topInset == 62)
+        #expect(chrome.topInset == 80)
+
+        chrome.measure(40)
         chrome.setHidesBar(false)
         #expect(chrome.topInset == 80)
     }
