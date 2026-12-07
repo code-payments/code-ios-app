@@ -25,12 +25,12 @@ jobs:
     name: Suppression ratchet
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    env:
-      BASE_REF: ${{ github.base_ref }}
     steps:
+      # Depth 2: on a pull_request checkout HEAD is the merge commit and HEAD^1 is the
+      # base tip, so the base counts need no full history.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
       # The script prints the stake block to the log and appends its markdown
       # table to $GITHUB_STEP_SUMMARY itself. Piping it through tee would put
@@ -40,7 +40,7 @@ jobs:
           python3 -I -B Scripts/stakes/suppressions.py \
             --baseline Scripts/stakes/suppressions-baseline.tsv \
             --exclude-from Scripts/stakes/suppressions-exclude.txt \
-            --base-ref "origin/$BASE_REF"
+            --base-ref HEAD^1
 
   # Re-hashes the app's fixture copies against Scripts/stakes/test-vectors.manifest.
   fixtures:
