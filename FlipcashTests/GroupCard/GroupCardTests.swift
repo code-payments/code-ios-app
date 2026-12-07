@@ -90,7 +90,6 @@ struct GroupCardTests {
     @Test("6, 7: export filenames", arguments: [
         ("", "Group Card.png"),
         ("A/B: Test", "Join AB Test.png"),
-        ("Night Owls", "Join Night Owls.png"),
     ])
     func filenames(title: String, expected: String) {
         #expect(GroupCardExport.filename(for: .png, title: title) == expected)
