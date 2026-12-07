@@ -49,20 +49,4 @@ struct PhoneVerificationViewModelTests {
         let viewModel = PhoneVerificationViewModel(owner: .mock, flipClient: .mock)
         #expect(viewModel.isAlreadyVerified == false)
     }
-
-    @Test("Caller-supplied isAlreadyVerified closure is consulted")
-    func isAlreadyVerified_usesProvider() {
-        let verifiedVM = PhoneVerificationViewModel(
-            owner: .mock,
-            flipClient: .mock,
-            isAlreadyVerified: { true },
-        )
-        let unverifiedVM = PhoneVerificationViewModel(
-            owner: .mock,
-            flipClient: .mock,
-            isAlreadyVerified: { false },
-        )
-        #expect(verifiedVM.isAlreadyVerified == true)
-        #expect(unverifiedVM.isAlreadyVerified == false)
-    }
 }

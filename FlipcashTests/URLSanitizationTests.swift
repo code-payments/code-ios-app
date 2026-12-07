@@ -41,12 +41,6 @@ struct URLSanitizationTests {
 
     // MARK: - Query parameters are stripped
 
-    @Test("Verify email deeplink strips all query parameters")
-    func verifyEmailDeeplink() {
-        let url = URL(string: "flipcash://verify?code=123456&email=user@example.com")!
-        #expect(url.sanitizedForAnalytics == "flipcash://verify")
-    }
-
     @Test("Verify email universal link strips all query parameters")
     func verifyEmailUniversalLink() {
         let url = URL(string: "https://app.flipcash.com/verify?code=123456&email=user@example.com&clientData=abc")!

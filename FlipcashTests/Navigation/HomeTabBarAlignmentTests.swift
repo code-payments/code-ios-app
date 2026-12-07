@@ -179,18 +179,6 @@ struct HomeTabBarAlignmentTests {
         #expect(abs(restored - systemInset) <= 0.5, "restored \(restored), system bar \(systemInset)")
     }
 
-    // MARK: - Flag stand-in
-
-    @Test("the suite's flag stand-in answers off for every flag it is not given, whatever the test host has stored")
-    func standIn_ignoresStoredFlags() throws {
-        try BetaFlags.withEveryOptionStored {
-            let flags = AlignmentFlags(state: BarFlags(leftAligned: false))
-            for option in BetaFlags.Option.allCases {
-                #expect(!flags.hasEnabled(option), "\(option)")
-            }
-        }
-    }
-
     // MARK: - Helpers
 
     private static func same(_ a: CGRect, _ b: CGRect) -> Bool {

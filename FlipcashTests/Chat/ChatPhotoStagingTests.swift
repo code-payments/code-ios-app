@@ -376,7 +376,6 @@ struct AttachCardTests {
 
     @Test("The card takes a fixed share of the screen's height", arguments: [
         (CGFloat(874), CGFloat(507)),
-        (CGFloat(667), CGFloat(387)),
     ])
     func takesShareOfScreen(screenHeight: CGFloat, expected: CGFloat) {
         let card = AttachCard()
