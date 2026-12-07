@@ -7,11 +7,12 @@
 
 import SwiftUI
 
-/// One of a tray's capsule buttons: its title, its weight, its progress, and what it does.
+/// One of a tray's actions: its title, its weight, its progress, and what it does.
 ///
-/// A tray holds one or two, side by side with the secondary on the left, or stacked with the
-/// primary on top when a title wouldn't fit whole in its half. The right-hand action keeps its
-/// place across a flow's steps, and a change of title crossfades in place.
+/// A tray holds one or two capsule buttons, side by side with the secondary on the left, or
+/// stacked with the primary on top when a title wouldn't fit whole in its half. The right-hand
+/// action keeps its place across a flow's steps, and a change of title crossfades in place. A
+/// swipe action stands alone in the bar in place of the buttons.
 public struct TrayAction {
 
     /// How an action is weighted against the other action in its tray.
@@ -22,28 +23,73 @@ public struct TrayAction {
         case secondary
         /// The primary's place in a solid red capsule: an action that can't be undone.
         case destructive
+        /// A ``SwipeControl`` across the whole bar, for a send that moves money; the X is the only
+        /// way out of its tray.
+        case swipe
+    }
+
+    /// A failed tap the button shows: it shakes, relabels itself, and VoiceOver announces it.
+    /// Each new value plays once; the caller clears it when the user tries again.
+    public struct Failure: Equatable {
+        let id = UUID()
+        let title: String
+        let announcement: String
+
+        /// Creates a failure that relabels the button `title` and announces `announcement`, both
+        /// already localized.
+        public init(title: String, announcement: String) {
+            self.title = title
+            self.announcement = announcement
+        }
+    }
+
+    /// What the action runs: a tap's closure, or a swipe's send and its completion.
+    enum Perform {
+        case tap(() -> Void)
+        case swipe(retry: SwipeControl.Retry?, action: ThrowingAction, completion: ThrowingAction?)
     }
 
     let title: String
     let role: Role
     let state: ButtonState
     let isEnabled: Bool
-    let action: () -> Void
+    let failure: Failure?
+    let perform: Perform
 
-    /// Creates an action; `state` shows progress through ``ButtonStateLabel`` and disables the
-    /// action while it is not `.normal`.
+    /// Creates a button; `state` shows progress through ``ButtonStateLabel`` and disables the
+    /// action while it is not `.normal`, and a `failure` shows while `state` is `.normal`.
     public init(
         _ title: String,
         role: Role = .primary,
         state: ButtonState = .normal,
         isEnabled: Bool = true,
+        failure: Failure? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
-        self.role = role
+        // A tap is never a swipe; the swipe has its own initializer.
+        self.role = role == .swipe ? .primary : role
         self.state = state
         self.isEnabled = isEnabled
-        self.action = action
+        self.failure = failure
+        self.perform = .tap(action)
+    }
+
+    /// Creates a swipe that runs `action` on commit and `completion` once its check has shown for
+    /// a second; with a `retry`, a ``SwipeControlFailure`` relabels it instead of showing the cross.
+    public init(
+        swipe title: String,
+        retry: SwipeControl.Retry? = nil,
+        isEnabled: Bool = true,
+        action: @escaping ThrowingAction,
+        completion: ThrowingAction? = nil
+    ) {
+        self.title = title
+        self.role = .swipe
+        self.state = .normal
+        self.isEnabled = isEnabled
+        self.failure = nil
+        self.perform = .swipe(retry: retry, action: action, completion: completion)
     }
 
     /// The action's place in the bar, left to right; the primary and the destructive share one,
@@ -51,7 +97,7 @@ public struct TrayAction {
     var slot: Int {
         switch role {
         case .secondary: 0
-        case .primary, .destructive: 1
+        case .primary, .destructive, .swipe: 1
         }
     }
 
@@ -67,7 +113,8 @@ public struct TrayAction {
 }
 
 /// A tray's actions side by side at equal widths, the secondary on the left, or stacked full
-/// width, the primary on top, when a title wouldn't fit whole beside the other.
+/// width, the primary on top, when a title wouldn't fit whole beside the other. A swipe takes the
+/// whole bar.
 struct TrayActionBar: View {
 
     let actions: [TrayAction]
@@ -75,30 +122,115 @@ struct TrayActionBar: View {
     /// Whether the flow last moved forward; a step back reverses the title's rise.
     var movesForward = true
 
+    /// The tray step showing the bar; a swipe starts at rest on each new one.
+    var stepIdentity: AnyHashable = 0
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TrayActionLayout(spacing: TrayMetrics.actionGap) {
-            ForEach(TrayAction.ordered(actions), id: \.slot) { action in
-                Button(action: action.action) {
-                    label(for: action)
+        if let swipe = actions.first(where: { $0.role == .swipe }) {
+            swipeControl(for: swipe)
+        } else {
+            TrayActionLayout(spacing: TrayMetrics.actionGap) {
+                ForEach(TrayAction.ordered(actions), id: \.slot) { action in
+                    TrayActionButton(action: action, movesForward: movesForward)
+                        .transition(.opacity)
                 }
-                .buttonStyle(TrayButtonStyle(role: action.role))
-                .disabled(!action.isInteractive)
-                .transition(.opacity)
             }
         }
     }
 
     @ViewBuilder
-    private func label(for action: TrayAction) -> some View {
+    private func swipeControl(for swipe: TrayAction) -> some View {
+        switch swipe.perform {
+        case .swipe(let retry, let action, let completion):
+            SwipeControl(text: swipe.title, retry: retry, action: action, completion: completion)
+                .disabled(!swipe.isEnabled)
+                .id(stepIdentity)
+                .transition(.opacity)
+        case .tap(let action):
+            // Unreachable: only the swipe initializer makes a swipe.
+            TrayActionButton(action: TrayAction(swipe.title, action: action), movesForward: movesForward)
+        }
+    }
+}
+
+/// One capsule button of the bar, with the shake, red wash and announcement of its failure.
+private struct TrayActionButton: View {
+
+    let action: TrayAction
+    let movesForward: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var shakePhase: Double = 0
+    @State private var isWashed = false
+
+    var body: some View {
+        Button(action: tap) {
+            label
+        }
+        .buttonStyle(TrayButtonStyle(role: action.role, isWashed: isWashed))
+        .disabled(!action.isInteractive)
+        .modifier(SwipeShake(phase: shakePhase, distance: SwipeMetrics.shakeDistance, count: SwipeMetrics.shakeCount))
+        .sensoryFeedback(.error, trigger: action.failure) { _, failure in failure != nil }
+        .task(id: action.failure) { await play(action.failure) }
+    }
+
+    private func tap() {
+        if case .tap(let run) = action.perform {
+            stopShake()
+            run()
+        }
+    }
+
+    /// Plays a new failure: the shake (skipped under Reduce Motion), the wash and the announcement.
+    private func play(_ failure: TrayAction.Failure?) async {
+        guard let failure else {
+            stopShake()
+            isWashed = false
+            return
+        }
+        AccessibilityNotification.Announcement(failure.announcement).post()
+        if !reduceMotion {
+            withAnimation(.linear(duration: SwipeMetrics.shakeDuration)) {
+                shakePhase += 1
+            }
+        }
+        withAnimation(.easeOut(duration: SwipeMetrics.failureTintFade)) { isWashed = true }
+        try? await Task.sleep(for: .seconds(SwipeMetrics.failureHold))
+        withAnimation(.easeOut(duration: SwipeMetrics.failureTintFade)) { isWashed = false }
+    }
+
+    /// Settles a shake still playing, as a tap on Try Again does.
+    private func stopShake() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            shakePhase += 1
+        }
+    }
+
+    @ViewBuilder
+    private var label: some View {
         switch action.state {
         case .normal:
             ZStack {
-                Text(action.title)
+                // Keeps the wider of the two titles' widths, so a failure never resizes the bar.
+                if let failure = action.failure {
+                    Text(failure.title)
+                        .lineLimit(1)
+                        .hidden()
+                        .accessibilityHidden(true)
+                    Text(action.title)
+                        .lineLimit(1)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                Text(action.failure?.title ?? action.title)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .id(action.title)
+                    .id(action.failure?.title ?? action.title)
                     .transition(titleTransition)
             }
         case .loading, .success, .successText:
@@ -192,6 +324,8 @@ private struct TrayActionLayout: Layout {
 struct TrayButtonStyle: ButtonStyle {
 
     let role: TrayAction.Role
+    /// Whether the capsule shows the red wash of a failure.
+    var isWashed = false
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -206,7 +340,13 @@ struct TrayButtonStyle: ButtonStyle {
             .foregroundStyle(foreground)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: TrayMetrics.actionHeight)
-            .background(fill, in: Capsule())
+            .background {
+                // The wash sits under the label so the title keeps its contrast.
+                ZStack {
+                    Capsule().fill(fill)
+                    Capsule().fill(Color.bannerError.opacity(isWashed ? SwipeMetrics.failureTint : 0))
+                }
+            }
             .contentShape(Capsule())
             .animation(Metrics.buttonPressAnimation) { view in
                 view
@@ -218,7 +358,7 @@ struct TrayButtonStyle: ButtonStyle {
     private var foreground: Color {
         guard isEnabled else { return .textMain.opacity(0.2) }
         switch role {
-        case .primary: return .textAction
+        case .primary, .swipe: return .textAction
         case .destructive: return TrayMetrics.destructiveLabel
         case .secondary: return .textMain
         }
@@ -226,7 +366,7 @@ struct TrayButtonStyle: ButtonStyle {
 
     private var fill: Color {
         switch role {
-        case .primary: isEnabled ? .action : .action.opacity(0.1)
+        case .primary, .swipe: isEnabled ? .action : .action.opacity(0.1)
         case .destructive: isEnabled ? .bannerError : .bannerError.opacity(0.1)
         case .secondary: .actionSecondary
         }

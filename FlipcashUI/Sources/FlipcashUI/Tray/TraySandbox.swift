@@ -77,7 +77,7 @@ public struct TraySandbox: View {
         lastOpened = kind.name
         switch kind {
         case .info: isShowingInfo = true
-        case .decision, .destructive, .error, .success, .form, .list, .depositFlow, .amount, .amountFlow: self.kind = kind
+        case .decision, .destructive, .error, .success, .form, .list, .depositFlow, .amount, .amountFlow, .paidInvite, .freeInvite, .inviteQueue: self.kind = kind
         }
     }
 }
@@ -97,6 +97,9 @@ public enum TrayKind: String, Identifiable, CaseIterable {
     case depositFlow
     case amount
     case amountFlow
+    case paidInvite
+    case freeInvite
+    case inviteQueue
 
     public var id: String { rawValue }
 
@@ -113,6 +116,9 @@ public enum TrayKind: String, Identifiable, CaseIterable {
         case .depositFlow: "Multi-step flow"
         case .amount: "Amount"
         case .amountFlow: "Amount, multi-step"
+        case .paidInvite: "Swipe, fails once"
+        case .freeInvite: "Buttons, fails once"
+        case .inviteQueue: "Back-to-back trays"
         }
     }
 
@@ -120,7 +126,7 @@ public enum TrayKind: String, Identifiable, CaseIterable {
     public var isDismissable: Bool {
         switch self {
         case .decision, .success: false
-        case .info, .destructive, .error, .form, .list, .depositFlow, .amount, .amountFlow: true
+        case .info, .destructive, .error, .form, .list, .depositFlow, .amount, .amountFlow, .paidInvite, .freeInvite, .inviteQueue: true
         }
     }
 
@@ -138,6 +144,9 @@ public enum TrayKind: String, Identifiable, CaseIterable {
         case .depositFlow: DepositFlowTray()
         case .amount: AmountTray()
         case .amountFlow: AmountFlowTray()
+        case .paidInvite: PaidInviteTray()
+        case .freeInvite: FreeInviteTray()
+        case .inviteQueue: InviteQueueTray()
         }
     }
 }
@@ -262,6 +271,134 @@ private struct FormTray: View {
             state = .success
             try? await Task.sleep(for: .milliseconds(500))
             dismiss()
+        }
+    }
+}
+
+/// A swipe in the bar under a fee line: the first swipe fails and offers Try Again, the second
+/// holds its check for a second and then closes the tray.
+private struct PaidInviteTray: View {
+
+    @State private var attempts = 0
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Tray(
+            title: "Send Invite to @carol?",
+            message: "They aren\u{2019}t in this group yet",
+            actions: [
+                TrayAction(
+                    swipe: "Swipe to Invite",
+                    retry: SandboxInvite.retry,
+                    action: send,
+                    completion: { dismiss() }
+                ),
+            ]
+        ) {
+            SandboxFeeLine()
+        }
+    }
+
+    private func send() async throws {
+        attempts += 1
+        try await Task.sleep(for: .seconds(1))
+        if attempts == 1 { throw SwipeControlFailure() }
+    }
+}
+
+/// Not Now and Send Invite: the first send fails, shakes and reads Try Again; the second shows the
+/// check for 500 ms and closes the tray.
+private struct FreeInviteTray: View {
+
+    @State private var state: ButtonState = .normal
+    @State private var failure: TrayAction.Failure?
+    @State private var attempts = 0
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Tray(
+            title: "Send Invite to @dave?",
+            message: "They aren\u{2019}t in this group yet",
+            actions: [
+                TrayAction("Not Now", role: .secondary, isEnabled: state.isNormal) { dismiss() },
+                TrayAction("Send Invite", state: state, failure: failure) { send() },
+            ]
+        )
+    }
+
+    private func send() {
+        Task {
+            failure = nil
+            attempts += 1
+            state = .loading
+            try? await Task.sleep(for: .seconds(1))
+            if attempts == 1 {
+                state = .normal
+                failure = SandboxInvite.failure
+                return
+            }
+            state = .success
+            try? await Task.sleep(for: .milliseconds(500))
+            dismiss()
+        }
+    }
+}
+
+/// Three people's trays in one sheet: a send's check or the X swaps in the next person's tray, and
+/// the last one dismisses the sheet.
+private struct InviteQueueTray: View {
+
+    @State private var flow = TrayFlow(root: "bob", then: ["carol", "dave"])
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        TrayStack(flow: flow, actions: { _ in
+            [
+                TrayAction(
+                    swipe: "Swipe to Invite",
+                    retry: SandboxInvite.retry,
+                    action: { try await Task.sleep(for: .seconds(1)) },
+                    completion: { flow.finish { dismiss() } }
+                ),
+            ]
+        }) { name in
+            TrayPage(title: "Send Invite to @\(name)?", message: "They aren\u{2019}t in this group yet") {
+                SandboxFeeLine()
+            }
+        }
+    }
+}
+
+/// The invite trays' failure copy.
+private enum SandboxInvite {
+    static let retry = SwipeControl.Retry(title: "Try Again", announcement: "Couldn\u{2019}t send invite. Try again.")
+    static var failure: TrayAction.Failure {
+        TrayAction.Failure(title: "Try Again", announcement: "Couldn\u{2019}t send invite. Try again.")
+    }
+}
+
+/// The fee and a stand-in for the token selector on one line, held at 20% while a send is out.
+private struct SandboxFeeLine: View {
+
+    @Environment(\.traySendInFlight) private var isSending
+
+    var body: some View {
+        HStack {
+            Text(verbatim: "$0.25 to start a chat")
+                .font(.appTextSmall)
+                .foregroundStyle(Color.textSecondary)
+            Spacer(minLength: 8)
+            Text(verbatim: "Cash")
+                .font(.appTextMedium)
+                .foregroundStyle(Color.textMain)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(Color.actionSecondary, in: Capsule())
+                .opacity(isSending ? 0.2 : 1)
+                .disabled(isSending)
         }
     }
 }

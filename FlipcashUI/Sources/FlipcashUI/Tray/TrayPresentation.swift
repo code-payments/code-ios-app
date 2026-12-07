@@ -13,7 +13,8 @@ extension View {
     /// iOS 26, an edge-attached partial sheet on iOS 18.
     ///
     /// The card follows its content's height as steps change. With `isDismissable` false it can't
-    /// be dragged away and its root step shows no X. `onDismiss` runs however the tray leaves.
+    /// be dragged away and its root step shows no X; nor can it while a swipe in it has a send out.
+    /// `onDismiss` runs however the tray leaves.
     public func tray<Item: Identifiable, Content: View>(
         item: Binding<Item?>,
         isDismissable: Bool = true,
@@ -48,6 +49,8 @@ private struct TrayHost<Content: View>: View {
     @ViewBuilder let content: Content
 
     @State private var cardHeight: CGFloat = 0
+    /// Whether a swipe in the card has a send out, which holds the sheet against a drag down.
+    @State private var isSending = false
     /// The tallest the card can be, once the sheet has said; a taller page scrolls inside the card.
     @State private var maximumCardHeight: CGFloat?
 
@@ -74,6 +77,7 @@ private struct TrayHost<Content: View>: View {
                     .environment(\.trayIsDismissable, isDismissable)
                     .frame(height: maximumCardHeight, alignment: .bottom)
             }
+            .onPreferenceChange(SwipeControlInFlightKey.self) { isSending = $0 }
             .ignoresSafeArea(.container, edges: Self.floatingEdges)
             .background {
                 TraySheetSeam(
@@ -90,7 +94,7 @@ private struct TrayHost<Content: View>: View {
             // if the seam can't reach the sheet.
             .presentationDetents([.medium])
             .presentationDragIndicator(.hidden)
-            .interactiveDismissDisabled(!isDismissable)
+            .interactiveDismissDisabled(!isDismissable || isSending)
     }
 }
 
