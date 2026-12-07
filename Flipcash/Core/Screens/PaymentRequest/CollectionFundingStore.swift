@@ -42,12 +42,15 @@ final class CollectionFundingStore {
     private let swapsKey: String
     private let lastPaidKey: String
     private let topUpsKey: String
+    /// The requests whose top-up record an earlier launch wrote and none has written since.
+    private var leftoverTopUps: Set<String>
 
     init(userID: UserID, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.swapsKey = "collectionFunding.swapIDs.\(userID.uuidString)"
         self.lastPaidKey = "collectionFunding.lastPaidCurrency.\(userID.uuidString)"
         self.topUpsKey = "collectionFunding.pendingTopUps.\(userID.uuidString)"
+        self.leftoverTopUps = Set((defaults.dictionary(forKey: topUpsKey) as? [String: Data] ?? [:]).keys)
     }
 
     // MARK: - Swap ids -
@@ -172,6 +175,7 @@ final class CollectionFundingStore {
         var topUps = topUps
         topUps[requestID.data.hexEncodedString()] = try? JSONEncoder().encode(topUp)
         self.topUps = topUps
+        leftoverTopUps.remove(requestID.data.hexEncodedString())
     }
 
     /// Marks the pending top-up authorized, once Apple Pay says so, keeping Coinbase's `orderID`.
@@ -194,10 +198,29 @@ final class CollectionFundingStore {
         topUps[requestID.data.hexEncodedString()] != nil
     }
 
-    /// Whether any request has a pending top-up record; the Access Key prompt counts one as a
-    /// payment in flight after a relaunch.
-    var hasAnyPendingTopUp: Bool {
-        !topUps.isEmpty
+    /// Whether a top-up record counts as a payment in flight for the Access Key prompt. One written
+    /// since this store was made always does. One an earlier launch left behind does only while
+    /// `isOpen` says its request is still open; for a request that has ended it is ignored, and
+    /// stays stored, since the app clears a record only once its Dollars land or its order fails.
+    func hasInFlightTopUp(isOpen: (PaymentRequestID) -> Bool) -> Bool {
+        topUps.keys.contains { key in
+            guard leftoverTopUps.contains(key) else { return true }
+            guard let data = Self.data(fromHex: key) else { return false }
+            return isOpen(PaymentRequestID(data: data))
+        }
+    }
+
+    private static func data(fromHex hex: String) -> Data? {
+        guard hex.count.isMultiple(of: 2) else { return nil }
+        var bytes = Data(capacity: hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
     }
 
     // MARK: - Last paid currency -

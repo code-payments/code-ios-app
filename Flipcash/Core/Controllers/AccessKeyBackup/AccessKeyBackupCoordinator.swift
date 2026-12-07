@@ -58,7 +58,7 @@ final class AccessKeyBackupCoordinator {
 
     /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
     @ObservationIgnored var onPromptFinished: () -> Void = {}
-    /// Whether any request has a pending top-up record, which counts as a payment in flight.
+    /// Whether a pending top-up record counts as a payment in flight: one from an earlier launch only while its request is open.
     @ObservationIgnored var hasPendingTopUpRecord: () -> Bool = { false }
     /// Asks the session for a balance load, once a payment result has come back.
     @ObservationIgnored var requestBalanceRefresh: () -> Void = {}

@@ -196,6 +196,13 @@ final class PaymentRequests {
         requests[id]
     }
 
+    /// Whether `id` is open as of `now`, read from the held copy or else the stored one, which is all a
+    /// launch has before a chat loads. False when there is neither.
+    func isOpen(_ id: PaymentRequestID, at now: Date) -> Bool {
+        let known = requests[id] ?? (try? database?.paymentRequest(id: id))
+        return known?.effectiveStatus(at: now) == .open
+    }
+
     /// A collection's "<amount> each", which names it on the chat list's "sent request for" line;
     /// `nil` for a split.
     func collectionSubject(of id: PaymentRequestID, copy: PaymentRequestCopy) -> String? {

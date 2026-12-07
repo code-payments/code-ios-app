@@ -38,7 +38,7 @@ nonisolated enum AccessKeyFunding {
         var atPresentationPoint: Bool
         /// An Apple Pay request payment is in flight: Pay was tapped and no result has come back.
         var paymentInFlight: Bool
-        /// A pending top-up record is stored; it counts as in flight after a relaunch.
+        /// A pending top-up record counts as in flight; after a relaunch only while its request is open.
         var pendingTopUpRecord: Bool
         /// A payment result came back and the balance refresh that follows it hasn't.
         var balanceRefreshOwed: Bool

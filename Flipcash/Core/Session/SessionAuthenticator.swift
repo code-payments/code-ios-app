@@ -392,7 +392,10 @@ final class SessionAuthenticator {
         accessKeyBackup.observeFundingOverride(treatsAsFunded)
         let session = sessionContainer.session
         let collectionFunding = sessionContainer.collectionFunding
-        accessKeyBackup.hasPendingTopUpRecord = { [weak collectionFunding] in collectionFunding?.hasAnyPendingTopUp ?? false }
+        let paymentRequests = sessionContainer.paymentRequests
+        accessKeyBackup.hasPendingTopUpRecord = { [weak collectionFunding, weak paymentRequests] in
+            collectionFunding?.hasInFlightTopUp { paymentRequests?.isOpen($0, at: .now) ?? false } ?? false
+        }
         accessKeyBackup.requestBalanceRefresh = { [weak session] in session?.updateBalance() }
         session.observeBalances { [weak accessKeyBackup] holdings in
             accessKeyBackup?.balanceDidChange(holdings: holdings.map { .init(mint: $0.mint, quarks: $0.quarks) })
