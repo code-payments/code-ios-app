@@ -370,6 +370,24 @@ struct AccessKeyPaymentHoldsTests {
         #expect(h.prompts.count == 1)
     }
 
+    @Test("Row 3p: when one hold paid and another wasn't charged, Dollars dust counts")
+    func row3p_mixedOutcomes_dustPrompts() async {
+        let h = make()
+        h.server.status = AccessKeyHoldPaymentStatus(intentStatus: nil, payerRecordPaid: false, requestState: .unknown)
+        h.server.balanceResult = [0]
+        h.server.topUpQuarks = 9_999
+        h.holds.begin(Self.requestA)
+        h.holds.begin(Self.requestB)
+        h.holds.paymentDidSucceed(Self.requestA)
+        h.holds.setCharge(.declined, for: Self.requestB)
+        await h.holds.paymentDidStop(Self.requestB)
+        #expect(h.stored(Self.requestB)?.resolution == .notCharged)
+        await h.sleeper.wakeAll()
+
+        #expect(h.server.balanceCalls == 1)
+        #expect(h.prompts.count == 1)
+    }
+
     @Test("Round 5 item 5: a feed read that stops at the page cap counts as eligible")
     func truncatedFeed_prompts() async {
         let h = make()
