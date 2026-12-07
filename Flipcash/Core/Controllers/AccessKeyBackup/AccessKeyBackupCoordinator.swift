@@ -36,6 +36,8 @@ final class AccessKeyBackupCoordinator {
     /// The latest balance seen outside a hold while the record or the stored holds were unreadable,
     /// replayed once both read.
     private var balanceSeenUnread: Bool?
+    /// The latest balance update, held or not; applied when holds end at the cap without a check.
+    private var latestHoldsBalance = false
     /// An end-of-hold check found the account funded while the record was unreadable; latched
     /// once the record reads.
     private var isFundedSeenUnread = false
@@ -75,6 +77,10 @@ final class AccessKeyBackupCoordinator {
 
         holds.onEligible = { [weak self] in self?.latchFunded() }
         holds.onLateRead = { [weak self] in self?.replayBalanceSeenUnread() }
+        holds.onCapRelease = { [weak self] in
+            guard let self else { return }
+            balanceDidChange(holdsBalance: latestHoldsBalance)
+        }
     }
 
     // MARK: - Reads -
@@ -144,6 +150,7 @@ final class AccessKeyBackupCoordinator {
 
     /// Latches funding from a balance update, outside a pass-through payment hold.
     func balanceDidChange(holdsBalance: Bool) {
+        latestHoldsBalance = holdsBalance
         // A balance seen during a hold is the end-of-hold check's to decide, so it isn't replayed.
         if (isRecordUnread || holds.isUnread) && holds.holds.isEmpty { balanceSeenUnread = holdsBalance }
         latch(AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance || treatsAsFunded(), inDirectPayment: holds.isHolding))

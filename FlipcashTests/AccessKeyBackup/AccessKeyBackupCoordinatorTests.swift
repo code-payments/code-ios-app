@@ -244,6 +244,56 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(coordinator.isPresenting)
     }
 
+    @Test("Row 3o: an owed check cleared at the cap applies the last balance seen at once, without another update")
+    func owedCheckPastCap_appliesLastBalance() async {
+        let clock = Clock()
+        let sleeper = TailSleeper()
+        let (coordinator, store) = makeCoordinator(stored: .required, clock: clock, sleeper: sleeper)
+        let server = FakeAccessKeyHoldServer()
+        server.feedItems = nil
+        coordinator.holds.attach(server: server)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.endAll()
+        coordinator.balanceDidChange(holdsBalance: true)
+        #expect(!coordinator.isPresenting)
+
+        clock.now = clock.now.addingTimeInterval(AccessKeyFunding.holdCap)
+        await sleeper.endAll()
+        await sleeper.endAll()
+
+        #expect(!coordinator.holds.isHolding)
+        #expect(store.records[Self.owner] == .requiredFunded)
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3o: an owed check cleared at the cap doesn't prompt when the last balance seen was empty")
+    func owedCheckPastCap_emptyLastBalance_noPrompt() async {
+        let clock = Clock()
+        let sleeper = TailSleeper()
+        let (coordinator, store) = makeCoordinator(stored: .required, clock: clock, sleeper: sleeper)
+        let server = FakeAccessKeyHoldServer()
+        server.feedItems = nil
+        coordinator.holds.attach(server: server)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.endAll()
+        coordinator.balanceDidChange(holdsBalance: false)
+
+        clock.now = clock.now.addingTimeInterval(AccessKeyFunding.holdCap)
+        await sleeper.endAll()
+        await sleeper.endAll()
+
+        #expect(!coordinator.holds.isHolding)
+        #expect(store.records[Self.owner] == .required)
+        #expect(!coordinator.isPresenting)
+    }
+
     @Test("Round 5 item 1: a balance seen while the record can't be read latches once a later read succeeds")
     func unreadRecord_balanceLatchesAfterRead() async {
         let store = MemoryStore()

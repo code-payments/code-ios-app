@@ -113,6 +113,10 @@ final class AccessKeyPaymentHolds {
     /// Runs when an end-of-hold check finds the account funded, before its holds are deleted.
     @ObservationIgnored var onEligible: () -> Void = {}
 
+    /// Runs once an end-of-hold check that couldn't finish by the cap has deleted its holds, so
+    /// the balance can be judged without them.
+    @ObservationIgnored var onCapRelease: () -> Void = {}
+
     /// Runs when the stored holds are read after a failed read, or are given up on as unreadable.
     @ObservationIgnored var onLateRead: () -> Void = {}
 
@@ -475,6 +479,9 @@ final class AccessKeyPaymentHolds {
             store.removeAccessKeyHold(account: hold.account, requestID: hold.requestID)
         }
         holds.removeAll()
+        if check == .owed {
+            onCapRelease()
+        }
     }
 
     // MARK: - Private -
