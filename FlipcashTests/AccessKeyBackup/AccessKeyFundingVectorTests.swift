@@ -17,6 +17,7 @@ struct AccessKeyFundingVectorTests {
     struct Constants: Decodable {
         let cursor_grace_s: Double
         let hold_timeout_s: Double
+        let hold_cap_s: Double
     }
 
     struct Holding: Decodable {
@@ -81,6 +82,7 @@ struct AccessKeyFundingVectorTests {
     func constants() throws {
         let fixture = try loadFixture()
         #expect(fixture.constants.hold_timeout_s == AccessKeyFunding.holdTimeout)
+        #expect(fixture.constants.hold_cap_s == AccessKeyFunding.holdCap)
         #expect(fixture.constants.cursor_grace_s == AccessKeyFunding.cursorGrace)
     }
 

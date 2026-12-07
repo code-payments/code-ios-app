@@ -1,10 +1,11 @@
 {
   "algorithm": "access-key-funding",
   "source": "docs/specs/account/access-key-backup-and-push-prompts.md (Funded; Pass-through payments); rule card 14768:7341; ak-hold-01 = A (600 s after the anchor); 2026-12-06",
-  "note": "Balances are raw quarks as decimal strings; one quark counts. hold_resolution: first match of paid, not_charged, not_paid (request closed/expired/completed/missing; unknown is a failed fetch), timed_out (no pending top-up and since_anchor_s >= 600), else unknown. end_of_hold: a COMPLETED received_crypto after the cursor (or ts >= hold_start_ts - 60 when the cursor is gone) makes the account eligible; deposited_crypto and bought_crypto never count; otherwise the server balances decide. A failed fetch leaves the check owed.",
+  "note": "Balances are raw quarks as decimal strings; one quark counts. hold_resolution: first match of paid, not_charged, not_paid (request closed/expired/completed/missing; unknown is a failed fetch), timed_out (no pending top-up and since_anchor_s >= 600, or since_anchor_s >= 3600 with or without one), else unknown. end_of_hold: a COMPLETED received_crypto after the cursor (or ts >= hold_start_ts - 60 when the cursor is gone) makes the account eligible; deposited_crypto and bought_crypto never count; otherwise the server balances decide. A failed fetch leaves the check owed.",
   "constants": {
     "cursor_grace_s": 60,
-    "hold_timeout_s": 600
+    "hold_timeout_s": 600,
+    "hold_cap_s": 3600
   },
   "holdings": [
     {
@@ -251,6 +252,94 @@
       "top_up_pending": false,
       "since_anchor_s": 300,
       "expected": "unknown"
+    },
+    {
+      "id": "cap-pending-just-under",
+      "note": "pending top-up, 3599 s after the anchor: still held",
+      "intent_status": null,
+      "payer_record_paid": false,
+      "charge": "authorized",
+      "request_state": "open",
+      "top_up_pending": true,
+      "since_anchor_s": 3599,
+      "expected": "unknown"
+    },
+    {
+      "id": "cap-pending-at-cap",
+      "note": "pending top-up, exactly 3600 s after the anchor: the cap ends the hold",
+      "intent_status": null,
+      "payer_record_paid": false,
+      "charge": "authorized",
+      "request_state": "open",
+      "top_up_pending": true,
+      "since_anchor_s": 3600,
+      "expected": "timed_out"
+    },
+    {
+      "id": "cap-pending-server-unreachable-just-under",
+      "note": "pending top-up, request fetch failed, 3599 s",
+      "intent_status": null,
+      "payer_record_paid": false,
+      "charge": "authorized",
+      "request_state": "unknown",
+      "top_up_pending": true,
+      "since_anchor_s": 3599,
+      "expected": "unknown"
+    },
+    {
+      "id": "cap-pending-server-unreachable",
+      "note": "pending top-up, request fetch failed, 3600 s: the cap holds anyway",
+      "intent_status": null,
+      "payer_record_paid": false,
+      "charge": "authorized",
+      "request_state": "unknown",
+      "top_up_pending": true,
+      "since_anchor_s": 3600,
+      "expected": "timed_out"
+    },
+    {
+      "id": "cap-pending-past-cap",
+      "note": "pending top-up, relaunched 2 h after the anchor",
+      "intent_status": null,
+      "payer_record_paid": false,
+      "charge": "authorized",
+      "request_state": "open",
+      "top_up_pending": true,
+      "since_anchor_s": 7200,
+      "expected": "timed_out"
+    },
+    {
+      "id": "cap-paid-beats-cap",
+      "note": "pending top-up past the cap; the server says paid",
+      "intent_status": "ALREADY_PAID",
+      "payer_record_paid": false,
+      "charge": "authorized",
+      "request_state": "open",
+      "top_up_pending": true,
+      "since_anchor_s": 4000,
+      "expected": "paid"
+    },
+    {
+      "id": "cap-closed-beats-cap",
+      "note": "pending top-up past the cap; the request closed unpaid",
+      "intent_status": null,
+      "payer_record_paid": false,
+      "charge": "authorized",
+      "request_state": "closed",
+      "top_up_pending": true,
+      "since_anchor_s": 4000,
+      "expected": "not_paid"
+    },
+    {
+      "id": "cap-top-up-failed-beats-cap",
+      "note": "pending record read as failed past the cap: not charged",
+      "intent_status": null,
+      "payer_record_paid": false,
+      "charge": "top_up_failed",
+      "request_state": "open",
+      "top_up_pending": true,
+      "since_anchor_s": 4000,
+      "expected": "not_charged"
     },
     {
       "id": "relaunch-after-cutoff",
