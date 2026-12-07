@@ -7,7 +7,8 @@ name: Cross-platform vector gate
 #
 # Two jobs, each under one name on every event so either can be a required check:
 #
-#   "Vectors"                   -- the two vector packages. About 5 minutes.
+#   "Vectors"                   -- the two vector packages and the CodeScanner
+#                               package build. About 8 minutes.
 #                                  Skipped when no file they build from changed.
 #   "Flipcash build and tests"  -- builds the app and runs all of FlipcashTests.
 #                                  Off pull_request it also runs the UI smoke test,
@@ -290,10 +291,9 @@ jobs:
 
       # All of FlipcashTests and FlipcashCoreTests (the FlipcashCore package's own
       # suite, built into the same AllTargets bundle), and any failure fails the
-      # job. FlipcashTests includes the
-      # app target's own vector suites -- chat drafts, link detection, and chat
-      # media -- which assert against types only the app has, so they cannot move
-      # into either package. Their fixtures are canonical and code-android-app
+      # job. FlipcashTests includes the app target's own vector suites -- chat
+      # drafts, link detection, and chat media -- which assert against types only
+      # the app has, so they cannot move into either package. Their fixtures are canonical and code-android-app
       # asserts against the same ones, so a failure there is contract drift
       # between the platforms.
       #
