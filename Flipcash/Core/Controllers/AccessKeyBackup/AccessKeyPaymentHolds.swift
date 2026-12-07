@@ -107,13 +107,13 @@ final class AccessKeyPaymentHolds {
     private(set) var holds: [AccessKeyHold] = []
 
     /// Whether the stored holds haven't been read yet because the read failed; the account holds
-    /// until a read succeeds.
+    /// until a read succeeds or the read retries run out.
     private(set) var isUnread = false
 
     /// Runs when an end-of-hold check finds the account funded, before its holds are deleted.
     @ObservationIgnored var onEligible: () -> Void = {}
 
-    /// Runs when the stored holds are read on a foreground after a failed read.
+    /// Runs when the stored holds are read after a failed read, or are given up on as unreadable.
     @ObservationIgnored var onLateRead: () -> Void = {}
 
     @ObservationIgnored private let account: String
@@ -124,23 +124,34 @@ final class AccessKeyPaymentHolds {
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
     @ObservationIgnored private var capTask: Task<Void, Never>?
+    @ObservationIgnored private var readRetryTask: Task<Void, Never>?
+    @ObservationIgnored private let readRetries: Int
+    @ObservationIgnored private let readRetryDelay: TimeInterval
     @ObservationIgnored private var isChecking = false
     @ObservationIgnored private var attempting: Set<Data> = []
 
     /// Loads `account`'s holds from `store`, so a hold written before a kill holds again at launch;
-    /// a failed read holds until a later one succeeds.
+    /// a failed read is retried `readRetries` times `readRetryDelay` seconds apart, then read as no
+    /// holds.
     init(
         account: PublicKey,
         store: any AccessKeyHoldStoring,
         now: @escaping () -> Date,
-        sleep: @escaping (TimeInterval) async -> Void
+        sleep: @escaping (TimeInterval) async -> Void,
+        readRetries: Int = 3,
+        readRetryDelay: TimeInterval = 2
     ) {
         self.account = account.base58
         self.store = store
         self.now = now
         self.sleep = sleep
+        self.readRetries = readRetries
+        self.readRetryDelay = readRetryDelay
         self.isUnread = true
         readStoredHolds()
+        if isUnread {
+            scheduleReadRetries()
+        }
     }
 
     /// Whether balance updates are held back from making the account eligible.
@@ -216,13 +227,12 @@ final class AccessKeyPaymentHolds {
         if isUnread {
             readStoredHolds()
             guard !isUnread else { return }
+            readRetryTask?.cancel()
+            readRetryTask = nil
             scheduleDeadline()
             onLateRead()
         }
-        await attemptAll()
-        if checkTask == nil, !isChecking, isAwaitingCheck {
-            await runCheck()
-        }
+        await resolveAndRerunCheck()
     }
 
     /// The request `requestID` was read from the server: tries to resolve its hold.
@@ -418,6 +428,42 @@ final class AccessKeyPaymentHolds {
     }
 
     // MARK: - Private -
+
+    private func resolveAndRerunCheck() async {
+        await attemptAll()
+        if checkTask == nil, !isChecking, isAwaitingCheck {
+            await runCheck()
+        }
+    }
+
+    // A store that stays unreadable would hold the account forever, so after the retries the
+    // account evaluates as if it had no stored holds.
+    private func scheduleReadRetries() {
+        readRetryTask = Task { [weak self, sleep, readRetries, readRetryDelay] in
+            for _ in 0..<readRetries {
+                await sleep(readRetryDelay)
+                guard !Task.isCancelled, let self, isUnread else { return }
+                readStoredHolds()
+                if !isUnread {
+                    await finishLateRead()
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self, isUnread else { return }
+            logger.warning("Reading unreadable Access Key holds as none", metadata: [
+                "retries": "\(readRetries)",
+            ])
+            isUnread = false
+            await finishLateRead()
+        }
+    }
+
+    private func finishLateRead() async {
+        readRetryTask = nil
+        scheduleDeadline()
+        onLateRead()
+        await resolveAndRerunCheck()
+    }
 
     /// Reads the stored holds, keeping any written in memory since a failed read.
     private func readStoredHolds() {

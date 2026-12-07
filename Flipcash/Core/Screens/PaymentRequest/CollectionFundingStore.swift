@@ -200,12 +200,12 @@ final class CollectionFundingStore: AccessKeyHoldStoring {
     /// entries can't be read, and drops a hold of `account`'s that doesn't decode as no hold.
     func accessKeyHolds(account: String) throws -> [AccessKeyHold] {
         let stored = defaults.object(forKey: holdsKey)
-        guard stored == nil || stored is [String: Data] else { throw UnreadableHolds() }
+        guard stored == nil || stored is [String: Any] else { throw UnreadableHolds() }
         let prefix = "\(account)|"
         var decoded: [AccessKeyHold] = []
         var undecodable: [String] = []
-        for (key, data) in holds where key.hasPrefix(prefix) {
-            if let hold = try? JSONDecoder().decode(AccessKeyHold.self, from: data) {
+        for (key, value) in defaults.dictionary(forKey: holdsKey) ?? [:] where key.hasPrefix(prefix) {
+            if let data = value as? Data, let hold = try? JSONDecoder().decode(AccessKeyHold.self, from: data) {
                 decoded.append(hold)
             } else {
                 undecodable.append(key)
@@ -265,8 +265,9 @@ final class CollectionFundingStore: AccessKeyHoldStoring {
         set { defaults.set(newValue, forKey: topUpsKey) }
     }
 
+    // An entry that isn't data is dropped, so one bad entry doesn't cost the readable holds.
     private var holds: [String: Data] {
-        get { defaults.dictionary(forKey: holdsKey) as? [String: Data] ?? [:] }
+        get { defaults.dictionary(forKey: holdsKey)?.compactMapValues { $0 as? Data } ?? [:] }
         set { defaults.set(newValue, forKey: holdsKey) }
     }
 

@@ -421,7 +421,7 @@ struct AccessKeyPaymentHoldsTests {
         #expect(relaunched.holds.isHolding)
     }
 
-    @Test("A hold read that fails at launch holds, owes nothing, and reads again on the next foreground")
+    @Test("A hold read that fails at launch holds, owes nothing, and reads again on a foreground inside the retry window")
     func relaunch_failedRead_holdsUntilReadSucceeds() async {
         let h = make()
         h.server.balanceResult = [5]
@@ -433,7 +433,6 @@ struct AccessKeyPaymentHoldsTests {
         #expect(relaunched.holds.isHolding)
 
         await relaunched.holds.appDidBecomeActive()
-        await relaunched.sleeper.wakeAll()
         #expect(relaunched.holds.isHolding)
         #expect(h.server.feedCursors.isEmpty)
         #expect(h.prompts.count == 0)
@@ -469,6 +468,40 @@ struct AccessKeyPaymentHoldsTests {
         h.store.failsReads = false
         await relaunched.holds.appDidBecomeActive()
 
+        #expect(!relaunched.holds.isHolding)
+    }
+
+    @Test("ak-hold-04: a hold store still unreadable after the read retries is read as no holds")
+    func failedRead_afterRetries_readsAsNoHolds() async {
+        let h = make()
+        h.holds.begin(Self.requestA)
+        h.store.failsReads = true
+        let relaunched = relaunch(h)
+        var lateReads = 0
+        relaunched.holds.onLateRead = { lateReads += 1 }
+        #expect(relaunched.holds.isHolding)
+
+        for _ in 0..<5 { await relaunched.sleeper.wakeAll() }
+
+        #expect(!relaunched.holds.isHolding)
+        #expect(relaunched.holds.holds.isEmpty)
+        #expect(lateReads == 1)
+    }
+
+    @Test("ak-hold-04: a read retry that succeeds runs the owed check without a foreground")
+    func failedRead_retrySucceeds_runsCheck() async {
+        let h = make()
+        h.server.balanceResult = [5]
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        h.store.failsReads = true
+        let relaunched = relaunch(h)
+
+        h.store.failsReads = false
+        await relaunched.sleeper.wakeAll()
+        await relaunched.sleeper.wakeAll()
+
+        #expect(h.prompts.count == 1)
         #expect(!relaunched.holds.isHolding)
     }
 

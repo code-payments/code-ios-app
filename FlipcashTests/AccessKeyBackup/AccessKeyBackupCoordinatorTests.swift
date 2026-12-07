@@ -202,6 +202,23 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .requiredFunded)
     }
 
+    @Test("ak-hold-04: a funded account prompts once the hold store stays unreadable past the read retries")
+    func unreadableHolds_promptsAfterRetries() async {
+        let holdStore = MemoryAccessKeyHoldStore()
+        holdStore.failsReads = true
+        let sleeper = TailSleeper()
+        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper, holdStore: holdStore)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdsBalance: true)
+        #expect(!coordinator.isPresenting)
+
+        for _ in 0..<5 { await sleeper.endAll() }
+
+        #expect(store.records[Self.owner] == .requiredFunded)
+        #expect(coordinator.isPresenting)
+    }
+
     @Test("Round 5 item 1: a balance seen while the record can't be read latches once a later read succeeds")
     func unreadRecord_balanceLatchesAfterRead() async {
         let store = MemoryStore()
