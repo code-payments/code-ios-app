@@ -85,16 +85,25 @@ struct GroupListSearchTests {
     }
 
     /// What the screen does: match chats on their name and their people.
-    private func chats(_ listed: [Conversation], _ query: String) -> [ConversationID] {
+    private func chatMatches(_ listed: [Conversation], _ query: String) -> [GroupListSearch.ChatMatch] {
         let senders = GroupListSearch.senders(in: messages)
-        return GroupListSearch.chats(listed, query: query) { conversation in
-            [conversation.title ?? ""] + GroupListSearch.people(
-                in: conversation,
-                selfUserID: me,
-                senders: senders[conversation.id] ?? [],
-                knownName: knownName
-            )
-        }.map(\.id)
+        return GroupListSearch.chats(
+            listed,
+            query: query,
+            name: { $0.title ?? "" },
+            people: { conversation in
+                GroupListSearch.people(
+                    in: conversation,
+                    selfUserID: me,
+                    senders: senders[conversation.id] ?? [],
+                    knownName: knownName
+                )
+            }
+        )
+    }
+
+    private func chats(_ listed: [Conversation], _ query: String) -> [ConversationID] {
+        chatMatches(listed, query).map(\.id)
     }
 
     /// What the screen does: the matching messages in listed chats.
@@ -124,6 +133,33 @@ struct GroupListSearchTests {
     @Test("The viewer's own name matches nothing, or every group would")
     func viewerNameMatchesNothing() {
         #expect(chats([hiking, bookClub], "Brandon").isEmpty)
+    }
+
+    @Test("A chat found by its name names no person, so its title shows the match")
+    func nameMatchNamesNoPerson() {
+        #expect(chatMatches([hiking, bookClub], "book").map(\.person) == [nil])
+    }
+
+    @Test("A chat found by a person names the name, handle or sender that matched")
+    func personMatchNamesThePerson() {
+        #expect(chatMatches([hiking], "ali").map(\.person) == ["Alice"])
+        #expect(chatMatches([hiking], "alicew").map(\.person) == ["@alicew"])
+        #expect(chatMatches([bookClub], "carol").map(\.person) == ["Carol"])
+    }
+
+    @Test("A query matching both a chat's name and a person shows the name match")
+    func nameMatchWins() {
+        let crew = group(hikingID, title: "Alice's Crew", members: [
+            ConversationMember(userID: me, displayName: "Brandon"),
+            ConversationMember(userID: alice, displayName: "Alice"),
+        ], activity: 30)
+        #expect(chatMatches([crew], "alice").map(\.person) == [nil])
+    }
+
+    @Test("The match range finds the query in a name whatever its case and accents")
+    func matchRangeIgnoresCaseAndAccents() {
+        let name = "Café Crew"
+        #expect(GroupListSearch.match(of: "cafe", in: name).map { String(name[$0]) } == "Café")
     }
 
     @Test("Chats keep the list's order")

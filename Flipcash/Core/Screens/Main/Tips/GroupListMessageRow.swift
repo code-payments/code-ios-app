@@ -62,14 +62,24 @@ struct GroupListMessageRow: View {
     /// "Author: text", with the author and the matched words in the emphasis weight.
     private var subtitle: AttributedString {
         let emphasis = AppFont.appTextSmall.font(at: dynamicTypeSize)
-        var text = AttributedString(snippet.text)
-        if let match = snippet.match,
-           let range = Range(NSRange(match, in: snippet.text), in: text) {
-            text[range].font = emphasis
-        }
+        let text = GroupListSearchEmphasis.line(snippet.text, match: snippet.match, emphasis: emphasis)
         guard let author = snippet.author else { return text }
         var name = AttributedString("\(author): ")
         name.font = emphasis
         return name + text
+    }
+}
+
+/// How a search result sets its match apart: the matched words in a heavier font than the line around them.
+enum GroupListSearchEmphasis {
+
+    /// `text` with `match` in `emphasis`, and the rest in `base`, or in the `Text`'s own font when nil.
+    static func line(_ text: String, match: Range<String.Index>?, base: Font? = nil, emphasis: Font) -> AttributedString {
+        var line = AttributedString(text)
+        if let base { line.font = base }
+        if let match, let range = Range(NSRange(match, in: text), in: line) {
+            line[range].font = emphasis
+        }
+        return line
     }
 }

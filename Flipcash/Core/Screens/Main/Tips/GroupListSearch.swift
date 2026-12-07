@@ -15,15 +15,40 @@ nonisolated private let logger = Logger(label: "flipcash.group-list-search")
 /// What a Groups list query finds among the listed chats: the chats it names, and the messages it matches.
 nonisolated enum GroupListSearch {
 
-    /// The chats of `listed` whose `names` match `query`, in the order given.
+    /// A chat a query found, and what it matched: the chat's name, or else one of its people.
+    struct ChatMatch: Identifiable, Equatable {
+        /// The chat found.
+        let conversation: Conversation
+        /// What was searched for.
+        let query: String
+        /// The person whose name or handle matched, or nil when the chat's name did.
+        let person: String?
+
+        var id: ConversationID { conversation.id }
+    }
+
+    /// The chats of `listed` whose `name` or `people` match `query`, in the order given. A name
+    /// match wins; otherwise the first matching person is the one the row shows.
     static func chats(
         _ listed: [Conversation],
         query: String,
-        names: (Conversation) -> [String]
-    ) -> [Conversation] {
-        listed.filter { conversation in
-            names(conversation).contains { ChatSearchQuery.matches($0, query) }
+        name: (Conversation) -> String,
+        people: (Conversation) -> [String]
+    ) -> [ChatMatch] {
+        listed.compactMap { conversation in
+            if ChatSearchQuery.matches(name(conversation), query) {
+                return ChatMatch(conversation: conversation, query: query, person: nil)
+            }
+            guard let person = people(conversation).first(where: { ChatSearchQuery.matches($0, query) }) else {
+                return nil
+            }
+            return ChatMatch(conversation: conversation, query: query, person: person)
         }
+    }
+
+    /// Where `query` first matches in `text`, the same way ``ChatSearchQuery/matches(_:_:)`` decides it does.
+    static func match(of query: String, in text: String) -> Range<String.Index>? {
+        text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
     }
 
     /// The hits that sit in one of the `listed` chats, in the order given.
@@ -37,7 +62,7 @@ nonisolated enum GroupListSearch {
         ChatSearchMessages.hits(in: messages, query: query).sorted { $0.date > $1.date }
     }
 
-    /// The names and handles of a chat's members and of its `senders`, the viewer left out.
+    /// The names and @handles of a chat's members and of its `senders`, the viewer left out.
     static func people(
         in conversation: Conversation,
         selfUserID: UserID?,
@@ -45,7 +70,7 @@ nonisolated enum GroupListSearch {
         knownName: (UserID) -> String?
     ) -> [String] {
         let others = conversation.members.filter { $0.userID == nil || $0.userID != selfUserID }
-        let memberNames = others.flatMap { [$0.displayName, $0.username?.value].compactMap { $0 } }
+        let memberNames = others.flatMap { [$0.displayName, $0.username?.handle].compactMap { $0 } }
         let senderNames = senders.subtracting([selfUserID].compactMap { $0 }).compactMap(knownName)
         return (memberNames + senderNames).filter { !$0.isEmpty }
     }
@@ -70,9 +95,7 @@ nonisolated enum GroupListSearch {
         let query: String
 
         /// Where `query` first matches in `text`, for the row to set apart.
-        var match: Range<String.Index>? {
-            text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
-        }
+        var match: Range<String.Index>? { GroupListSearch.match(of: query, in: text) }
     }
 
     /// The line a row matched by `hit` shows, naming the author as the chat preview would.

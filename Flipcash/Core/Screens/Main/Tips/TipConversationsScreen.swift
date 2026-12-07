@@ -62,7 +62,14 @@ struct TipConversationsScreen: View {
         let nothingAtAll = projection.main.isEmpty && !projection.archivedRowVisible
         let query = search.normalizedQuery
         // Only the listed rows are searched: archived chats stay behind the Archived row.
-        let chatMatches = query.map { GroupListSearch.chats(conversations, query: $0, names: searchNames) } ?? []
+        let chatMatches = query.map {
+            GroupListSearch.chats(
+                conversations,
+                query: $0,
+                name: { conversationController.displayName(for: $0) },
+                people: searchPeople
+            )
+        } ?? []
         let messageMatches = query == nil ? [] : GroupListSearch.messageHits(search.messageHits, in: conversations)
 
         Background(color: .backgroundMain) {
@@ -454,10 +461,10 @@ struct TipConversationsScreen: View {
         search.end()
     }
 
-    /// What a row can be found by: the chat's name and its people's.
-    private func searchNames(_ conversation: Conversation) -> [String] {
+    /// The people a row can be found by, besides its name.
+    private func searchPeople(_ conversation: Conversation) -> [String] {
         let knownAuthors = sessionContainer.knownAuthors.snapshot
-        return [conversationController.displayName(for: conversation)] + GroupListSearch.people(
+        return GroupListSearch.people(
             in: conversation,
             selfUserID: conversationController.selfUserID,
             senders: search.senders[conversation.id] ?? [],
@@ -479,16 +486,16 @@ struct TipConversationsScreen: View {
     /// A query's results: the chats it names, then every message it matches, newest first.
     @ViewBuilder
     private func searchResults(
-        chats: [Conversation],
+        chats: [GroupListSearch.ChatMatch],
         messages: [ChatSearchMessageHit],
         in listed: [Conversation],
         query: String
     ) -> some View {
         if !chats.isEmpty {
             searchResultsHeader("Chats")
-            ForEach(Array(chats.enumerated()), id: \.element.id) { index, conversation in
-                TipConversationRow(conversation: conversation) {
-                    openChat(conversation.id)
+            ForEach(Array(chats.enumerated()), id: \.element.id) { index, match in
+                TipConversationRow(conversation: match.conversation, searchMatch: match) {
+                    openChat(match.id)
                 }
                 .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
             }
@@ -740,6 +747,9 @@ struct TipConversationRow: View {
     let conversation: Conversation
     /// Select mode: nil outside it; otherwise whether the row is picked.
     var selection: Bool? = nil
+    /// What a search matched, set apart on the row: in the title for a name match, or in a line naming
+    /// the person in place of the preview. Nil outside search results.
+    var searchMatch: GroupListSearch.ChatMatch? = nil
     let onTap: () -> Void
 
     @Environment(ConversationController.self) private var conversationController
@@ -769,7 +779,7 @@ struct TipConversationRow: View {
         let joinRequests = ChatRowJoinRequests(conversationController.joinRequests(for: conversation.id))
         let hasUnreadMessages = conversationController.hasUnreadMessages(conversation)
         let unreadMessageCount = hasUnreadMessages ? conversationController.unreadCount(for: conversation) : nil
-        let subtitle = joinRequests.subtitle(preview: self.subtitle, hasUnreadMessages: hasUnreadMessages)
+        let subtitle = searchPersonLine ?? joinRequests.subtitle(preview: self.subtitle, hasUnreadMessages: hasUnreadMessages)
         // Marked unread counts only when nothing is unread: it draws the dot when no request adds a
         // number, and a real unread count still goes to VoiceOver.
         let isMarkedUnread = !hasUnreadMessages && conversationController.isMarkedUnread(conversation.id)
@@ -792,14 +802,18 @@ struct TipConversationRow: View {
                 ? conversation.id.description
                 : (counterpart?.userID?.uuidString ?? conversation.id.description),
             title: title,
+            styledTitle: searchTitle(title),
             subtitle: subtitle,
             imageData: sessionContainer.profileAvatars.data(for: avatarSubject),
             blurhash: avatarPicture?.thumbnailBlurhash,
             accessoryPlacement: .titleLine,
             mute: conversation.viewerState?.mute,
             selection: selection,
+            // A search line follows typing; a cross-fade there reads as lag.
+            animatesSubtitle: searchMatch == nil,
             accessibilityLabel: accessibilityLabel(
                 title: title,
+                searchPerson: searchMatch?.person,
                 joinRequests: joinRequests.line,
                 hasUnreadMessages: hasUnreadMessages || isMarkedUnread,
                 unreadMessageCount: unreadMessageCount,
@@ -839,6 +853,27 @@ struct TipConversationRow: View {
             }
             await hydrated
         }
+    }
+
+    /// The title of a row its name matched: regular weight, with the matched words in the title's own bold.
+    private func searchTitle(_ title: String) -> AttributedString? {
+        guard let searchMatch, searchMatch.person == nil else { return nil }
+        return GroupListSearchEmphasis.line(
+            title,
+            match: GroupListSearch.match(of: searchMatch.query, in: title),
+            base: AppFont.default(size: 16, weight: .regular).font(at: dynamicTypeSize),
+            emphasis: AppFont.appTextMedium.font(at: dynamicTypeSize)
+        )
+    }
+
+    /// The person a search matched, with the matched words in bold, shown in place of the preview.
+    private var searchPersonLine: AttributedString? {
+        guard let searchMatch, let person = searchMatch.person else { return nil }
+        return GroupListSearchEmphasis.line(
+            person,
+            match: GroupListSearch.match(of: searchMatch.query, in: person),
+            emphasis: AppFont.appTextSmall.font(at: dynamicTypeSize)
+        )
     }
 
     private var lastRequestID: PaymentRequestID? {
@@ -924,12 +959,13 @@ struct TipConversationRow: View {
     /// The row reads as one element, so the bell's own label is discarded — it has to be said here.
     private func accessibilityLabel(
         title: String,
+        searchPerson: String?,
         joinRequests: String?,
         hasUnreadMessages: Bool,
         unreadMessageCount: Int?,
         isMuted: Bool
     ) -> String {
-        [title, joinRequests, hasUnreadMessages ? unreadLabel(count: unreadMessageCount) : nil, isMuted ? "muted" : nil]
+        [title, searchPerson, joinRequests, hasUnreadMessages ? unreadLabel(count: unreadMessageCount) : nil, isMuted ? "muted" : nil]
             .compactMap { $0 }
             .joined(separator: ", ")
     }
