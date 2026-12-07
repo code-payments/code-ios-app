@@ -18,6 +18,7 @@ struct AccessKeyFundingVectorTests {
         let cursor_grace_s: Double
         let hold_timeout_s: Double
         let hold_cap_s: Double
+        let top_up_dust_floor_quarks: String
     }
 
     struct Holding: Decodable {
@@ -58,6 +59,9 @@ struct AccessKeyFundingVectorTests {
         let feed: [FeedEntry]
         let balance_fetch_ok: Bool
         let balances: [Holding]
+        let hold_outcome: String
+        let top_up_mint: String
+        let dust_floor_quarks: String
         let expected: String
     }
 
@@ -78,9 +82,9 @@ struct AccessKeyFundingVectorTests {
         try holdings.map { try #require(UInt64($0.quarks), "\($0.quarks)") }
     }
 
-    private func balances(_ holdings: [Holding]) throws -> [AccessKeyFunding.Balance] {
+    private func balances(_ holdings: [Holding], topUpMint: String) throws -> [AccessKeyFunding.Balance] {
         try holdings.map {
-            AccessKeyFunding.Balance(quarks: try #require(UInt64($0.quarks), "\($0.quarks)"), isTopUpToken: $0.mint == "usdf")
+            AccessKeyFunding.Balance(quarks: try #require(UInt64($0.quarks), "\($0.quarks)"), isTopUpToken: $0.mint == topUpMint)
         }
     }
 
@@ -90,6 +94,7 @@ struct AccessKeyFundingVectorTests {
         #expect(fixture.constants.hold_timeout_s == AccessKeyFunding.holdTimeout)
         #expect(fixture.constants.hold_cap_s == AccessKeyFunding.holdCap)
         #expect(fixture.constants.cursor_grace_s == AccessKeyFunding.cursorGrace)
+        #expect(UInt64(fixture.constants.top_up_dust_floor_quarks) == AccessKeyPaymentHolds.topUpDustFloor)
     }
 
     @Test("Every holdings vector reads funded as expected")
@@ -135,15 +140,25 @@ struct AccessKeyFundingVectorTests {
                 holdStart: Date(timeIntervalSince1970: vector.hold_start_ts),
                 cursorKnown: vector.cursor_known,
                 feed: vector.feed_fetch_ok ? feed : nil,
-                balances: vector.balance_fetch_ok ? try balances(vector.balances) : nil,
-                afterPaid: false,
-                dustFloor: AccessKeyPaymentHolds.topUpDustFloor
+                balances: vector.balance_fetch_ok ? try balances(vector.balances, topUpMint: vector.top_up_mint) : nil,
+                afterPaid: try #require(paid(vector.hold_outcome), "\(vector.id)"),
+                dustFloor: try #require(UInt64(vector.dust_floor_quarks), "\(vector.id)")
             )
             #expect(name(check) == vector.expected, "\(vector.id)")
         }
     }
 
     // MARK: - Mapping -
+
+    private func paid(_ outcome: String) -> Bool? {
+        switch outcome {
+        case "paid": return true
+        case "timed_out", "not_charged", "not_paid": return false
+        default:
+            Issue.record("Unknown hold outcome \(outcome)")
+            return nil
+        }
+    }
 
     private func intentStatus(_ raw: String?) throws -> AccessKeyFunding.IntentStatus? {
         switch raw {
