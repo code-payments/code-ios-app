@@ -1,12 +1,9 @@
 {
   "algorithm": "access-key-funding",
-  "source": "docs/specs/account/access-key-backup-and-push-prompts.md (Funded; Pass-through payments); rule card 14768:7341; ak-hold-01 = A (600 s after the anchor); 2026-12-06",
-  "note": "Balances are raw quarks as decimal strings; one quark counts. hold_resolution: first match of paid, not_charged, not_paid (request closed/expired/completed/missing; unknown is a failed fetch), timed_out (no pending top-up and since_anchor_s >= 600, or since_anchor_s >= 3600 with or without one), else unknown. end_of_hold: a COMPLETED received_crypto after the cursor (or ts >= hold_start_ts - 60 when the cursor is gone) makes the account eligible; deposited_crypto and bought_crypto never count; otherwise the server balances decide, except that after a paid hold_outcome a balance in top_up_mint below dust_floor_quarks does not count (one cent of USDF = 10000 quarks; any other outcome or token counts any amount above zero). A failed fetch leaves the check owed.",
+  "source": "docs/specs/account/access-key-backup-and-push-prompts.md (A2 Funded; Direct request payments); rule card 14768:7341; ak-hold-05, ak-pay-01; 2026-12-07",
+  "note": "Balances are raw quarks as decimal strings. holdings: a balance counts when it reaches the minimum funded amount (usdf >= 10000 quarks; any other mint > 0). presentation: all inputs must allow it; nothing is latched.",
   "constants": {
-    "cursor_grace_s": 60,
-    "hold_timeout_s": 600,
-    "hold_cap_s": 3600,
-    "top_up_dust_floor_quarks": "10000"
+    "usdf_min_quarks": "10000"
   },
   "holdings": [
     {
@@ -29,7 +26,7 @@
       "expected_funded": false
     },
     {
-      "id": "one-quark",
+      "id": "one-quark-other-token",
       "holdings": [
         {
           "mint": "community-a",
@@ -39,11 +36,45 @@
       "expected_funded": true
     },
     {
+      "id": "one-quark-usdf",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "1"
+        }
+      ],
+      "expected_funded": false
+    },
+    {
       "id": "sub-cent-usdf",
       "holdings": [
         {
           "mint": "usdf",
           "quarks": "9999"
+        }
+      ],
+      "expected_funded": false
+    },
+    {
+      "id": "one-cent-usdf",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "expected_funded": true
+    },
+    {
+      "id": "sub-cent-usdf-plus-one-quark-other",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "9999"
+        },
+        {
+          "mint": "community-a",
+          "quarks": "1"
         }
       ],
       "expected_funded": true
@@ -77,955 +108,229 @@
       "expected_funded": true
     }
   ],
-  "hold_resolution": [
+  "presentation": [
     {
-      "id": "paid-intent",
-      "note": "ALREADY_PAID from GetPaymentIntentId",
-      "intent_status": "ALREADY_PAID",
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 8,
-      "expected": "paid"
-    },
-    {
-      "id": "paid-payer-record",
-      "note": "payer record shows paid after a timed-out send",
-      "intent_status": null,
-      "payer_record_paid": true,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 180,
-      "expected": "paid"
-    },
-    {
-      "id": "paid-beats-closed",
-      "note": "paid wins even if the request has since closed",
-      "intent_status": null,
-      "payer_record_paid": true,
-      "charge": "authorized",
-      "request_state": "completed",
-      "top_up_pending": false,
-      "since_anchor_s": 600,
-      "expected": "paid"
-    },
-    {
-      "id": "declined",
-      "note": "wallet charge declined",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "declined",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 0,
-      "expected": "not_charged"
-    },
-    {
-      "id": "cancelled",
-      "note": "wallet sheet cancelled",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "cancelled",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 0,
-      "expected": "not_charged"
-    },
-    {
-      "id": "top-up-failed",
-      "note": "top-up order failed after authorization",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "top_up_failed",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 40,
-      "expected": "not_charged"
-    },
-    {
-      "id": "closed-unpaid",
-      "note": "requester closed the request; caller never paid",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "closed",
-      "top_up_pending": false,
-      "since_anchor_s": 3600,
-      "expected": "not_paid"
-    },
-    {
-      "id": "expired-unpaid",
-      "note": "request expired; caller never paid",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "expired",
-      "top_up_pending": false,
-      "since_anchor_s": 86400,
-      "expected": "not_paid"
-    },
-    {
-      "id": "completed-by-others",
-      "note": "others paid it in full; caller never paid",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "completed",
-      "top_up_pending": false,
-      "since_anchor_s": 900,
-      "expected": "not_paid"
-    },
-    {
-      "id": "missing-unpaid",
-      "note": "server no longer returns the request to the caller",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "missing",
-      "top_up_pending": false,
-      "since_anchor_s": 7200,
-      "expected": "not_paid"
-    },
-    {
-      "id": "timeout-open",
-      "note": "send timed out at 60 s; request still open",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 61,
-      "expected": "unknown"
-    },
-    {
-      "id": "open-just-under",
-      "note": "599 s after the anchor: still held",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 599,
-      "expected": "unknown"
-    },
-    {
-      "id": "open-at-cutoff",
-      "note": "exactly 600 s after the anchor",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 600,
-      "expected": "timed_out"
-    },
-    {
-      "id": "top-up-pending-past-cutoff",
-      "note": "top-up not landed yet: the deadline doesn't run",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": true,
-      "since_anchor_s": 1800,
-      "expected": "unknown"
-    },
-    {
-      "id": "server-unreachable-past-cutoff",
-      "note": "request fetch failed past the deadline",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "unknown",
-      "top_up_pending": false,
-      "since_anchor_s": 700,
-      "expected": "timed_out"
-    },
-    {
-      "id": "server-unreachable-before-cutoff",
-      "note": "request fetch failed before the deadline",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "unknown",
-      "top_up_pending": false,
-      "since_anchor_s": 300,
-      "expected": "unknown"
-    },
-    {
-      "id": "cap-pending-just-under",
-      "note": "pending top-up, 3599 s after the anchor: still held",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": true,
-      "since_anchor_s": 3599,
-      "expected": "unknown"
-    },
-    {
-      "id": "cap-pending-at-cap",
-      "note": "pending top-up, exactly 3600 s after the anchor: the cap ends the hold",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": true,
-      "since_anchor_s": 3600,
-      "expected": "timed_out"
-    },
-    {
-      "id": "cap-pending-server-unreachable-just-under",
-      "note": "pending top-up, request fetch failed, 3599 s",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "unknown",
-      "top_up_pending": true,
-      "since_anchor_s": 3599,
-      "expected": "unknown"
-    },
-    {
-      "id": "cap-pending-server-unreachable",
-      "note": "pending top-up, request fetch failed, 3600 s: the cap holds anyway",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "unknown",
-      "top_up_pending": true,
-      "since_anchor_s": 3600,
-      "expected": "timed_out"
-    },
-    {
-      "id": "cap-pending-past-cap",
-      "note": "pending top-up, relaunched 2 h after the anchor",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": true,
-      "since_anchor_s": 7200,
-      "expected": "timed_out"
-    },
-    {
-      "id": "cap-paid-beats-cap",
-      "note": "pending top-up past the cap; the server says paid",
-      "intent_status": "ALREADY_PAID",
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": true,
-      "since_anchor_s": 4000,
-      "expected": "paid"
-    },
-    {
-      "id": "cap-closed-beats-cap",
-      "note": "pending top-up past the cap; the request closed unpaid",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "closed",
-      "top_up_pending": true,
-      "since_anchor_s": 4000,
-      "expected": "not_paid"
-    },
-    {
-      "id": "cap-top-up-failed-beats-cap",
-      "note": "pending record read as failed past the cap: not charged",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "top_up_failed",
-      "request_state": "open",
-      "top_up_pending": true,
-      "since_anchor_s": 4000,
-      "expected": "not_charged"
-    },
-    {
-      "id": "relaunch-after-cutoff",
-      "note": "app killed after the charge, relaunched 15 min later",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 900,
-      "expected": "timed_out"
-    },
-    {
-      "id": "closed-beats-timeout",
-      "note": "request closed unpaid, also past the cutoff",
-      "intent_status": null,
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "closed",
-      "top_up_pending": false,
-      "since_anchor_s": 3600,
-      "expected": "not_paid"
-    },
-    {
-      "id": "paid-beats-timeout",
-      "note": "ALREADY_PAID found after the cutoff",
-      "intent_status": "ALREADY_PAID",
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 1200,
-      "expected": "paid"
-    },
-    {
-      "id": "intent-ok-open",
-      "note": "GetPaymentIntentId answered but not ALREADY_PAID; still open",
-      "intent_status": "OK",
-      "payer_record_paid": false,
-      "charge": "authorized",
-      "request_state": "open",
-      "top_up_pending": false,
-      "since_anchor_s": 120,
-      "expected": "unknown"
-    }
-  ],
-  "end_of_hold": [
-    {
-      "id": "paid-zero",
-      "note": "paid: top-up went out, wallet empty",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "unpaid-topup-left",
-      "note": "not paid or timed out: the top-up is still in the wallet",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "10000000"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "received-then-spent",
-      "note": "received during the hold and spent before the end",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        },
-        {
-          "id": "n1",
-          "type": "received_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000300,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "pending-received",
-      "note": "received but not COMPLETED does not count",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        },
-        {
-          "id": "n1",
-          "type": "received_crypto",
-          "state": "PENDING",
-          "ts": 1765000300,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "bought-spent",
-      "note": "bought_crypto never counts",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n1",
-          "type": "bought_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000030,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "deposit-spent",
-      "note": "external deposit arrived and was spent: accepted limit",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        },
-        {
-          "id": "n1",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000300,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "before-cursor",
-      "note": "received before the hold started does not count",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n0",
-          "type": "received_crypto",
-          "state": "COMPLETED",
-          "ts": 1764999500,
-          "after_cursor": false
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "cursor-lost-in-grace",
-      "note": "cursor gone; received 30 s before start counts",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": false,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n1",
-          "type": "received_crypto",
-          "state": "COMPLETED",
-          "ts": 1764999970,
-          "after_cursor": false
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "cursor-lost-at-edge",
-      "note": "cursor gone; exactly start - 60 s counts",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": false,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n1",
-          "type": "received_crypto",
-          "state": "COMPLETED",
-          "ts": 1764999940,
-          "after_cursor": false
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "cursor-lost-too-old",
-      "note": "cursor gone; start - 61 s does not count",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": false,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n1",
-          "type": "received_crypto",
-          "state": "COMPLETED",
-          "ts": 1764999939,
-          "after_cursor": false
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "feed-failed",
-      "note": "feed fetch failed: check stays owed",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": false,
-      "feed": [],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "10000000"
-        }
-      ],
-      "expected": "owed"
-    },
-    {
-      "id": "balance-failed",
-      "note": "feed clean, balance fetch failed: owed",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": false,
-      "balances": [],
-      "expected": "owed"
-    },
-    {
-      "id": "sub-cent-left",
-      "note": "one quark of another token after a paid outcome counts",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "community-a",
-          "quarks": "1"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "paid-dust-usdf",
-      "note": "paid, 9999 quarks of USDF (just under a cent) left: rounding, not eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "9999"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "paid-one-quark-usdf",
-      "note": "paid, one quark of USDF left: rounding, not eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "1"
-        }
-      ],
-      "expected": "not_eligible"
-    },
-    {
-      "id": "paid-one-cent-usdf",
-      "note": "paid, exactly 10000 quarks of USDF (one cent) left: eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
         {
           "mint": "usdf",
           "quarks": "10000"
         }
       ],
-      "expected": "eligible"
+      "id": "funded-ready",
+      "note": "funded, not backed up, at a presentation point",
+      "expected_present": true
     },
     {
-      "id": "timed-out-dust-usdf",
-      "note": "timed out, the same 9999 quarks of USDF: eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "timed_out",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
+      "backed_up": true,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
         {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
+          "mint": "usdf",
+          "quarks": "10000"
         }
       ],
-      "balance_fetch_ok": true,
-      "balances": [
+      "id": "backed-up",
+      "note": "already backed up",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [],
+      "id": "not-funded",
+      "note": "no balance",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
         {
           "mint": "usdf",
           "quarks": "9999"
         }
       ],
-      "expected": "eligible"
+      "id": "sub-cent-usdf",
+      "note": "9999 quarks of USDF is under a cent",
+      "expected_present": false
     },
     {
-      "id": "not-charged-dust-usdf",
-      "note": "not charged, the same 9999 quarks of USDF: eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "not_charged",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
+      "backed_up": false,
+      "first_load_done": false,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
         {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
+          "mint": "usdf",
+          "quarks": "10000"
         }
       ],
-      "balance_fetch_ok": true,
-      "balances": [
+      "id": "load-pending",
+      "note": "first server balance load not finished",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": false,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "not-at-presentation-point",
+      "note": "chat, request or payment flow open",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": true,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "payment-in-flight",
+      "note": "Pay tapped, payment not sent or failed yet",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": true,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "pending-top-up-after-relaunch",
+      "note": "pending top-up record present, flag lost",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": true,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "refresh-owed",
+      "note": "payment resolved, balance refresh not arrived",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "payment-failed-refresh-in",
+      "note": "payment failed, refresh arrived, top-up still in wallet",
+      "expected_present": true
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [],
+      "id": "payment-done-spent",
+      "note": "payment completed, refresh arrived, balance empty",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
         {
           "mint": "usdf",
           "quarks": "9999"
         }
       ],
-      "expected": "eligible"
+      "id": "payment-done-leftover-dust",
+      "note": "payment completed, 9999 quarks left",
+      "expected_present": false
     },
     {
-      "id": "not-paid-dust-usdf",
-      "note": "not paid, the same 9999 quarks of USDF: eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "not_paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
         {
           "mint": "usdf",
-          "quarks": "9999"
+          "quarks": "10000"
         }
       ],
-      "expected": "eligible"
+      "id": "payment-done-leftover-cent",
+      "note": "payment completed, one cent left",
+      "expected_present": true
     },
     {
-      "id": "paid-dust-other-token",
-      "note": "paid, 9999 quarks of another token: the floor is USDF's only, eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "0"
-        },
-        {
-          "mint": "community-a",
-          "quarks": "9999"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "paid-dust-usdf-plus-other-quark",
-      "note": "paid, USDF dust beside one quark of another token: eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "9999"
-        },
-        {
-          "mint": "community-a",
-          "quarks": "1"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "paid-dust-but-received",
-      "note": "paid, USDF dust, but a COMPLETED received_crypto after the cursor: eligible",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        },
-        {
-          "id": "n1",
-          "type": "received_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000300,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": true,
-      "balances": [
-        {
-          "mint": "usdf",
-          "quarks": "9999"
-        }
-      ],
-      "expected": "eligible"
-    },
-    {
-      "id": "paid-dust-balance-failed",
-      "note": "paid, balance fetch failed: owed, whatever the dust",
-      "hold_start_ts": 1765000000,
-      "hold_outcome": "paid",
-      "top_up_mint": "usdf",
-      "dust_floor_quarks": "10000",
-      "cursor_known": true,
-      "feed_fetch_ok": true,
-      "feed": [
-        {
-          "id": "n-topup",
-          "type": "deposited_crypto",
-          "state": "COMPLETED",
-          "ts": 1765000020,
-          "after_cursor": true
-        }
-      ],
-      "balance_fetch_ok": false,
-      "balances": [],
-      "expected": "owed"
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [],
+      "id": "funded-then-zero",
+      "note": "was funded earlier, balance zero now: no latch",
+      "expected_present": false
     }
   ]
 }

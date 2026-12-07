@@ -297,12 +297,23 @@ class Session {
     private var updateableBalances: Updateable<[StoredBalance]>!
     private var updateableLimits: Updateable<Limits?>!
 
-    @ObservationIgnored private var balanceHoldingObserver: ((Bool) -> Void)?
+    @ObservationIgnored private var balanceObserver: ((_ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void)?
+    @ObservationIgnored private var serverBalanceObserver: ((_ startedAt: Date, _ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void)?
 
-    /// Calls `observer` with whether any stored balance is above zero, now and after every balance update.
-    func observeBalanceHolding(_ observer: @escaping (Bool) -> Void) {
-        balanceHoldingObserver = observer
-        observer(holdsBalance)
+    /// Calls `observer` with every stored balance's mint and raw quarks, now and after every balance update.
+    func observeBalances(_ observer: @escaping (_ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void) {
+        balanceObserver = observer
+        observer(storedHoldings)
+    }
+
+    /// Calls `observer` after each balance load from the server, with when the load began and the
+    /// balances it read.
+    func observeServerBalanceLoads(_ observer: @escaping (_ startedAt: Date, _ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void) {
+        serverBalanceObserver = observer
+    }
+
+    private var storedHoldings: [(mint: PublicKey, quarks: UInt64)] {
+        updateableBalances.value.map { (mint: $0.mint, quarks: $0.quarks) }
     }
 
     // MARK: - Init -
@@ -325,7 +336,7 @@ class Session {
         } didSet: { [weak self] in
             self?.ensureValidTokenSelection()
             self?.updateStreamingMints()
-            if let self { self.balanceHoldingObserver?(self.holdsBalance) }
+            if let self { self.balanceObserver?(self.storedHoldings) }
         }
 
         self.updateableLimits = Updateable { [weak self] in
@@ -709,13 +720,8 @@ class Session {
     
     // MARK: - Balance -
     
+    /// Reads the primary accounts and their mints from the server and stores the balances.
     func fetchBalance() async throws {
-        _ = try await fetchBalanceHoldings()
-    }
-
-    /// Reads the primary accounts and their mints from the server and stores the balances; returns
-    /// each account's mint and raw quarks.
-    func fetchBalanceHoldings() async throws -> [(mint: PublicKey, quarks: UInt64)] {
         let now = Date.now
         
         let accounts     = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
@@ -733,7 +739,7 @@ class Session {
         )
 
         storeBalances(accounts, at: now)
-        return accounts.map { (mint: $0.mint, quarks: $0.quarks) }
+        serverBalanceObserver?(now, accounts.map { (mint: $0.mint, quarks: $0.quarks) })
     }
 
     /// Writes `accounts`' balances and reads them back, so `balances` shows them as soon as this

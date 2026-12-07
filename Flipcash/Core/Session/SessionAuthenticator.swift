@@ -390,21 +390,15 @@ final class SessionAuthenticator {
         let pushController = sessionContainer.pushController
         let treatsAsFunded = { BetaFlags.shared.hasEnabled(.treatAccessKeyBackupAsFunded) }
         accessKeyBackup.observeFundingOverride(treatsAsFunded)
-        sessionContainer.session.observeBalanceHolding { [weak accessKeyBackup] holdsBalance in
-            accessKeyBackup?.balanceDidChange(holdsBalance: holdsBalance)
+        let session = sessionContainer.session
+        let collectionFunding = sessionContainer.collectionFunding
+        accessKeyBackup.hasPendingTopUpRecord = { [weak collectionFunding] in collectionFunding?.hasAnyPendingTopUp ?? false }
+        accessKeyBackup.requestBalanceRefresh = { [weak session] in session?.updateBalance() }
+        session.observeBalances { [weak accessKeyBackup] holdings in
+            accessKeyBackup?.balanceDidChange(holdings: holdings.map { .init(mint: $0.mint, quarks: $0.quarks) })
         }
-        let holds = accessKeyBackup.holds
-        holds.attach(server: AccessKeyHoldServer(
-            session: sessionContainer.session,
-            database: sessionContainer.database,
-            flipClient: sessionContainer.flipClient,
-            paymentRequests: sessionContainer.paymentRequests,
-            coinbaseService: sessionContainer.coinbaseService,
-            treatsAsFunded: treatsAsFunded
-        ))
-        sessionContainer.paymentRequests.didRefresh = { [weak holds] requestID in
-            guard let holds else { return }
-            Task { await holds.requestDidRefresh(requestID) }
+        session.observeServerBalanceLoads { [weak accessKeyBackup] startedAt, holdings in
+            accessKeyBackup?.serverBalanceDidLoad(holdings: holdings.map { .init(mint: $0.mint, quarks: $0.quarks) }, startedAt: startedAt)
         }
         accessKeyBackup.onPromptFinished = { [weak router = sessionContainer.appRouter] in
             router?.showTab(.chat)
@@ -884,7 +878,6 @@ final class SessionContainer {
         self.collectionFunding = collectionFunding
         self.accessKeyBackup = AccessKeyBackupCoordinator(
             owner: session.keyAccount.ownerPublicKey,
-            holdStore: collectionFunding,
             startedInGroupMoney: OnboardingProgress.startedInGroupMoney(owner: session.keyAccount.ownerPublicKey)
         )
         self.walletConnection = walletConnection

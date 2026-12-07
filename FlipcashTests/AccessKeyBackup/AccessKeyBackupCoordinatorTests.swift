@@ -10,7 +10,8 @@ import Testing
 import FlipcashCore
 @testable import Flipcash
 
-/// Spec A1–A3 and B2/B5 as the coordinator applies them to a running session.
+/// Spec A1–A3 and B2/B5 as the coordinator applies them to a running session; rows 3–3i are the
+/// current-balance rule and the payment-in-flight flag.
 @Suite("Access Key backup coordinator")
 @MainActor
 struct AccessKeyBackupCoordinatorTests {
@@ -43,39 +44,24 @@ struct AccessKeyBackupCoordinatorTests {
         var now = Date(timeIntervalSince1970: 1_800_000_000)
     }
 
-    /// Holds each tail sleep until the test ends it.
-    private final class TailSleeper {
-        private var waiting: [CheckedContinuation<Void, Never>] = []
-
-        var pending: Int { waiting.count }
-
-        func sleep(_ interval: TimeInterval) async {
-            await withCheckedContinuation { waiting.append($0) }
-        }
-
-        /// Ends every pending sleep and lets the woken tasks run.
-        func endAll() async {
-            let woken = waiting
-            waiting.removeAll()
-            woken.forEach { $0.resume() }
-            for _ in 0..<20 { await Task.yield() }
-        }
-
-        /// Waits until `count` sleeps are pending.
-        func waitForPending(_ count: Int) async {
-            for _ in 0..<100 where pending < count { await Task.yield() }
-        }
-    }
-
+    private nonisolated static let clockStart = Date(timeIntervalSince1970: 1_800_000_000)
     private static let owner = PublicKey.mock
 
+    private static func usdf(_ quarks: UInt64) -> AccessKeyFunding.Holding {
+        .init(mint: .usdf, quarks: quarks)
+    }
+
+    private static func community(_ quarks: UInt64) -> AccessKeyFunding.Holding {
+        .init(mint: .usdc, quarks: quarks)
+    }
+
+    /// Makes a coordinator; `funded` runs the first server balance load with one dollar of USDF.
     private func makeCoordinator(
         stored: AccessKeyBackupRecord?,
         startedInGroupMoney: Bool = true,
         store: MemoryStore = MemoryStore(),
         clock: Clock = Clock(),
-        sleeper: TailSleeper = TailSleeper(),
-        holdStore: MemoryAccessKeyHoldStore = MemoryAccessKeyHoldStore()
+        funded: Bool = false
     ) -> (AccessKeyBackupCoordinator, MemoryStore) {
         if let stored {
             store.records[Self.owner] = stored
@@ -83,12 +69,21 @@ struct AccessKeyBackupCoordinatorTests {
         let coordinator = AccessKeyBackupCoordinator(
             owner: Self.owner,
             store: store,
-            holdStore: holdStore,
             startedInGroupMoney: startedInGroupMoney,
-            now: { clock.now },
-            sleep: { await sleeper.sleep($0) }
+            now: { clock.now }
         )
+        if funded {
+            coordinator.serverBalanceDidLoad(holdings: [Self.usdf(1_000_000)], startedAt: clock.now)
+        }
         return (coordinator, store)
+    }
+
+    private func atGroupsRoot(_ coordinator: AccessKeyBackupCoordinator) {
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+    }
+
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
     }
 
     // MARK: - A1 -
@@ -107,310 +102,45 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.writes == 0)
     }
 
-    // MARK: - Pass-through payments -
+    // MARK: - Unreadable and unsaved records -
 
-    private static let heldRequest = PaymentRequestID(data: Data([9]))
-
-    @Test("Item 1: a balance reported during the hold isn't replayed when the server shows the wallet empty")
-    func passThrough_staleBalance_notReplayed() async {
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
-        let server = FakeAccessKeyHoldServer()
-        server.balanceResult = [0]
-        coordinator.holds.attach(server: server)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-
-        #expect(!coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .required)
-    }
-
-    @Test("Item 7: a beta flag change after the check doesn't replay a balance dropped during the hold")
-    func passThrough_staleBalance_notReplayedOnFlagChange() async {
-        var storedOptions = Defaults<Set<String>>(.betaFlags)
-        var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
-        let savedOptions = storedOptions.wrappedValue
-        let savedDefaults = appliedDefaults.wrappedValue
-        let flags = BetaFlags()
-        flags.set(.treatAccessKeyBackupAsFunded, enabled: false)
-        storedOptions.wrappedValue = savedOptions
-        appliedDefaults.wrappedValue = savedDefaults
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper)
-        coordinator.observeFundingOverride { flags.hasEnabled(.treatAccessKeyBackupAsFunded) }
-        let server = FakeAccessKeyHoldServer()
-        server.balanceResult = [0]
-        coordinator.holds.attach(server: server)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-        flags.set(.vibrateOnScan, enabled: !flags.hasEnabled(.vibrateOnScan))
-        storedOptions.wrappedValue = savedOptions
-        appliedDefaults.wrappedValue = savedDefaults
-        await settleHoldTasks()
-
-        #expect(!coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .required)
-    }
-
-    @Test("Item 7: a hold stored before a kill holds the first balance update after launch")
-    func passThrough_restoredHold_holdsFirstBalance() {
-        let holdStore = MemoryAccessKeyHoldStore()
-        let start = Clock().now
-        holdStore.setAccessKeyHold(AccessKeyHold(
-            account: Self.owner.base58,
-            requestID: Self.heldRequest.data,
-            start: start,
-            anchor: start,
-            cursor: nil,
-            charge: .authorized,
-            resolvedAt: nil,
-            resolution: nil
-        ))
-        let (coordinator, store) = makeCoordinator(stored: .required, holdStore: holdStore)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.balanceDidChange(holdsBalance: true)
-
-        #expect(!coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .required)
-    }
-
-    @Test("Item 3: a balance held while the stored holds were unreadable latches once a read finds none")
-    func unreadHolds_balanceLatchesAfterRead() async {
-        let holdStore = MemoryAccessKeyHoldStore()
-        holdStore.failsReads = true
-        let (coordinator, store) = makeCoordinator(stored: .required, holdStore: holdStore)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.balanceDidChange(holdsBalance: true)
-        #expect(store.records[Self.owner] == .required)
-
-        holdStore.failsReads = false
-        coordinator.appDidBecomeActive()
-        await settleHoldTasks()
-
-        #expect(store.records[Self.owner] == .requiredFunded)
-    }
-
-    @Test("ak-hold-04: a funded account prompts once the hold store stays unreadable past the read retries")
-    func unreadableHolds_promptsAfterRetries() async {
-        let holdStore = MemoryAccessKeyHoldStore()
-        holdStore.failsReads = true
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, sleeper: sleeper, holdStore: holdStore)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.balanceDidChange(holdsBalance: true)
-        #expect(!coordinator.isPresenting)
-
-        for _ in 0..<5 { await sleeper.endAll() }
-
-        #expect(store.records[Self.owner] == .requiredFunded)
-        #expect(coordinator.isPresenting)
-    }
-
-    @Test("ak-hold-04: a funded account prompts on the next balance update once an owed check clears its holds at the cap")
-    func owedCheckPastCap_nextBalancePrompts() async {
-        let clock = Clock()
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, clock: clock, sleeper: sleeper)
-        let server = FakeAccessKeyHoldServer()
-        server.feedItems = nil
-        coordinator.holds.attach(server: server)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.endAll()
-        coordinator.balanceDidChange(holdsBalance: true)
-        #expect(!coordinator.isPresenting)
-
-        clock.now = clock.now.addingTimeInterval(AccessKeyFunding.holdCap)
-        await sleeper.endAll()
-        await sleeper.endAll()
-        coordinator.balanceDidChange(holdsBalance: true)
-
-        #expect(store.records[Self.owner] == .requiredFunded)
-        #expect(coordinator.isPresenting)
-    }
-
-    @Test("Row 3o: an owed check cleared at the cap applies the last balance seen at once, without another update")
-    func owedCheckPastCap_appliesLastBalance() async {
-        let clock = Clock()
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, clock: clock, sleeper: sleeper)
-        let server = FakeAccessKeyHoldServer()
-        server.feedItems = nil
-        coordinator.holds.attach(server: server)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.endAll()
-        coordinator.balanceDidChange(holdsBalance: true)
-        #expect(!coordinator.isPresenting)
-
-        clock.now = clock.now.addingTimeInterval(AccessKeyFunding.holdCap)
-        await sleeper.endAll()
-        await sleeper.endAll()
-
-        #expect(!coordinator.holds.isHolding)
-        #expect(store.records[Self.owner] == .requiredFunded)
-        #expect(coordinator.isPresenting)
-    }
-
-    @Test("Row 3o: an owed check cleared at the cap doesn't prompt when the last balance seen was empty")
-    func owedCheckPastCap_emptyLastBalance_noPrompt() async {
-        let clock = Clock()
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .required, clock: clock, sleeper: sleeper)
-        let server = FakeAccessKeyHoldServer()
-        server.feedItems = nil
-        coordinator.holds.attach(server: server)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.endAll()
-        coordinator.balanceDidChange(holdsBalance: false)
-
-        clock.now = clock.now.addingTimeInterval(AccessKeyFunding.holdCap)
-        await sleeper.endAll()
-        await sleeper.endAll()
-
-        #expect(!coordinator.holds.isHolding)
-        #expect(store.records[Self.owner] == .required)
-        #expect(!coordinator.isPresenting)
-    }
-
-    @Test("Round 5 item 1: a balance seen while the record can't be read latches once a later read succeeds")
-    func unreadRecord_balanceLatchesAfterRead() async {
+    @Test("An unread record owes nothing until a later read succeeds")
+    func unreadRecord_eligibleAfterRead() {
         let store = MemoryStore()
         store.records[Self.owner] = .required
         store.failsReads = true
         let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store)
-        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.balanceDidChange(holdsBalance: true)
+        atGroupsRoot(coordinator)
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(1_000_000)], startedAt: Self.clockStart)
         #expect(!coordinator.isEligible)
+        #expect(!coordinator.isPresenting)
 
         store.failsReads = false
         coordinator.appDidBecomeActive()
-        await settleHoldTasks()
 
         #expect(coordinator.isEligible)
         #expect(coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .requiredFunded)
     }
 
-    @Test("Round 5 item 1: a balance seen during a hold while the record can't be read isn't replayed when the server shows the wallet empty")
-    func unreadRecord_staleHoldBalance_notReplayed() async {
+    @Test("An unread record runs no migration until it reads")
+    func unreadRecord_noMigrationUntilRead() {
         let store = MemoryStore()
         store.records[Self.owner] = .required
-        store.failsReads = true
-        let sleeper = TailSleeper()
-        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store, sleeper: sleeper)
-        let server = FakeAccessKeyHoldServer()
-        server.balanceResult = [0]
-        coordinator.holds.attach(server: server)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.balanceDidChange(holdsBalance: true)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-
-        store.failsReads = false
-        coordinator.appDidBecomeActive()
-        await settleHoldTasks()
-
-        #expect(!coordinator.isEligible)
-        #expect(store.records[Self.owner] == .required)
-    }
-
-    @Test("Round 5 item 1: a balance seen while the stored holds were unreadable isn't latched when the read finds an open hold")
-    func unreadHolds_readFindsOpenHold_balanceHeld() async {
-        let holdStore = MemoryAccessKeyHoldStore()
-        let start = Clock().now
-        holdStore.setAccessKeyHold(AccessKeyHold(
-            account: Self.owner.base58,
-            requestID: Self.heldRequest.data,
-            start: start,
-            anchor: start,
-            cursor: nil,
-            charge: .authorized,
-            resolvedAt: nil,
-            resolution: nil
-        ))
-        holdStore.failsReads = true
-        let (coordinator, store) = makeCoordinator(stored: .required, holdStore: holdStore)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.balanceDidChange(holdsBalance: true)
-        holdStore.failsReads = false
-        coordinator.appDidBecomeActive()
-        await settleHoldTasks()
-
-        #expect(store.records[Self.owner] == .required)
-    }
-
-    @Test("Round 5 item 1: an end-of-hold finding made while the record can't be read latches once it reads, over a later empty balance")
-    func unreadRecord_endOfHoldFinding_kept() async {
-        let store = MemoryStore()
-        store.records[Self.owner] = .required
-        store.failsReads = true
-        let sleeper = TailSleeper()
-        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store, sleeper: sleeper)
-        let server = FakeAccessKeyHoldServer()
-        server.balanceResult = [5]
-        coordinator.holds.attach(server: server)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-        coordinator.balanceDidChange(holdsBalance: false)
-
-        store.failsReads = false
-        coordinator.appDidBecomeActive()
-        await settleHoldTasks()
-
-        #expect(coordinator.isEligible)
-        #expect(store.records[Self.owner] == .requiredFunded)
-    }
-
-    @Test("Round 5 item 1: an unread record runs no migration, and a later read keeps a stored funded record")
-    func unreadRecord_noMigrationUntilRead() async {
-        let store = MemoryStore()
-        store.records[Self.owner] = .requiredFunded
         store.failsReads = true
         let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: true, store: store)
-        #expect(!coordinator.isEligible)
+        #expect(store.writes == 0)
 
         store.failsReads = false
         coordinator.appDidBecomeActive()
 
-        #expect(coordinator.isEligible)
-        #expect(store.records[Self.owner] == .requiredFunded)
+        #expect(coordinator.record == .required)
+        #expect(store.records[Self.owner] == .required)
     }
 
-    @Test("Round 5 item 1: a backup made while the record can't be read stands once the read succeeds")
-    func unreadRecord_backupKept() async {
+    @Test("A backup made while the record can't be read stands once the read succeeds")
+    func unreadRecord_backupKept() {
         let store = MemoryStore()
-        store.records[Self.owner] = .requiredFunded
+        store.records[Self.owner] = .required
         store.failsReads = true
         let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store)
 
@@ -423,9 +153,9 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .backedUp)
     }
 
-    @Test("Item 5: a backup the store fails to write counts at once and is written on the next foreground")
+    @Test("A backup the store fails to write counts at once and is written on the next foreground")
     func recordBackup_failedWrite_retriedOnForeground() {
-        let (coordinator, store) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, store) = makeCoordinator(stored: .required, funded: true)
         store.failsWrites = true
 
         coordinator.recordBackup(method: .photos)
@@ -438,122 +168,123 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .backedUp)
     }
 
-    @Test("Item 5: funding the store fails to write still prompts and is written on the next foreground")
-    func balanceChange_failedWrite_retriedOnForeground() {
-        let (coordinator, store) = makeCoordinator(stored: .required)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-        store.failsWrites = true
-
-        coordinator.balanceDidChange(holdsBalance: true)
-        #expect(coordinator.record == .requiredFunded)
-        #expect(coordinator.isPresenting)
-
-        store.failsWrites = false
-        coordinator.appDidBecomeActive()
-
-        #expect(store.records[Self.owner] == .requiredFunded)
-    }
-
-    @Test("Item 11: turning the debug funding flag on re-checks funding at once")
-    func debugFlagTurnedOn_latchesAtOnce() async {
-        var storedOptions = Defaults<Set<String>>(.betaFlags)
-        var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
-        let savedOptions = storedOptions.wrappedValue
-        let savedDefaults = appliedDefaults.wrappedValue
-        let flags = BetaFlags()
-        flags.set(.treatAccessKeyBackupAsFunded, enabled: false)
-        let (coordinator, store) = makeCoordinator(stored: .required)
-        coordinator.observeFundingOverride { flags.hasEnabled(.treatAccessKeyBackupAsFunded) }
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-        coordinator.balanceDidChange(holdsBalance: false)
-        #expect(store.records[Self.owner] == .required)
-
-        flags.set(.treatAccessKeyBackupAsFunded, enabled: true)
-        // The stored copy goes back before any suspension; the in-memory flag keeps the change.
-        storedOptions.wrappedValue = savedOptions
-        appliedDefaults.wrappedValue = savedDefaults
-        await settleHoldTasks()
-
-        #expect(store.records[Self.owner] == .requiredFunded)
-        #expect(coordinator.isPresenting)
-    }
-
-    @Test("Row 3m: a prompt already owed still shows after a held payment sends and empties the wallet")
-    func passThrough_owedPromptSurvivesLaterPayment() async {
-        let sleeper = TailSleeper()
-        let (coordinator, store) = makeCoordinator(stored: .requiredFunded, sleeper: sleeper)
-        let server = FakeAccessKeyHoldServer()
-        server.balanceResult = [0]
-        coordinator.holds.attach(server: server)
-
-        coordinator.holds.begin(Self.heldRequest)
-        coordinator.holds.paymentDidSucceed(Self.heldRequest)
-        await sleeper.waitForPending(1)
-        await sleeper.endAll()
-        coordinator.balanceDidChange(holdsBalance: false)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-
-        #expect(coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .requiredFunded)
-    }
-
-    // MARK: - A2 -
+    // MARK: - A2: funded by the current balance -
 
     @Test("A2 row 1: money arriving on the Groups root presents the prompt")
     func receiveOnGroupsRoot_presents() {
-        let (coordinator, store) = makeCoordinator(stored: .required)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+        atGroupsRoot(coordinator)
         #expect(!coordinator.isPresenting)
 
-        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
 
         #expect(coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .requiredFunded)
     }
 
-    @Test("The Treat Access Key Backup as Funded flag counts an empty wallet as funded")
-    func treatAsFundedFlag_latchesWithoutBalance() {
-        let (coordinator, store) = makeCoordinator(stored: .required)
-        coordinator.observeFundingOverride { true }
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+    @Test("A2: a balance read before the first server load never presents")
+    func cachedBalance_beforeFirstLoad_doesNotPresent() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        atGroupsRoot(coordinator)
 
-        coordinator.balanceDidChange(holdsBalance: false)
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
+        #expect(!coordinator.isPresenting)
 
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(1_000_000)], startedAt: Self.clockStart)
         #expect(coordinator.isPresenting)
-        #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
+    @Test("A2: a foreground waits for the first server load, then presents")
+    func foreground_waitsForFirstLoad() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
+        coordinator.appDidBecomeActive()
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
+        #expect(!coordinator.isPresenting)
+
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(1_000_000)], startedAt: Self.clockStart)
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3d: USDF under one cent never prompts, at the safe screen or on later balance updates")
+    func subCentUsdf_neverPrompts() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        atGroupsRoot(coordinator)
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(9_999)], startedAt: Self.clockStart)
+        coordinator.balanceDidChange(holdings: [Self.usdf(9_999)])
+        coordinator.appDidBecomeActive()
+        #expect(!coordinator.isPresenting)
+    }
+
+    @Test("Row 3e: USDF reaching one cent prompts at the next safe screen")
+    func oneCentUsdf_prompts() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(9_999)], startedAt: Self.clockStart)
+        atGroupsRoot(coordinator)
+        #expect(!coordinator.isPresenting)
+
+        coordinator.balanceDidChange(holdings: [Self.usdf(10_000)])
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3e: any amount of another token prompts")
+    func otherToken_oneQuark_prompts() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+        atGroupsRoot(coordinator)
+
+        coordinator.balanceDidChange(holdings: [Self.community(1)])
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3c: money received in a chat and spent before leaving it never prompts; later money does")
+    func receiveInChat_spentBeforeLeaving_noPrompt() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdings: [Self.usdf(5_000_000)])
+        coordinator.balanceDidChange(holdings: [])
+        atGroupsRoot(coordinator)
+        #expect(!coordinator.isPresenting)
+
+        coordinator.balanceDidChange(holdings: [Self.usdf(2_000_000)])
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3b: money received while a request or payment flow is open waits for the safe screen")
+    func receiveInOpenFlow_waits() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
+        #expect(!coordinator.isPresenting)
+
+        atGroupsRoot(coordinator)
+        #expect(coordinator.isPresenting)
     }
 
     @Test("A2 row 1: money arriving during a settling payment presents after it ends")
     func receiveWhileSettling_presentsAfter() {
         let (coordinator, _) = makeCoordinator(stored: .required)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+        atGroupsRoot(coordinator)
         coordinator.beginSettling()
 
-        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
         #expect(!coordinator.isPresenting)
 
         coordinator.endSettling()
         #expect(coordinator.isPresenting)
     }
 
-    @Test("A2 row 2: money arriving in a chat waits for the Groups root")
-    func receiveInChat_waitsForGroupsRoot() {
-        let (coordinator, _) = makeCoordinator(stored: .required)
-        coordinator.appDidBecomeActive()
-        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
-
-        coordinator.balanceDidChange(holdsBalance: true)
-        #expect(!coordinator.isPresenting)
-
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-        #expect(coordinator.isPresenting)
-    }
-
     @Test("A2 row 2: money arriving in a chat presents on the next foreground")
     func receiveInChat_presentsOnForeground() {
         let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
         coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
-        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
         #expect(!coordinator.isPresenting)
 
         coordinator.appDidBecomeActive()
@@ -564,18 +295,18 @@ struct AccessKeyBackupCoordinatorTests {
     func fundedAtUpgrade_presentsAtSafeScreen() {
         let (coordinator, _) = makeCoordinator(stored: nil)
         coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: false)
-        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(1_000_000)], startedAt: Self.clockStart)
         #expect(!coordinator.isPresenting)
 
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        atGroupsRoot(coordinator)
         #expect(coordinator.isPresenting)
     }
 
     @Test("A2: a tray open on the Groups root holds the prompt, on the root and on foreground, until it closes")
     func localPresentation_holdsPrompt() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         coordinator.beginLocalPresentation()
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        atGroupsRoot(coordinator)
         coordinator.appDidBecomeActive()
         #expect(!coordinator.isPresenting)
 
@@ -589,19 +320,19 @@ struct AccessKeyBackupCoordinatorTests {
 
     @Test("A2: closing a tray leaves the prompt held while a router sheet is still open")
     func localPresentation_endKeepsRouterSheet() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: true, hasOpenDialog: false)
         coordinator.beginLocalPresentation()
         coordinator.endLocalPresentation()
         #expect(!coordinator.isPresenting)
 
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        atGroupsRoot(coordinator)
         #expect(coordinator.isPresenting)
     }
 
     @Test("A2: a foreground with a sheet open stays pending, and closing the sheet presents it off the Groups root")
     func foreground_sheetOpen_presentsWhenSheetCloses() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: false)
         coordinator.appDidBecomeActive()
         #expect(!coordinator.isPresenting)
@@ -612,7 +343,7 @@ struct AccessKeyBackupCoordinatorTests {
 
     @Test("A2: a foreground with only a dialog open presents")
     func foreground_dialogOpen_presents() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: true)
         coordinator.appDidBecomeActive()
         #expect(coordinator.isPresenting)
@@ -621,31 +352,254 @@ struct AccessKeyBackupCoordinatorTests {
     @Test("A2: a dialog on the Groups root holds the in-use prompt until it closes")
     func inUse_dialogOpen_holdsPrompt() {
         let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: true)
-        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
         #expect(!coordinator.isPresenting)
 
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        atGroupsRoot(coordinator)
         #expect(coordinator.isPresenting)
     }
 
     @Test("A2 row 15: an account backed up in Settings is never prompted")
     func backedUp_neverPrompts() {
-        let (coordinator, _) = makeCoordinator(stored: .backedUp)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        let (coordinator, _) = makeCoordinator(stored: .backedUp, funded: true)
+        atGroupsRoot(coordinator)
         coordinator.appDidBecomeActive()
-        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
         #expect(!coordinator.isPresenting)
     }
 
     @Test("A2 rows 17, 18: an account made through the old onboarding is never prompted")
     func oldOnboarding_neverPrompts() {
-        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false)
-        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, funded: true)
+        atGroupsRoot(coordinator)
         coordinator.appDidBecomeActive()
-        coordinator.balanceDidChange(holdsBalance: true)
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
         #expect(!coordinator.isPresenting)
         #expect(coordinator.allowsPushAsk)
+    }
+
+    // MARK: - Direct request payments (rows 3-3i) -
+
+    @Test("Row 3: a payment whose top-up leaves a sub-cent leftover never prompts")
+    func payment_subCentLeftover_noPrompt() {
+        let clock = Clock()
+        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
+        var refreshes = 0
+        coordinator.requestBalanceRefresh = { refreshes += 1 }
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        atGroupsRoot(coordinator)
+
+        coordinator.paymentDidStart()
+        coordinator.balanceDidChange(holdings: [Self.usdf(5_000_000)])
+        #expect(!coordinator.isPresenting)
+
+        clock.now = clock.now.addingTimeInterval(5)
+        coordinator.paymentDidEnd()
+        #expect(refreshes == 1)
+        #expect(!coordinator.isPresenting)
+
+        clock.now = clock.now.addingTimeInterval(1)
+        coordinator.balanceDidChange(holdings: [Self.usdf(4_000)])
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(4_000)], startedAt: clock.now)
+        #expect(!coordinator.isPresenting)
+    }
+
+    @Test("Row 3: a leftover of one cent or more prompts once the refresh after the result arrives")
+    func payment_oneCentLeftover_prompts() {
+        let clock = Clock()
+        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        atGroupsRoot(coordinator)
+
+        coordinator.paymentDidStart()
+        coordinator.balanceDidChange(holdings: [Self.usdf(5_000_000)])
+        clock.now = clock.now.addingTimeInterval(5)
+        coordinator.paymentDidEnd()
+        coordinator.balanceDidChange(holdings: [Self.usdf(10_000)])
+        #expect(!coordinator.isPresenting)
+
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(10_000)], startedAt: clock.now)
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3: a balance load that began before the result doesn't answer it")
+    func payment_staleRefresh_doesNotClearOwed() {
+        let clock = Clock()
+        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        atGroupsRoot(coordinator)
+
+        coordinator.paymentDidStart()
+        let startedBefore = clock.now
+        clock.now = clock.now.addingTimeInterval(5)
+        coordinator.paymentDidEnd()
+
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(5_000_000)], startedAt: startedBefore)
+        #expect(!coordinator.isPresenting)
+
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(5_000_000)], startedAt: clock.now)
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3a: a failed payment leaves the top-up in the wallet; the prompt waits for the request to close")
+    func payment_failed_promptsAfterRequestCloses() {
+        let clock = Clock()
+        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: false)
+
+        coordinator.paymentDidStart()
+        coordinator.balanceDidChange(holdings: [Self.usdf(5_000_000)])
+        clock.now = clock.now.addingTimeInterval(5)
+        coordinator.paymentDidEnd()
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(5_000_000)], startedAt: clock.now)
+        #expect(!coordinator.isPresenting)
+
+        atGroupsRoot(coordinator)
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3f: a pending top-up record counts as in flight")
+    func pendingTopUpRecord_blocksPrompt() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        var pending = true
+        coordinator.hasPendingTopUpRecord = { pending }
+        atGroupsRoot(coordinator)
+
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(5_000_000)], startedAt: Self.clockStart)
+        #expect(!coordinator.isPresenting)
+
+        pending = false
+        coordinator.balanceDidChange(holdings: [Self.usdf(5_000_000)])
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3f: with no top-up record the balance is read at once")
+    func noTopUpRecord_readsBalanceAtOnce() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        atGroupsRoot(coordinator)
+
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(5_000_000)], startedAt: Self.clockStart)
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 3g: no prompt while the payment is in flight, across a background and foreground")
+    func payment_inFlight_acrossForeground() {
+        let clock = Clock()
+        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        atGroupsRoot(coordinator)
+
+        coordinator.paymentDidStart()
+        coordinator.balanceDidChange(holdings: [Self.usdf(5_000_000)])
+        coordinator.appDidBecomeActive()
+        #expect(coordinator.isPaymentInFlight)
+        #expect(!coordinator.isPresenting)
+
+        clock.now = clock.now.addingTimeInterval(5)
+        coordinator.paymentDidEnd()
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(2_000)], startedAt: clock.now)
+        #expect(!coordinator.isPresenting)
+    }
+
+    @Test("Row 3h: reaching the Groups root while the payment is in flight doesn't prompt until the flag clears and the refresh arrives")
+    func payment_inFlight_atGroupsRoot() {
+        let clock = Clock()
+        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: false)
+
+        coordinator.paymentDidStart()
+        coordinator.balanceDidChange(holdings: [Self.usdf(5_000_000)])
+        atGroupsRoot(coordinator)
+        #expect(!coordinator.isPresenting)
+
+        clock.now = clock.now.addingTimeInterval(5)
+        coordinator.paymentDidEnd()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(1_000)], startedAt: clock.now)
+        #expect(!coordinator.isPresenting)
+    }
+
+    @Test("Row 3i: cancelling the wallet sheet clears the flag, moves nothing and doesn't prompt")
+    func payment_cancelled_noPrompt() {
+        let clock = Clock()
+        let (coordinator, _) = makeCoordinator(stored: .required, clock: clock)
+        var refreshes = 0
+        coordinator.requestBalanceRefresh = { refreshes += 1 }
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        atGroupsRoot(coordinator)
+
+        coordinator.paymentDidStart()
+        #expect(coordinator.isPaymentInFlight)
+        clock.now = clock.now.addingTimeInterval(2)
+        coordinator.paymentDidEnd()
+        #expect(!coordinator.isPaymentInFlight)
+        #expect(refreshes == 1)
+
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: clock.now)
+        #expect(!coordinator.isPresenting)
+    }
+
+    @Test("An end with no payment in flight asks for no refresh")
+    func paymentEnd_withoutStart_isIgnored() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        var refreshes = 0
+        coordinator.requestBalanceRefresh = { refreshes += 1 }
+
+        coordinator.paymentDidEnd()
+
+        #expect(refreshes == 0)
+    }
+
+    @Test("A3: the prompt stays up when the balance drops below the minimum while it shows")
+    func presenting_balanceDrops_staysUp() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        atGroupsRoot(coordinator)
+        #expect(coordinator.isPresenting)
+
+        coordinator.balanceDidChange(holdings: [])
+
+        #expect(coordinator.isPresenting)
+    }
+
+    // MARK: - Debug flag -
+
+    @Test("The Treat Access Key Backup as Funded flag counts an empty wallet as funded")
+    func treatAsFundedFlag_presentsWithoutBalance() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.observeFundingOverride { true }
+        atGroupsRoot(coordinator)
+
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Turning the debug funding flag on re-checks funding at once")
+    func debugFlagTurnedOn_presentsAtOnce() async {
+        var storedOptions = Defaults<Set<String>>(.betaFlags)
+        var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
+        let savedOptions = storedOptions.wrappedValue
+        let savedDefaults = appliedDefaults.wrappedValue
+        let flags = BetaFlags()
+        flags.set(.treatAccessKeyBackupAsFunded, enabled: false)
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.observeFundingOverride { flags.hasEnabled(.treatAccessKeyBackupAsFunded) }
+        atGroupsRoot(coordinator)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+        #expect(!coordinator.isPresenting)
+
+        flags.set(.treatAccessKeyBackupAsFunded, enabled: true)
+        // The stored copy goes back before any suspension; the in-memory flag keeps the change.
+        storedOptions.wrappedValue = savedOptions
+        appliedDefaults.wrappedValue = savedDefaults
+        await settle()
+
+        #expect(coordinator.isPresenting)
     }
 
     // MARK: - A3 -
@@ -653,20 +607,21 @@ struct AccessKeyBackupCoordinatorTests {
     @Test("A3 row 6: a prompt killed mid-way presents again at the next launch")
     func relaunch_presentsAgain() {
         let store = MemoryStore()
-        let (first, _) = makeCoordinator(stored: .required, store: store)
+        let (first, _) = makeCoordinator(stored: .required, store: store, funded: true)
         first.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
-        first.balanceDidChange(holdsBalance: true)
         #expect(first.isPresenting)
 
         let (relaunched, _) = makeCoordinator(stored: nil, store: store)
         relaunched.appDidBecomeActive()
         relaunched.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
+        #expect(!relaunched.isPresenting)
+        relaunched.serverBalanceDidLoad(holdings: [Self.usdf(1_000_000)], startedAt: Self.clockStart)
         #expect(relaunched.isPresenting)
     }
 
     @Test("A3: the prompt cannot finish before the backup is recorded")
     func finish_requiresBackup() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
         #expect(coordinator.isPresenting)
 
@@ -680,7 +635,7 @@ struct AccessKeyBackupCoordinatorTests {
 
     @Test("A6: finishing returns to the Groups root once, while the prompt still covers the tabs")
     func finish_returnsToGroupsRoot() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         var coveredAtReturn: [Bool] = []
         coordinator.onPromptFinished = { coveredAtReturn.append(coordinator.isPresenting) }
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
@@ -696,7 +651,7 @@ struct AccessKeyBackupCoordinatorTests {
 
     @Test("A6: the backup is stored before the success state ends")
     func recordBackup_writesImmediately() {
-        let (coordinator, store) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, store) = makeCoordinator(stored: .required, funded: true)
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
 
         coordinator.recordBackup(method: .screenshot)
@@ -709,7 +664,7 @@ struct AccessKeyBackupCoordinatorTests {
 
     @Test("B5 row 28: push asks wait while the prompt is pending")
     func pushAsk_heldWhilePending() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         #expect(!coordinator.allowsPushAsk)
 
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
@@ -719,7 +674,7 @@ struct AccessKeyBackupCoordinatorTests {
 
     @Test("B5: push asks wait until the next foreground after the prompt completes")
     func pushAsk_heldUntilForeground() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
         coordinator.recordBackup(method: .photos)
         coordinator.promptDidFinish()
@@ -732,7 +687,7 @@ struct AccessKeyBackupCoordinatorTests {
 
     @Test("B5: the notifications card hides while the prompt is pending or showing, not after it completes")
     func notificationsCard_heldOnlyWhilePromptOwed() {
-        let (coordinator, _) = makeCoordinator(stored: .requiredFunded)
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         #expect(!coordinator.allowsNotificationsCard)
 
         coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)

@@ -12,9 +12,10 @@ nonisolated private let logger = Logger(label: "flipcash.access-key-backup")
 /// Decides when the blocking Access Key backup prompt presents for the signed-in account, and
 /// holds every push ask while it is owed (spec A1–A3, B5).
 ///
-/// The shell reports what is on screen, the session reports balance changes, and the root
-/// container presents the prompt while ``isPresenting`` is true. Every rule is in
-/// ``AccessKeyBackupPolicy`` and ``PushAskGate``.
+/// The shell reports what is on screen, the session reports balances, and the root container
+/// presents the prompt while ``isPresenting`` is true. Whether the account is owed the prompt is
+/// read from its current balance each time, never stored. The rules are in
+/// ``AccessKeyFunding``, ``AccessKeyBackupPolicy`` and ``PushAskGate``.
 @MainActor
 @Observable
 final class AccessKeyBackupCoordinator {
@@ -28,19 +29,22 @@ final class AccessKeyBackupCoordinator {
     /// True from the prompt's completion until the next foreground, while push asks wait (B5).
     private(set) var isAwaitingForegroundAfterPrompt = false
 
+    /// An Apple Pay request payment is in flight: Pay was tapped and no result has come back.
+    private(set) var isPaymentInFlight = false
+
     private var isForegroundArmed = false
     private var surface: AccessKeyBackupPolicy.Surface = .unknown
     private var settlingHolds = 0
     private var shellHasOpenPresentation = true
     private var localPresentationHolds = 0
-    /// The latest balance seen outside a hold while the record or the stored holds were unreadable,
-    /// replayed once both read.
-    private var balanceSeenUnread: Bool?
-    /// The latest balance update, held or not; applied when holds end at the cap without a check.
-    private var latestHoldsBalance = false
-    /// An end-of-hold check found the account funded while the record was unreadable; latched
-    /// once the record reads.
-    private var isFundedSeenUnread = false
+    /// The settled holdings as last reported.
+    private var holdings: [AccessKeyFunding.Holding] = []
+    /// The first server balance load has finished; a cached balance never counts.
+    private var isFirstLoadDone = false
+    /// A payment result came back and no balance load that started after it has finished.
+    private var isBalanceRefreshOwed = false
+    /// When the last payment result came back; a load that started earlier doesn't answer it.
+    private var lastResultAt = Date.distantPast
     /// The record in memory failed to write; the next foreground writes it again.
     private var isRecordUnsaved = false
     /// The stored record couldn't be read; the account owes nothing until a foreground reads it.
@@ -50,44 +54,42 @@ final class AccessKeyBackupCoordinator {
     @ObservationIgnored let owner: PublicKey
     @ObservationIgnored private let store: any AccessKeyBackupStoring
     @ObservationIgnored private let startedInGroupMoney: Bool
-
-    /// The account's pass-through payment holds, which keep balance updates from making it eligible.
-    @ObservationIgnored let holds: AccessKeyPaymentHolds
+    @ObservationIgnored private let now: () -> Date
 
     /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
     @ObservationIgnored var onPromptFinished: () -> Void = {}
+    /// Whether any request has a pending top-up record, which counts as a payment in flight.
+    @ObservationIgnored var hasPendingTopUpRecord: () -> Bool = { false }
+    /// Asks the session for a balance load, once a payment result has come back.
+    @ObservationIgnored var requestBalanceRefresh: () -> Void = {}
     /// Whether a balance update counts the account as funded whatever it holds, for the debug flag.
     @ObservationIgnored private(set) var treatsAsFunded: () -> Bool = { false }
 
-    /// Loads the account's record and its payment holds, and runs the one-time upgrade migration (A1).
+    /// Loads the account's record and runs the one-time upgrade migration (A1).
     init(
         owner: PublicKey,
         store: any AccessKeyBackupStoring = KeychainAccessKeyBackupStore(),
-        holdStore: any AccessKeyHoldStoring,
         startedInGroupMoney: Bool,
-        now: @escaping () -> Date = Date.init,
-        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+        now: @escaping () -> Date = Date.init
     ) {
         self.owner = owner
         self.store = store
         self.startedInGroupMoney = startedInGroupMoney
-        self.holds = AccessKeyPaymentHolds(account: owner, store: holdStore, now: now, sleep: sleep)
+        self.now = now
 
         readRecord()
-
-        holds.onEligible = { [weak self] in self?.latchFunded() }
-        holds.onLateRead = { [weak self] in self?.replayBalanceSeenUnread() }
-        holds.onCapRelease = { [weak self] in
-            guard let self else { return }
-            balanceDidChange(holdsBalance: latestHoldsBalance)
-        }
     }
 
     // MARK: - Reads -
 
-    /// Whether the account is owed the prompt now (A2).
+    /// Whether the account is owed the prompt now (A2): not backed up, and its current settled
+    /// balance meets the minimum.
     var isEligible: Bool {
-        AccessKeyBackupPolicy.isEligible(record)
+        record?.needsBackup == true && isFirstLoadDone && isFunded
+    }
+
+    private var isFunded: Bool {
+        treatsAsFunded() || AccessKeyFunding.funded(holdings)
     }
 
     /// Whether any push ask may fire (B5).
@@ -148,16 +150,40 @@ final class AccessKeyBackupCoordinator {
         evaluate()
     }
 
-    /// Latches funding from a balance update, outside a pass-through payment hold.
-    func balanceDidChange(holdsBalance: Bool) {
-        latestHoldsBalance = holdsBalance
-        // A balance seen during a hold is the end-of-hold check's to decide, so it isn't replayed.
-        if (isRecordUnread || holds.isUnread) && holds.holds.isEmpty { balanceSeenUnread = holdsBalance }
-        latch(AccessKeyBackupPolicy.funded(record, holdsBalance: holdsBalance || treatsAsFunded(), inDirectPayment: holds.isHolding))
+    /// The settled balances changed; the prompt reads them as they are now.
+    func balanceDidChange(holdings: [AccessKeyFunding.Holding]) {
+        self.holdings = holdings
+        evaluate()
+    }
+
+    /// A balance load from the server finished; `startedAt` is when it began. The first one makes
+    /// the balance readable, and one that began after a payment result answers it.
+    func serverBalanceDidLoad(holdings: [AccessKeyFunding.Holding], startedAt: Date) {
+        self.holdings = holdings
+        isFirstLoadDone = true
+        if startedAt >= lastResultAt { isBalanceRefreshOwed = false }
+        evaluate()
+    }
+
+    /// Pay was tapped and the wallet sheet is opening, or a payment resumes after a relaunch. While
+    /// a payment is in flight the prompt doesn't present.
+    func paymentDidStart() {
+        isPaymentInFlight = true
+    }
+
+    /// The payment was sent, failed, or its sheet closed before a charge. The prompt waits for the
+    /// balance load that follows the result, then reads the balance.
+    func paymentDidEnd() {
+        guard isPaymentInFlight else { return }
+        isPaymentInFlight = false
+        isBalanceRefreshOwed = true
+        lastResultAt = now()
+        requestBalanceRefresh()
+        evaluate()
     }
 
     /// Counts the account as funded whenever `isOn` reads true, for the debug flag, and checks
-    /// funding again each time an observable value `isOn` reads changes.
+    /// again each time an observable value `isOn` reads changes.
     func observeFundingOverride(_ isOn: @escaping () -> Bool) {
         treatsAsFunded = isOn
         trackFundingOverride()
@@ -168,13 +194,9 @@ final class AccessKeyBackupCoordinator {
     func appDidBecomeActive() {
         isAwaitingForegroundAfterPrompt = false
         isForegroundArmed = true
-        if isRecordUnread {
-            readRecord()
-            replayBalanceSeenUnread()
-        }
+        if isRecordUnread { readRecord() }
         retryUnsavedRecord()
         evaluate()
-        Task { [holds] in await holds.appDidBecomeActive() }
     }
 
     /// A processing screen or a settling payment is showing; the prompt waits until it ends.
@@ -224,7 +246,7 @@ final class AccessKeyBackupCoordinator {
     // MARK: - Private -
 
     /// Reads the stored record and runs the upgrade migration (A1); a failed read leaves the record
-    /// unread, so nothing is migrated, written or latched until a later read succeeds.
+    /// unread, so nothing is migrated or written until a later read succeeds.
     private func readRecord() {
         let stored: AccessKeyBackupRecord?
         do {
@@ -242,33 +264,6 @@ final class AccessKeyBackupCoordinator {
         record = migrated
     }
 
-    /// Checks the balance seen while the record or the holds were unreadable, once both have read.
-    private func replayBalanceSeenUnread() {
-        guard !isRecordUnread, !holds.isUnread else { return }
-        if isFundedSeenUnread {
-            isFundedSeenUnread = false
-            latch(AccessKeyBackupPolicy.funded(record, holdsBalance: true, inDirectPayment: false))
-        }
-        if let seen = balanceSeenUnread {
-            balanceSeenUnread = nil
-            balanceDidChange(holdsBalance: seen)
-        }
-    }
-
-    /// An end-of-hold check found the account funded.
-    private func latchFunded() {
-        // The holds are deleted after this; an unread record latches the finding once it reads.
-        if isRecordUnread { isFundedSeenUnread = true }
-        latch(AccessKeyBackupPolicy.funded(record, holdsBalance: true, inDirectPayment: false))
-    }
-
-    private func latch(_ updated: AccessKeyBackupRecord?) {
-        guard updated != record, let updated else { return }
-        record = updated
-        save(updated)
-        evaluate()
-    }
-
     private func trackFundingOverride() {
         withObservationTracking {
             _ = treatsAsFunded()
@@ -276,7 +271,7 @@ final class AccessKeyBackupCoordinator {
             // Runs before the change lands; the check reads the new value on the main actor.
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                latch(AccessKeyBackupPolicy.funded(record, holdsBalance: treatsAsFunded(), inDirectPayment: holds.isHolding))
+                evaluate()
                 trackFundingOverride()
             }
         }
@@ -297,11 +292,22 @@ final class AccessKeyBackupCoordinator {
     private func evaluate() {
         guard !isPresenting else { return }
         // A foreground only counts for a prompt already owed; money that arrives later waits for
-        // the Groups root (row 2). The arm survives a settling payment or an open sheet.
-        if record != .requiredFunded {
+        // the Groups root (row 2). The arm survives a settling payment, an open sheet, and the
+        // wait for the first balance load.
+        if isFirstLoadDone && !isEligible {
             isForegroundArmed = false
         }
-        if AccessKeyBackupPolicy.shouldPresent(isEligible: isEligible, isForegroundArmed: isForegroundArmed, surface: surface) {
+        let presentation = AccessKeyFunding.Presentation(
+            backedUp: record?.needsBackup != true,
+            firstLoadDone: isFirstLoadDone,
+            atPresentationPoint: AccessKeyBackupPolicy.isAtPresentationPoint(isForegroundArmed: isForegroundArmed, surface: surface),
+            paymentInFlight: isPaymentInFlight,
+            pendingTopUpRecord: hasPendingTopUpRecord(),
+            balanceRefreshOwed: isBalanceRefreshOwed,
+            holdings: holdings,
+            treatsAsFunded: treatsAsFunded()
+        )
+        if AccessKeyFunding.shouldPresent(presentation) {
             isPresenting = true
         }
     }

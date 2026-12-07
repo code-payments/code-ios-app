@@ -15,7 +15,7 @@ nonisolated private let logger = Logger(label: "flipcash.collection-funding")
 /// ordered, so a retry waits on it instead of ordering again, and the currency the user last paid
 /// a collection in, which the next collection's picker opens on.
 @MainActor
-final class CollectionFundingStore: AccessKeyHoldStoring {
+final class CollectionFundingStore {
 
     /// A top-up ordered for a payment whose Dollars haven't been seen yet.
     struct PendingTopUp: Codable, Equatable {
@@ -42,14 +42,12 @@ final class CollectionFundingStore: AccessKeyHoldStoring {
     private let swapsKey: String
     private let lastPaidKey: String
     private let topUpsKey: String
-    private let holdsKey: String
 
     init(userID: UserID, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.swapsKey = "collectionFunding.swapIDs.\(userID.uuidString)"
         self.lastPaidKey = "collectionFunding.lastPaidCurrency.\(userID.uuidString)"
         self.topUpsKey = "collectionFunding.pendingTopUps.\(userID.uuidString)"
-        self.holdsKey = "collectionFunding.accessKeyHolds.\(userID.uuidString)"
     }
 
     // MARK: - Swap ids -
@@ -191,54 +189,15 @@ final class CollectionFundingStore: AccessKeyHoldStoring {
         self.topUps = topUps
     }
 
-    // MARK: - Access Key holds -
-
-    /// The stored hold entries can't be read back.
-    struct UnreadableHolds: Error {}
-
-    /// Every pass-through payment hold stored for `account`, oldest start first; throws when the
-    /// entries can't be read, and drops a hold of `account`'s that doesn't decode as no hold.
-    func accessKeyHolds(account: String) throws -> [AccessKeyHold] {
-        let stored = defaults.object(forKey: holdsKey)
-        guard stored == nil || stored is [String: Any] else { throw UnreadableHolds() }
-        let prefix = "\(account)|"
-        var decoded: [AccessKeyHold] = []
-        var undecodable: [String] = []
-        for (key, value) in defaults.dictionary(forKey: holdsKey) ?? [:] where key.hasPrefix(prefix) {
-            if let data = value as? Data, let hold = try? JSONDecoder().decode(AccessKeyHold.self, from: data) {
-                decoded.append(hold)
-            } else {
-                undecodable.append(key)
-            }
-        }
-        if !undecodable.isEmpty {
-            var holds = holds
-            for key in undecodable { holds[key] = nil }
-            self.holds = holds
-            logger.warning("Removed undecodable Access Key holds", metadata: [
-                "count": "\(undecodable.count)",
-            ])
-        }
-        return decoded.sorted { $0.start < $1.start }
-    }
-
-    /// Writes `hold` as its own entry, apart from the pending top-up it outlives.
-    func setAccessKeyHold(_ hold: AccessKeyHold) {
-        var holds = holds
-        holds[Self.holdKey(account: hold.account, requestID: hold.requestID)] = try? JSONEncoder().encode(hold)
-        self.holds = holds
-    }
-
-    /// Deletes the hold for `account` and `requestID`, once its end-of-hold check wrote a result.
-    func removeAccessKeyHold(account: String, requestID: Data) {
-        var holds = holds
-        holds[Self.holdKey(account: account, requestID: requestID)] = nil
-        self.holds = holds
-    }
-
     /// Whether `requestID` has a pending top-up record.
     func hasPendingTopUp(for requestID: PaymentRequestID) -> Bool {
         topUps[requestID.data.hexEncodedString()] != nil
+    }
+
+    /// Whether any request has a pending top-up record; the Access Key prompt counts one as a
+    /// payment in flight after a relaunch.
+    var hasAnyPendingTopUp: Bool {
+        !topUps.isEmpty
     }
 
     // MARK: - Last paid currency -
@@ -263,16 +222,6 @@ final class CollectionFundingStore: AccessKeyHoldStoring {
     private var topUps: [String: Data] {
         get { defaults.dictionary(forKey: topUpsKey) as? [String: Data] ?? [:] }
         set { defaults.set(newValue, forKey: topUpsKey) }
-    }
-
-    // An entry that isn't data is dropped, so one bad entry doesn't cost the readable holds.
-    private var holds: [String: Data] {
-        get { defaults.dictionary(forKey: holdsKey)?.compactMapValues { $0 as? Data } ?? [:] }
-        set { defaults.set(newValue, forKey: holdsKey) }
-    }
-
-    private static func holdKey(account: String, requestID: Data) -> String {
-        "\(account)|\(requestID.hexEncodedString())"
     }
 
     private static func prefix(_ requestID: PaymentRequestID) -> String {

@@ -20,7 +20,7 @@ struct AccessKeyBackupRecordWriteTests {
 
     @Test("A failed Keychain read writes nothing, so the other accounts' records survive and the write is retried")
     func failedRead_writesNothing() {
-        var stored: [String: AccessKeyBackupRecord] = [accountB.base58: .requiredFunded]
+        var stored: [String: AccessKeyBackupRecord] = [accountB.base58: .required]
 
         let saved = AccountManager.setAccessKeyBackupRecord(
             .required,
@@ -30,13 +30,13 @@ struct AccessKeyBackupRecordWriteTests {
         )
 
         #expect(saved == false)
-        #expect(stored[accountB.base58] == .requiredFunded)
+        #expect(stored[accountB.base58] == .required)
         #expect(stored[accountA.base58] == nil)
     }
 
     @Test("A write after a successful read keeps the other accounts' records")
     func successfulRead_mergesRecords() {
-        var stored: [String: AccessKeyBackupRecord] = [accountB.base58: .requiredFunded]
+        var stored: [String: AccessKeyBackupRecord] = [accountB.base58: .required]
 
         let saved = AccountManager.setAccessKeyBackupRecord(
             .required,
@@ -46,7 +46,7 @@ struct AccessKeyBackupRecordWriteTests {
         )
 
         #expect(saved)
-        #expect(stored == [accountA.base58: .required, accountB.base58: .requiredFunded])
+        #expect(stored == [accountA.base58: .required, accountB.base58: .required])
     }
 
     @Test("No records yet reads as empty, and the write goes ahead")

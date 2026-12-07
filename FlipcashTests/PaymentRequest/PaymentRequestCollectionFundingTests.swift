@@ -748,23 +748,22 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.fundingStore.pendingTopUp(for: requestID) == nil)
     }
 
-    @Test("Resuming a pending top-up an earlier run left holds the Access Key prompt from the resume")
-    func resumePendingTopUp_holdsFromResume() async throws {
+    @Test("Resuming a pending top-up that fails clears the in-flight flag and asks for a balance refresh")
+    func resumePendingTopUp_failure_clearsInFlight() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
         f.fundingStore.setPendingTopUp(
             .init(orderRef: "order-1", amountUSD: 5, baselineUSD: 6, placedAt: .now.addingTimeInterval(-3_600), authorized: true, orderID: "cb-1"),
             for: requestID
         )
         f.topUpper.orderFailedResults = [true]
-        let account = f.container.session.keyAccount.ownerPublicKey.base58
+        var refreshes = 0
+        f.container.accessKeyBackup.requestBalanceRefresh = { refreshes += 1 }
         #expect(await f.payment.prepare() == .ready)
 
-        let resumedAt = Date()
         #expect(await f.payment.resumePendingTopUp() == .failed)
 
-        let hold = try #require(f.container.collectionFunding.accessKeyHolds(account: account).first)
-        #expect(hold.anchor >= resumedAt)
-        #expect(f.container.accessKeyBackup.holds.isHolding)
+        #expect(!f.container.accessKeyBackup.isPaymentInFlight)
+        #expect(refreshes == 1)
     }
 
     // MARK: - Keeping the paying currency through a top-up

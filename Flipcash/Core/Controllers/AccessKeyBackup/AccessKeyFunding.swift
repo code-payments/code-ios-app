@@ -4,134 +4,16 @@
 //
 
 import Foundation
+import FlipcashCore
 
-/// The pass-through payment rules for Access Key funding (spec "Pass-through payments"), as pure
-/// functions so both apps run the shared `access_key_funding.json` vectors through them.
+/// The Access Key prompt's funded rule and presentation gate (spec A2), as pure functions so both
+/// apps run the shared `access_key_funding.json` vectors through them.
 nonisolated enum AccessKeyFunding {
 
-    /// Seconds after the anchor before an unresolved hold with no pending top-up times out.
-    static let holdTimeout: TimeInterval = 600
-
-    /// Seconds after the anchor before an unresolved hold times out even with a pending top-up.
-    static let holdCap: TimeInterval = 3600
-
-    /// Seconds before the hold start that still count when the feed cursor is lost.
-    static let cursorGrace: TimeInterval = 60
-
-    /// Seconds after the account's last open hold resolves before the end-of-hold check runs.
-    static let endOfHoldDelay: TimeInterval = 10
-
-    // MARK: - Funded -
-
-    /// Whether any holding is above zero raw quarks.
-    static func funded(_ holdings: [UInt64]) -> Bool {
-        holdings.contains { $0 > 0 }
-    }
-
-    // MARK: - Resolve -
-
-    /// What `GetPaymentIntentId` answered; nil when the call failed or was not made.
-    enum IntentStatus: Sendable {
-        case alreadyPaid
-        case ok
-    }
-
-    /// What became of the Apple Pay charge for the hold's top-up.
-    enum Charge: String, Codable, Sendable {
-        /// Authorized, or not refused yet.
-        case authorized
-        case declined
-        case cancelled
-        case topUpFailed
-    }
-
-    /// The request's state as the server last answered it.
-    enum RequestState: Sendable {
-        case open
-        case closed
-        case expired
-        case completed
-        /// The server no longer returns the request.
-        case missing
-        /// The server gave no usable answer.
-        case unknown
-    }
-
-    /// How a hold resolves; ``unknown`` keeps holding.
-    enum Resolution: String, Codable, Sendable {
-        case paid
-        case notCharged
-        case notPaid
-        case timedOut
-        case unknown
-    }
-
-    /// Resolves a hold from the server's answers and the time since its anchor; first match wins.
-    static func resolve(
-        intentStatus: IntentStatus?,
-        payerRecordPaid: Bool,
-        charge: Charge,
-        requestState: RequestState,
-        topUpPending: Bool,
-        sinceAnchor: TimeInterval
-    ) -> Resolution {
-        if intentStatus == .alreadyPaid || payerRecordPaid {
-            return .paid
-        }
-        switch charge {
-        case .declined, .cancelled, .topUpFailed:
-            return .notCharged
-        case .authorized:
-            break
-        }
-        switch requestState {
-        case .closed, .expired, .completed, .missing:
-            return .notPaid
-        case .open, .unknown:
-            break
-        }
-        if sinceAnchor >= holdCap || (!topUpPending && sinceAnchor >= holdTimeout) {
-            return .timedOut
-        }
-        return .unknown
-    }
-
-    // MARK: - End-of-hold check -
-
-    /// The kind of an activity feed entry, as far as funding goes.
-    enum FeedKind: Sendable {
-        case received
-        case deposited
-        case bought
-        case other
-    }
-
-    /// One activity feed entry fetched for the end-of-hold check.
-    struct FeedItem: Sendable {
-        /// The entry's kind.
-        let kind: FeedKind
-        /// Whether the entry's state is COMPLETED.
-        let isCompleted: Bool
-        /// When the entry happened.
-        let date: Date
-        /// Whether the entry came after the hold's cursor; ignored when the cursor is lost.
-        let isAfterCursor: Bool
-    }
-
-    /// The end-of-hold check's result.
-    enum Check: Sendable {
-        case eligible
-        case notEligible
-        /// A fetch failed; the check runs again on the next foreground.
-        case owed
-    }
-
-    /// One holding read for the end-of-hold check.
-    struct Balance: Sendable, Equatable {
-        /// The holding's raw quarks.
+    /// One settled holding: a mint and its raw quarks.
+    struct Holding: Sendable, Equatable {
+        let mint: PublicKey
         let quarks: UInt64
-        /// Whether the holding is in the token a pass-through top-up lands in.
-        let isTopUpToken: Bool
     }
 
     /// One cent in raw quarks of a dollar-pegged token with `decimals` decimals.
@@ -139,29 +21,41 @@ nonisolated enum AccessKeyFunding {
         (0..<max(0, decimals - 2)).reduce(1) { value, _ in value * 10 }
     }
 
-    /// Decides the end-of-hold check from the feed and the balances; nil means that fetch failed.
-    /// After a paid outcome, a top-up token balance under `dustFloor` quarks is rounding and
-    /// doesn't count.
-    static func endOfHold(
-        holdStart: Date,
-        cursorKnown: Bool,
-        feed: [FeedItem]?,
-        balances: [Balance]?,
-        afterPaid: Bool,
-        dustFloor: UInt64
-    ) -> Check {
-        guard let feed, let balances else { return .owed }
-        let earliest = holdStart.addingTimeInterval(-cursorGrace)
-        let received = feed.contains { item in
-            switch item.kind {
-            case .received:
-                guard item.isCompleted else { return false }
-                return cursorKnown ? item.isAfterCursor : item.date >= earliest
-            case .deposited, .bought, .other:
-                return false
-            }
-        }
-        let counted = balances.filter { !(afterPaid && $0.isTopUpToken && $0.quarks < dustFloor) }
-        return received || funded(counted.map(\.quarks)) ? .eligible : .notEligible
+    /// The smallest USDF balance that counts as funded: one cent.
+    static let usdfMinQuarks: UInt64 = oneCent(decimals: MintMetadata.usdf.decimals)
+
+    /// Whether any holding meets the minimum: USDF at least ``usdfMinQuarks``, any other token above zero.
+    static func funded(_ holdings: [Holding]) -> Bool {
+        holdings.contains { $0.mint == PublicKey.usdf ? $0.quarks >= usdfMinQuarks : $0.quarks > 0 }
+    }
+
+    /// Everything the prompt reads when it asks whether it may present.
+    struct Presentation: Sendable {
+        var backedUp: Bool
+        /// The first server balance load has finished; a cached balance never counts.
+        var firstLoadDone: Bool
+        /// The Groups root with nothing presented, or an app foreground that no payment or sheet holds.
+        var atPresentationPoint: Bool
+        /// An Apple Pay request payment is in flight: Pay was tapped and no result has come back.
+        var paymentInFlight: Bool
+        /// A pending top-up record is stored; it counts as in flight after a relaunch.
+        var pendingTopUpRecord: Bool
+        /// A payment result came back and the balance refresh that follows it hasn't.
+        var balanceRefreshOwed: Bool
+        var holdings: [Holding]
+        /// The debug flag counts the account as funded whatever it holds.
+        var treatsAsFunded = false
+    }
+
+    /// Whether the prompt presents now.
+    static func shouldPresent(_ presentation: Presentation) -> Bool {
+        guard !presentation.backedUp,
+              presentation.firstLoadDone,
+              presentation.atPresentationPoint,
+              !presentation.paymentInFlight,
+              !presentation.pendingTopUpRecord,
+              !presentation.balanceRefreshOwed
+        else { return false }
+        return presentation.treatsAsFunded || funded(presentation.holdings)
     }
 }
