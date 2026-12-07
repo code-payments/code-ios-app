@@ -60,11 +60,20 @@ public struct ModalCashReceived: View {
                 .buttonStyle(.filled)
             .padding(.top, 10)
         }
-        .padding(20)
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, bottomPadding)
         .foregroundStyle(.textMain)
         .font(.appTextMedium)
         // Drawn over the camera and the cash bill, which stay dark.
         .environment(\.colorScheme, .dark)
+    }
+
+    /// 20 under the button, less whatever the sheet already holds back for the home
+    /// indicator: stacking the two left a gap well past the sheet's top inset.
+    private var bottomPadding: CGFloat {
+        let reserved = UIApplication.shared.currentKeyWindow?.safeAreaInsets.bottom ?? 0
+        return max(0, 20 - reserved)
     }
 }
 
