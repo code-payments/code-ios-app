@@ -710,12 +710,12 @@ class Session {
     // MARK: - Balance -
     
     func fetchBalance() async throws {
-        _ = try await fetchBalanceQuarks()
+        _ = try await fetchBalanceHoldings()
     }
 
     /// Reads the primary accounts and their mints from the server and stores the balances; returns
-    /// each account's raw quarks.
-    func fetchBalanceQuarks() async throws -> [UInt64] {
+    /// each account's mint and raw quarks.
+    func fetchBalanceHoldings() async throws -> [(mint: PublicKey, quarks: UInt64)] {
         let now = Date.now
         
         let accounts     = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
@@ -733,7 +733,7 @@ class Session {
         )
 
         storeBalances(accounts, at: now)
-        return accounts.map(\.quarks)
+        return accounts.map { (mint: $0.mint, quarks: $0.quarks) }
     }
 
     /// Writes `accounts`' balances and reads them back, so `balances` shows them as soon as this

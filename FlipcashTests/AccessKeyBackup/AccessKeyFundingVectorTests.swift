@@ -78,6 +78,12 @@ struct AccessKeyFundingVectorTests {
         try holdings.map { try #require(UInt64($0.quarks), "\($0.quarks)") }
     }
 
+    private func balances(_ holdings: [Holding]) throws -> [AccessKeyFunding.Balance] {
+        try holdings.map {
+            AccessKeyFunding.Balance(quarks: try #require(UInt64($0.quarks), "\($0.quarks)"), isTopUpToken: $0.mint == "usdf")
+        }
+    }
+
     @Test("The constants match the shared vectors")
     func constants() throws {
         let fixture = try loadFixture()
@@ -129,7 +135,9 @@ struct AccessKeyFundingVectorTests {
                 holdStart: Date(timeIntervalSince1970: vector.hold_start_ts),
                 cursorKnown: vector.cursor_known,
                 feed: vector.feed_fetch_ok ? feed : nil,
-                balances: vector.balance_fetch_ok ? try quarks(vector.balances) : nil
+                balances: vector.balance_fetch_ok ? try balances(vector.balances) : nil,
+                afterPaid: false,
+                dustFloor: AccessKeyPaymentHolds.topUpDustFloor
             )
             #expect(name(check) == vector.expected, "\(vector.id)")
         }

@@ -86,10 +86,14 @@ final class AccessKeyHoldServer: AccessKeyHoldServing {
         }
     }
 
-    func balances() async -> [UInt64]? {
+    func balances() async -> [AccessKeyFunding.Balance]? {
         do {
-            let quarks = try await session.fetchBalanceQuarks()
-            return treatsAsFunded() ? quarks + [1] : quarks
+            let balances = try await session.fetchBalanceHoldings().map {
+                AccessKeyFunding.Balance(quarks: $0.quarks, isTopUpToken: $0.mint == AccessKeyPaymentHolds.topUpMint)
+            }
+            // Outside the top-up token, so the dust floor never swallows the debug flag.
+            let override = AccessKeyFunding.Balance(quarks: 1, isTopUpToken: false)
+            return treatsAsFunded() ? balances + [override] : balances
         } catch {
             logger.warning("Failed to read balances for an Access Key hold", metadata: ["error": "\(error)"])
             return nil

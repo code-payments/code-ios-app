@@ -52,7 +52,10 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
     var status = AccessKeyHoldPaymentStatus(intentStatus: .ok, payerRecordPaid: false, requestState: .open)
     var statuses: [Data: AccessKeyHoldPaymentStatus] = [:]
     var feedItems: [AccessKeyFunding.FeedItem]? = []
+    /// Raw quarks of holdings outside the top-up token; nil fails the read.
     var balanceResult: [UInt64]? = [0]
+    /// Raw quarks held in the top-up token, read beside ``balanceResult``.
+    var topUpQuarks: UInt64?
     /// Whether each feed read stopped at the page cap.
     var feedTruncated = false
     /// Runs inside each status call, as a request refresh that notifies the holds would.
@@ -81,10 +84,12 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
     /// Runs inside each balances read, before it answers.
     var onBalances: (() async -> Void)?
 
-    func balances() async -> [UInt64]? {
+    func balances() async -> [AccessKeyFunding.Balance]? {
         balanceCalls += 1
         await onBalances?()
-        return balanceResult
+        guard let balanceResult else { return nil }
+        let others = balanceResult.map { AccessKeyFunding.Balance(quarks: $0, isTopUpToken: false) }
+        return others + (topUpQuarks.map { [AccessKeyFunding.Balance(quarks: $0, isTopUpToken: true)] } ?? [])
     }
 
     var dollars: Decimal? = 0

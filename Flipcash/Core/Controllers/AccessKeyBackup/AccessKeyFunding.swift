@@ -126,12 +126,29 @@ nonisolated enum AccessKeyFunding {
         case owed
     }
 
+    /// One holding read for the end-of-hold check.
+    struct Balance: Sendable, Equatable {
+        /// The holding's raw quarks.
+        let quarks: UInt64
+        /// Whether the holding is in the token a pass-through top-up lands in.
+        let isTopUpToken: Bool
+    }
+
+    /// One cent in raw quarks of a dollar-pegged token with `decimals` decimals.
+    static func oneCent(decimals: Int) -> UInt64 {
+        (0..<max(0, decimals - 2)).reduce(1) { value, _ in value * 10 }
+    }
+
     /// Decides the end-of-hold check from the feed and the balances; nil means that fetch failed.
+    /// After a paid outcome, a top-up token balance under `dustFloor` quarks is rounding and
+    /// doesn't count.
     static func endOfHold(
         holdStart: Date,
         cursorKnown: Bool,
         feed: [FeedItem]?,
-        balances: [UInt64]?
+        balances: [Balance]?,
+        afterPaid: Bool,
+        dustFloor: UInt64
     ) -> Check {
         guard let feed, let balances else { return .owed }
         let earliest = holdStart.addingTimeInterval(-cursorGrace)
@@ -144,6 +161,7 @@ nonisolated enum AccessKeyFunding {
                 return false
             }
         }
-        return received || funded(balances) ? .eligible : .notEligible
+        let counted = balances.filter { !(afterPaid && $0.isTopUpToken && $0.quarks < dustFloor) }
+        return received || funded(counted.map(\.quarks)) ? .eligible : .notEligible
     }
 }

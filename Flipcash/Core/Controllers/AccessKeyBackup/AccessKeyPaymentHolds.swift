@@ -88,8 +88,8 @@ protocol AccessKeyHoldServing: AnyObject {
     func paymentStatus(for requestID: PaymentRequestID) async -> AccessKeyHoldPaymentStatus
     /// The activity after `cursor`, or all of it when `cursor` is nil; nil when the read failed.
     func feed(after cursor: PublicKey?) async -> AccessKeyHoldFeed?
-    /// Every holding's raw quarks, read from the server and stored locally; nil when the read failed.
-    func balances() async -> [UInt64]?
+    /// Every holding, read from the server and stored locally; nil when the read failed.
+    func balances() async -> [AccessKeyFunding.Balance]?
     /// The Dollars balance in USD, read from the server; nil when the read failed.
     func dollarsBalance() async -> Decimal?
     /// Whether Coinbase reads the order `orderID` back as failed; false when it can't tell.
@@ -102,6 +102,12 @@ protocol AccessKeyHoldServing: AnyObject {
 @MainActor
 @Observable
 final class AccessKeyPaymentHolds {
+
+    /// The token a collection top-up lands in: the Apple Pay USDC is swept into Dollars.
+    nonisolated static let topUpMint: PublicKey = .usdf
+
+    /// One cent of Dollars in raw quarks, below which a paid hold's leftover is rounding.
+    nonisolated static let topUpDustFloor = AccessKeyFunding.oneCent(decimals: MintMetadata.usdf.decimals)
 
     /// This account's holds, open or resolved, until their end-of-hold check writes a result.
     private(set) var holds: [AccessKeyHold] = []
@@ -450,7 +456,10 @@ final class AccessKeyPaymentHolds {
             holdStart: oldest.start,
             cursorKnown: feed?.cursorKnown ?? false,
             feed: feed?.items,
-            balances: balances
+            balances: balances,
+            // With mixed outcomes, a hold that didn't pay may have left its top-up behind.
+            afterPaid: snapshot.allSatisfy { $0.resolution == .paid },
+            dustFloor: Self.topUpDustFloor
         )
         switch check {
         case .owed:

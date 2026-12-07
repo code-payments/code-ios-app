@@ -344,6 +344,32 @@ struct AccessKeyPaymentHoldsTests {
         #expect(h.prompts.count == 1)
     }
 
+    @Test("Row 3p: a paid hold that leaves less than one cent of Dollars doesn't prompt")
+    func row3p_paidDollarsDust_noPrompt() async {
+        let h = make()
+        h.server.balanceResult = [0]
+        h.server.topUpQuarks = 9_999
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+
+        #expect(h.server.balanceCalls == 1)
+        #expect(h.prompts.count == 0)
+        #expect(!h.holds.isHolding)
+    }
+
+    @Test("Row 3p: a paid hold that leaves one cent of Dollars prompts")
+    func row3p_paidDollarsOneCent_prompts() async {
+        let h = make()
+        h.server.balanceResult = [0]
+        h.server.topUpQuarks = 10_000
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+
+        #expect(h.prompts.count == 1)
+    }
+
     @Test("Round 5 item 5: a feed read that stops at the page cap counts as eligible")
     func truncatedFeed_prompts() async {
         let h = make()
