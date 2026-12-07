@@ -753,6 +753,28 @@ struct AccessKeyPaymentHoldsTests {
         await hang.wakeAll()
     }
 
+    @Test("A balances read that never answers times out, so the next foreground runs the check again")
+    func check_hungBalances_timesOutAndReruns() async {
+        let h = make()
+        h.server.balanceResult = [5]
+        let hang = ManualSleeper()
+        h.server.onBalances = { await hang.sleep(0) }
+        h.holds.begin(Self.requestA)
+        h.holds.paymentDidSucceed(Self.requestA)
+        await h.sleeper.wakeAll()
+        await h.sleeper.wakeAll()
+        #expect(h.server.balanceCalls == 1)
+
+        h.server.onBalances = nil
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.server.balanceCalls == 2)
+        #expect(h.prompts.count == 1)
+        #expect(!h.holds.isHolding)
+        await hang.wakeAll()
+        await hang.wakeAll()
+    }
+
     @Test("ak-hold-04: an end-of-hold check still owed 1 hour after the anchor clears the holds without a foreground")
     func check_owedPastCap_clearsHolds() async {
         let h = make()

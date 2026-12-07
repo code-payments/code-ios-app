@@ -78,8 +78,12 @@ final class FakeAccessKeyHoldServer: AccessKeyHoldServing {
         return feedItems.map { AccessKeyHoldFeed(items: $0, cursorKnown: cursor != nil, isTruncated: feedTruncated) }
     }
 
+    /// Runs inside each balances read, before it answers.
+    var onBalances: (() async -> Void)?
+
     func balances() async -> [UInt64]? {
         balanceCalls += 1
+        await onBalances?()
         return balanceResult
     }
 
