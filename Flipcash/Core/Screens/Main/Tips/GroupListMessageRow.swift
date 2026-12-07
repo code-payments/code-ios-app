@@ -70,7 +70,7 @@ struct GroupListMessageRow: View {
     }
 }
 
-/// How a search result sets its match apart: the matched words in a heavier font than the line around them.
+/// How a search result sets its match apart: the first match in a heavier font than the line around it.
 enum GroupListSearchEmphasis {
 
     /// `text` with `match` in `emphasis`, and the rest in `base`, or in the `Text`'s own font when nil.

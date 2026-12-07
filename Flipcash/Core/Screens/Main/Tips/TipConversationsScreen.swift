@@ -861,7 +861,7 @@ struct TipConversationRow: View {
         return GroupListSearchEmphasis.line(
             title,
             match: GroupListSearch.match(of: searchMatch.query, in: title),
-            base: AppFont.default(size: 16, weight: .regular).font(at: dynamicTypeSize),
+            base: AppFont.appTextBody.font(at: dynamicTypeSize),
             emphasis: AppFont.appTextMedium.font(at: dynamicTypeSize)
         )
     }
