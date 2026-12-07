@@ -547,4 +547,131 @@ struct AccessKeyPaymentHoldsTests {
         #expect(resumed.cursor == original.cursor)
         #expect(resumed.cursor != nil)
     }
+
+    // MARK: - Capped -
+
+    private static let failing = AccessKeyHoldPaymentStatus(intentStatus: nil, payerRecordPaid: false, requestState: .unknown)
+
+    @Test("Capped: an open request with a pending top-up times out at 1 hour after the anchor, not before")
+    func resolve_pendingTopUp_capsAtOneHour() {
+        func resolve(_ sinceAnchor: TimeInterval) -> AccessKeyFunding.Resolution {
+            AccessKeyFunding.resolve(
+                intentStatus: nil,
+                payerRecordPaid: false,
+                charge: .authorized,
+                requestState: .open,
+                topUpPending: true,
+                sinceAnchor: sinceAnchor
+            )
+        }
+        #expect(resolve(3599) == .unknown)
+        #expect(resolve(3600) == .timedOut)
+    }
+
+    @Test("Row 3o: a pending top-up whose server calls never answer ends at the cap, prompts if funded, and keeps the record")
+    func row3o_pendingTopUp_hungCalls_resolvesAtCap() async {
+        let h = make()
+        let hang = ManualSleeper()
+        h.server.balanceResult = [5]
+        h.server.onDollars = { await hang.sleep(0) }
+        h.server.onStatus = { await hang.sleep(0) }
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+        let stuck = Task { await h.holds.paymentDidStop(Self.requestA) }
+        await settleHoldTasks()
+
+        h.clock.advance(minutes: 60)
+        await h.sleeper.wakeAll()
+        #expect(h.stored(Self.requestA)?.resolution == .timedOut)
+
+        await h.sleeper.wakeAll()
+        #expect(h.prompts.count == 1)
+        #expect(!h.holds.isHolding)
+        #expect(h.store.pendingTopUp(for: Self.requestA) != nil)
+
+        // The Dollars read, then the status read the attempt would make if the hold were open.
+        await hang.wakeAll()
+        await hang.wakeAll()
+        await stuck.value
+        #expect(!h.holds.isHolding)
+    }
+
+    @Test("Row 3o: a pending top-up whose server calls fail keeps holding under 1 hour and ends at it")
+    func row3o_pendingTopUp_failingCalls_holdsUntilCap() async {
+        let h = make()
+        h.server.balanceResult = [5]
+        h.server.dollars = nil
+        h.server.status = Self.failing
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+        await h.holds.paymentDidStop(Self.requestA)
+
+        h.clock.advance(minutes: 59)
+        await h.holds.appDidBecomeActive()
+        await h.sleeper.wakeAll()
+        #expect(h.stored(Self.requestA)?.isOpen == true)
+        #expect(h.prompts.count == 0)
+
+        h.clock.advance(minutes: 1)
+        await h.sleeper.wakeAll()
+        #expect(h.stored(Self.requestA)?.resolution == .timedOut)
+        await h.sleeper.wakeAll()
+        #expect(h.prompts.count == 1)
+        #expect(h.store.pendingTopUp(for: Self.requestA) != nil)
+    }
+
+    @Test("Row 3o: resuming the pending top-up after the cap starts a new hold anchored at the resume")
+    func row3o_resumeAfterCap_startsNewHold() async throws {
+        let h = make()
+        h.server.dollars = nil
+        h.server.status = Self.failing
+        h.holds.begin(Self.requestA)
+        h.store.topUpRecords[Self.requestA.data] = topUp(placedAt: h.clock.now)
+        h.clock.advance(minutes: 60)
+        await h.holds.appDidBecomeActive()
+        await h.sleeper.wakeAll()
+        #expect(!h.holds.isHolding)
+
+        h.clock.advance(minutes: 5)
+        h.holds.begin(Self.requestA)
+        let resumed = try #require(h.stored(Self.requestA))
+        #expect(resumed.isOpen)
+        #expect(resumed.anchor == h.clock.now)
+
+        h.clock.advance(minutes: 59)
+        await h.holds.appDidBecomeActive()
+        #expect(h.stored(Self.requestA)?.isOpen == true)
+
+        h.clock.advance(minutes: 1)
+        await h.holds.appDidBecomeActive()
+        #expect(h.stored(Self.requestA)?.resolution == .timedOut)
+    }
+
+    @Test("Row 3o: a hold with a pending top-up restored past its cap resolves at the first attempt")
+    func row3o_restoredPastCap_resolvesAtFirstAttempt() async {
+        let store = MemoryAccessKeyHoldStore()
+        let clock = Clock()
+        let anchor = clock.now
+        store.setAccessKeyHold(AccessKeyHold(
+            account: Self.account.base58,
+            requestID: Self.requestA.data,
+            start: anchor,
+            anchor: anchor,
+            cursor: nil,
+            charge: .authorized,
+            resolvedAt: nil,
+            resolution: nil
+        ))
+        store.topUpRecords[Self.requestA.data] = topUp(placedAt: anchor)
+        clock.advance(minutes: 61)
+        let server = FakeAccessKeyHoldServer()
+        server.dollars = nil
+        server.status = Self.failing
+        let h = make(store: store, server: server, clock: clock)
+
+        await h.holds.appDidBecomeActive()
+
+        #expect(h.stored(Self.requestA)?.resolution == .timedOut)
+        #expect(store.pendingTopUp(for: Self.requestA) != nil)
+    }
 }

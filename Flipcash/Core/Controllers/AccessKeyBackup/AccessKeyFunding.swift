@@ -12,6 +12,9 @@ nonisolated enum AccessKeyFunding {
     /// Seconds after the anchor before an unresolved hold with no pending top-up times out.
     static let holdTimeout: TimeInterval = 600
 
+    /// Seconds after the anchor before an unresolved hold times out even with a pending top-up.
+    static let holdCap: TimeInterval = 3600
+
     /// Seconds before the hold start that still count when the feed cursor is lost.
     static let cursorGrace: TimeInterval = 60
 
@@ -87,7 +90,7 @@ nonisolated enum AccessKeyFunding {
         case .open, .unknown:
             break
         }
-        if !topUpPending, sinceAnchor >= holdTimeout {
+        if sinceAnchor >= holdCap || (!topUpPending && sinceAnchor >= holdTimeout) {
             return .timedOut
         }
         return .unknown

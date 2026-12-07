@@ -123,6 +123,7 @@ final class AccessKeyPaymentHolds {
     @ObservationIgnored private var server: (any AccessKeyHoldServing)?
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
+    @ObservationIgnored private var capTask: Task<Void, Never>?
     @ObservationIgnored private var isChecking = false
     @ObservationIgnored private var attempting: Set<Data> = []
 
@@ -241,9 +242,10 @@ final class AccessKeyPaymentHolds {
         }
     }
 
-    /// Asks the server first; timed out applies only when the server doesn't settle the hold,
-    /// including when its calls fail.
+    /// Ends any hold past its cap, then asks the server; timed out applies only when the server
+    /// doesn't settle the hold, including when its calls fail.
     private func attempt(_ requestID: PaymentRequestID) async {
+        resolveCapped()
         // The attempt's own request refresh notifies the holds; that trigger is this attempt.
         guard hold(for: requestID)?.isOpen == true, attempting.insert(requestID.data).inserted else { return }
         defer { attempting.remove(requestID.data) }
@@ -310,10 +312,21 @@ final class AccessKeyPaymentHolds {
         scheduleCheckIfDone()
     }
 
-    /// Wakes when the earliest open hold without a pending top-up passes its deadline.
+    /// Resolves every open hold 1 hour past its anchor as timed out without asking the server, so
+    /// a call that fails or never answers can't keep the account held past the cap.
+    private func resolveCapped() {
+        let time = now()
+        for hold in holds where hold.isOpen && time.timeIntervalSince(hold.anchor) >= AccessKeyFunding.holdCap {
+            resolve(PaymentRequestID(data: hold.requestID), as: .timedOut)
+        }
+    }
+
+    /// Wakes when the earliest open hold without a pending top-up passes its deadline, and when
+    /// the earliest open hold reaches its cap.
     private func scheduleDeadline() {
         deadlineTask?.cancel()
         deadlineTask = nil
+        scheduleCap()
         let deadline = holds
             .filter { $0.isOpen && !store.hasPendingTopUp(for: PaymentRequestID(data: $0.requestID)) }
             .map { $0.anchor.addingTimeInterval(AccessKeyFunding.holdTimeout) }
@@ -324,6 +337,24 @@ final class AccessKeyPaymentHolds {
             await sleep(delay)
             guard !Task.isCancelled else { return }
             await self?.attemptAll()
+        }
+    }
+
+    // A timer apart from the deadline's attempts, which a call that never answers blocks.
+    private func scheduleCap() {
+        capTask?.cancel()
+        capTask = nil
+        let cap = holds
+            .filter(\.isOpen)
+            .map { $0.anchor.addingTimeInterval(AccessKeyFunding.holdCap) }
+            .min()
+        guard let cap else { return }
+        let delay = max(1, cap.timeIntervalSince(now()))
+        capTask = Task { [weak self, sleep] in
+            await sleep(delay)
+            guard !Task.isCancelled, let self else { return }
+            resolveCapped()
+            scheduleCap()
         }
     }
 
