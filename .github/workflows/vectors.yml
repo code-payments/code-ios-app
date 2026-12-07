@@ -293,9 +293,9 @@ jobs:
       # suite, built into the same AllTargets bundle), and any failure fails the
       # job. FlipcashTests includes the app target's own vector suites -- chat
       # drafts, link detection, and chat media -- which assert against types only
-      # the app has, so they cannot move into either package. Their fixtures are canonical and code-android-app
-      # asserts against the same ones, so a failure there is contract drift
-      # between the platforms.
+      # the app has, so they cannot move into either package. Their fixtures are
+      # canonical and code-android-app asserts against the same ones, so a failure
+      # there is contract drift between the platforms.
       #
       # Serial: in parallel, Swift Testing starts all ~3,600 cases at once in the one
       # test host, and on the 3-core runner a case can wait over 60 s for the main
