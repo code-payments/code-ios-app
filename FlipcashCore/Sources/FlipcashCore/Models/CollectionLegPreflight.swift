@@ -11,7 +11,7 @@ import Foundation
 /// The server refuses a transfer that signs under its minimum (one minor unit of the request's
 /// currency), and a bonding curve can sign a micro under what was asked. So a leg must sign at
 /// least the floor, the minimum plus a hundredth of it. A leg under the floor is raised once; one
-/// still under it, or priced at every quark its source holds and worth too little, is excluded.
+/// still under it, or one selling every quark its source holds and worth too little, is excluded.
 public enum CollectionLegPreflight {
 
     /// How many times a leg is priced: as planned, then once raised.
@@ -21,9 +21,11 @@ public enum CollectionLegPreflight {
     public enum Pricing: Equatable, Sendable {
         /// At the amount asked.
         case asked
-        /// At every quark its source holds: the leg sells all of it, or asked for more quarks than
-        /// are held (a balance read ahead of the chain).
-        case holding
+        /// At every quark its source holds, because the leg sells all of that source.
+        case drain
+        /// At every quark its source holds, in place of a leg asking for more quarks than are held
+        /// (a balance read ahead of the chain).
+        case standIn
     }
 
     /// What to do with a priced leg.
@@ -45,8 +47,9 @@ public enum CollectionLegPreflight {
     /// The verdict on a leg selling `soldMicros` (fee `feeMicros`) that prices to `nativeMicros`,
     /// on its `attempt`th pricing (0 first), where the server's minimum transfer is
     /// `minimumMicros`:
-    /// - At or over the floor it clears, unless priced at every quark held and worth less than the
-    ///   leg by half the minimum or more: the plan would count on value that isn't there.
+    /// - At or over the floor it clears, unless it stands in for a leg asking more than is held and
+    ///   is worth less than that leg by half the minimum or more: the plan would count on value
+    ///   that isn't there.
     /// - Priced at every quark held and under the floor, it's excluded: more can't be sold.
     /// - Otherwise under the floor it's raised by the shortfall's share plus a hundredth of the
     ///   minimum, its fee scaled with it, and excluded on its last attempt or when it signs nothing.
@@ -60,7 +63,9 @@ public enum CollectionLegPreflight {
     ) -> Verdict {
         let floor = floorMicros(minimumMicros: minimumMicros)
         switch pricing {
-        case .holding:
+        case .drain:
+            return nativeMicros >= floor ? .clears : .excluded
+        case .standIn:
             let clears = nativeMicros >= floor && nativeMicros >= soldMicros - minimumMicros / 2
             return clears ? .clears : .excluded
         case .asked:

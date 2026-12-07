@@ -68,28 +68,40 @@ struct CollectionLegPreflightTests {
         #expect(Self.verdict(sold: 10_000, native: 0) == .excluded)
     }
 
-    @Test("A leg priced at every quark held clears when that is worth the floor and the leg to within half the minimum")
-    func holdingClears() {
-        #expect(Self.verdict(sold: 10_200, native: 10_150, pricing: .holding) == .clears)
-        #expect(Self.verdict(sold: 20_000, native: 15_000, pricing: .holding) == .clears)
+    @Test("A leg priced at more quarks than are held clears on what is held when that is worth the floor and the leg to within half the minimum")
+    func standInClears() {
+        #expect(Self.verdict(sold: 10_200, native: 10_150, pricing: .standIn) == .clears)
+        #expect(Self.verdict(sold: 20_000, native: 15_000, pricing: .standIn) == .clears)
     }
 
-    @Test("A drain worth only the minimum is excluded, as its price can fall a micro by the time it runs")
-    func holdingAtMinimumExcluded() {
-        #expect(Self.verdict(sold: 10_000, native: 10_000, pricing: .holding) == .excluded)
+    @Test("A stand-in worth only the minimum is excluded, as its price can fall a micro by the time it runs")
+    func standInAtMinimumExcluded() {
+        #expect(Self.verdict(sold: 10_000, native: 10_000, pricing: .standIn) == .excluded)
     }
 
     @Test("A leg priced at more quarks than are held isn't drained for less than it was worth")
-    func holdingWorthLessThanLegExcluded() {
+    func standInWorthLessThanLegExcluded() {
         // A $10 leg against 500,000 quarks held, worth $0.50.
-        #expect(Self.verdict(sold: 10_000_000, native: 500_000, pricing: .holding) == .excluded)
+        #expect(Self.verdict(sold: 10_000_000, native: 500_000, pricing: .standIn) == .excluded)
         // Worth under a cent.
-        #expect(Self.verdict(sold: 10_000_000, native: 3_000, pricing: .holding) == .excluded)
+        #expect(Self.verdict(sold: 10_000_000, native: 3_000, pricing: .standIn) == .excluded)
     }
 
-    @Test("A leg priced at every quark held is never raised: more can't be sold")
-    func holdingNeverRaised() {
-        #expect(Self.verdict(sold: 10_000, native: 10_099, pricing: .holding, attempt: 0) == .excluded)
+    @Test("A stand-in is never raised: more can't be sold")
+    func standInNeverRaised() {
+        #expect(Self.verdict(sold: 10_000, native: 10_099, pricing: .standIn, attempt: 0) == .excluded)
+    }
+
+    @Test("A leg selling all its source holds clears at the floor even when worth less than planned")
+    func drainClears() {
+        #expect(Self.verdict(sold: 20_000, native: 10_100, pricing: .drain) == .clears)
+        #expect(Self.verdict(sold: 5_000_000, native: 4_990_000, pricing: .drain) == .clears)
+    }
+
+    @Test("A leg selling all its source holds under the floor is excluded, never raised")
+    func drainUnderFloorExcluded() {
+        #expect(Self.verdict(sold: 10_000, native: 10_000, pricing: .drain) == .excluded)
+        #expect(Self.verdict(sold: 7_000, native: 7_000, pricing: .drain, attempt: 0) == .excluded)
     }
 }
 
