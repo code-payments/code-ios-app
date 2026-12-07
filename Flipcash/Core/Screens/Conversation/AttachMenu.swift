@@ -15,16 +15,16 @@ enum AttachMenuItem: Equatable {
     case camera
     case photos
 
-    /// Returns the menu's rows, top to bottom: Cash wherever Send Cash is offered, then Camera and
-    /// Photos while the chat accepts media and the composer has room for another photo.
+    /// Returns the menu's rows, top to bottom: Cash wherever Send Cash is offered, then Photos and
+    /// Camera while the chat accepts media and the composer has room for another photo.
     static func items(showsCash: Bool, acceptsMedia: Bool, attachedCount: Int) -> [AttachMenuItem] {
         var items: [AttachMenuItem] = []
         if showsCash {
             items.append(.cash)
         }
         if acceptsMedia, attachedCount < ComposerModel.maxAttachments {
-            items.append(.camera)
             items.append(.photos)
+            items.append(.camera)
         }
         return items
     }
@@ -35,7 +35,7 @@ enum AttachMenuItem: Equatable {
     }
 }
 
-/// The `+` circle in the composer field's bottom row. Opens the attach surface — the floating glass menu of Cash, Camera, and Photos, which grows out of `+` over
+/// The `+` circle in the composer field's bottom row. Opens the attach surface — the floating glass menu of Cash, Photos, and Camera, which grows out of `+` over
 /// the field and collapses back into it — and reports where it is laid out, for the surface to grow
 /// from. The surface itself is ``AttachSurface``, drawn by the bar or over the keyboard.
 struct AttachMenu: View {
