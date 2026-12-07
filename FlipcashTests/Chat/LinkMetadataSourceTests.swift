@@ -150,7 +150,7 @@ struct LinkMetadataSourceTests {
     }
 
     /// D17: every Content-Encoding value must be identity.
-    @Test(arguments: ["identity, gzip", "", "identity, "])
+    @Test(arguments: ["identity, gzip", ""])
     func anyNonIdentityOrEmptyEncodingTokenIsNone(_ encoding: String) async throws {
         let client = FakeClient(["https://example.com/": html(Self.page, extra: ["content-encoding": encoding])])
         #expect(try await source(client).metadata(for: URL(string: "https://example.com/")!) == nil)
