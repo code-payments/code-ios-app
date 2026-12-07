@@ -23,8 +23,6 @@ struct RecipientRowScaffold<Trailing: View>: View {
 
     let avatarID: String
     let title: String
-    /// The title drawn in place of `title`, for a row that styles part of it; `title` still names the avatar.
-    var styledTitle: AttributedString? = nil
     /// The preview line. Attributed so a caller can style part of it — the
     /// empty-chat placeholder is italic, and a chat's preview sets its author in bold.
     let subtitle: AttributedString?
@@ -55,7 +53,6 @@ struct RecipientRowScaffold<Trailing: View>: View {
                 RecipientRowBody(
                 avatarID: avatarID,
                 title: title,
-                styledTitle: styledTitle,
                 subtitle: subtitle,
                 imageData: imageData,
                 blurhash: blurhash,
@@ -144,8 +141,6 @@ struct RecipientRowBody<Trailing: View>: View {
 
     let avatarID: String
     let title: String
-    /// The title drawn in place of `title`; `title` still names the avatar.
-    var styledTitle: AttributedString? = nil
     let subtitle: AttributedString?
     let imageData: Data?
     var blurhash: String? = nil
@@ -169,7 +164,7 @@ struct RecipientRowBody<Trailing: View>: View {
                     // Beside the title, as in the transcript's title bar: the mute belongs to the
                     // chat, and the title names it. A long title truncates; the bell never does.
                     HStack(spacing: 0) {
-                        Text(styledTitle ?? AttributedString(title))
+                        Text(title)
                             .font(.appTextMedium)
                             .foregroundStyle(Color.textMain)
                             .lineLimit(1)

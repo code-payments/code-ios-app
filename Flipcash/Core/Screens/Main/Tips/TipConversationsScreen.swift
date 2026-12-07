@@ -747,8 +747,8 @@ struct TipConversationRow: View {
     let conversation: Conversation
     /// Select mode: nil outside it; otherwise whether the row is picked.
     var selection: Bool? = nil
-    /// What a search matched, set apart on the row: in the title for a name match, or in a line naming
-    /// the person in place of the preview. Nil outside search results.
+    /// What a search matched: a person match swaps the preview for a line naming that person; a name
+    /// match draws the row as the list does. Nil outside search results.
     var searchMatch: GroupListSearch.ChatMatch? = nil
     let onTap: () -> Void
 
@@ -802,7 +802,6 @@ struct TipConversationRow: View {
                 ? conversation.id.description
                 : (counterpart?.userID?.uuidString ?? conversation.id.description),
             title: title,
-            styledTitle: searchTitle(title),
             subtitle: subtitle,
             imageData: sessionContainer.profileAvatars.data(for: avatarSubject),
             blurhash: avatarPicture?.thumbnailBlurhash,
@@ -853,17 +852,6 @@ struct TipConversationRow: View {
             }
             await hydrated
         }
-    }
-
-    /// The title of a row its name matched: regular weight, with the matched words in the title's own bold.
-    private func searchTitle(_ title: String) -> AttributedString? {
-        guard let searchMatch, searchMatch.person == nil else { return nil }
-        return GroupListSearchEmphasis.line(
-            title,
-            match: GroupListSearch.match(of: searchMatch.query, in: title),
-            base: AppFont.appTextBody.font(at: dynamicTypeSize),
-            emphasis: AppFont.appTextMedium.font(at: dynamicTypeSize)
-        )
     }
 
     /// The person a search matched, with the matched words in bold, shown in place of the preview.

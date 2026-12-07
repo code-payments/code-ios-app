@@ -73,10 +73,9 @@ struct GroupListMessageRow: View {
 /// How a search result sets its match apart: the first match in a heavier font than the line around it.
 enum GroupListSearchEmphasis {
 
-    /// `text` with `match` in `emphasis`, and the rest in `base`, or in the `Text`'s own font when nil.
-    static func line(_ text: String, match: Range<String.Index>?, base: Font? = nil, emphasis: Font) -> AttributedString {
+    /// `text` with `match` in `emphasis`, and the rest in the `Text`'s own font.
+    static func line(_ text: String, match: Range<String.Index>?, emphasis: Font) -> AttributedString {
         var line = AttributedString(text)
-        if let base { line.font = base }
         if let match, let range = Range(NSRange(match, in: text), in: line) {
             line[range].font = emphasis
         }
