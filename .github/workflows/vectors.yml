@@ -7,7 +7,8 @@ name: Cross-platform vector gate
 #
 # Two jobs, each under one name on every event so either can be a required check:
 #
-#   "Vectors"                   -- the two vector packages. About 5 minutes.
+#   "Vectors"                   -- the two vector packages and the CodeScanner
+#                               package build. About 8 minutes.
 #                                  Skipped when no file they build from changed.
 #   "Flipcash build and tests"  -- builds the app and runs all of FlipcashTests.
 #                                  Off pull_request it also runs the UI smoke test,
@@ -37,7 +38,7 @@ concurrency:
 jobs:
   # ---------------------------------------------------------------- changes --
   # Whether "Vectors" has anything new to test: the two vector packages, the
-  # local packages they depend on (FlipcashCore, FlipcashAPI), any package
+  # local packages they depend on (FlipcashCore, FlipcashAPI), CodeScanner, any package
   # manifest or pin, or this file. A job skipped by its `if:` counts as passing,
   # so "Vectors" can still be a required check; see package-resolved.yml.
   changes:
@@ -54,7 +55,7 @@ jobs:
         id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          PATHS: '^(CrossPlatformVectors|FlipcashCoreVectors|FlipcashCore|FlipcashAPI)/|(^|/)Package\.(swift|resolved)$|^\.github/workflows/vectors\.yml$'
+          PATHS: '^(CrossPlatformVectors|FlipcashCoreVectors|FlipcashCore|FlipcashAPI|CodeScanner)/|(^|/)Package\.(swift|resolved)$|^\.github/workflows/vectors\.yml$'
         run: |
           set -euo pipefail
           # A new branch push has an all-zero `before`, workflow_dispatch has no
@@ -143,6 +144,24 @@ jobs:
           xcodebuild test -scheme FlipcashCoreVectors-Package \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/core" \
+            -quiet
+
+      # CodeScanner/ also holds a stale CodeScanner.xcodeproj (deployment targets
+      # below 15.0) that xcodebuild picks over Package.swift. Linking the package
+      # sources into a directory without the project makes xcodebuild test the
+      # package, whose only scheme is "CodeScanner".
+      - name: CodeScanner tests
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/CodeScannerPackage"
+          mkdir -p "$pkg"
+          for item in Package.swift CodeScanner CodeCurves CodeScannerTests Frameworks Scripts; do
+            ln -s "$GITHUB_WORKSPACE/CodeScanner/$item" "$pkg/$item"
+          done
+          cd "$pkg"
+          xcodebuild test -scheme CodeScanner \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.derived/codescanner" \
             -quiet
 
   # ------------------------------------------------------------- app build --
@@ -270,12 +289,13 @@ jobs:
           xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
 
-      # All of FlipcashTests, and any failure fails the job. That includes the
-      # app target's own vector suites -- chat drafts, link detection, and chat
-      # media -- which assert against types only the app has, so they cannot move
-      # into either package. Their fixtures are canonical and code-android-app
-      # asserts against the same ones, so a failure there is contract drift
-      # between the platforms.
+      # All of FlipcashTests and FlipcashCoreTests (the FlipcashCore package's own
+      # suite, built into the same AllTargets bundle), and any failure fails the
+      # job. FlipcashTests includes the app target's own vector suites -- chat
+      # drafts, link detection, and chat media -- which assert against types only
+      # the app has, so they cannot move into either package. Their fixtures are
+      # canonical and code-android-app asserts against the same ones, so a failure
+      # there is contract drift between the platforms.
       #
       # Serial: in parallel, Swift Testing starts all ~3,600 cases at once in the one
       # test host, and on the 3-core runner a case can wait over 60 s for the main
@@ -291,6 +311,7 @@ jobs:
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -parallel-testing-enabled NO \
             -only-testing:FlipcashTests \
+            -only-testing:FlipcashCoreTests \
             "${skips[@]}" \
             -resultBundlePath "${{ runner.temp }}/AppTests.xcresult"
 
