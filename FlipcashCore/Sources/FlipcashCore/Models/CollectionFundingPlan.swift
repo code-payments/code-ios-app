@@ -50,6 +50,10 @@ public struct CollectionFundingPlan: Equatable, Sendable {
         /// What the leg delivers into the paying currency, in micros.
         public let deliveredMicros: Int64
 
+        /// Whether the leg sells its source's whole balance as planned. The funder prices such a
+        /// leg as a drain rather than reading a later balance to decide.
+        public let drainsBalance: Bool
+
         /// How the amount sold divides between the Dollars balance and the top-up; set on the
         /// Dollars leg only.
         public let dollarsSplit: DollarsSplit?
@@ -181,6 +185,7 @@ public func planCollectionFunding(
                 soldMicros: leg.soldMicros,
                 feeMicros: leg.feeMicros,
                 deliveredMicros: leg.deliveredMicros,
+                drainsBalance: leg.drainsBalance,
                 dollarsSplit: CollectionFundingPlan.DollarsSplit(
                     fromBalanceMicros: fromBalance,
                     fromTopUpMicros: leg.soldMicros - fromBalance
@@ -200,7 +205,7 @@ public func planCollectionFunding(
 // MARK: - Legs -
 
 /// The legs that cover `amountMicros` from `balances`, in funding order, without Dollars splits.
-private func fundingLegs(
+func fundingLegs(
     amountMicros: Int64,
     balances: [CollectionFundingBalance],
     paying: String,
@@ -232,6 +237,7 @@ private func fundingLegs(
                 soldMicros: used,
                 feeMicros: 0,
                 deliveredMicros: used,
+                drainsBalance: used >= held,
                 dollarsSplit: nil
             ))
             remaining -= used
@@ -257,6 +263,7 @@ private func fundingLegs(
             soldMicros: sold,
             feeMicros: fee,
             deliveredMicros: sold - fee,
+            drainsBalance: sold >= held,
             dollarsSplit: nil
         ))
         remaining -= sold - fee

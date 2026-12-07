@@ -76,7 +76,7 @@ extension VerifiedState {
         guard let currency = currencyCode else {
             preconditionFailure("VerifiedState.rate: rateProto.currencyCode is unparseable; VerifiedProtoService cache integrity violated")
         }
-        return Rate(fx: Decimal(exchangeRate), currency: currency)
+        return Rate(exchangeRate: exchangeRate, currency: currency)
     }
 
     public var timestamp: Date {

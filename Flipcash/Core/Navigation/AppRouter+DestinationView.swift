@@ -218,6 +218,9 @@ struct DestinationView: View {
         case .usdcDepositAddress:
             DepositScreen.usdcDeposit(session: sessionContainer.session)
 
+        case .moneyDeposit:
+            UsdcDepositScreen.money(sessionContainer)
+
         // MARK: - Tips flow
 
         case .profileName:
@@ -274,6 +277,9 @@ struct DestinationView: View {
             // comes up. `.id` forces fresh view identity per conversation.
             ConversationScreen(context: .existing(conversationID), openKeyboard: true)
                 .id(conversationID)
+
+        case .pendingDM(let dm):
+            PendingDMScreen(dm: dm)
 
         case .chatMessage(let conversationID, let landing):
             // A message link: same screen, opened on the linked message.

@@ -102,7 +102,7 @@ public actor VerifiedProtoService {
             }
             if fxChanged {
                 parsedRates.append(Rate(
-                    fx: Decimal(rate.exchangeRate.exchangeRate),
+                    exchangeRate: rate.exchangeRate.exchangeRate,
                     currency: currency
                 ))
             }
@@ -224,7 +224,7 @@ public actor VerifiedProtoService {
             return nil
         }
         return Rate(
-            fx: Decimal(proto.exchangeRate.exchangeRate),
+            exchangeRate: proto.exchangeRate.exchangeRate,
             currency: currency
         )
     }

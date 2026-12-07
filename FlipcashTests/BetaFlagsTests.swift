@@ -195,4 +195,38 @@ struct BetaFlagsTests {
 
         #expect(second.hasEnabled(.vibrateOnScan))
     }
+
+    @Test("Force Onramp Off hides the onramp over both Enable Coinbase and account access")
+    func forceOnrampOff_overridesEveryOnrampSource() {
+        let flags = BetaFlags()
+        flags.set(.enableCoinbase, enabled: true)
+        #expect(Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: true))
+
+        flags.set(.forceOnrampOff, enabled: true)
+
+        #expect(!Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: true))
+        #expect(!Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: false))
+    }
+
+    @Test("M15: the onramp is loading, not off, until the account's flags have been read")
+    func onrampEligibility_isLoadingUntilFlagsResolve() {
+        let flags = BetaFlags()
+
+        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: false) == .loading)
+        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: true) == .off)
+        // A cached grant already says offered; waiting for the refresh changes nothing.
+        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: true, flagsResolved: false) == .offered)
+        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: true, flagsResolved: true) == .offered)
+    }
+
+    @Test("M15: Enable Coinbase offers the onramp without waiting, and Force Onramp Off turns it off at once")
+    func onrampEligibility_overridesApplyImmediately() {
+        let flags = BetaFlags()
+        flags.set(.enableCoinbase, enabled: true)
+        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: false) == .offered)
+
+        flags.set(.forceOnrampOff, enabled: true)
+        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: false) == .off)
+        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: true, flagsResolved: false) == .off)
+    }
 }

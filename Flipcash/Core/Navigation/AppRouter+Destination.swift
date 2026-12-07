@@ -65,6 +65,9 @@ extension AppRouter {
         /// USDC → USDF deposit address screen. Shows the user's authority
         /// pubkey — wallets derive the USDC ATA from it on send.
         case usdcDepositAddress
+        /// Deposit USDC from the Money tab's Add Money (5.2): no amount card, and the way back
+        /// returns to Money.
+        case moneyDeposit
 
         // Settings flow
         /// The Settings list, opened from the gear on the You tab.
@@ -122,6 +125,9 @@ extension AppRouter {
         /// trace shows "post-tip, keyboard up" distinctly, and so the ordinary
         /// tip-list / push-notification opens stay keyboard-closed untouched.
         case tipConversationWithKeyboard(ConversationID)
+        /// A DM with a request's creator that starts on the first send, its composer holding the
+        /// Pay Another Way draft. Swapped for `tipConversationWithKeyboard` once the DM exists.
+        case pendingDM(PendingDM)
         /// Same screen as `tipConversation`, opened on one message from a message link. A sibling
         /// case for the same reason as `tipConversationWithKeyboard`: the ordinary opens stay untouched.
         case chatMessage(ConversationID, MessageLanding)
@@ -182,7 +188,7 @@ extension AppRouter {
                  .currencyCreationSummary, .currencyCreationWizard,
                  .transactionHistory, .marketCapExplainer, .topCommunityChats, .currencySendAmount, .currencySendRecipient, .activity, .transactionDetails, .give,
                  .buyCurrency, .convertCurrency,
-                 .withdrawCurrency, .depositCurrency, .usdcDepositEducation, .usdcDepositAddress:
+                 .withdrawCurrency, .depositCurrency, .usdcDepositEducation, .usdcDepositAddress, .moneyDeposit:
                 return .balance
             case .settings, .accountInfo, .editProfile, .editBio, .editFeaturedGroups, .changeCoverPicture,
                  .changeDisplayName, .changeProfilePicture, .username,
@@ -191,7 +197,7 @@ extension AppRouter {
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw:
                 return .you
             case .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
-                 .tipConversation, .tipConversationWithKeyboard, .chatMessage, .chatRequest, .userProfile, .chatProfile,
+                 .tipConversation, .tipConversationWithKeyboard, .pendingDM, .chatMessage, .chatRequest, .userProfile, .chatProfile,
                  .editGroup, .editGroupName, .editGroupPicture, .editGroupCover,
                  .editGroupDescription, .editGroupBalanceRequirement, .archivedChats, .chatSearch, .requests, .joinRequests, .inviteLinks, .groupMembers, .groupInvite,
                  .silencedMembers, .removedMembers:
@@ -226,6 +232,7 @@ extension AppRouter {
             case .depositCurrency:              "depositCurrency"
             case .usdcDepositEducation:         "usdcDepositEducation"
             case .usdcDepositAddress:           "usdcDepositAddress"
+            case .moneyDeposit:                 "moneyDeposit"
             case .settings:                     "settings"
             case .accountInfo:                  "accountInfo"
             case .editProfile:                  "editProfile"
@@ -251,6 +258,7 @@ extension AppRouter {
             case .newPrivateGroup:              "newPrivateGroup"
             case .tipConversation:              "tipConversation"
             case .tipConversationWithKeyboard:  "tipConversationWithKeyboard"
+            case .pendingDM:                    "pendingDM"
             case .chatMessage:                  "chatMessage"
             case .chatRequest:                  "chatRequest"
             case .userProfile:                  "userProfile"
@@ -314,13 +322,15 @@ extension AppRouter {
                 return "\(conversationID.description) \(role)"
             case .userProfile(let userID, _):
                 return userID.uuidString
+            case .pendingDM(let dm):
+                return dm.recipient.uuidString
             case .username(let username):
                 return username?.value
             case .setMinimumTip(let isSetupStep):
                 return isSetupStep ? "setup" : "settings"
             case .activity,
                  .discoverCurrencies, .walletCurrencies, .currencyCreationSummary, .currencyCreationWizard,
-                 .usdcDepositEducation, .usdcDepositAddress,
+                 .usdcDepositEducation, .usdcDepositAddress, .moneyDeposit,
                  .settings, .accountInfo, .editProfile, .editBio, .editFeaturedGroups, .changeCoverPicture,
                  .changeDisplayName, .changeProfilePicture,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,

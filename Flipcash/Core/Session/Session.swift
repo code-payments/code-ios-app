@@ -129,7 +129,57 @@ class Session {
     }
     
     var hasCoinbaseOnramp: Bool {
-        BetaFlags.shared.hasEnabled(.enableCoinbase) || userFlags?.hasCoinbase == true
+        Self.offersCoinbaseOnramp(flags: BetaFlags.shared, userHasCoinbase: userFlags?.hasCoinbase == true)
+    }
+
+    /// Whether the Coinbase onramp is offered: Enable Coinbase or the account's Coinbase access
+    /// turns it on, and in debug builds Force Onramp Off overrides both.
+    static func offersCoinbaseOnramp(flags: BetaFlags, userHasCoinbase: Bool) -> Bool {
+        #if DEBUG
+        if flags.hasEnabled(.forceOnrampOff) { return false }
+        #endif
+        return flags.hasEnabled(.enableCoinbase) || userHasCoinbase
+    }
+
+    /// Whether the Coinbase onramp is on, off, or not yet known.
+    enum OnrampEligibility: Equatable {
+        /// The account's flags haven't been read this session and nothing else decides it, so the
+        /// onramp may still turn on. Routing that depends on it waits.
+        case loading
+        case offered
+        case off
+    }
+
+    /// The onramp's eligibility, telling "still loading" from "confirmed off". An override or an
+    /// account grant already read decides at once; otherwise it's `.loading` until the account's
+    /// flags have been fetched once this session.
+    static func onrampEligibility(flags: BetaFlags, userHasCoinbase: Bool, flagsResolved: Bool) -> OnrampEligibility {
+        if offersCoinbaseOnramp(flags: flags, userHasCoinbase: userHasCoinbase) { return .offered }
+        #if DEBUG
+        if flags.hasEnabled(.forceOnrampOff) { return .off }
+        #endif
+        return flagsResolved ? .off : .loading
+    }
+
+    var onrampEligibility: OnrampEligibility {
+        Self.onrampEligibility(
+            flags: BetaFlags.shared,
+            userHasCoinbase: userFlags?.hasCoinbase == true,
+            flagsResolved: hasFetchedUserFlags
+        )
+    }
+
+    /// Resolves a loading onramp by fetching the account's flags, as the poller does. Returns
+    /// whether eligibility is now known; false when the fetch failed and it is still loading.
+    func settleOnrampEligibility() async -> Bool {
+        if onrampEligibility == .loading {
+            do {
+                try await updateUserFlags()
+            } catch {
+                ErrorReporting.captureError(error)
+            }
+        }
+        return onrampEligibility != .loading
     }
 
     var hasPreferredOnrampProvider: Bool {
