@@ -1,0 +1,8 @@
+# Suppression-count baseline for the iOS app. Columns: id, regex, mode, count, files.
+# Counts are refreshed with suppressions.py --update-baseline; ratchet counts may not rise.
+try_bang	\btry!	ratchet	50	**/*.swift
+as_bang	\bas!	ratchet	14	**/*.swift
+unchecked_sendable	@unchecked\s+Sendable	ratchet	27	**/*.swift
+nonisolated_unsafe	\bnonisolated\(unsafe\)	ratchet	31	**/*.swift
+preconcurrency	@preconcurrency\b	report	14	**/*.swift
+force_unwrap_chain	[\w)\]]!\.	report	24	**/*.swift

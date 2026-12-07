@@ -1,0 +1,5 @@
+# Globs left out of every suppression count: tests and generated code.
+**/*Tests/**
+**/Generated/**
+**/*.pb.swift
+**/*.grpc.swift

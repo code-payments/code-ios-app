@@ -364,3 +364,30 @@ jobs:
             ${{ runner.temp }}/UISmoke.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  # ------------------------------------------------------------- phase times --
+  # Step times for this run against the median of recent successful push runs
+  # on main. Report only. iOS passes no --gradle-step: xcodebuild -quiet hides
+  # per-target timing, so the split would be empty.
+  phase-times:
+    name: Phase times
+    needs: [vectors, app]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The script appends its markdown table to $GITHUB_STEP_SUMMARY itself.
+      - name: Phase times against main
+        run: |
+          python3 -I -B Scripts/stakes/phase_times.py \
+            --repo "${{ github.repository }}" \
+            --run-id "${{ github.run_id }}" \
+            --job "Flipcash build and tests" \
+            --base-branch main

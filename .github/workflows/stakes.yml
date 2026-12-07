@@ -1,0 +1,57 @@
+name: Stakes
+
+# Per-PR stakes: the suppression ratchet and the fixture-drift check. Both run
+# in under a minute on ubuntu-latest and need only python3 and git. Phase times
+# run as a final job in vectors.yml, because they read that workflow's jobs.
+#
+# The fixtures check reports until the first sync PR clears today's drift, then
+# switches to --mode enforce.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stakes-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Counts each pattern at the merge-base and at HEAD. A ratchet pattern fails
+  # when its HEAD count is above the committed baseline.
+  stakes:
+    name: Suppression ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      BASE_REF: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The script prints the stake block to the log and appends its markdown
+      # table to $GITHUB_STEP_SUMMARY itself. Piping it through tee would put
+      # the machine lines into the summary too.
+      - name: Count suppressions
+        run: |
+          python3 -I -B Scripts/stakes/suppressions.py \
+            --baseline Scripts/stakes/suppressions-baseline.tsv \
+            --exclude-from Scripts/stakes/suppressions-exclude.txt \
+            --base-ref "origin/$BASE_REF"
+
+  # Re-hashes the app's fixture copies against Scripts/stakes/test-vectors.manifest.
+  fixtures:
+    name: Fixture drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check fixture copies
+        run: |
+          python3 -I -B Scripts/stakes/fixture_manifest.py check \
+            --manifest Scripts/stakes/test-vectors.manifest \
+            --mode report
