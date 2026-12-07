@@ -296,7 +296,22 @@ import Testing
         #expect(plan.shortfallMicros == expected.shortfallMicros)
         #expect(plan.topUpMicros == expected.topUpMicros)
         #expect(plan.totalFeeMicros == expected.totalFeeMicros)
-        #expect(plan.legs == expected.legs.map(leg))
+        #expect(plan.legs.map(withoutDrain) == expected.legs.map(leg))
+    }
+
+    /// `leg` with its drain flag cleared. The shared fixture has no field for it: Android decides a
+    /// drain in the funder, from the balance, and iOS's planner says it, so the vectors compare
+    /// everything else.
+    private static func withoutDrain(_ leg: CollectionFundingPlan.Leg) -> CollectionFundingPlan.Leg {
+        CollectionFundingPlan.Leg(
+            source: leg.source,
+            conversion: leg.conversion,
+            soldMicros: leg.soldMicros,
+            feeMicros: leg.feeMicros,
+            deliveredMicros: leg.deliveredMicros,
+            drainsBalance: false,
+            dollarsSplit: leg.dollarsSplit
+        )
     }
 
     private static func leg(_ leg: Case.Leg) -> CollectionFundingPlan.Leg {
@@ -309,6 +324,7 @@ import Testing
             soldMicros: leg.soldMicros,
             feeMicros: leg.feeMicros,
             deliveredMicros: leg.deliveredMicros,
+            drainsBalance: false,
             dollarsSplit: split
         )
     }

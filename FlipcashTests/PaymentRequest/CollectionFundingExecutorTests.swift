@@ -90,6 +90,28 @@ struct CollectionFundingExecutorTests {
         func balanceQuarks(of mint: PublicKey) -> UInt64 {
             quarks?(mint) ?? refreshes
         }
+
+        /// Swaps priced so far, in order.
+        private(set) var quoted: [CollectionFundingSwap] = []
+        /// What a quote signs, in micros; the amount asked when unset.
+        var quoteNative: ((CollectionFundingSwap) -> Int64)?
+        /// How a quote was priced; a drain when the plan said the leg drains its balance, else as
+        /// asked, when unset.
+        var quotePricing: ((CollectionFundingSwap) -> CollectionLegPreflight.Pricing)?
+        var quoteError: Error?
+        /// Whether each quoted swap was planned to drain its balance, in quote order.
+        private(set) var quotedDrains: [Bool] = []
+
+        func quote(_ swap: CollectionFundingSwap, drainsBalance: Bool) async throws -> CollectionLegQuote {
+            quoted.append(swap)
+            quotedDrains.append(drainsBalance)
+            if let quoteError { throw quoteError }
+            let asked = NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value
+            return CollectionLegQuote(
+                nativeMicros: quoteNative?(swap) ?? asked,
+                pricing: quotePricing?(swap) ?? (drainsBalance ? .drain : .asked)
+            )
+        }
     }
 
     private struct TestError: Error {}
@@ -133,6 +155,11 @@ struct CollectionFundingExecutorTests {
             dollars: dollars,
             balances: balances
         )
+    }
+
+    /// A $10 plan paying in `paying`, leaving out the `excluded` sources.
+    private func plan(paying: PublicKey, _ balances: [CollectionFundingBalance], excluding excluded: Set<String>) -> CollectionFundingPlan? {
+        plan(paying: paying, balances.filter { !excluded.contains($0.id) })
     }
 
     @Test("Each leg is submitted and settles before the next starts; balances reload after the round")
@@ -259,7 +286,7 @@ struct CollectionFundingExecutorTests {
         #expect(swapper.events.isEmpty)
     }
 
-    @Test("A Dollars conversion under one cent that the payment needs is raised to one cent")
+    @Test("A Dollars conversion under one cent that the payment needs is raised past one cent, so it signs the floor")
     func smallDollarsLegRaised() async {
         let swapper = FakeSwapper()
         swapper.quarks = { _ in 5_000_000 }
@@ -270,21 +297,155 @@ struct CollectionFundingExecutorTests {
         let outcome = await executor.fund(requestID, currency: .usd) { plan(paying: jeffy, balances) }
 
         #expect(outcome == .funded)
-        #expect(swapper.started.map(\.swap.amount) == [FiatAmount(value: Decimal(string: "0.01")!, currency: .usd)])
+        // One cent signs one cent, under the floor of 10,100 micros, so it's raised once.
+        #expect(swapper.started.map(\.swap.amount) == [FiatAmount(value: Decimal(string: "0.0102")!, currency: .usd)])
     }
 
-    @Test("A conversion under one cent that the payment needs and can't be raised starts nothing and fails")
+    @Test("A conversion under one cent that the payment needs and can't be raised excludes its source; the plan without it is short and starts nothing")
     func smallLegNotRaisable() async {
         let swapper = FakeSwapper()
         swapper.quarks = { _ in 7_000 }
+        let store = makeStore()
+        let executor = CollectionFundingExecutor(swapper: swapper, store: store)
+        let balances = [balance(.usdf, 7_000), balance(jeffy, 9_993_000)]
+
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: jeffy, balances, excluding: excluded)
+        }
+
+        #expect(outcome == .short)
+        #expect(swapper.events.isEmpty)
+        #expect(store.keptLegs(for: requestID).isEmpty)
+        #expect(executor.lastExclusion == [dollars])
+    }
+
+    @Test("A conversion asking more quarks than are held, whose holding is worth under the leg, is excluded; the plan without it is short and starts nothing")
+    func standInWorthLessExcluded() async {
+        let swapper = FakeSwapper()
+        swapper.quotePricing = { _ in .standIn }
+        swapper.quoteNative = { _ in 3_000 }
+        let store = makeStore()
+        let executor = CollectionFundingExecutor(swapper: swapper, store: store)
+        let balances = [balance(.usdf, 4_000_000), balance(jeffy, 20_000_000)]
+
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: .usdf, balances, excluding: excluded)
+        }
+
+        #expect(outcome == .short)
+        #expect(swapper.started.isEmpty)
+        #expect(swapper.events.isEmpty)
+        #expect(store.keptLegs(for: requestID).isEmpty)
+        #expect(executor.lastExclusion == [jeffy.base58])
+    }
+
+    @Test("A drain under the floor excludes its source, and the plan made again funds from the others")
+    func excludedSourceReplanned() async {
+        let swapper = FakeSwapper()
+        swapper.quotePricing = { [jeffy] in $0.source == jeffy ? .drain : .asked }
+        swapper.quoteNative = { [jeffy] in $0.source == jeffy ? 10_000 : NSDecimalNumber(decimal: $0.amount.value * 1_000_000).int64Value }
+        var balances = [balance(.usdf, 2_000_000), balance(jeffy, 3_000_000), balance(bogey, 9_000_000)]
+        swapper.onRefresh = { balances = [self.balance(.usdf, 10_000_000), self.balance(self.jeffy, 3_000_000), self.balance(self.bogey, 1_000_000)] }
         let executor = CollectionFundingExecutor(swapper: swapper, store: makeStore())
 
-        let outcome = await executor.fund(requestID, currency: .usd) {
-            plan(paying: jeffy, [balance(.usdf, 7_000), balance(jeffy, 9_993_000)])
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: .usdf, balances, excluding: excluded)
+        }
+
+        #expect(outcome == .funded)
+        #expect(swapper.quoted.first?.source == jeffy)
+        #expect(swapper.started.map(\.swap.source) == [bogey])
+        #expect(swapper.started.map(\.swap.amount) == [FiatAmount(value: 8, currency: .usd)])
+        #expect(executor.lastExclusion == [jeffy.base58])
+    }
+
+    @Test("A conversion under one cent from a source other than Dollars is raised like a Dollars one, and runs once it clears")
+    func smallOtherLegRaised() async {
+        let swapper = FakeSwapper()
+        // Dollars and Jeffy leave $0.007 that only a Bogey sale under one cent covers.
+        var balances = [balance(.usdf, 4_993_000), balance(jeffy, 5_000_000), balance(bogey, 1_000_000)]
+        swapper.onRefresh = { balances = [self.balance(.usdf, 0), self.balance(self.jeffy, 10_003_200), self.balance(self.bogey, 989_800)] }
+        let executor = CollectionFundingExecutor(swapper: swapper, store: makeStore())
+
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: jeffy, balances, excluding: excluded)
+        }
+
+        #expect(outcome == .funded)
+        #expect(swapper.started.map(\.swap.source) == [.usdf, bogey])
+        #expect(swapper.started.last?.swap.amount == FiatAmount(value: Decimal(string: "0.0102")!, currency: .usd))
+        #expect(executor.lastExclusion == [])
+    }
+
+    @Test("The plan, not a later balance read, says which legs drain their balance")
+    func drainFromPlan() async {
+        let swapper = FakeSwapper()
+        // Jeffy's $3 is sold whole; Bogey sells $5 of $9.
+        var balances = [balance(.usdf, 2_000_000), balance(jeffy, 3_000_000), balance(bogey, 9_000_000)]
+        swapper.onRefresh = { balances = [self.balance(.usdf, 10_000_000), self.balance(self.jeffy, 0), self.balance(self.bogey, 4_000_000)] }
+        let executor = CollectionFundingExecutor(swapper: swapper, store: makeStore())
+
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: .usdf, balances, excluding: excluded)
+        }
+
+        #expect(outcome == .funded)
+        // Each leg is quoted once to preflight it and once more just before it starts.
+        #expect(swapper.quoted.map(\.source) == [jeffy, bogey, jeffy, bogey])
+        #expect(swapper.quotedDrains == [true, false, false, false])
+    }
+
+    @Test("A later leg failing its preflight leaves the earlier cleared leg unkept and unstarted")
+    func laterLegFailsBeforeAnyStart() async {
+        let swapper = FakeSwapper()
+        swapper.quotePricing = { [bogey] in $0.source == bogey ? .standIn : .asked }
+        swapper.quoteNative = { [bogey] in $0.source == bogey ? 3_000 : NSDecimalNumber(decimal: $0.amount.value * 1_000_000).int64Value }
+        let store = makeStore()
+        let executor = CollectionFundingExecutor(swapper: swapper, store: store)
+        let balances = [balance(.usdf, 2_000_000), balance(jeffy, 3_000_000), balance(bogey, 9_000_000)]
+
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: .usdf, balances, excluding: excluded)
+        }
+
+        #expect(outcome == .short)
+        #expect(swapper.quoted.map(\.source) == [jeffy, bogey])
+        #expect(swapper.events.isEmpty)
+        #expect(store.keptLegs(for: requestID).isEmpty)
+        #expect(executor.lastExclusion == [bogey.base58])
+    }
+
+    @Test("A leg that signs a micro under the floor is raised once and runs at the raised amount")
+    func lossyLegRaised() async {
+        let swapper = FakeSwapper()
+        swapper.quoteNative = { NSDecimalNumber(decimal: $0.amount.value * 1_000_000).int64Value - 1 }
+        var balances = [balance(.usdf, 9_989_900), balance(jeffy, 1_000_000)]
+        swapper.onRefresh = { balances = [self.balance(.usdf, 10_000_000), self.balance(self.jeffy, 989_900)] }
+        let executor = CollectionFundingExecutor(swapper: swapper, store: makeStore())
+
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: .usdf, balances, excluding: excluded)
+        }
+
+        #expect(outcome == .funded)
+        #expect(swapper.started.map(\.swap.amount) == [FiatAmount(value: Decimal(string: "0.010202")!, currency: .usd)])
+        #expect(executor.lastExclusion == [])
+    }
+
+    @Test("A leg that can't be priced fails the run before any leg is kept or started")
+    func unpricedLegFails() async {
+        let swapper = FakeSwapper()
+        swapper.quoteError = TestError()
+        let store = makeStore()
+        let executor = CollectionFundingExecutor(swapper: swapper, store: store)
+
+        let outcome = await executor.fund(requestID, currency: .usd) { excluded in
+            plan(paying: .usdf, [balance(.usdf, 4_000_000), balance(jeffy, 20_000_000)], excluding: excluded)
         }
 
         #expect(outcome == .failed)
-        #expect(swapper.events.isEmpty)
+        #expect(swapper.started.isEmpty)
+        #expect(store.keptLegs(for: requestID).isEmpty)
     }
 
     @Test("A kept CREATED Dollars swap recorded under one cent is dropped, never funded, when kept swaps settle")
@@ -669,6 +830,47 @@ struct CollectionFundingExecutorTests {
         #expect(swapper.started.map(\.ids) == [first])
         #expect(swapper.funded.map(\.fundingIntentID) == [first.fundingIntentID])
         #expect(store.legIDs(for: requestID, source: jeffy.base58, destination: dollars) == first)
+    }
+
+    @Test("A leg that re-prices under one minor unit before it starts keeps no ids and submits nothing")
+    func legRepricedUnderMinimumNeverStarts() async {
+        let store = makeStore()
+        let swapper = FakeSwapper()
+        // The preflight prices the leg as asked; the price has fallen by the time it starts.
+        var quotes = 0
+        swapper.quoteNative = { swap in
+            quotes += 1
+            return quotes == 1 ? NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value : 9_999
+        }
+        let executor = CollectionFundingExecutor(swapper: swapper, store: store)
+
+        let outcome = await executor.fund(requestID, currency: .usd) {
+            plan(paying: .usdf, [balance(.usdf, 4_000_000), balance(jeffy, 20_000_000)])
+        }
+
+        #expect(outcome == .failed)
+        #expect(quotes == 2)
+        #expect(swapper.started.isEmpty)
+        #expect(swapper.events.isEmpty)
+        #expect(store.legIDs(for: requestID, source: jeffy.base58, destination: dollars) == nil)
+        #expect(store.keptLegs(for: requestID).isEmpty)
+    }
+
+    @Test("A leg that re-prices at exactly one minor unit still starts")
+    func legRepricedAtMinimumStarts() async {
+        let swapper = FakeSwapper()
+        var quotes = 0
+        swapper.quoteNative = { swap in
+            quotes += 1
+            return quotes == 1 ? NSDecimalNumber(decimal: swap.amount.value * 1_000_000).int64Value : 10_000
+        }
+        let executor = CollectionFundingExecutor(swapper: swapper, store: makeStore())
+
+        _ = await executor.fund(requestID, currency: .usd) {
+            plan(paying: .usdf, [balance(.usdf, 4_000_000), balance(jeffy, 20_000_000)])
+        }
+
+        #expect(swapper.started.count == 1)
     }
 
     @Test("A start that throws keeps both ids it recorded first")
