@@ -265,8 +265,12 @@ struct TipConversationsScreen: View {
             // and would keep the Archived row hidden.
             if ids.isEmpty { endSearch() }
         }
-        // Select mode belongs to the visible list; leaving the screen leaves it.
-        .onDisappear { selection.end() }
+        // Select mode and a search belong to the visible list; leaving the screen leaves them, so Back
+        // from a result lands on the list. Ended while covered, so neither transition shows it.
+        .onDisappear {
+            selection.end()
+            endSearch()
+        }
         // Messages are read when a search starts, so a search sees the chats as they are now.
         .onChange(of: isSearchFocused) { _, isFocused in
             if isFocused {
@@ -304,8 +308,6 @@ struct TipConversationsScreen: View {
             // render once without them.
             sessionContainer.knownAuthors.hydrateIfReady()
             conversationController.hydrateIfReady()
-            // Back from a chat opened from the results: it may have new or deleted messages.
-            if search.normalizedQuery != nil { readSearchMessages() }
         }
         // Lobby updates sit outside the event log, so the list rereads every hosted lobby on load.
         .task {
