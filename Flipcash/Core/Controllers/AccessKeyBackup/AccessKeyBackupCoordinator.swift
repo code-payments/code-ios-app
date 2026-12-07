@@ -36,6 +36,9 @@ final class AccessKeyBackupCoordinator {
     /// The latest balance seen outside a hold while the record or the stored holds were unreadable,
     /// replayed once both read.
     private var balanceSeenUnread: Bool?
+    /// An end-of-hold check found the account funded while the record was unreadable; latched
+    /// once the record reads.
+    private var isFundedSeenUnread = false
     /// The record in memory failed to write; the next foreground writes it again.
     private var isRecordUnsaved = false
     /// The stored record couldn't be read; the account owes nothing until a foreground reads it.
@@ -234,15 +237,21 @@ final class AccessKeyBackupCoordinator {
 
     /// Checks the balance seen while the record or the holds were unreadable, once both have read.
     private func replayBalanceSeenUnread() {
-        guard !isRecordUnread, !holds.isUnread, let seen = balanceSeenUnread else { return }
-        balanceSeenUnread = nil
-        latch(AccessKeyBackupPolicy.funded(record, holdsBalance: seen || treatsAsFunded(), inDirectPayment: false))
+        guard !isRecordUnread, !holds.isUnread else { return }
+        if isFundedSeenUnread {
+            isFundedSeenUnread = false
+            latch(AccessKeyBackupPolicy.funded(record, holdsBalance: true, inDirectPayment: false))
+        }
+        if let seen = balanceSeenUnread {
+            balanceSeenUnread = nil
+            balanceDidChange(holdsBalance: seen)
+        }
     }
 
     /// An end-of-hold check found the account funded.
     private func latchFunded() {
         // The holds are deleted after this; an unread record latches the finding once it reads.
-        if isRecordUnread { balanceSeenUnread = true }
+        if isRecordUnread { isFundedSeenUnread = true }
         latch(AccessKeyBackupPolicy.funded(record, holdsBalance: true, inDirectPayment: false))
     }
 

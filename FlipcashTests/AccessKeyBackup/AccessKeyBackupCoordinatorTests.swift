@@ -248,6 +248,58 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(store.records[Self.owner] == .required)
     }
 
+    @Test("Round 5 item 1: a balance seen while the stored holds were unreadable isn't latched when the read finds an open hold")
+    func unreadHolds_readFindsOpenHold_balanceHeld() async {
+        let holdStore = MemoryAccessKeyHoldStore()
+        let start = Clock().now
+        holdStore.setAccessKeyHold(AccessKeyHold(
+            account: Self.owner.base58,
+            requestID: Self.heldRequest.data,
+            start: start,
+            anchor: start,
+            cursor: nil,
+            charge: .authorized,
+            resolvedAt: nil,
+            resolution: nil
+        ))
+        holdStore.failsReads = true
+        let (coordinator, store) = makeCoordinator(stored: .required, holdStore: holdStore)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.balanceDidChange(holdsBalance: true)
+        holdStore.failsReads = false
+        coordinator.appDidBecomeActive()
+        await settleHoldTasks()
+
+        #expect(store.records[Self.owner] == .required)
+    }
+
+    @Test("Round 5 item 1: an end-of-hold finding made while the record can't be read latches once it reads, over a later empty balance")
+    func unreadRecord_endOfHoldFinding_kept() async {
+        let store = MemoryStore()
+        store.records[Self.owner] = .required
+        store.failsReads = true
+        let sleeper = TailSleeper()
+        let (coordinator, _) = makeCoordinator(stored: nil, startedInGroupMoney: false, store: store, sleeper: sleeper)
+        let server = FakeAccessKeyHoldServer()
+        server.balanceResult = [5]
+        coordinator.holds.attach(server: server)
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: false, hasOpenDialog: false)
+
+        coordinator.holds.begin(Self.heldRequest)
+        coordinator.holds.paymentDidSucceed(Self.heldRequest)
+        await sleeper.waitForPending(1)
+        await sleeper.endAll()
+        coordinator.balanceDidChange(holdsBalance: false)
+
+        store.failsReads = false
+        coordinator.appDidBecomeActive()
+        await settleHoldTasks()
+
+        #expect(coordinator.isEligible)
+        #expect(store.records[Self.owner] == .requiredFunded)
+    }
+
     @Test("Round 5 item 1: an unread record runs no migration, and a later read keeps a stored funded record")
     func unreadRecord_noMigrationUntilRead() async {
         let store = MemoryStore()
