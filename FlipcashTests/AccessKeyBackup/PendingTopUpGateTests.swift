@@ -61,6 +61,18 @@ struct PendingTopUpGateTests {
         return try JSONDecoder().decode(OnrampOrderStatusResponse.self, from: Data(json.utf8))
     }
 
+    /// What Coinbase answers when a leftover record's order is read back.
+    enum Answer: Sendable { case failed, processing, delivered, unreadable }
+
+    nonisolated private static func read(_ answer: Answer) throws -> OnrampOrderStatusResponse {
+        switch answer {
+        case .failed: try status("ONRAMP_ORDER_STATUS_FAILED")
+        case .processing: try status("ONRAMP_ORDER_STATUS_PROCESSING")
+        case .delivered: try status("ONRAMP_ORDER_STATUS_COMPLETED", txHash: "sig")
+        case .unreadable: throw Coinbase.Error.badStatus(code: 404, body: Data())
+        }
+    }
+
     /// Counts the lookups the gate starts and finishes.
     @MainActor
     private final class LookupProbe {
@@ -135,6 +147,34 @@ struct PendingTopUpGateTests {
         return coordinator
     }
 
+    /// A relaunch holding an ordered leftover whose request isn't stored, with the first read of its
+    /// order answered by `answer` and finished.
+    private struct Relaunch {
+        let funding: CollectionFundingStore
+        let ordering: MockOnrampOrdering
+        let probe: LookupProbe
+        let coordinator: AccessKeyBackupCoordinator
+        /// Whether the prompt presented before the first read came back.
+        let presentedBeforeRead: Bool
+    }
+
+    private func relaunch(_ answer: Answer = .processing) async -> Relaunch {
+        let launch = Launch()
+        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
+        let ordering = MockOnrampOrdering()
+        ordering.orderStatusHandler = { _ in try Self.read(answer) }
+        let probe = LookupProbe()
+        let funding = launch.fundingStore()
+        let coordinator = coordinator(funding, launch.paymentRequests(), ordering: ordering, probe: probe)
+        let presentedBeforeRead = coordinator.isPresenting
+        await Self.wait { probe.finished == 1 }
+        await Self.settle()
+        return Relaunch(
+            funding: funding, ordering: ordering, probe: probe,
+            coordinator: coordinator, presentedBeforeRead: presentedBeforeRead
+        )
+    }
+
     /// An app foreground that follows a background.
     private func foregroundAfterBackground(_ coordinator: AccessKeyBackupCoordinator) {
         coordinator.appDidEnterBackground()
@@ -169,120 +209,26 @@ struct PendingTopUpGateTests {
 
     // MARK: - Cold start
 
-    @Test("A record left by an earlier launch, with no open request, does not hold the prompt back")
-    func leftover_noOpenRequest_presents() throws {
+    /// The stored state of a leftover record's request.
+    enum Standing: Sendable { case closed, expired, open }
+
+    @Test("A record left by an earlier launch holds the prompt back only while its request is open",
+          arguments: [(Standing.closed, true), (.expired, true), (.open, false)])
+    func leftover_storedRequest(standing: Standing, presents: Bool) throws {
         let launch = Launch()
         launch.fundingStore().setPendingTopUp(Self.topUp, for: Self.requestID)
-        try launch.database.upsertPaymentRequests([Self.request(status: .closed)])
+        let request: GroupPaymentRequest = switch standing {
+        case .closed: Self.request(status: .closed)
+        case .expired: Self.request(status: .open, endsAt: Self.now.addingTimeInterval(-1))
+        case .open: Self.request(status: .open)
+        }
+        try launch.database.upsertPaymentRequests([request])
 
         let relaunched = launch.fundingStore()
         let coordinator = coordinator(relaunched, launch.paymentRequests())
 
-        #expect(coordinator.isPresenting)
+        #expect(coordinator.isPresenting == presents)
         #expect(relaunched.pendingTopUp(for: Self.requestID) == Self.topUp)
-    }
-
-    @Test("A record left by an earlier launch, with its request still open, holds the prompt back")
-    func leftover_openRequest_blocks() throws {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.topUp, for: Self.requestID)
-        try launch.database.upsertPaymentRequests([Self.request(status: .open)])
-
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests())
-
-        #expect(!coordinator.isPresenting)
-    }
-
-    @Test("A leftover record whose request ended on the clock does not hold the prompt back")
-    func leftover_expiredRequest_presents() throws {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.topUp, for: Self.requestID)
-        try launch.database.upsertPaymentRequests([Self.request(status: .open, endsAt: Self.now.addingTimeInterval(-1))])
-
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests())
-
-        #expect(coordinator.isPresenting)
-    }
-
-    @Test("A leftover record with no stored request, whose order Coinbase reads as failed, does not hold the prompt back",
-          .timeLimit(.minutes(1)))
-    func leftover_unknownRequest_failedOrder_presents() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_FAILED") }
-
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering)
-        #expect(!coordinator.isPresenting)
-
-        await Self.wait { coordinator.isPresenting }
-        #expect(ordering.orderStatusCalls == ["cb-1"])
-    }
-
-    @Test("A leftover record with no stored request, whose order was delivered, holds the prompt back",
-          .timeLimit(.minutes(1)))
-    func leftover_unknownRequest_deliveredOrder_blocks() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_COMPLETED", txHash: "sig") }
-        let probe = LookupProbe()
-
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
-
-        #expect(ordering.orderStatusCalls == ["cb-1"])
-        #expect(!coordinator.isPresenting)
-    }
-
-    @Test("A leftover record with no stored request, whose order is still processing, holds the prompt back",
-          .timeLimit(.minutes(1)))
-    func leftover_unknownRequest_nonTerminalOrder_blocks() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_PROCESSING") }
-        let probe = LookupProbe()
-
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
-
-        #expect(!coordinator.isPresenting)
-    }
-
-    @Test("A leftover record with no stored request and no order id holds the prompt back without a lookup")
-    func leftover_unknownRequest_noOrderID_blocks() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.topUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_FAILED") }
-        let probe = LookupProbe()
-
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.settle()
-
-        #expect(ordering.orderStatusCalls.isEmpty)
-        #expect(probe.finished == 0)
-        #expect(!coordinator.isPresenting)
-    }
-
-    @Test("A leftover record with no stored request, whose order can't be read, holds the prompt back",
-          .timeLimit(.minutes(1)))
-    func leftover_unknownRequest_unreadableOrder_blocks() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in throw Coinbase.Error.badStatus(code: 404, body: Data()) }
-        let probe = LookupProbe()
-
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
-
-        #expect(ordering.orderStatusCalls == ["cb-1"])
-        #expect(!coordinator.isPresenting)
     }
 
     @Test("A leftover record whose request is stored never reads its order")
@@ -299,165 +245,131 @@ struct PendingTopUpGateTests {
         #expect(coordinator.isPresenting)
     }
 
+    @Test("A leftover record with no stored request holds the prompt back unless Coinbase reads its order as failed",
+          .timeLimit(.minutes(1)),
+          arguments: [(Answer.failed, true), (.delivered, false), (.processing, false), (.unreadable, false)])
+    func leftover_unknownRequest(answer: Answer, presents: Bool) async {
+        let relaunched = await relaunch(answer)
+
+        #expect(!relaunched.presentedBeforeRead)
+        #expect(relaunched.ordering.orderStatusCalls == ["cb-1"])
+        #expect(relaunched.coordinator.isPresenting == presents)
+    }
+
+    @Test("A leftover record with no stored request and no order id holds the prompt back without a lookup")
+    func leftover_unknownRequest_noOrderID_blocks() async {
+        let launch = Launch()
+        launch.fundingStore().setPendingTopUp(Self.topUp, for: Self.requestID)
+        let ordering = MockOnrampOrdering()
+        ordering.orderStatusHandler = { _ in try Self.read(.failed) }
+        let probe = LookupProbe()
+
+        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
+        await Self.settle()
+
+        #expect(ordering.orderStatusCalls.isEmpty)
+        #expect(probe.finished == 0)
+        #expect(!coordinator.isPresenting)
+    }
+
     // MARK: - Foreground re-read
 
     @Test("A foreground after a background reads a leftover record's order again and presents once it failed",
           .timeLimit(.minutes(1)))
     func foreground_rereadsOrder_presentsOnceFailed() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_PROCESSING") }
-        let probe = LookupProbe()
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
-        #expect(!coordinator.isPresenting)
+        let relaunched = await relaunch()
+        #expect(!relaunched.coordinator.isPresenting)
 
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_FAILED") }
-        foregroundAfterBackground(coordinator)
-        await Self.wait { coordinator.isPresenting }
+        relaunched.ordering.orderStatusHandler = { _ in try Self.read(.failed) }
+        foregroundAfterBackground(relaunched.coordinator)
+        await Self.wait { relaunched.coordinator.isPresenting }
 
-        #expect(ordering.orderStatusCalls == ["cb-1", "cb-1"])
+        #expect(relaunched.ordering.orderStatusCalls == ["cb-1", "cb-1"])
     }
 
     @Test("A foreground whose re-read fails keeps the record counting, and the next foreground reads again",
           .timeLimit(.minutes(1)))
     func foreground_failedRead_keepsCounting() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in throw Coinbase.Error.badStatus(code: 500, body: Data()) }
-        let probe = LookupProbe()
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
+        let relaunched = await relaunch(.unreadable)
 
-        foregroundAfterBackground(coordinator)
-        await Self.wait { probe.finished == 2 }
+        foregroundAfterBackground(relaunched.coordinator)
+        await Self.wait { relaunched.probe.finished == 2 }
         await Self.settle()
-        #expect(!coordinator.isPresenting)
+        #expect(!relaunched.coordinator.isPresenting)
 
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_FAILED") }
-        foregroundAfterBackground(coordinator)
-        await Self.wait { coordinator.isPresenting }
-        #expect(ordering.orderStatusCalls.count == 3)
+        relaunched.ordering.orderStatusHandler = { _ in try Self.read(.failed) }
+        foregroundAfterBackground(relaunched.coordinator)
+        await Self.wait { relaunched.coordinator.isPresenting }
+        #expect(relaunched.ordering.orderStatusCalls.count == 3)
     }
 
-    @Test("A foreground with no background before it does not read the record again",
-          .timeLimit(.minutes(1)))
-    func foreground_withoutBackground_noReread() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_PROCESSING") }
-        let probe = LookupProbe()
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
+    @Test("A foreground with no background before it, or while a payment is in flight, does not read the record again",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func foreground_withoutReread(paymentInFlight: Bool) async {
+        let relaunched = await relaunch()
+
+        if paymentInFlight {
+            relaunched.coordinator.paymentDidStart()
+            foregroundAfterBackground(relaunched.coordinator)
+        } else {
+            relaunched.coordinator.appDidBecomeActive()
+        }
         await Self.settle()
 
-        coordinator.appDidBecomeActive()
-        await Self.settle()
-
-        #expect(ordering.orderStatusCalls == ["cb-1"])
-    }
-
-    @Test("A foreground while a payment is in flight does not read the record again",
-          .timeLimit(.minutes(1)))
-    func foreground_paymentInFlight_noReread() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_PROCESSING") }
-        let probe = LookupProbe()
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
-
-        coordinator.paymentDidStart()
-        foregroundAfterBackground(coordinator)
-        await Self.settle()
-
-        #expect(ordering.orderStatusCalls == ["cb-1"])
+        #expect(relaunched.ordering.orderStatusCalls == ["cb-1"])
     }
 
     @Test("A read that comes back after the record was written again is dropped",
           .timeLimit(.minutes(1)))
     func foreground_readAfterRewrite_isDropped() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_PROCESSING") }
-        let probe = LookupProbe()
-        let funding = launch.fundingStore()
-        let coordinator = coordinator(funding, launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
+        let relaunched = await relaunch()
 
         let gate = ReadGate()
-        ordering.orderStatusHandler = { _ in
+        relaunched.ordering.orderStatusHandler = { _ in
             await gate.wait()
-            return try Self.status("ONRAMP_ORDER_STATUS_FAILED")
+            return try Self.read(.failed)
         }
-        foregroundAfterBackground(coordinator)
+        foregroundAfterBackground(relaunched.coordinator)
         await Self.wait { gate.isWaiting }
 
-        funding.setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
+        relaunched.funding.setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
         gate.open()
-        await Self.wait { probe.finished == 2 }
+        await Self.wait { relaunched.probe.finished == 2 }
         await Self.settle()
 
-        #expect(!coordinator.isPresenting)
+        #expect(!relaunched.coordinator.isPresenting)
     }
 
     @Test("After a payment, a leftover record whose order Coinbase now reads as failed no longer holds the prompt back",
           .timeLimit(.minutes(1)))
     func afterPayment_rereadsOrder_presentsOnceFailed() async {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_PROCESSING") }
-        let probe = LookupProbe()
-        let coordinator = coordinator(launch.fundingStore(), launch.paymentRequests(), ordering: ordering, probe: probe)
-        await Self.wait { probe.finished == 1 }
-        await Self.settle()
+        let relaunched = await relaunch()
 
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_FAILED") }
-        coordinator.paymentDidStart()
-        coordinator.paymentDidEnd()
-        coordinator.serverBalanceDidLoad(holdings: [.init(mint: .usdf, quarks: 5_000_000)], startedAt: Self.now.addingTimeInterval(1))
-        await Self.wait { coordinator.isPresenting }
+        relaunched.ordering.orderStatusHandler = { _ in try Self.read(.failed) }
+        relaunched.coordinator.paymentDidStart()
+        relaunched.coordinator.paymentDidEnd()
+        relaunched.coordinator.serverBalanceDidLoad(
+            holdings: [.init(mint: .usdf, quarks: 5_000_000)], startedAt: Self.now.addingTimeInterval(1)
+        )
+        await Self.wait { relaunched.coordinator.isPresenting }
 
-        #expect(ordering.orderStatusCalls == ["cb-1", "cb-1"])
+        #expect(relaunched.ordering.orderStatusCalls == ["cb-1", "cb-1"])
     }
 
     // MARK: - Live records
 
-    @Test("A leftover record this launch resumed holds the prompt back with no lookup, even when its request ended",
-          .timeLimit(.minutes(1)))
-    func resumedRecord_endedRequest_blocksWithoutLookup() async throws {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
-        try launch.database.upsertPaymentRequests([Self.request(status: .closed)])
-        let ordering = MockOnrampOrdering()
-        let funding = launch.fundingStore()
-        funding.markTopUpLive(for: Self.requestID)
-
-        let coordinator = coordinator(funding, launch.paymentRequests(), ordering: ordering)
-        foregroundAfterBackground(coordinator)
-        await Self.settle()
-
-        #expect(!coordinator.isPresenting)
-        #expect(ordering.orderStatusCalls.isEmpty)
-    }
-
-    @Test("A live record with no stored request is never read back from Coinbase")
-    func liveRecord_unknownRequest_noLookup() async {
+    @Test("A live record holds the prompt back with no lookup, whether this launch resumed it or its request isn't stored",
+          .timeLimit(.minutes(1)), arguments: [true, false])
+    func liveRecord_blocksWithoutLookup(requestStored: Bool) async throws {
         let launch = Launch()
         let funding = launch.fundingStore()
         funding.setPendingTopUp(Self.orderedTopUp, for: Self.requestID)
+        if requestStored {
+            try launch.database.upsertPaymentRequests([Self.request(status: .closed)])
+            funding.markTopUpLive(for: Self.requestID)
+        }
         let ordering = MockOnrampOrdering()
-        ordering.orderStatusHandler = { _ in try Self.status("ONRAMP_ORDER_STATUS_FAILED") }
+        ordering.orderStatusHandler = { _ in try Self.read(.failed) }
 
         let coordinator = coordinator(funding, launch.paymentRequests(), ordering: ordering)
         foregroundAfterBackground(coordinator)
@@ -486,27 +398,16 @@ struct PendingTopUpGateTests {
 
     // MARK: - Running session
 
-    @Test("A record written this launch holds the prompt back even when its request has ended")
-    func liveRecord_endedRequest_blocks() throws {
+    @Test("A record written this launch, fresh or over a leftover, holds the prompt back even when its request has ended",
+          arguments: [false, true])
+    func writtenThisLaunch_endedRequest_blocks(overLeftover: Bool) throws {
         let launch = Launch()
+        if overLeftover { launch.fundingStore().setPendingTopUp(Self.topUp, for: Self.requestID) }
         try launch.database.upsertPaymentRequests([Self.request(status: .closed)])
 
         let funding = launch.fundingStore()
         funding.setPendingTopUp(Self.topUp, for: Self.requestID)
         let coordinator = coordinator(funding, launch.paymentRequests())
-
-        #expect(!coordinator.isPresenting)
-    }
-
-    @Test("A leftover record written again this launch holds the prompt back even when its request has ended")
-    func leftover_rewrittenThisLaunch_blocks() throws {
-        let launch = Launch()
-        launch.fundingStore().setPendingTopUp(Self.topUp, for: Self.requestID)
-        try launch.database.upsertPaymentRequests([Self.request(status: .closed)])
-
-        let relaunched = launch.fundingStore()
-        relaunched.setPendingTopUp(Self.topUp, for: Self.requestID)
-        let coordinator = coordinator(relaunched, launch.paymentRequests())
 
         #expect(!coordinator.isPresenting)
     }
