@@ -276,8 +276,11 @@ private struct WalletScreenContent: View {
                 .frame(height: 60)
                 .padding(.top, moneyBalanceTopPadding)
         case .currencyCount:
-            currencyCountButton
-                .padding(.top, 10)
+            // Nothing to list with none or one held: no row, no gap.
+            if let text = MoneyHeaderContent.currencyCountText(cards.count) {
+                currencyCountButton(text)
+                    .padding(.top, 10)
+            }
         case .actions:
             moneyActions
                 .padding(.top, 40)
@@ -354,12 +357,12 @@ private struct WalletScreenContent: View {
         .accessibilityIdentifier("money-profile-button")
     }
 
-    private var currencyCountButton: some View {
+    private func currencyCountButton(_ text: String) -> some View {
         Button {
             MoneyAction.currencies.perform(on: router)
         } label: {
             HStack(spacing: 4) {
-                Text(MoneyHeaderContent.currencyCountText(cards.count))
+                Text(text)
                 Image(systemName: "chevron.right")
                     .resizable()
                     .aspectRatio(contentMode: .fit)

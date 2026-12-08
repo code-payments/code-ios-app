@@ -139,9 +139,10 @@ struct GroupMoneyShellSpecTests {
         #expect(MoneyHeaderContent.title == "Money")
     }
 
-    @Test("5.2 one currency reads in the singular")
-    func money_oneCurrency() {
-        #expect(MoneyHeaderContent.currencyCountText(1) == "1 currency")
+    @Test("5.2 the currency count is hidden with none or one currency held")
+    func money_currencyCountHiddenForOneOrFewer() {
+        #expect(MoneyHeaderContent.currencyCountText(0) == nil)
+        #expect(MoneyHeaderContent.currencyCountText(1) == nil)
     }
 
     @Test("5.3 several currencies read in the plural")
@@ -824,6 +825,15 @@ struct GroupMoneyShellSpecTests {
         #expect(currencies.maxY <= addMoney.minY)
     }
 
+    @Test("8.21b no currency count row on Money with one currency held")
+    func money_currencyCountHiddenWithOneHolding() async throws {
+        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Array(Self.currencyHoldings.suffix(1)))
+        defer { window.isHidden = true }
+
+        _ = try await Self.waitForElement(identified: "balance-header", in: window)
+        #expect(Self.element(identified: "money-currencies-button", in: window) == nil)
+    }
+
     // MARK: - Currencies bar through a card's page
 
     @Test("8.24 the currencies bar leads with back with no card open and with the page's close while one is, on the same spot")
@@ -1221,7 +1231,8 @@ extension GroupMoneyShellSpecTests {
         leftAligned: Bool = false
     ) async throws -> (UIWindow, SessionContainer) {
         let (window, container) = try await hostedMoney(activities: 0, holdings: holdings, leftAligned: leftAligned)
-        _ = try await waitForElement(identified: "money-currencies-button", in: window)
+        // The currency count row is hidden below two holdings, so wait on the balance instead.
+        _ = try await waitForElement(identified: "balance-header", in: window)
         MoneyAction.currencies.perform(on: container.appRouter)
         return (window, container)
     }
