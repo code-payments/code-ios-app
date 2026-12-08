@@ -80,7 +80,7 @@ struct MentionInviteSandbox: View {
     private var presented: Binding<MentionInviteOffers.Presented?> {
         Binding(
             get: { offers?.presented },
-            set: { if $0 == nil { offers?.dismissed() } }
+            set: { if $0 == nil { offers?.dragged() } }
         )
     }
 
