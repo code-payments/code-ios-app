@@ -250,6 +250,18 @@ struct ChatCashBillTests {
         #expect(watch.anchor == Date(timeIntervalSince1970: 120))
     }
 
+    @Test("A later ping that raises the offset moves the next watch's anchor")
+    func laterPingRaisesOffset() {
+        var watch = ChatCashBill.Watch(selfUserID: me)
+        watch.streamPinged(at: Date(timeIntervalSince1970: 100), receivedAt: t0 + .seconds(8))
+        watch.streamPinged(at: Date(timeIntervalSince1970: 110), receivedAt: t0 + .seconds(10))
+        watch.chatBecameVisible(chatA, at: t0 + .seconds(20))
+        // Offset 100 from the second ping, not 92 from the first (which would give 112).
+        #expect(watch.anchor == Date(timeIntervalSince1970: 120))
+        #expect(watch.owedLive([payment(6, at: 115)], in: chatA, storedThrough: MessageID(value: 6)).isEmpty)
+        #expect(ids(watch.owedLive([payment(7, at: 120)], in: chatA, storedThrough: MessageID(value: 7))) == [7])
+    }
+
     @Test("A ping during a watch does not move its anchor")
     func pingKeepsSetAnchor() {
         var watch = ChatCashBill.Watch(selfUserID: me)
