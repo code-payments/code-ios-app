@@ -104,6 +104,7 @@ struct TipConversationsScreen: View {
                                         scroll: headerScroll,
                                         showsCard: showsCardRow,
                                         isSearching: searchChrome.hidesBar,
+                                        isSelecting: isSelecting,
                                         onBegin: beginSearch
                                     )
                                         .headerRow()

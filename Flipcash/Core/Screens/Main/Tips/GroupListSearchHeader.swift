@@ -110,6 +110,8 @@ struct GroupListFieldSlot: View {
     let showsCard: Bool
     /// Whether a search is open.
     let isSearching: Bool
+    /// Whether the list is in select mode, which dims the field, so VoiceOver reads Search as unavailable.
+    let isSelecting: Bool
     let onBegin: () -> Void
 
     var body: some View {
@@ -126,6 +128,8 @@ struct GroupListFieldSlot: View {
             .accessibilityHidden(
                 isSearching || !GroupListHeaderLayout.fieldIsOnSlot(scrolled: scroll.scrolled, cardHeight: cardHeight)
             )
+            // Last, so it reaches the tap, the action and the traits above.
+            .disabled(isSelecting)
     }
 }
 
