@@ -267,7 +267,7 @@ final class GroupListSearchChrome {
         token == latestMove
     }
 
-    /// Drops every pending completion, so an open still moving won't focus the field when it lands.
+    /// Drops every pending move step, so an open just started won't focus the field.
     func cancelPendingMoves() {
         latestMove += 1
     }

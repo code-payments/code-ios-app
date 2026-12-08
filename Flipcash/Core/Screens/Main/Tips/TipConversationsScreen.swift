@@ -457,8 +457,9 @@ struct TipConversationsScreen: View {
         search.begin(loading: { try await database.searchableMessages() })
     }
 
-    /// A tap on the field: the chrome moves first and the keyboard is asked for once it lands. Focus
-    /// in the same frame holds the move until the keyboard starts, a third of a second on a simulator.
+    /// A tap on the field: the chrome starts moving, and the keyboard is asked for a turn later so it
+    /// rises alongside. Focus in the same frame holds the move until the keyboard starts, a third of
+    /// a second on a simulator.
     private func beginSearch() {
         guard !isSelecting else { return }
         // Reopened before Cancel's close landed: the field never lost focus, so the focus change
@@ -467,8 +468,8 @@ struct TipConversationsScreen: View {
         moveSearchChrome(open: true, focusOnArrival: true)
     }
 
-    /// Cancel: the chrome starts back in the same frame the list replaces the results; the keyboard
-    /// goes down when the close lands.
+    /// Cancel: the chrome starts back in the same frame the list replaces the results, and the
+    /// keyboard goes down alongside it.
     private func cancelSearch() {
         search.end()
         moveSearchChrome(open: false)
@@ -486,8 +487,13 @@ struct TipConversationsScreen: View {
         if open {
             withAnimation(move) {
                 searchChrome.setHidesBar(true)
-            } completion: {
-                if focusOnArrival, searchChrome.isLatestMove(thisMove) { isSearchFocused = true }
+            }
+            // The keyboard rises with the field. Asked in the tap's frame, it holds the move until
+            // it starts to slide; a turn later the move is already running.
+            if focusOnArrival {
+                Task { @MainActor in
+                    if searchChrome.isLatestMove(thisMove) { isSearchFocused = true }
+                }
             }
         } else {
             withAnimation(move, completionCriteria: .removed) {
@@ -497,6 +503,10 @@ struct TipConversationsScreen: View {
                 isSearchFocused = false
                 // Keys typed while the field was closing go with it, or they'd hold a query with no Cancel.
                 search.end()
+            }
+            // The keyboard goes down with the close, as the open's rises with it.
+            Task { @MainActor in
+                if searchChrome.isLatestMove(thisMove) { isSearchFocused = false }
             }
         }
     }
