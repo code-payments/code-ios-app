@@ -25,7 +25,10 @@ public enum EventStreamConnectionState: Sendable {
     /// Reported again after a reconnect, whose re-sent follow is acknowledged anew.
     case followingArchive
     /// A ping arrived carrying the server's time. Reported for every such ping, after `.live`.
-    case pinged(serverTime: Date)
+    /// `receivedAt` is the `ContinuousClock` reading taken in `handlePing`, which runs after the
+    /// unstructured `Task` hop from the stream callback and before the state is queued. A delayed hop
+    /// stamps it late, which lowers the server-time sample; the consumer's own delay does not.
+    case pinged(serverTime: Date, receivedAt: ContinuousClock.Instant)
 }
 
 /// Owns the single per-user bidirectional event stream (`event.v1 StreamEvents`)
@@ -294,6 +297,8 @@ public actor EventStreamer {
     }
 
     private func handlePing(_ ping: Flipcash_Event_V1_ServerPing) {
+        let receivedAt = ContinuousClock.now
+
         // A received ping is the stream's proof of life — the only safe point to
         // clear the reconnect backoff, so a stream that dies before its first ping
         // keeps escalating the delay instead of hammering reconnect.
@@ -303,7 +308,7 @@ public actor EventStreamer {
         // connection — so the consumer can refetch the window a drop left.
         reportConnection(live: true)
         if ping.hasTimestamp {
-            connectionStateContinuation.yield(.pinged(serverTime: ping.timestamp.date))
+            connectionStateContinuation.yield(.pinged(serverTime: ping.timestamp.date, receivedAt: receivedAt))
         }
 
         let timeout = pingTracker.receivedPing(updatedTimeout: Int(ping.pingDelay.seconds))
