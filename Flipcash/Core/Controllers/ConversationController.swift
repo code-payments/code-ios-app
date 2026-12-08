@@ -932,7 +932,8 @@ final class ConversationController {
                 case .live:
                     if self.hasSeenStreamLive {
                         // Not awaited, so the pings behind it reach the bill watch when they arrive:
-                        // a ping read late could anchor a watch that began after it.
+                        // a ping read late could anchor a cold watch (one that began with no ping
+                        // seen) that began after it.
                         let previous = self.reconnectRefetchTask
                         self.reconnectRefetchTask = Task {
                             await previous?.value

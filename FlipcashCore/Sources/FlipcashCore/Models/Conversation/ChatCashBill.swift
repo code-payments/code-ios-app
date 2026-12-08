@@ -47,7 +47,7 @@ public enum ChatCashBill {
     /// server time when the watch started, estimated from the pings received so far on a clock that
     /// keeps counting while the device sleeps. Before any ping, the first ping during the watch sets
     /// it. A set anchor never moves. Seen holds every message already decided, for the life of the
-    /// process, so no payment bills twice.
+    /// session, so no payment bills twice.
     ///
     /// The watch reads no clock: callers pass the `ContinuousClock` reading for each event.
     public struct Watch: Sendable {
@@ -63,7 +63,7 @@ public enum ChatCashBill {
         /// The chat being watched, if any.
         public private(set) var conversationID: ConversationID?
         /// The server time a stored-first or recovered message must be at or after to be owed; `nil`
-        /// when no chat is watched, or before the process has seen a ping.
+        /// when no chat is watched, or before the session has seen a ping.
         public private(set) var anchor: Date?
         /// Server time on the device clock, kept for the life of the watch's owner, across watches.
         private var serverClock = ServerClock()
@@ -95,7 +95,7 @@ public enum ChatCashBill {
 
         /// The stream pinged with the server's time; `receivedAt` is the device clock when the ping
         /// was read. Every ping feeds the server-time estimate. A running watch with no anchor (the
-        /// process had seen no ping when it started) takes this ping's time as its anchor.
+        /// session had seen no ping when it started) takes this ping's time as its anchor.
         public mutating func streamPinged(at serverTime: Date, receivedAt: ContinuousClock.Instant) {
             serverClock.record(serverTime: serverTime, receivedAt: receivedAt)
             guard conversationID != nil, anchor == nil else { return }

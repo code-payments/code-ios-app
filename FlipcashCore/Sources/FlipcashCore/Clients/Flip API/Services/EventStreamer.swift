@@ -25,8 +25,9 @@ public enum EventStreamConnectionState: Sendable {
     /// Reported again after a reconnect, whose re-sent follow is acknowledged anew.
     case followingArchive
     /// A ping arrived carrying the server's time. Reported for every such ping, after `.live`.
-    /// `receivedAt` is the `ContinuousClock` reading when the stream read it, taken before the state
-    /// is queued, so the consumer's delay does not lower the server-time estimate.
+    /// `receivedAt` is the `ContinuousClock` reading taken in `handlePing`, which runs after the
+    /// unstructured `Task` hop from the stream callback and before the state is queued. A delayed hop
+    /// stamps it late, which lowers the server-time sample; the consumer's own delay does not.
     case pinged(serverTime: Date, receivedAt: ContinuousClock.Instant)
 }
 

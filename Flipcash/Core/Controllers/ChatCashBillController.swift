@@ -84,7 +84,7 @@ final class ChatCashBillController {
     }
 
     /// The current watch's anchor: the estimated server time when it started, or its first ping's
-    /// time when the process had seen no ping by then; `nil` with no anchor.
+    /// time when the session had seen no ping by then; `nil` with no anchor.
     var watchAnchor: Date? { watch.anchor }
 
     /// Whether `messageID` is showing, or about to show, the bill, so the chat skips its own buzz.
