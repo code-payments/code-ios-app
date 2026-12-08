@@ -548,6 +548,7 @@ struct TipConversationsScreen: View {
         let thisMove = searchChrome.beginMove(opening: open)
         let move = GroupListSearchMotion.animation(opening: open, reduceMotion: reduceMotion)
         if open {
+            headerScroll.cardLeftForSearch = false
             // Taken before the move and held for it: the part of the card in sight now.
             headerScroll.lift = GroupListHeaderLayout.lift(
                 scrolled: headerScroll.scrolled,
