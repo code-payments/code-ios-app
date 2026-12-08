@@ -157,12 +157,6 @@ private struct IntroScreenContent: View {
                         .navigationBarBackButtonHidden(viewModel.hidesBackButton(for: .accessKey))
                 case .accessKeyHelp:
                     AccessKeyHelpScreen()
-                case .pushNotifications:
-                    NotificationPermissionScreen(viewModel: viewModel)
-                        .navigationBarBackButtonHidden(viewModel.hidesBackButton(for: .pushNotifications))
-                case .pushNotificationsDenied:
-                    NotificationPermissionDeniedScreen(viewModel: viewModel)
-                        .navigationBarBackButtonHidden(viewModel.hidesBackButton(for: .pushNotificationsDenied))
                 case .enterPhoneNumber:
                     if let phoneVM = viewModel.phoneViewModel {
                         EnterPhoneScreen(viewModel: phoneVM, copy: .onboarding)

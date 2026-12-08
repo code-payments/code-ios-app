@@ -278,6 +278,7 @@ struct PaymentRequestCollectionFundingTests {
         if let jeffy {
             holdings.append(SessionContainer.Holding(mint: Self.jeffyMint, quarks: jeffy))
         }
+        let defaults = UserDefaults(suiteName: "PaymentRequestCollectionFundingTests.\(UUID().uuidString)")!
         // The limit is held for USD and for the request's currency, so a payment in either can go out.
         let limits = sendLimit.map { value -> Limits in
             let sendLimit = { (currency: CurrencyCode) -> SendLimit in
@@ -294,6 +295,7 @@ struct PaymentRequestCollectionFundingTests {
             holdings: holdings,
             mints: (dollars == nil ? [.usdf] : []) + (storesJeffyMetadata && jeffy == nil ? [Self.jeffyMint] : []),
             limits: limits,
+            fundingDefaults: defaults,
             // A proof on disk from an earlier launch: the proof service warm-loads it, and the rate
             // cache never hears of it.
             storedProofs: storesProofOnly
@@ -327,8 +329,8 @@ struct PaymentRequestCollectionFundingTests {
         let payer = FakeRequestPayer()
         let swapper = FakeSwapper()
         swapper.container = container
-        let defaults = UserDefaults(suiteName: "PaymentRequestCollectionFundingTests.\(UUID().uuidString)")!
-        let fundingStore = CollectionFundingStore(userID: container.session.userID, defaults: defaults)
+        // The payment and the Access Key holds share one store, as a signed-in session does.
+        let fundingStore = container.collectionFunding
         if let lastPaid {
             fundingStore.recordPaid(currency: lastPaid.base58)
         }
@@ -358,7 +360,12 @@ struct PaymentRequestCollectionFundingTests {
 
     /// `f` as a relaunch finds it: a new payment over the same wallet and funding store, with a
     /// top-up client that has ordered nothing in this process.
-    private func relaunch(_ f: Fixture, _ server: Server, clock: @escaping () -> Date = Date.init) async throws -> Fixture {
+    private func relaunch(
+        _ f: Fixture,
+        _ server: Server,
+        fundingStore: CollectionFundingStore? = nil,
+        clock: @escaping () -> Date = Date.init
+    ) async throws -> Fixture {
         let requests = store(server, amount: f.amount, viewer: f.container.session.userID)
         try await requests.refreshDetails(requestID)
         let topUpper = FakeTopUpper()
@@ -371,14 +378,14 @@ struct PaymentRequestCollectionFundingTests {
             resolver: f.payer,
             swapper: f.swapper,
             topUpper: topUpper,
-            fundingStore: f.fundingStore,
+            fundingStore: fundingStore ?? f.fundingStore,
             onrampOffered: { true },
             deliveryInterval: .zero,
             clock: clock
         )
         return Fixture(
             payment: payment, payer: f.payer, swapper: f.swapper, topUpper: topUpper,
-            fundingStore: f.fundingStore, container: f.container, amount: f.amount, defaults: f.defaults,
+            fundingStore: fundingStore ?? f.fundingStore, container: f.container, amount: f.amount, defaults: f.defaults,
             requests: requests
         )
     }
@@ -1485,6 +1492,18 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.topUpper.orders.isEmpty)
     }
 
+    @Test("An attempt that ends before it starts a payment leaves another request's payment in flight")
+    func addAndPay_endsBeforeStart_keepsOtherPaymentInFlight() async throws {
+        let f = try await rehydratedRateFixture(dollars: 0)
+        let flow = PaymentRequestPayFlow()
+        await flow.attach(requestID, sessionContainer: f.container, payment: f.payment)
+        f.container.accessKeyBackup.paymentDidStart()
+
+        #expect(await f.payment.addAndPay(topUpMicros: 20_000_000) == .failed)
+
+        #expect(f.container.accessKeyBackup.isPaymentInFlight)
+    }
+
     @Test("A top-up the balances no longer match orders nothing and returns the short state")
     func replanDiffersOrdersNothing() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 3_000_000, jeffy: nil)
@@ -1586,6 +1605,57 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.topUpper.orders.count == 1)
         #expect(f.payer.payments.count == 1)
         #expect(f.fundingStore.pendingTopUp(for: requestID) == nil)
+    }
+
+    @Test("A top-up an earlier launch left behind counts as in flight with no lookup once this launch picks it up",
+          arguments: [true, false])
+    func pickedUpLeftover_isLive(resuming: Bool) async throws {
+        let server = Server(intentResult: .success(intentID))
+        let f = try await fixture(server, amount: 10, dollars: 6_000_000, jeffy: nil)
+        let defaults = UserDefaults(suiteName: "PickedUpLeftover.\(UUID().uuidString)")!
+        let userID = UUID()
+        CollectionFundingStore(userID: userID, defaults: defaults).setPendingTopUp(
+            .init(orderRef: "order-1", amountUSD: 5, baselineUSD: 6, placedAt: .now, authorized: true, orderID: "cb-1"),
+            for: requestID
+        )
+        let leftover = CollectionFundingStore(userID: userID, defaults: defaults)
+        let relaunched = try await relaunch(f, server, fundingStore: leftover)
+        relaunched.topUpper.cancelsWait = true
+        var lookups = 0
+        func isInFlight() -> Bool {
+            // The request has ended, so only a record this launch owns still counts.
+            leftover.hasInFlightTopUp(standing: { _ in .ended }, orderFailed: { _ in lookups += 1; return true }, onResolved: {})
+        }
+        #expect(!isInFlight())
+
+        #expect(await relaunched.payment.prepare() == .ready)
+        if resuming {
+            _ = await Task { await relaunched.payment.resumePendingTopUp() }.value
+        } else {
+            _ = await Task { await relaunched.payment.addAndPay(topUpMicros: 5_000_000) }.value
+        }
+
+        #expect(leftover.hasPendingTopUp(for: requestID))
+        #expect(isInFlight())
+        #expect(lookups == 0)
+    }
+
+    @Test("Resuming a pending top-up that fails clears the in-flight flag and asks for a balance refresh")
+    func resumePendingTopUp_failure_clearsInFlight() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.fundingStore.setPendingTopUp(
+            .init(orderRef: "order-1", amountUSD: 5, baselineUSD: 6, placedAt: .now.addingTimeInterval(-3_600), authorized: true, orderID: "cb-1"),
+            for: requestID
+        )
+        f.topUpper.orderFailedResults = [true]
+        var refreshes = 0
+        f.container.accessKeyBackup.requestBalanceRefresh = { refreshes += 1 }
+        #expect(await f.payment.prepare() == .ready)
+
+        #expect(await f.payment.resumePendingTopUp() == .failed)
+
+        #expect(!f.container.accessKeyBackup.isPaymentInFlight)
+        #expect(refreshes == 1)
     }
 
     // MARK: - Keeping the paying currency through a top-up

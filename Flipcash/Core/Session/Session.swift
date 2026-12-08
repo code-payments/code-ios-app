@@ -347,6 +347,25 @@ class Session {
     private var updateableBalances: Updateable<[StoredBalance]>!
     private var updateableLimits: Updateable<Limits?>!
 
+    @ObservationIgnored private var balanceObserver: ((_ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void)?
+    @ObservationIgnored private var serverBalanceObserver: ((_ startedAt: Date, _ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void)?
+
+    /// Calls `observer` with every stored balance's mint and raw quarks, now and after every balance update.
+    func observeBalances(_ observer: @escaping (_ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void) {
+        balanceObserver = observer
+        observer(storedHoldings)
+    }
+
+    /// Calls `observer` after each balance load from the server, with when the load began and the
+    /// balances it read.
+    func observeServerBalanceLoads(_ observer: @escaping (_ startedAt: Date, _ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void) {
+        serverBalanceObserver = observer
+    }
+
+    private var storedHoldings: [(mint: PublicKey, quarks: UInt64)] {
+        updateableBalances.value.map { (mint: $0.mint, quarks: $0.quarks) }
+    }
+
     // MARK: - Init -
 
     /// `rebuiltUnits` are the store units this launch's open rebuilt empty.
@@ -367,6 +386,7 @@ class Session {
         } didSet: { [weak self] in
             self?.ensureValidTokenSelection()
             self?.updateStreamingMints()
+            if let self { self.balanceObserver?(self.storedHoldings) }
         }
 
         self.updateableLimits = Updateable { [weak self] in
@@ -750,6 +770,7 @@ class Session {
     
     // MARK: - Balance -
     
+    /// Reads the primary accounts and their mints from the server and stores the balances.
     func fetchBalance() async throws {
         let now = Date.now
         
@@ -768,6 +789,7 @@ class Session {
         )
 
         storeBalances(accounts, at: now)
+        serverBalanceObserver?(now, accounts.map { (mint: $0.mint, quarks: $0.quarks) })
     }
 
     /// Writes `accounts`' balances and reads them back, so `balances` shows them as soon as this

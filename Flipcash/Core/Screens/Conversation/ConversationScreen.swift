@@ -749,6 +749,8 @@ struct ConversationScreen: View {
         }
         .fullScreenCover(item: $paymentRequestDetails) { selection in
             PaymentRequestDetailsScreen(requestID: selection.id)
+                // The cover's own hold: the screen's presenter may disappear underneath it.
+                .holdsAccessKeyBackupPrompt()
         }
         .sheet(isPresented: $isShowingMoneyActions, onDismiss: runPendingMoneyAction) {
             MoneyActionsSheet(
@@ -759,6 +761,7 @@ struct ConversationScreen: View {
         .fullScreenCover(isPresented: $isShowingRequestMoney) {
             if let conversationID {
                 PaymentRequestFlow(conversationID: conversationID)
+                    .holdsAccessKeyBackupPrompt()
             }
         }
         .sheet(item: $paidReactionTarget) { target in
@@ -1163,9 +1166,32 @@ struct ConversationScreen: View {
         }
     }
 
+    /// A sheet, cover or tray this screen owns is up, or one is about to follow a dismissing sheet.
+    /// The Access Key prompt cannot cover these, so it waits (spec A2).
+    private var isPresentingLocally: Bool {
+        pinnedList.request != nil
+            || reactionPickerRequest != nil
+            || groupSendDetails != nil
+            || paymentRequestDetails != nil
+            || isShowingMoneyActions
+            || pendingMoneyAction != nil
+            || isShowingRequestMoney
+            || paidReactionTarget != nil
+            || sendBackOffer != nil
+            || reactorsRequest != nil
+            || presentedCard != nil
+            || isShowingEncryptionInfo
+            || messageShare != nil
+            || silenceTarget != nil
+            || memberSheetTarget != nil
+            || messageReport != nil
+            || isInviting
+    }
+
     /// What this screen puts on top of itself, and the measurement the title bar needs.
     private func presentation(_ content: some View) -> some View {
         content
+        .holdsAccessKeyBackupPrompt(whilePresenting: isPresentingLocally)
         .groupReadyInvite(conversationID: conversationID, canInvite: groupConversation?.canInvite ?? false, isPrivate: groupConversation?.isPrivate ?? false, isPresented: $isInviting, router: router)
         .sheet(item: $presentedCard) { card in
             ContactCardView(card: card)
@@ -1848,8 +1874,10 @@ struct ConversationScreen: View {
     }
 
     private func runPendingMoneyAction() {
-        guard let action = pendingMoneyAction, let sendTarget else { return }
+        guard let action = pendingMoneyAction else { return }
+        // Cleared first so a missing target cannot leave the prompt held.
         pendingMoneyAction = nil
+        guard let sendTarget else { return }
         switch action {
         case .send:    presentSendAmount(sendTarget)
         case .request: isShowingRequestMoney = true

@@ -1,0 +1,336 @@
+{
+  "algorithm": "access-key-funding",
+  "source": "docs/specs/account/access-key-backup-and-push-prompts.md (A2 Funded; Direct request payments); rule card 14768:7341; ak-hold-05, ak-pay-01; 2026-12-07",
+  "note": "Balances are raw quarks as decimal strings. holdings: a balance counts when it reaches the minimum funded amount (usdf >= 10000 quarks; any other mint > 0). presentation: all inputs must allow it; nothing is latched.",
+  "constants": {
+    "usdf_min_quarks": "10000"
+  },
+  "holdings": [
+    {
+      "id": "empty",
+      "holdings": [],
+      "expected_funded": false
+    },
+    {
+      "id": "all-zero",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "0"
+        },
+        {
+          "mint": "community-a",
+          "quarks": "0"
+        }
+      ],
+      "expected_funded": false
+    },
+    {
+      "id": "one-quark-other-token",
+      "holdings": [
+        {
+          "mint": "community-a",
+          "quarks": "1"
+        }
+      ],
+      "expected_funded": true
+    },
+    {
+      "id": "one-quark-usdf",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "1"
+        }
+      ],
+      "expected_funded": false
+    },
+    {
+      "id": "sub-cent-usdf",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "9999"
+        }
+      ],
+      "expected_funded": false
+    },
+    {
+      "id": "one-cent-usdf",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "expected_funded": true
+    },
+    {
+      "id": "sub-cent-usdf-plus-one-quark-other",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "9999"
+        },
+        {
+          "mint": "community-a",
+          "quarks": "1"
+        }
+      ],
+      "expected_funded": true
+    },
+    {
+      "id": "one-of-many",
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "0"
+        },
+        {
+          "mint": "community-a",
+          "quarks": "0"
+        },
+        {
+          "mint": "community-b",
+          "quarks": "250000"
+        }
+      ],
+      "expected_funded": true
+    },
+    {
+      "id": "u64-max",
+      "holdings": [
+        {
+          "mint": "community-a",
+          "quarks": "18446744073709551615"
+        }
+      ],
+      "expected_funded": true
+    }
+  ],
+  "presentation": [
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "funded-ready",
+      "note": "funded, not backed up, at a presentation point",
+      "expected_present": true
+    },
+    {
+      "backed_up": true,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "backed-up",
+      "note": "already backed up",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [],
+      "id": "not-funded",
+      "note": "no balance",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "9999"
+        }
+      ],
+      "id": "sub-cent-usdf",
+      "note": "9999 quarks of USDF is under a cent",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": false,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "load-pending",
+      "note": "first server balance load not finished",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": false,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "not-at-presentation-point",
+      "note": "chat, request or payment flow open",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": true,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "payment-in-flight",
+      "note": "Pay tapped, payment not sent or failed yet",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": true,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "pending-top-up-after-relaunch",
+      "note": "pending top-up record present, flag lost",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": true,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "refresh-owed",
+      "note": "payment resolved, balance refresh not arrived",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "payment-failed-refresh-in",
+      "note": "payment failed, refresh arrived, top-up still in wallet",
+      "expected_present": true
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [],
+      "id": "payment-done-spent",
+      "note": "payment completed, refresh arrived, balance empty",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "9999"
+        }
+      ],
+      "id": "payment-done-leftover-dust",
+      "note": "payment completed, 9999 quarks left",
+      "expected_present": false
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [
+        {
+          "mint": "usdf",
+          "quarks": "10000"
+        }
+      ],
+      "id": "payment-done-leftover-cent",
+      "note": "payment completed, one cent left",
+      "expected_present": true
+    },
+    {
+      "backed_up": false,
+      "first_load_done": true,
+      "at_presentation_point": true,
+      "payment_in_flight": false,
+      "pending_top_up_record": false,
+      "balance_refresh_owed": false,
+      "holdings": [],
+      "id": "funded-then-zero",
+      "note": "was funded earlier, balance zero now: no latch",
+      "expected_present": false
+    }
+  ]
+}

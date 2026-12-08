@@ -55,6 +55,21 @@ public class Keychain {
     }
 
     public static func data(for key: String, accessGroup: String? = nil) -> Data? {
+        switch read(key, accessGroup: accessGroup) {
+        case .found(let data): data
+        case .notFound, .failed: nil
+        }
+    }
+
+    /// What a Keychain read found: the item's data, no item, or a failure that says nothing about the item.
+    public enum ReadResult: Sendable {
+        case found(Data)
+        case notFound
+        case failed
+    }
+
+    /// Reads `key`'s item, telling a missing item apart from a failed read.
+    public static func read(_ key: String, accessGroup: String? = nil) -> ReadResult {
         var query = Query(
             .account(key),
             .matchLimit(.one),
@@ -156,7 +171,7 @@ public class Keychain {
 
     // MARK: - Security -
 
-    private static func copyMatching(query: Query) -> Data? {
+    private static func copyMatching(query: Query) -> ReadResult {
         var result: AnyObject?
         let status = SecItemCopyMatching(query.dictionary, &result)
         if status == errSecSuccess {
@@ -164,17 +179,19 @@ public class Keychain {
                 "account": "\(query.account ?? "nil")",
                 "accessGroup": "\(query.accessGroup ?? "nil")"
             ])
-            return result as? Data
-        } else if status != errSecItemNotFound {
+            guard let data = result as? Data else { return .failed }
+            return .found(data)
+        } else if status == errSecItemNotFound {
+            return .notFound
+        } else {
             if let error = SecCopyErrorMessageString(status, nil) {
                 logger.warning("Keychain fetch error", metadata: [
                     "status": "\(status)",
                     "error": "\(error as String)"
                 ])
             }
+            return .failed
         }
-        
-        return nil
     }
     
     private static func addItem(query: Query) -> Bool {

@@ -683,6 +683,9 @@ final class ConversationController {
     /// ``pendingMedia``.
     @ObservationIgnored var restoredPhotoUploader: ((ConversationID) -> ChatMediaUploader)?
 
+    /// Runs after each message send the server accepts, for the first-message push ask (spec B3).
+    @ObservationIgnored var messageAccepted: (@MainActor () async -> Void)?
+
     /// The chip behind each photo send not yet confirmed, keyed by its client id: its local image
     /// draws the pending bubble, and a failed send uploads or posts again through it.
     @ObservationIgnored private var pendingMediaChips: [UUID: ComposerChip] = [:]
@@ -3519,6 +3522,7 @@ final class ConversationController {
             // back by an earlier failure has been sent and must not be restored again.
             failedSends?.didSucceed(clientMessageID: clientMessageID)
             Analytics.sentMessage(chatType: chatType)
+            notifyMessageAccepted()
             return true
         } catch {
             store.markPending(clientMessageID: clientMessageID, status: .failed, refused: error as? ErrorSendMessage == .denied, in: conversationID)
@@ -3583,6 +3587,7 @@ final class ConversationController {
                 refreshFeedPreview(for: conversationID)
                 persistConversation(conversationID)
                 Analytics.sentMessage(chatType: chatType)
+                notifyMessageAccepted()
                 return true
             } catch {
                 lastError = error
@@ -3967,6 +3972,7 @@ final class ConversationController {
             refreshFeedPreview(for: conversationID)
             persistConversation(conversationID)
             Analytics.sentMessage(chatType: chatType)
+            notifyMessageAccepted()
             return true
         } catch {
             chip.progress.fail()
@@ -4162,3 +4168,12 @@ struct CounterpartSeed: Sendable {
 }
 
 extension ConversationController: ChatMessagePosting {}
+
+// MARK: - First-message push ask -
+
+extension ConversationController {
+    fileprivate func notifyMessageAccepted() {
+        guard let messageAccepted else { return }
+        Task { await messageAccepted() }
+    }
+}

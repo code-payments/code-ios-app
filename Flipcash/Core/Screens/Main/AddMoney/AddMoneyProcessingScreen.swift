@@ -13,6 +13,7 @@ struct AddMoneyProcessingScreen: View {
     @EnvironmentObject private var client: Client
     @Environment(Session.self) private var session
     @Environment(PushController.self) private var pushController
+    @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
     @Environment(\.dismissParentContainer) private var dismissParentContainer
 
     private let input: AddMoneyProcessingInput
@@ -51,7 +52,7 @@ struct AddMoneyProcessingScreen: View {
                     .buttonStyle(.filled)
                     .padding([.horizontal, .top], 20)
                     .bottomEdgePadding()
-                } else {
+                } else if accessKeyBackup.allowsAddMoneyPushAsk {
                     Button {
                         Task {
                             if pushController.authorizationStatus == .denied {
@@ -83,6 +84,7 @@ struct AddMoneyProcessingScreen: View {
         .toolbarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .interactiveDismissDisabled(true)
+        .holdsAccessKeyBackupPrompt()
         .task {
             // `expectedAtLeast` stays nil so a slightly-short Coinbase
             // delivery still sweeps.

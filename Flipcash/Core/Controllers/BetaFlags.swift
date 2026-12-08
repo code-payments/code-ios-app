@@ -258,6 +258,8 @@ extension BetaFlags {
         case enableCoinbase
         case chatCashBill
         case leftAlignedTabBar
+        case shortNotificationsCardCadence
+        case treatAccessKeyBackupAsFunded
         case currencySettingsRows
         #if DEBUG
         case forceOnrampOff
@@ -277,6 +279,10 @@ extension BetaFlags {
                 return "Chat Cash Bill"
             case .leftAlignedTabBar:
                 return "Left-Aligned Tab Bar"
+            case .shortNotificationsCardCadence:
+                return "Short Notifications Card Cadence"
+            case .treatAccessKeyBackupAsFunded:
+                return "Treat Access Key Backup as Funded"
             case .currencySettingsRows:
                 return "Currencies in Settings"
             #if DEBUG
@@ -296,6 +302,10 @@ extension BetaFlags {
                 return "Show the bill when someone sends you cash in the chat you have open."
             case .leftAlignedTabBar:
                 return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center."
+            case .shortNotificationsCardCadence:
+                return "If enabled, the Notifications are off card waits 3 minutes after a denial and 7 minutes after a dismissal, instead of 3 and 7 days."
+            case .treatAccessKeyBackupAsFunded:
+                return "When enabled, the Access Key backup prompt counts this account as funded, so it can be checked without a balance."
             case .currencySettingsRows:
                 return "If enabled, Settings lists Create Your Own Currency and Currency Leaderboard, which otherwise open only from the Currencies screen."
             #if DEBUG
@@ -312,6 +322,8 @@ extension BetaFlags {
             case .enableCoinbase: return .developer
             case .chatCashBill:   return .publicBeta
             case .leftAlignedTabBar: return .developer
+            case .shortNotificationsCardCadence: return .developer
+            case .treatAccessKeyBackupAsFunded: return .developer
             case .currencySettingsRows: return .developer
             #if DEBUG
             case .forceOnrampOff: return .developer
@@ -327,6 +339,8 @@ extension BetaFlags {
             case .enableCoinbase: return false
             case .chatCashBill:   return true
             case .leftAlignedTabBar: return false
+            case .shortNotificationsCardCadence: return false
+            case .treatAccessKeyBackupAsFunded: return false
             case .currencySettingsRows: return false
             #if DEBUG
             case .forceOnrampOff: return false

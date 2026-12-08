@@ -43,12 +43,15 @@ extension SessionContainer {
     @MainActor
     /// - Parameter mints: metadata to store with no balance row, as for an account the server
     ///   hasn't listed yet.
+    /// - Parameter fundingDefaults: where collection payments persist; a throwaway suite unless
+    ///   the test shares one with a relaunch.
     /// - Parameter storedProofs: verified rate proofs already on disk, as after a relaunch. The
     ///   proof service warm-loads them without publishing, so the rate cache doesn't see them.
     static func makeTest(
         holdings: [Holding],
         mints: [MintMetadata] = [],
         limits: Limits? = nil,
+        fundingDefaults: UserDefaults? = nil,
         storedProofs: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = []
     ) throws -> SessionContainer {
         let database = try Database(
@@ -106,7 +109,8 @@ extension SessionContainer {
             historyController: historyController,
             pushController: .mock,
             contactSyncController: ContactSyncController(client: Container.mock.flipClient, database: database, owner: .mock),
-            flipClient: Container.mock.flipClient
+            flipClient: Container.mock.flipClient,
+            fundingDefaults: fundingDefaults ?? UserDefaults(suiteName: "SessionContainer.makeTest.\(UUID().uuidString)")!
         )
     }
 }

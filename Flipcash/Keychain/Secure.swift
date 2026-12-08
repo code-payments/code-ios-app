@@ -12,6 +12,7 @@ enum SecureKey: String {
     case historicalAccounts = "com.flipcash.account.list"
     case currentUserAccount = "com.flipcash.account.userAccount"
     case betaFlagsEnabled   = "com.flipcash.betaFlags.enabled"
+    case accessKeyBackups   = "com.flipcash.account.accessKeyBackups"
 
     case connectedWalletSession = "com.flipcash.wallet.connectedSession"
 }
@@ -73,6 +74,33 @@ struct SecureCodable<T> where T: Codable {
                 Keychain.delete(key.rawValue, accessGroup: group)
             }
         }
+    }
+
+    /// The stored value can't be read back, which says nothing about whether one exists.
+    struct ReadFailure: Error {}
+
+    /// Reads the value as the getter does, throwing only when the Keychain read failed; a missing
+    /// item or one that doesn't decode returns nil, so a write replaces it.
+    func load() throws -> T? {
+        if sharedGroup, let group = Keychain.sharedAccessGroup {
+            switch Keychain.read(key.rawValue, accessGroup: group) {
+            case .found(let data): return decode(data)
+            case .failed: throw ReadFailure()
+            case .notFound: break
+            }
+        }
+        switch Keychain.read(key.rawValue) {
+        case .found(let data): return decode(data)
+        case .notFound: return nil
+        case .failed: throw ReadFailure()
+        }
+    }
+
+    /// Writes `value` as the setter does, returning whether the Keychain stored it.
+    func store(_ value: T) -> Bool {
+        guard let data = encode(value) else { return false }
+        let group = sharedGroup ? Keychain.sharedAccessGroup : nil
+        return Keychain.set(data, for: key.rawValue, useSynchronization: sync, accessGroup: group)
     }
 
     private let key: SecureKey
