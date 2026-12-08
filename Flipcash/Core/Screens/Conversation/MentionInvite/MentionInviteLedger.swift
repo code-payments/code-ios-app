@@ -30,9 +30,11 @@ final class MentionInviteLedger {
         return evaluating.insert(key).inserted
     }
 
-    /// Gives `key` back after a lookup that offers nothing, so a later mention asks again.
+    /// Gives `key` back after a lookup that offers nothing, or a tray that never showed, so a later
+    /// mention asks again.
     func release(_ key: Key) {
         evaluating.remove(key)
+        prompted.remove(key)
     }
 
     /// Records that `key` was offered an invite; it is never offered again this run.

@@ -89,6 +89,12 @@ final class MentionInviteOffers {
 
     private(set) var presented: Presented?
 
+    /// Trays queued on a sheet that was dragged away, shown in a new sheet once it's gone; nil when
+    /// no sheet is leaving.
+    @ObservationIgnored private var waiting: [MentionInviteOffer]?
+    /// Counts the times the sender left the chat, so a pass that started before it shows nothing.
+    @ObservationIgnored private var visit = 0
+
     @ObservationIgnored private let services: any MentionInviteServices
     @ObservationIgnored private let ledger: MentionInviteLedger
     @ObservationIgnored private let announce: (String) -> Void
@@ -114,10 +120,14 @@ final class MentionInviteOffers {
     /// Works out who `text`, just sent in `chat`, invites, and shows a tray for each in the order typed.
     func messageSent(_ text: String, in chat: MentionInviteChat) async {
         guard chat.isGroup else { return }
+        let visit = visit
         let mentions = MentionInvite.mentions(in: text, excluding: LinkDetector.shared.webLinks(in: text))
         for mention in mentions {
-            if let offer = await offer(for: mention, in: chat) {
+            guard let offer = await offer(for: mention, in: chat) else { continue }
+            if visit == self.visit {
                 show(offer)
+            } else {
+                ledger.release(offer.key)
             }
         }
     }
@@ -164,6 +174,8 @@ final class MentionInviteOffers {
     private func show(_ offer: MentionInviteOffer) {
         if let presented {
             presented.flow.enqueue(offer)
+        } else if waiting != nil {
+            waiting?.append(offer)
         } else {
             presented = Presented(flow: TrayFlow(root: offer))
         }
@@ -177,9 +189,32 @@ final class MentionInviteOffers {
         flow.finish { presented = nil }
     }
 
-    /// Forgets the sheet once it's gone, so a later tray opens a new one instead of queueing on it.
-    func dismissed() {
+    /// Closes the current tray when the sheet is dragged away; the trays queued behind it wait for
+    /// ``dismissed()``.
+    func dragged() {
+        guard let flow = presented?.flow else { return }
+        waiting = flow.upcoming
         presented = nil
+    }
+
+    /// Drops the sheet and the trays queued on it when the sender leaves for `Add More Cash`; the
+    /// people still queued saw no tray, so a later mention offers them again.
+    func leave() {
+        let queued = (presented?.flow.upcoming ?? []) + (waiting ?? [])
+        for offer in queued {
+            ledger.release(offer.key)
+        }
+        waiting = nil
+        presented = nil
+        visit += 1
+    }
+
+    /// Shows the trays left waiting by a drag-down in a new sheet, once the old one is gone.
+    func dismissed() {
+        guard let queued = waiting else { return }
+        waiting = nil
+        guard presented == nil, let next = queued.first else { return }
+        presented = Presented(flow: TrayFlow(root: next, then: Array(queued.dropFirst())))
     }
 
     // MARK: - Free tray -

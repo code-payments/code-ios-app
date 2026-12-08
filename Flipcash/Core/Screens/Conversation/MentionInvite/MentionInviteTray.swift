@@ -16,8 +16,6 @@ struct MentionInviteTray: View {
     /// Opens `mint`'s deposit screen once the sheet is gone, for `Add More Cash`.
     let onDeposit: (PublicKey) -> Void
 
-    @Environment(\.dismiss) private var dismiss
-
     private var flow: TrayFlow<MentionInviteOffer> { presented.flow }
 
     var body: some View {
@@ -65,7 +63,7 @@ struct MentionInviteTray: View {
     }
 
     private func deposit(_ mint: PublicKey) {
-        dismiss()
+        offers.leave()
         onDeposit(mint)
     }
 }

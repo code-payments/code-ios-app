@@ -73,13 +73,16 @@ private final class FakeServices: MentionInviteServices {
     /// The DM a payment opens: set into `dms` when the payment lands.
     var dmOpenedByPayment: [UserID: ConversationID] = [:]
     var payments: [UserID: FakePayment] = [:]
+    /// Runs as each name is looked up, to act in the middle of a pass.
+    var onLookup: ((String) -> Void)?
 
     static func person(_ id: UserID, _ name: String, isOwn: Bool = false) -> MentionInvitePerson {
         MentionInvitePerson(userID: id, displayName: name, username: Username(name), profile: .empty, isOwn: isOwn)
     }
 
     func person(_ username: Username) async -> MentionInvitePerson? {
-        people[username.value]
+        onLookup?(username.value)
+        return people[username.value]
     }
 
     func membership(of user: UserID, in group: ConversationID) async -> MembershipCheck {
@@ -329,6 +332,76 @@ struct MentionInviteOffersTests {
         #expect(h.current === first)
         h.offers.finish(first)
         #expect(h.current?.typedName == "carol")
+    }
+
+    @Test("A drag-down closes only the current tray, and the next person's tray comes up")
+    func dragDownShowsNext() async throws {
+        let h = Harness()
+        try #require(await h.send("@bob and @carol"))
+        let sheet = try #require(h.offers.presented?.id)
+
+        h.offers.dragged()
+        #expect(h.offers.presented == nil)
+        h.offers.dismissed()
+
+        #expect(h.current?.typedName == "carol")
+        #expect(h.offers.presented?.id != sheet)
+        #expect(h.offers.presented?.flow.upcoming.isEmpty == true)
+        h.offers.finish(try #require(h.current))
+        #expect(await h.send("@bob again") == nil)
+    }
+
+    @Test("A drag-down of the last tray leaves no sheet")
+    func dragDownLast() async throws {
+        let h = Harness()
+        try #require(await h.send("@bob"))
+
+        h.offers.dragged()
+        h.offers.dismissed()
+
+        #expect(h.offers.presented == nil)
+        #expect(await h.send("@bob again") == nil)
+    }
+
+    @Test("A mention resolved between a drag-down and the sheet going waits for the next sheet")
+    func mentionDuringDragDown() async throws {
+        let h = Harness()
+        try #require(await h.send("@bob"))
+
+        h.offers.dragged()
+        await h.send("@carol")
+        #expect(h.offers.presented == nil)
+        h.offers.dismissed()
+
+        #expect(h.current?.typedName == "carol")
+    }
+
+    @Test("Leaving for Add More Cash drops the queued trays, and their people are offered again later")
+    func leaveReleasesQueue() async throws {
+        let h = Harness()
+        try #require(await h.send("@bob and @carol"))
+
+        h.offers.leave()
+        h.offers.dismissed()
+
+        #expect(h.offers.presented == nil)
+        #expect(await h.send("@bob again") == nil)
+        #expect(await h.send("@carol again")?.typedName == "carol")
+    }
+
+    @Test("A mention resolved after leaving for Add More Cash opens no sheet and is offered again later")
+    func mentionAfterLeave() async throws {
+        let h = Harness()
+        h.services.onLookup = { name in
+            if name == "carol" { h.offers.leave() }
+        }
+
+        try #require(await h.send("@bob and @carol") == nil)
+        #expect(h.offers.presented == nil)
+
+        h.services.onLookup = nil
+        #expect(await h.send("@bob again") == nil)
+        #expect(await h.send("@carol again")?.typedName == "carol")
     }
 
     @Test("Case 15 and 16: the link request carries whether the sender can mint")
