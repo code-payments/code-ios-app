@@ -399,7 +399,7 @@ final class SessionAuthenticator {
                 standing: { paymentRequests?.standing(of: $0, at: .now) ?? .ended },
                 orderFailed: {
                     await SessionCollectionTopUpper.orderFailed(
-                        orderID: $0, ordering: coinbase, timeout: SessionCollectionTopUpper.orderLookupTimeout
+                        orderID: $0, ordering: coinbase, timeout: SessionCollectionTopUpper.launchOrderLookupTimeout
                     )
                 },
                 onResolved: { accessKeyBackup?.topUpRecordDidResolve() }

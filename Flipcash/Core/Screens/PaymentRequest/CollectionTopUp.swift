@@ -106,6 +106,9 @@ final class SessionCollectionTopUpper: CollectionTopUpping {
     static let authorizationTimeout: Duration = .seconds(60)
     /// How long reading an order back from Coinbase may take while the pay sheet is locked.
     static let orderLookupTimeout: Duration = .seconds(15)
+    /// How long the launch check of a leftover top-up record may read its order back; the Access
+    /// Key prompt waits on it, so it is shorter than ``orderLookupTimeout``.
+    static let launchOrderLookupTimeout: Duration = .seconds(5)
 
     private let session: Session
     private let coinbaseService: CoinbaseService
