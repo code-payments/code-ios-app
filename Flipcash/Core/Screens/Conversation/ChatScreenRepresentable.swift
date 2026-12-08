@@ -145,6 +145,8 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     var onPhotosAdded: ([PhotosPickerItem], ChatPhotoPreloader<PhotosPickerItem>) -> ComposerChip.ID? = { _, _ in nil }
     /// Receives images dropped on the bar.
     var onImagesDropped: ([NSItemProvider]) -> Void = { _ in }
+    /// Fired with a text message's words once it has sent.
+    var onTextSent: (String) -> Void = { _ in }
     /// Receives images pasted into the composer's field.
     var onImagesPasted: ([NSItemProvider]) -> Void = { _ in }
     /// Mints a signed download URL for a photo in this chat. The transcript's resolver caches what it
@@ -495,6 +497,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
                 onAttachOpen: { [weak coordinator, acceptsMedia] in
                     coordinator?.openAttach(acceptsMedia: acceptsMedia)
                 },
+                onTextSent: onTextSent,
                 attachActions: attachActions,
                 onImagesDropped: { [weak coordinator] providers in
                     coordinator?.barCallbacks.onImagesDropped(providers)
