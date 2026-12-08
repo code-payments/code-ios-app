@@ -106,9 +106,10 @@ struct GroupListSearchField: View {
 /// The timing a search's chrome shares, so the bar, the field and Cancel move as one.
 enum GroupListSearchMotion {
 
-    /// The bar leaving or returning, with the field and Cancel following it: in at 0.3 s, out at
-    /// 0.22 s. Under Reduce Motion it is a short ease rather than a cut, because UIKit still slides
-    /// the bar, and a field that cut ahead of it sat under the returning title for a few frames.
+    /// The bar leaving or returning, with the field, Cancel, the list's lift and the card's fade
+    /// following it: in at 0.3 s, out at 0.22 s. Under Reduce Motion it is a short ease rather than a
+    /// cut, because UIKit still slides the bar, and a field that cut ahead of it sat under the
+    /// returning title for a few frames.
     static func animation(opening: Bool, reduceMotion: Bool) -> Animation {
         reduceMotion ? .smooth(duration: 0.2) : .spring(duration: opening ? 0.3 : 0.22, bounce: 0)
     }

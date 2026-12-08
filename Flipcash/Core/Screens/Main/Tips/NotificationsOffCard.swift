@@ -6,12 +6,12 @@
 import SwiftUI
 import FlipcashUI
 
-/// The "Notifications are off" card, shown above the chat list's search field on its cadence
-/// (spec B4).
+/// The "Notifications are off" card, shown on its cadence as the chat list's first row, above
+/// the search field's slot (spec B4).
 ///
-/// The cadence runs in `NotificationsOffCardDriver`, on a view that stays mounted: the card is
-/// removed while select mode is on and whenever the cadence hides it, so its own observers would
-/// stop with it.
+/// The cadence runs in `NotificationsOffCardDriver`, on a view that stays mounted: the card's row
+/// is removed while select mode is on, while a search shows results, and whenever the cadence
+/// hides it, so its own observers would stop with it.
 struct NotificationsOffCard: View {
 
     let model: NotificationsCardModel

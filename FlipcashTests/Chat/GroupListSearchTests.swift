@@ -447,27 +447,111 @@ struct GroupListSearchChromeTests {
 @Suite("Groups list header layout")
 struct GroupListHeaderLayoutTests {
 
-    @Test("The card and field rise with the rows until the card is out of sight, then the field pins")
-    func liftFollowsTheScrollUpToTheCard() {
-        #expect(GroupListHeaderLayout.lift(scrolled: 0, cardHeight: 96) == 0)
-        #expect(GroupListHeaderLayout.lift(scrolled: 40, cardHeight: 96) == 40)
-        #expect(GroupListHeaderLayout.lift(scrolled: 96, cardHeight: 96) == 96)
-        #expect(GroupListHeaderLayout.lift(scrolled: 500, cardHeight: 96) == 96)
+    // A card 96 pt tall, its margins included.
+    private let card: CGFloat = 96
+
+    @Test("At rest the field sits under the card and rises with the rows until it pins at the top")
+    func fieldFollowsTheScrollUntilItPins() {
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 0, cardHeight: card, lift: 0, rise: 0) == 96)
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 40, cardHeight: card, lift: 0, rise: 0) == 56)
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 96, cardHeight: card, lift: 0, rise: 0) == 0)
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 500, cardHeight: card, lift: 0, rise: 0) == 0)
     }
 
-    @Test("A pull past the top leaves the card and field where they rest")
-    func pullPastTheTopDoesNotLower() {
-        #expect(GroupListHeaderLayout.lift(scrolled: -60, cardHeight: 96) == 0)
+    @Test("A pull past the top carries the field down with the rows")
+    func pullPastTheTopLowersTheField() {
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: -60, cardHeight: card, lift: 0, rise: 0) == 156)
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: -60, cardHeight: 0, lift: 0, rise: 0) == 60)
     }
 
-    @Test("With no card, or a collapsed one, the field is pinned from the start")
+    @Test("With no card the field rests at the top")
     func noCardPinsTheField() {
-        #expect(GroupListHeaderLayout.lift(scrolled: 200, cardHeight: 0) == 0)
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 0, cardHeight: 0, lift: 0, rise: 0) == 0)
     }
 
-    @Test("The card shows whole at rest and collapses fully, height and opacity, while a search is open")
-    func cardCollapsesForASearch() {
-        #expect(GroupListHeaderLayout.cardFraction(isSearching: false) == 1)
-        #expect(GroupListHeaderLayout.cardFraction(isSearching: true) == 0)
+    @Test("A search lifts the list by the card's visible part: all of it at the top, none once it scrolled away")
+    func liftIsTheVisibleCard() {
+        #expect(GroupListHeaderLayout.lift(scrolled: 0, cardHeight: card) == 96)
+        #expect(GroupListHeaderLayout.lift(scrolled: 40, cardHeight: card) == 56)
+        #expect(GroupListHeaderLayout.lift(scrolled: 96, cardHeight: card) == 0)
+        #expect(GroupListHeaderLayout.lift(scrolled: 500, cardHeight: card) == 0)
+        #expect(GroupListHeaderLayout.lift(scrolled: -60, cardHeight: card) == 96)
+        #expect(GroupListHeaderLayout.lift(scrolled: 0, cardHeight: 0) == 0)
+    }
+
+    @Test(
+        "Through a search's rise the field stays on its slot, so the rows move with it",
+        arguments: [0, 40, 96, 300] as [CGFloat]
+    )
+    func fieldMeetsTheSlotThroughTheRise(scrolled: CGFloat) {
+        let lift = GroupListHeaderLayout.lift(scrolled: scrolled, cardHeight: card)
+        let slotAtRest = max(0, card - scrolled)
+        for rise in stride(from: 0 as CGFloat, through: 1, by: 0.125) {
+            // On screen, from the top the field docks at: the lifted list starts `lift × rise` above it,
+            // and the field is placed within the list.
+            let listTop = -lift * rise
+            let slot = listTop + slotAtRest
+            let field = listTop + GroupListHeaderLayout.fieldOffset(
+                scrolled: scrolled,
+                cardHeight: card,
+                lift: lift,
+                rise: rise
+            )
+            #expect(abs(field - slot) < 0.001)
+        }
+        // Docked: at the top of the unlifted list.
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: scrolled, cardHeight: card, lift: lift, rise: 1) == lift)
+    }
+
+    @Test("Once open the field stays docked while the results scroll under it")
+    func openFieldIgnoresTheScroll() {
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 0, cardHeight: card, lift: 0, rise: 1) == 0)
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 96, cardHeight: card, lift: 0, rise: 1) == 0)
+        #expect(GroupListHeaderLayout.fieldOffset(scrolled: 0, cardHeight: card, lift: 96, rise: 1) == 96)
+    }
+
+    @Test("Scrolling a point past the card's height stops redrawing the header")
+    func headerScrollIsCappedAtTheCard() {
+        #expect(GroupListHeaderLayout.headerScroll(40, cardHeight: card) == 40)
+        #expect(GroupListHeaderLayout.headerScroll(500, cardHeight: card) == 97)
+        #expect(GroupListHeaderLayout.headerScroll(-60, cardHeight: card) == -60)
+        #expect(GroupListHeaderLayout.headerScroll(500, cardHeight: 0) == 1)
+    }
+
+    @Test("The field is on its slot until it pins, so a drag there scrolls the list")
+    func fieldOnSlot() {
+        #expect(GroupListHeaderLayout.fieldIsOnSlot(scrolled: -40, cardHeight: card))
+        #expect(GroupListHeaderLayout.fieldIsOnSlot(scrolled: 96, cardHeight: card))
+        #expect(!GroupListHeaderLayout.fieldIsOnSlot(
+            scrolled: GroupListHeaderLayout.headerScroll(500, cardHeight: card),
+            cardHeight: card
+        ))
+        #expect(GroupListHeaderLayout.fieldIsOnSlot(scrolled: 0, cardHeight: 0))
+        // A list that has just laid out sits a fraction of a point down.
+        #expect(GroupListHeaderLayout.fieldIsOnSlot(
+            scrolled: GroupListHeaderLayout.headerScroll(0.034, cardHeight: 0),
+            cardHeight: 0
+        ))
+        #expect(!GroupListHeaderLayout.fieldIsOnSlot(
+            scrolled: GroupListHeaderLayout.headerScroll(500, cardHeight: 0),
+            cardHeight: 0
+        ))
+    }
+
+    @Test("A list a fraction of a point past its top is still at the top")
+    func listAtTop() {
+        // Seen at launch: the card's row arrived while the list sat 0.034 pt down, before the
+        // card was measured.
+        #expect(GroupListHeaderLayout.isAtTop(GroupListHeaderLayout.headerScroll(0.034, cardHeight: 0)))
+        #expect(GroupListHeaderLayout.isAtTop(-40))
+        #expect(!GroupListHeaderLayout.isAtTop(GroupListHeaderLayout.headerScroll(88, cardHeight: 0)))
+        #expect(!GroupListHeaderLayout.isAtTop(40))
+    }
+
+    @Test("VoiceOver skips the card once it has scrolled out of sight")
+    func cardOutOfSight() {
+        #expect(!GroupListHeaderLayout.cardIsOutOfSight(scrolled: 40, cardHeight: card))
+        #expect(GroupListHeaderLayout.cardIsOutOfSight(scrolled: 96, cardHeight: card))
+        #expect(!GroupListHeaderLayout.cardIsOutOfSight(scrolled: 500, cardHeight: 0))
     }
 }
