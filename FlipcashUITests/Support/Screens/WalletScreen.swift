@@ -5,8 +5,9 @@
 
 import XCTest
 
-/// Page object for the Wallet tab: the balance header, the deck of per-currency
-/// bill cards, and the tile shortcuts below the recent activity.
+/// Page object for the Money tab: the balance header, the deck of per-currency
+/// bill cards, and the currencies screen behind "N currencies", whose tiles sit
+/// below its deck.
 @MainActor
 struct WalletScreen {
 
@@ -53,13 +54,16 @@ struct WalletScreen {
     /// wallet's own stack.
     var withdrawMoneyTile: XCUIElement { app.buttons["wallet-tile-withdraw-money"] }
 
-    /// The "Currency Leaderboard" tile, which pushes the leaderboard onto the
-    /// wallet's own stack — v1 opened it as a sheet off the scanner.
+    /// "N currencies" under the balance, which pushes the currencies screen.
+    var currenciesButton: XCUIElement { app.buttons["money-currencies-button"] }
+
+    /// The "Currency Leaderboard" tile on the currencies screen, which pushes the
+    /// leaderboard onto the Money stack — v1 opened it as a sheet off the scanner.
     var discoverCurrenciesTile: XCUIElement { app.buttons["wallet-tile-discover-currencies"] }
 
-    /// The "Create Your Own Currency" tile, which pushes the creation summary directly.
-    /// It replaces Discover's promo card, which the tab-bar UI hides
-    /// (`CurrencyDiscoveryScreen.hidesPromo`).
+    /// The "Create Your Own Currency" tile on the currencies screen, which pushes
+    /// the creation summary directly. It replaces Discover's promo card, which the
+    /// tab-bar UI hides (`CurrencyDiscoveryScreen.hidesPromo`).
     var createCurrencyTile: XCUIElement { app.buttons["wallet-tile-create-currency"] }
 
     // MARK: - Actions
@@ -85,11 +89,27 @@ struct WalletScreen {
         testCase.scrollUpToAndTap(withdrawMoneyTile, in: scrollView)
     }
 
+    /// Opens the currencies screen from "N currencies", the screen the
+    /// currency tiles sit on.
+    func openCurrencies(from testCase: BaseUITestCase) {
+        testCase.waitAndTap(currenciesButton)
+        XCTAssertTrue(
+            app.navigationBars["Currencies"].waitForExistence(timeout: 10),
+            "Expected the Currencies screen after tapping N currencies"
+        )
+    }
+
+    /// Opens the currencies screen, then scrolls the "Currency Leaderboard"
+    /// tile below its deck into view and taps it.
     func tapDiscoverCurrenciesTile(from testCase: BaseUITestCase) {
+        openCurrencies(from: testCase)
         testCase.scrollUpToAndTap(discoverCurrenciesTile, in: scrollView)
     }
 
+    /// Opens the currencies screen, then scrolls the "Create Your Own Currency"
+    /// tile below its deck into view and taps it.
     func tapCreateCurrencyTile(from testCase: BaseUITestCase) {
+        openCurrencies(from: testCase)
         testCase.scrollUpToAndTap(createCurrencyTile, in: scrollView)
     }
 

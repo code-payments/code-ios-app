@@ -258,6 +258,7 @@ extension BetaFlags {
         case enableCoinbase
         case chatCashBill
         case leftAlignedTabBar
+        case currencySettingsRows
         #if DEBUG
         case forceOnrampOff
         #endif
@@ -276,6 +277,8 @@ extension BetaFlags {
                 return "Chat Cash Bill"
             case .leftAlignedTabBar:
                 return "Left-Aligned Tab Bar"
+            case .currencySettingsRows:
+                return "Currencies in Settings"
             #if DEBUG
             case .forceOnrampOff:
                 return "Force Onramp Off"
@@ -293,6 +296,8 @@ extension BetaFlags {
                 return "Show the bill when someone sends you cash in the chat you have open."
             case .leftAlignedTabBar:
                 return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center."
+            case .currencySettingsRows:
+                return "If enabled, Settings lists Create Your Own Currency and Currency Leaderboard, which otherwise open only from the Currencies screen."
             #if DEBUG
             case .forceOnrampOff:
                 return "Debug builds only. If enabled, Apple Pay through Coinbase is never offered, even with Enable Coinbase on, so the USDC deposit paths show."
@@ -307,6 +312,7 @@ extension BetaFlags {
             case .enableCoinbase: return .developer
             case .chatCashBill:   return .publicBeta
             case .leftAlignedTabBar: return .developer
+            case .currencySettingsRows: return .developer
             #if DEBUG
             case .forceOnrampOff: return .developer
             #endif
@@ -321,6 +327,7 @@ extension BetaFlags {
             case .enableCoinbase: return false
             case .chatCashBill:   return true
             case .leftAlignedTabBar: return false
+            case .currencySettingsRows: return false
             #if DEBUG
             case .forceOnrampOff: return false
             #endif
