@@ -467,8 +467,8 @@ struct TipConversationsScreen: View {
         moveSearchChrome(open: true, focusOnArrival: true)
     }
 
-    /// Cancel: the chrome starts back in the same frame the list replaces the results, rather than
-    /// when the keyboard reports the field unfocused a few frames later.
+    /// Cancel: the chrome starts back in the same frame the list replaces the results; the keyboard
+    /// goes down when the close lands.
     private func cancelSearch() {
         search.end()
         moveSearchChrome(open: false)

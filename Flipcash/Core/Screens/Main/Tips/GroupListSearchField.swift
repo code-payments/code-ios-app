@@ -15,7 +15,7 @@ struct GroupListSearchField: View {
     @Binding var query: String
     /// Whether the field has the keyboard.
     var isFocused: FocusState<Bool>.Binding
-    /// Whether a search is open (the field focused or holding a query), which shows Cancel.
+    /// Whether a search is open, which shows Cancel; it stays open with the keyboard down.
     let isSearching: Bool
     /// Starts a search from a tap on the field while none is open.
     let onBegin: () -> Void
