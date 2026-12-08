@@ -25,7 +25,9 @@ public enum NotificationPresentationDecision: Equatable, Sendable {
     public var options: UNNotificationPresentationOptions {
         switch self {
         case .present:
-            return [.badge, .list, .sound, .banner]
+            // No `.badge`: it would apply the payload's `aps.badge` while the app is open, and the
+            // app clears the badge whenever it is active.
+            return [.list, .sound, .banner]
         case .suppressedMuted, .suppressedOpenConversation, .suppressedArchived:
             return []
         }
