@@ -9,6 +9,7 @@ import Testing
 import UIKit
 import SwiftUI
 import SnapshotTesting
+import Kingfisher
 @testable import FlipcashCore
 @testable import Flipcash
 @testable import FlipcashUI
@@ -111,6 +112,12 @@ struct LargeTextSnapshotTests {
             in: MentionInviteChat(id: MentionInviteSandbox.group, isGroup: true, canInvite: true)
         )
         let presented = try #require(offers.presented)
+        // The chip's icon comes from the network, so a cached disc stands in for it.
+        let icon = UIGraphicsImageRenderer(size: CGSize(width: 72, height: 72)).image { context in
+            UIColor.systemGreen.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 0, y: 0, width: 72, height: 72))
+        }
+        ImageCache.default.memoryStorage.store(value: icon, forKey: MentionInviteSandbox.usdfIconURL.absoluteString)
         LargeTextSnapshot.assert(
             MentionInviteTray(offers: offers, presented: presented, onDeposit: { _ in }),
             named: "mention-invite-\(scenarioName)", size: size
