@@ -432,6 +432,10 @@ private class NotificationDelegate: NSObject, @preconcurrency UNUserNotification
             NotificationCenter.default.post(name: .pushNotificationWillPresent, object: nil)
         }
 
+        // The app is in the foreground, so the user is looking at it: keep the icon badge at 0
+        // instead of leaving a count that visibly drops when they leave.
+        try? await center.setBadgeCount(0)
+
         // Stay silent for a muted chat and for the conversation the user is already reading; other
         // chats and every non-chat push still present normally. Everything above this point has
         // already run — the push is stored and counted either way, only the banner is withheld.
