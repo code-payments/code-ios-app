@@ -3,7 +3,7 @@ name: release
 description: Use when the user wants to cut a release, ship a version, prepare for release, or invokes /release
 disable-model-invocation: true
 argument-hint: [hotfix]
-allowed-tools: Bash(git log *), Bash(git checkout *), Bash(git tag *), Bash(git push *), Bash(git cherry-pick *), Bash(git add *), Bash(git commit *), Bash(git describe *), Bash(date *), Bash(xcodebuild *), Bash(gh *), Bash(fastlane *), Read, Edit, Agent, Grep
+allowed-tools: Bash(git log *), Bash(git checkout *), Bash(git tag *), Bash(git push *), Bash(git cherry-pick *), Bash(git add *), Bash(git commit *), Bash(git describe *), Bash(git rev-parse *), Bash(date *), Bash(xcodebuild *), Bash(./Scripts/test.sh *), Bash(gh *), Bash(fastlane *), Read, Edit, Agent, Grep
 ---
 
 # Release
@@ -107,66 +107,61 @@ git log {base-tag}..HEAD --format="- %s" --no-merges
 
 Display for sanity check.
 
-### 6. Run all tests
-```bash
-set -o pipefail
-xcodebuild test -scheme Flipcash \
-  -destination 'platform=iOS Simulator,name=iPhone 17' \
-  -testPlan AllTargets 2>&1 | xcsift -f toon
-```
-The `AllTargets` test plan already includes UI tests. Do NOT run UI tests separately.
+### 6. Verify CI gates (normal release)
 
-**Any `AllTargets` failure → STOP.** This is the release gate.
-
-The gate is xcodebuild's exit status, not xcsift's summary. The
-plan retries a failing test up to three times, and xcsift's `status` and `failed_tests` count first
-attempts: a test listed under both `failed_tests` and `flaky_tests` passed on retry, and xcodebuild
-exits 0. Report those as flaky, not as a stop.
-
-### 6a. Thread Sanitizer
+For a **normal release off `origin/main`**, unit tests (`FlipcashTests` + `FlipcashCoreTests`) and Thread Sanitizer (`Sanitizers`) already run on GitHub Actions on every push to `main`. Verify both are green on the exact `origin/main` SHA instead of re-running them locally:
 
 ```bash
-xcodebuild test -scheme Flipcash \
-  -destination 'platform=iOS Simulator,name=iPhone 17' \
-  -testPlan Sanitizers > /tmp/sanitizers.log 2>&1; echo "exit=$?"
+MAIN_SHA=$(git rev-parse origin/main)
+gh run list --workflow vectors.yml --commit "$MAIN_SHA" --json status,conclusion,url,displayTitle
+gh run list --workflow sanitizers.yml --commit "$MAIN_SHA" --json status,conclusion,url,displayTitle
 ```
 
-The greps below need the raw log, so it goes to a file instead of the conversation.
+- **Both workflows report `status: "completed"` and `conclusion: "success"`** → proceed to step 7. Only `FlipcashUITests` (which needs local `secrets.local.xcconfig`) runs locally, and it runs in **step 9b** in parallel while Xcode Cloud builds the tag.
+- **Either workflow failed** → **STOP.** Fix on `main` before cutting the release.
+- **Either workflow is still `in_progress` / `queued`** → tell the user and either wait for it to finish or ask if they want to run that gate locally instead.
+- **No `sanitizers.yml` run exists for `$MAIN_SHA`** (e.g. before the workflow has run on `main`) → mark TSan as needing a local run in step 9b.
 
-`Sanitizers` covers `FlipcashTests` + `FlipcashCoreTests` only; TSan cannot run against the UI
-tests.
+For a **hotfix** (commits cherry-picked onto `release/flipcash-*`, not covered by `main` CI), skip this check — both `AllTargets` and `Sanitizers` run locally in step 9b (or run them here before pushing if the user prefers).
 
-**Any failure → STOP.** The plan must exit 0. This is a release gate, the same as step 6.
+### 6a. Local test-gate reference (used in step 9b)
 
-Report the outcome with three counts, which say what kind of failure you are looking at:
+When running local gates in step 9b:
 
-```bash
-grep -c 'WARNING: ThreadSanitizer: data race' /tmp/sanitizers.log   # A: races reported
-grep -c ' failed on ' /tmp/sanitizers.log                           # B: tests reported failed
-grep -c 'recorded an issue' /tmp/sanitizers.log                     # C: Swift Testing issues
-```
-
-- **A > 0** — a data race, the finding this step exists for. Triage before shipping.
-- **B > 0 or C > 0** — a test failed. Fix it or exclude it deliberately; don't wave it through.
-- **All three 0 but a non-zero exit** — nothing failed on its own merits, so the host died instead.
-  Count host pids; more than one means the runner restarted mid-run:
-
+- **Normal release (CI green):** UI tests only, on this checkout's isolated simulator (avoids `installcoordinationd` collisions on shared `iPhone 17`):
   ```bash
-  grep -oE 'iPhone 17 - Flipcash \([0-9]+\)' /tmp/sanitizers.log | sort -u
+  ./Scripts/test.sh FlipcashUITests
   ```
+- **Hotfix (or `vectors.yml` not green):** full `AllTargets` suite (`FlipcashTests` + `FlipcashCoreTests` + `FlipcashUITests` — do NOT run UI tests separately):
+  ```bash
+  set -o pipefail
+  xcodebuild test -scheme Flipcash \
+    -destination 'platform=iOS Simulator,name=iPhone 17' \
+    -testPlan AllTargets 2>&1 | xcsift -f toon
+  ```
+  The gate is xcodebuild's exit status, not xcsift's summary. The plan retries a failing test up to three times, and xcsift's `status` and `failed_tests` count first attempts: a test listed under both `failed_tests` and `flaky_tests` passed on retry, and xcodebuild exits 0. Report those as flaky, not as a stop.
+- **Hotfix (or `sanitizers.yml` missing/not green):** Thread Sanitizer (`FlipcashTests` + `FlipcashCoreTests` only; TSan cannot run against UI tests):
+  ```bash
+  xcodebuild test -scheme Flipcash \
+    -destination 'platform=iOS Simulator,name=iPhone 17' \
+    -testPlan Sanitizers > /tmp/sanitizers.log 2>&1; echo "exit=$?"
+  ```
+  The greps below need the raw log, so it goes to a file instead of the conversation. Report the outcome with three counts, which say what kind of failure you are looking at:
+  ```bash
+  grep -c 'WARNING: ThreadSanitizer: data race' /tmp/sanitizers.log   # A: races reported
+  grep -c ' failed on ' /tmp/sanitizers.log                           # B: tests reported failed
+  grep -c 'recorded an issue' /tmp/sanitizers.log                     # C: Swift Testing issues
+  ```
+  - **A > 0** — a data race, the finding this step exists for. Triage before shipping.
+  - **B > 0 or C > 0** — a test failed. Fix it or exclude it deliberately; don't wave it through.
+  - **All three 0 but a non-zero exit** — nothing failed on its own merits, so the host died instead. Count host pids; more than one means the runner restarted mid-run:
+    ```bash
+    grep -oE 'iPhone 17 - Flipcash \([0-9]+\)' /tmp/sanitizers.log | sort -u
+    ```
+    That is the TSan runtime abort described in `.claude/plans/2026-08-25-tsan-ui-test-crash.md` coming back. Its signature is a large `B` where every failure sits at `(0.000 seconds)` — casualties xcodebuild marked as failed because they were in flight when the host went down. Still a STOP: keep the log and reopen that plan doc.
+  - `B` covers `FlipcashTests` (streamed through the XCTest bridge, which never prints `recorded an issue`); `C` covers `FlipcashCoreTests` (Swift Testing's own reporter). Don't substitute `grep 'error:'` for either — parameterized test names contain `error:expected:`.
 
-  That is the TSan runtime abort described in
-  `.claude/plans/2026-08-25-tsan-ui-test-crash.md` coming back. It was last seen on 2026-08-25 and
-  gone by 2026-09-22. Its signature is a large `B` where every failure sits at `(0.000 seconds)` —
-  casualties xcodebuild marked as failed because they were in flight when the host went down.
-  Still a STOP: keep the log and reopen that plan doc.
-
-B is the count that matters for `FlipcashTests`. xcodebuild streams that target through the XCTest
-bridge (`Test case '<name>' failed on '<device>' (15.475 seconds)`), which never prints `recorded
-an issue` even though the target is Swift Testing throughout — a 2026-09-22 run with two genuine
-failures read `C = 0`. C covers `FlipcashCoreTests`, which emits Swift Testing's own reporter
-output instead. Neither is redundant, and don't substitute `grep 'error:'` for either: several
-parameterized test names contain the literal `error:expected:`, and they match while passing.
+**Any local test gate failure → STOP before Phase 3.** Do not submit to App Review until fixed.
 
 ### 7. Generate changelog
 Use the Agent tool with `model: "haiku"`. Pass the commit list with this prompt:
@@ -238,9 +233,18 @@ gh pr create --base main --title "chore: bump version to {next-cycle}" --body "<
 
 The PR sits open for the user to merge whenever — it's a precondition the next /release will need.
 
+### 9b. Run local test gates while Xcode Cloud builds
+
+Xcode Cloud is now compiling the tagged build (15–30+ min). Use that window to run the remaining local gates from step 6a on the tagged commit (checkout `release/flipcash-{NEXT}` first if step 9a switched back to `chore/bump-version-*`):
+
+- **Normal release (with green `vectors.yml` + `sanitizers.yml`):** run `./Scripts/test.sh FlipcashUITests`.
+- **Hotfix (or any missing/unverified CI gate):** run `AllTargets` and/or `Sanitizers` as detailed in step 6a.
+
+Report the result before handing off to the Dogfooding Gate. **Any failure → STOP** — do not proceed to Phase 3 (`fastlane release`); fix on the release branch and re-tag if needed.
+
 ## STOP — Dogfooding Gate
 
-**Do NOT submit to App Review or draft the GitHub release until the user explicitly confirms on-device testing.** Confirming triggers the App Store submission — the next step is irreversible from here (it goes to Apple), so wait for an explicit go-ahead.
+**Do NOT submit to App Review or draft the GitHub release until both (a) all CI and local test gates are green and (b) the user explicitly confirms on-device testing.** Confirming triggers the App Store submission — the next step is irreversible from here (it goes to Apple), so wait for an explicit go-ahead.
 
 ```
 Branch and tag pushed — TestFlight build should be on its way.
