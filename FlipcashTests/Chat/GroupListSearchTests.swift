@@ -391,4 +391,43 @@ struct GroupListSearchChromeTests {
         chrome.setHidesBar(false)
         #expect(chrome.topInset == 80)
     }
+
+    @Test("Opening fades the header items out, and they return only when the close lands")
+    func headerItemsReturnOnCloseLanding() {
+        let chrome = GroupListSearchChrome()
+        _ = chrome.beginMove(opening: true)
+        #expect(chrome.hidesHeaderItems)
+
+        let close = chrome.beginMove(opening: false)
+        #expect(chrome.hidesHeaderItems)
+
+        #expect(chrome.finishClose(close))
+        #expect(chrome.hidesHeaderItems == false)
+    }
+
+    @Test("Ending a search while the open is still moving drops the open's focus on landing")
+    func endDuringOpenDropsTheFocus() {
+        let chrome = GroupListSearchChrome()
+        let open = chrome.beginMove(opening: true)
+
+        // A row tapped mid-open: the screen ends the search before the open lands.
+        chrome.cancelPendingMoves()
+        let close = chrome.beginMove(opening: false)
+
+        #expect(chrome.isLatestMove(open) == false)
+        #expect(chrome.finishClose(close))
+        #expect(chrome.hidesHeaderItems == false)
+    }
+
+    @Test("A close replaced by a new open leaves the header items hidden when it lands")
+    func staleCloseKeepsHeaderItemsHidden() {
+        let chrome = GroupListSearchChrome()
+        _ = chrome.beginMove(opening: true)
+        let close = chrome.beginMove(opening: false)
+        let reopen = chrome.beginMove(opening: true)
+
+        #expect(chrome.finishClose(close) == false)
+        #expect(chrome.hidesHeaderItems)
+        #expect(chrome.isLatestMove(reopen))
+    }
 }

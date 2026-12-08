@@ -246,8 +246,39 @@ final class GroupListSearchChrome {
     private(set) var hidesBar = false
     /// The top inset the list lays out from, nil until first measured.
     private(set) var topInset: CGFloat?
+    /// Whether the title and New group button are faded out. Lags the bar on the way back, so they
+    /// appear once it has landed rather than riding it in over the status bar.
+    private(set) var hidesHeaderItems = false
     /// The live top inset last seen with the bar shown (false) and hidden (true).
     private var measured: [Bool: CGFloat] = [:]
+    /// Counts moves, so a move's completion acts only while no later move or end has replaced it.
+    private var latestMove = 0
+
+    /// Starts a move to or from the docked top, fading the header items out when opening. Returns the
+    /// move's token for its completion.
+    func beginMove(opening: Bool) -> Int {
+        latestMove += 1
+        if opening { hidesHeaderItems = true }
+        return latestMove
+    }
+
+    /// Whether the move with `token` is still the latest, so its completion should act.
+    func isLatestMove(_ token: Int) -> Bool {
+        token == latestMove
+    }
+
+    /// Lands a close: brings the header items back if the move with `token` is still the latest.
+    /// Returns whether it was.
+    func finishClose(_ token: Int) -> Bool {
+        guard isLatestMove(token) else { return false }
+        hidesHeaderItems = false
+        return true
+    }
+
+    /// Drops every pending completion, so an open still moving won't focus the field when it lands.
+    func cancelPendingMoves() {
+        latestMove += 1
+    }
 
     /// Shows or hides the bar, moving the top in the same change when the inset there is known.
     func setHidesBar(_ hides: Bool) {

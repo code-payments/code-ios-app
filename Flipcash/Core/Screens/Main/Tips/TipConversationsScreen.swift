@@ -41,11 +41,6 @@ struct TipConversationsScreen: View {
     private var isSearching: Bool { isSearchFocused || !search.query.isEmpty }
     /// The bar and the list's top for a search, moved together inside one animation.
     @State private var searchChrome = GroupListSearchChrome()
-    /// Whether the title and New group button are faded out. Lags the bar on the way back, so they
-    /// appear once it has landed rather than riding it in over the status bar.
-    @State private var headerItemsHidden = false
-    /// Counts chrome moves, so a move's completion acts only while no later move or end has replaced it.
-    @State private var chromeMove = 0
 
     /// The projection once per body pass: rows, the Archived row and the badge agree.
     private var projection: ChatListProjection<ConversationID> {
@@ -211,7 +206,7 @@ struct TipConversationsScreen: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
-                    .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting || headerItemsHidden)
+                    .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting || searchChrome.hidesHeaderItems)
                     .reportsShellTitleShown(for: .chat)
                     .scrollDismissesKeyboard(.immediately)
                     // With the tab bar on a side edge nothing sits along the bottom, and the blur
@@ -378,7 +373,7 @@ struct TipConversationsScreen: View {
             title: "Groups",
             accessibilityIdentifier: "chat-list-title",
             barHeight: barHeight,
-            isHidden: headerItemsHidden,
+            isHidden: searchChrome.hidesHeaderItems,
             hidingAnimation: headerFade
         )
             .opacity(isSelecting ? 0 : 1)
@@ -456,12 +451,12 @@ struct TipConversationsScreen: View {
         } outgoing: { _ in
             ShellProfileAvatar()
         }
-        .shellChromeHidden(headerItemsHidden, animation: headerFade)
+        .shellChromeHidden(searchChrome.hidesHeaderItems, animation: headerFade)
     }
 
     /// The header items' fade for the way they are heading.
     private var headerFade: Animation {
-        GroupListSearchMotion.headerFade(hiding: headerItemsHidden)
+        GroupListSearchMotion.headerFade(hiding: searchChrome.hidesHeaderItems)
     }
 
     // MARK: - Search -
@@ -493,22 +488,19 @@ struct TipConversationsScreen: View {
             if open, focusOnArrival { isSearchFocused = true }
             return
         }
-        chromeMove += 1
-        let thisMove = chromeMove
+        let thisMove = searchChrome.beginMove(opening: open)
         let move = GroupListSearchMotion.animation(opening: open, reduceMotion: reduceMotion)
         if open {
-            headerItemsHidden = true
             withAnimation(move) {
                 searchChrome.setHidesBar(true)
             } completion: {
-                if focusOnArrival, chromeMove == thisMove { isSearchFocused = true }
+                if focusOnArrival, searchChrome.isLatestMove(thisMove) { isSearchFocused = true }
             }
         } else {
             withAnimation(move, completionCriteria: .removed) {
                 searchChrome.setHidesBar(false)
             } completion: {
-                guard chromeMove == thisMove else { return }
-                headerItemsHidden = false
+                guard searchChrome.finishClose(thisMove) else { return }
                 isSearchFocused = false
                 // Keys typed while the field was closing go with it, or they'd hold a query with no Cancel.
                 search.end()
@@ -519,7 +511,7 @@ struct TipConversationsScreen: View {
     /// Closes the search: clears the query and puts the keyboard down, including a search whose
     /// open is still moving and has not focused the field yet.
     private func endSearch() {
-        chromeMove += 1
+        searchChrome.cancelPendingMoves()
         isSearchFocused = false
         search.end()
         moveSearchChrome(open: false)
