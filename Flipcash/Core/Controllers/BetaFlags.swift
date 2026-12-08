@@ -260,6 +260,7 @@ extension BetaFlags {
         case leftAlignedTabBar
         case shortNotificationsCardCadence
         case treatAccessKeyBackupAsFunded
+        case currencySettingsRows
         #if DEBUG
         case forceOnrampOff
         #endif
@@ -282,6 +283,8 @@ extension BetaFlags {
                 return "Short Notifications Card Cadence"
             case .treatAccessKeyBackupAsFunded:
                 return "Treat Access Key Backup as Funded"
+            case .currencySettingsRows:
+                return "Currencies in Settings"
             #if DEBUG
             case .forceOnrampOff:
                 return "Force Onramp Off"
@@ -303,6 +306,8 @@ extension BetaFlags {
                 return "If enabled, the Notifications are off card waits 3 minutes after a denial and 7 minutes after a dismissal, instead of 3 and 7 days."
             case .treatAccessKeyBackupAsFunded:
                 return "When enabled, the Access Key backup prompt counts this account as funded, so it can be checked without a balance."
+            case .currencySettingsRows:
+                return "If enabled, Settings lists Create Your Own Currency and Currency Leaderboard, which otherwise open only from the Currencies screen."
             #if DEBUG
             case .forceOnrampOff:
                 return "Debug builds only. If enabled, Apple Pay through Coinbase is never offered, even with Enable Coinbase on, so the USDC deposit paths show."
@@ -319,6 +324,7 @@ extension BetaFlags {
             case .leftAlignedTabBar: return .developer
             case .shortNotificationsCardCadence: return .developer
             case .treatAccessKeyBackupAsFunded: return .developer
+            case .currencySettingsRows: return .developer
             #if DEBUG
             case .forceOnrampOff: return .developer
             #endif
@@ -335,6 +341,7 @@ extension BetaFlags {
             case .leftAlignedTabBar: return false
             case .shortNotificationsCardCadence: return false
             case .treatAccessKeyBackupAsFunded: return false
+            case .currencySettingsRows: return false
             #if DEBUG
             case .forceOnrampOff: return false
             #endif

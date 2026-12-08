@@ -5,9 +5,9 @@
 
 import XCTest
 
-/// Covers the two currency-discovery tiles on the Wallet tab: Currency
-/// Leaderboard opens the leaderboard, and Create Your Own Currency opens the
-/// creation summary.
+/// Covers the two currency-discovery tiles on the currencies screen, behind
+/// "N currencies" on Money: Currency Leaderboard opens the leaderboard, and
+/// Create Your Own Currency opens the creation summary.
 ///
 /// The v1 pair was one route — Discover, opened as a sheet off the scanner, with
 /// currency creation reached from the promo card at the top of its list. The
@@ -16,10 +16,9 @@ import XCTest
 /// side rather than one through the other.
 ///
 /// **Fixture.** Needs the standing `FLIPCASH_UI_TEST_ACCESS_KEY` account rather
-/// than a fresh one: `WalletScreen` draws the tiles only when
-/// `session.hasEverAddedMoney()` is true, and gives an unfunded account the
-/// Add Money row in their place. The test only navigates, so it leaves the
-/// account untouched.
+/// than a fresh one: the currencies screen draws the tiles below its deck, and
+/// an account holding no currency gets the empty message instead. The test only
+/// navigates, so it leaves the account untouched.
 final class DiscoverCurrenciesSmokeTests: BaseUITestCase {
 
     override var requiresAuthentication: Bool { true }
@@ -46,12 +45,15 @@ final class DiscoverCurrenciesSmokeTests: BaseUITestCase {
         )
 
         // MARK: Create Your Own Currency → the creation summary.
-        // Discover is a push onto the wallet's stack, so back out to the tab
-        // root; the tab bar is hidden while the stack is non-empty.
+        // Discover is pushed over the currencies screen, so back lands there,
+        // with the other tile below the deck.
         waitAndTap(app.navigationBars.buttons.firstMatch)
-        assertMainScreenReached(timeout: 15, "Expected the Wallet root after leaving Discover")
+        XCTAssertTrue(
+            app.navigationBars["Currencies"].waitForExistence(timeout: 15),
+            "Expected the Currencies screen after leaving Discover"
+        )
 
-        wallet.tapCreateCurrencyTile(from: self)
+        scrollUpToAndTap(wallet.createCurrencyTile, in: wallet.scrollView)
         XCTAssertTrue(
             app.navigationBars["Create Your Currency"].waitForExistence(timeout: 10),
             "Expected the Create Your Currency summary after tapping its tile"

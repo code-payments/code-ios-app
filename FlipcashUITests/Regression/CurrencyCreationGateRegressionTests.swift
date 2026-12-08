@@ -30,7 +30,7 @@ final class CurrencyCreationGateRegressionTests: BaseUITestCase {
         let wallet = WalletScreen(app: app)
         let addMoney = AddMoneyStartScreen(app: app)
 
-        // Wallet → Create a Currency → Create Your Currency summary.
+        // Money → N currencies → Create Your Own Currency → Create Your Currency summary.
         wallet.open(from: self)
         wallet.tapCreateCurrencyTile(from: self)
         XCTAssertTrue(
