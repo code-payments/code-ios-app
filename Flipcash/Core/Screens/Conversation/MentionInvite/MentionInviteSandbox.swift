@@ -95,6 +95,9 @@ struct MentionInviteSandbox: View {
     }
 
     static let group = ConversationID(data: Data(repeating: 1, count: 32))
+
+    /// The icon the server gives USDF, so the sandbox's balance looks like a real one.
+    static let usdfIconURL = URL(string: "https://currency-assets.flipcash-infra.net/5AMAA9JV9H97YYVxx8F6FsCMmTwXSuTTQneiup4RYAUQ/icon.png")!
 }
 
 /// Fake services for one sandbox scenario; the large-text snapshots draw the trays over them too.
@@ -205,13 +208,13 @@ private final class MentionInviteSandboxPayment: MentionInvitePaying {
         let stored = try! StoredBalance(
             quarks: quarks,
             symbol: "USDF",
-            name: "USDF Coin",
+            name: "Dollars",
             supplyFromBonding: nil,
             sellFeeBps: nil,
             mint: .usdf,
             vmAuthority: nil,
             updatedAt: Date(),
-            imageURL: nil,
+            imageURL: MentionInviteSandbox.usdfIconURL,
             costBasis: 0
         )
         return ExchangedBalance(

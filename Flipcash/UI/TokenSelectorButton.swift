@@ -13,6 +13,8 @@ struct TokenSelectorButton: View {
 
     let selectedBalance: ExchangedBalance?
     var showsChevron: Bool = true
+    /// Replaces the currency's own name; nil shows the name it carries.
+    var name: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -20,7 +22,7 @@ struct TokenSelectorButton: View {
             HStack {
                 CurrencyLabel(
                     imageURL: selectedBalance?.stored.imageURL,
-                    name: selectedBalance?.stored.name ?? "",
+                    name: name ?? selectedBalance?.stored.name ?? "",
                     amount: nil
                 )
 
