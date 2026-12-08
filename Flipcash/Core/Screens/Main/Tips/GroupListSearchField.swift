@@ -112,9 +112,9 @@ enum GroupListSearchMotion {
         reduceMotion ? .smooth(duration: 0.2) : .spring(duration: opening ? 0.3 : 0.22, bounce: 0)
     }
 
-    /// The title and New group button fading: out from the tap as the bar leaves, and back in once
-    /// it has landed, rather than riding the bar across the status bar.
-    static func headerFade(hiding: Bool) -> Animation {
-        .smooth(duration: hiding ? 0.15 : 0.2)
+    /// The title and New group button: a fade out from the tap, so the leaving bar doesn't carry them
+    /// over the status bar, and no animation back, so they return drawn in the bar as it slides in.
+    static func headerFade(hiding: Bool) -> Animation? {
+        hiding ? .smooth(duration: 0.15) : nil
     }
 }

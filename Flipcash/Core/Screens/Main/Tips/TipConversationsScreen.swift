@@ -455,7 +455,7 @@ struct TipConversationsScreen: View {
     }
 
     /// The header items' fade for the way they are heading.
-    private var headerFade: Animation {
+    private var headerFade: Animation? {
         GroupListSearchMotion.headerFade(hiding: searchChrome.hidesHeaderItems)
     }
 
@@ -482,7 +482,7 @@ struct TipConversationsScreen: View {
     }
 
     /// Moves the bar and the field to or from the search's docked top. The header items fade out as
-    /// the move starts, and fade back in once the bar has landed.
+    /// the open starts, and come back with the bar on the close.
     private func moveSearchChrome(open: Bool, focusOnArrival: Bool = false) {
         guard searchChrome.hidesBar != open else {
             if open, focusOnArrival { isSearchFocused = true }
@@ -500,7 +500,7 @@ struct TipConversationsScreen: View {
             withAnimation(move, completionCriteria: .removed) {
                 searchChrome.setHidesBar(false)
             } completion: {
-                guard searchChrome.finishClose(thisMove) else { return }
+                guard searchChrome.isLatestMove(thisMove) else { return }
                 isSearchFocused = false
                 // Keys typed while the field was closing go with it, or they'd hold a query with no Cancel.
                 search.end()
