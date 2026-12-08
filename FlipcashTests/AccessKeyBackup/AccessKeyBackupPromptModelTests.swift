@@ -76,6 +76,9 @@ struct AccessKeyBackupPromptModelTests {
         }
     }
 
+    private static let deniedSubtitle = "Please allow Flipcash access to Photos in Settings to save your Access Key, or close this dialog and take a screenshot."
+    private static let settingsOnlySubtitle = "Please allow Flipcash access to Photos in Settings in order to save your Access Key."
+
     /// Gives a resumed task enough turns to reach its next suspension point.
     private func settle() async {
         for _ in 0..<50 { await Task.yield() }
@@ -129,6 +132,7 @@ struct AccessKeyBackupPromptModelTests {
 
         await model.saveTapped()
         #expect(model.dialogItem?.title == "Failed to Save")
+        #expect(model.dialogItem?.subtitle == Self.deniedSubtitle)
         #expect(!model.showsScreenshotLink)
         #expect(fake.requests == 1)
     }
@@ -316,6 +320,7 @@ struct AccessKeyBackupPromptModelTests {
         let model = fake.model()
         await model.saveTapped()
         #expect(model.dialogItem?.title == "Failed to Save")
+        #expect(model.dialogItem?.subtitle == Self.settingsOnlySubtitle)
         #expect(model.showsScreenshotLink)
     }
 
@@ -326,6 +331,7 @@ struct AccessKeyBackupPromptModelTests {
         let model = fake.model()
         await model.saveTapped()
         #expect(model.dialogItem?.title == "Failed to Save")
+        #expect(model.dialogItem?.subtitle == Self.settingsOnlySubtitle)
         #expect(model.showsScreenshotLink)
         #expect(model.buttonState == .normal)
         #expect(fake.methods.isEmpty)
@@ -348,12 +354,15 @@ struct AccessKeyBackupPromptModelTests {
         #expect(!fake.refusedTap)
     }
 
-    @Test("Row 14c: denied shows Failed to Save; the hint stays static")
-    func row14c() async {
+    @Test("Row 14c: denied shows Failed to Save pointing to Settings or a screenshot, with no confirmation link")
+    func row14c() async throws {
         let fake = Fake(access: .denied)
         let model = fake.model()
         await model.saveTapped()
-        #expect(model.dialogItem?.title == "Failed to Save")
+        let dialog = try #require(model.dialogItem)
+        #expect(dialog.title == "Failed to Save")
+        #expect(dialog.subtitle == Self.deniedSubtitle)
+        #expect(dialog.actions.map(\.title) == ["Open Settings", "Not Now"])
         #expect(!model.showsScreenshotLink)
     }
 

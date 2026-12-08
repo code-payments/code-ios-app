@@ -37,11 +37,17 @@ struct AccessKeyBackupPromptScreen: View {
                     VStack(alignment: .center, spacing: 30) {
                         accessKey
 
-                        Text("Your Access Key is the only way to recover your account and money. Please keep it private and safe.")
-                            .font(.appTextSmall)
-                            .foregroundStyle(.textMain)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 20)
+                        VStack(spacing: 12) {
+                            Text("Your Access Key is the only way to recover your account and money. Please keep it private and safe.")
+                                .font(.appTextSmall)
+                                .foregroundStyle(.textMain)
+
+                            Text("You can also take a screenshot of this screen to continue.")
+                                .font(.appTextCaption)
+                                .foregroundStyle(.textSecondary)
+                        }
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
                     }
                     .padding(.bottom, 40)
 
@@ -56,7 +62,7 @@ struct AccessKeyBackupPromptScreen: View {
                         .buttonStyle(.filled)
                         .disabled(!model.buttonState.isNormal)
 
-                        screenshotAlternative
+                        screenshotLink
                     }
                 }
                 .ignoresSafeArea(.keyboard)
@@ -99,18 +105,15 @@ struct AccessKeyBackupPromptScreen: View {
         #endif
     }
 
-    @ViewBuilder
-    private var screenshotAlternative: some View {
-        if model.showsScreenshotLink {
-            Button("Took a Screenshot Instead?", action: model.screenshotLinkTapped)
-                .buttonStyle(.textLink)
-                .disabled(!model.buttonState.isNormal)
-        } else {
-            Text("Or take a screenshot")
-                .font(.appTextMedium)
-                .foregroundStyle(.textSecondary)
-                .frame(maxWidth: .infinity, minHeight: Metrics.buttonHeightThin)
-        }
+    /// The A6a link; while it's off it still holds its height at every text size, so Save doesn't
+    /// move when it appears.
+    private var screenshotLink: some View {
+        Button("Took a Screenshot Instead?", action: model.screenshotLinkTapped)
+            .buttonStyle(.textLink)
+            .disabled(!model.buttonState.isNormal)
+            .opacity(model.showsScreenshotLink ? 1 : 0)
+            .allowsHitTesting(model.showsScreenshotLink)
+            .accessibilityHidden(!model.showsScreenshotLink)
     }
 }
 
