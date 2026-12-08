@@ -43,6 +43,13 @@ final class SendAmountViewModel {
 
     var depositMint: PublicKey?
 
+    /// The subtitle of the `You're $X Short` dialog.
+    @ObservationIgnored var shortfallSubtitle = "Add more cash, or try again with a lower amount"
+
+    /// Whether a payment that throws after submission shows `Couldn't Send`. A caller that shows
+    /// its own failure state turns it off.
+    @ObservationIgnored var showsSendFailureDialog = true
+
     @ObservationIgnored let session: Session
     @ObservationIgnored let ratesController: RatesController
     @ObservationIgnored let conversationController: ConversationController
@@ -620,7 +627,9 @@ final class SendAmountViewModel {
                     ])
                     return .unconfirmed
                 }
-                showSendError()
+                if showsSendFailureDialog {
+                    showSendError()
+                }
                 return .failed
             }
         }
@@ -905,7 +914,7 @@ final class SendAmountViewModel {
     private func showYoureShortError(amount: ExchangedFiat) {
         session.dialogItem = .error(
             title: "You're \(amount.nativeAmount.formatted()) Short",
-            subtitle: "Add more cash, or try again with a lower amount"
+            subtitle: shortfallSubtitle
         ) {
             .destructive("Add More Cash") { [weak self] in
                 self?.presentDeposit()

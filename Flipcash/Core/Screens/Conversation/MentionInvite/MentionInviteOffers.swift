@@ -1,0 +1,300 @@
+//
+//  MentionInviteOffers.swift
+//  Flipcash
+//
+
+import SwiftUI
+import FlipcashCore
+import FlipcashUI
+
+/// One person's invite tray: who it offers the link to, how it reaches their DM, and where its send is.
+@Observable
+final class MentionInviteOffer: Hashable {
+
+    /// Where the tray's send is.
+    enum Phase: Equatable {
+        case ready
+        case sending
+        case sent
+        /// The payment went out and no readable answer came back.
+        case paymentUnknown
+        /// The payment landed but the DM didn't appear in time.
+        case paymentSent
+    }
+
+    let key: MentionInviteLedger.Key
+    /// The username as the sender typed it, without the `@`.
+    let typedName: String
+    let route: MentionInvite.Route
+    /// Whether the sender can mint the group's invite link.
+    let canInvite: Bool
+    /// The start-chat payment, for a Paid start tray only.
+    let payment: (any MentionInvitePaying)?
+
+    var phase: Phase = .ready
+    /// The free tray's last failure; a new one each time, so its shake replays.
+    var failure: TrayAction.Failure?
+
+    @ObservationIgnored var link: URL?
+    @ObservationIgnored var dmID: ConversationID?
+    /// Set once the payment landed, so a retry never pays again.
+    @ObservationIgnored var paid = false
+    /// Sent with every `StartChat` this tray makes, so a retry can't open a second DM.
+    @ObservationIgnored let idempotencyKey = UUID()
+
+    init(key: MentionInviteLedger.Key, typedName: String, route: MentionInvite.Route, canInvite: Bool, payment: (any MentionInvitePaying)?) {
+        self.key = key
+        self.typedName = typedName
+        self.route = route
+        self.canInvite = canInvite
+        self.payment = payment
+    }
+
+    nonisolated static func == (lhs: MentionInviteOffer, rhs: MentionInviteOffer) -> Bool {
+        lhs === rhs
+    }
+
+    nonisolated func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
+    }
+}
+
+/// The group chat a message was sent in.
+struct MentionInviteChat: Equatable {
+    let id: ConversationID
+    let isGroup: Bool
+    /// Whether the sender can mint the group's invite link.
+    let canInvite: Bool
+}
+
+/// Offers the sender a DM invite for each non-member their group messages @mention, one tray at a time.
+@Observable
+final class MentionInviteOffers {
+
+    /// The sheet holding the trays; one per run of back-to-back trays.
+    struct Presented: Identifiable {
+        let id = UUID()
+        let flow: TrayFlow<MentionInviteOffer>
+    }
+
+    /// Copy the trays read aloud and show.
+    enum Copy {
+        static let sending = "Sending invite."
+        static let sent = "Invite sent."
+        static let unknown = "Payment status unknown. Check Activity for the result."
+        static let paymentSent = "Payment sent. Check the chat for the invite."
+        static let failure = "Couldn\u{2019}t send invite. Try again."
+        static let tryAgain = "Try Again"
+    }
+
+    private(set) var presented: Presented?
+
+    @ObservationIgnored private let services: any MentionInviteServices
+    @ObservationIgnored private let ledger: MentionInviteLedger
+    @ObservationIgnored private let announce: (String) -> Void
+    @ObservationIgnored private let successHold: Duration
+    @ObservationIgnored private let dmTimeout: Duration
+
+    init(
+        services: any MentionInviteServices,
+        ledger: MentionInviteLedger,
+        successHold: Duration = .milliseconds(500),
+        dmTimeout: Duration = .seconds(10),
+        announce: @escaping (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+    ) {
+        self.services = services
+        self.ledger = ledger
+        self.successHold = successHold
+        self.dmTimeout = dmTimeout
+        self.announce = announce
+    }
+
+    // MARK: - Trigger -
+
+    /// Works out who `text`, just sent in `chat`, invites, and shows a tray for each in the order typed.
+    func messageSent(_ text: String, in chat: MentionInviteChat) async {
+        guard chat.isGroup else { return }
+        let mentions = MentionInvite.mentions(in: text, excluding: LinkDetector.shared.webLinks(in: text))
+        for mention in mentions {
+            if let offer = await offer(for: mention, in: chat) {
+                show(offer)
+            }
+        }
+    }
+
+    /// The tray to show for `mention`, or nil when it offers nothing.
+    private func offer(for mention: MentionInvite.Mention, in chat: MentionInviteChat) async -> MentionInviteOffer? {
+        guard let person = await services.person(mention.username), !person.isOwn else { return nil }
+        guard !services.isBlocked(person.userID) else { return nil }
+
+        let key = MentionInviteLedger.Key(group: chat.id, user: person.userID)
+        guard ledger.reserve(key) else { return nil }
+
+        guard await services.membership(of: person.userID, in: chat.id) == .notMember else {
+            ledger.release(key)
+            return nil
+        }
+
+        let route: MentionInvite.Route?
+        do {
+            // Searched here rather than in `route`'s closure, which leaves the main actor; the
+            // search still runs only without a DM.
+            let existingDM = services.existingDM(with: person.userID)
+            let sharedGroup = existingDM == nil ? try await services.sharedGroup(with: person.userID, excluding: chat.id) : nil
+            route = try await MentionInvite.route(
+                existingDM: existingDM,
+                isPaidBlocked: ledger.isPaidBlocked(person.userID)
+            ) { @Sendable in sharedGroup }
+        } catch {
+            route = nil
+        }
+        guard let route else {
+            ledger.release(key)
+            return nil
+        }
+
+        let payment: (any MentionInvitePaying)? = switch route {
+        case .existing, .freeStart: nil
+        case .paidStart: services.payment(to: person)
+        }
+        ledger.markPrompted(key)
+        return MentionInviteOffer(key: key, typedName: mention.typed, route: route, canInvite: chat.canInvite, payment: payment)
+    }
+
+    private func show(_ offer: MentionInviteOffer) {
+        if let presented {
+            presented.flow.enqueue(offer)
+        } else {
+            presented = Presented(flow: TrayFlow(root: offer))
+        }
+    }
+
+    // MARK: - Closing -
+
+    /// Closes the current tray: the next one takes its place, or the sheet goes.
+    func finish(_ offer: MentionInviteOffer) {
+        guard let flow = presented?.flow, flow.current === offer else { return }
+        flow.finish { presented = nil }
+    }
+
+    /// Forgets the sheet once it's gone, so a later tray opens a new one instead of queueing on it.
+    func dismissed() {
+        presented = nil
+    }
+
+    // MARK: - Free tray -
+
+    /// Sends the link from an Existing or Free start tray.
+    func sendFree(_ offer: MentionInviteOffer) async {
+        guard offer.phase == .ready else { return }
+        offer.failure = nil
+        offer.phase = .sending
+        announce(Copy.sending)
+
+        guard let link = await link(for: offer), let dmID = await freeDM(for: offer) else {
+            fail(offer)
+            return
+        }
+        guard await services.post(link.absoluteString, to: dmID) else {
+            fail(offer)
+            return
+        }
+
+        offer.phase = .sent
+        announce(Copy.sent)
+        try? await Task.sleep(for: successHold)
+        finish(offer)
+    }
+
+    private func freeDM(for offer: MentionInviteOffer) async -> ConversationID? {
+        if let dmID = offer.dmID { return dmID }
+        switch offer.route {
+        case .existing(let id):
+            offer.dmID = id
+        case .freeStart(let rosterProof):
+            offer.dmID = try? await services.startDM(recipient: offer.key.user, rosterProof: rosterProof, idempotencyKey: offer.idempotencyKey)
+        case .paidStart:
+            return nil
+        }
+        return offer.dmID
+    }
+
+    private func fail(_ offer: MentionInviteOffer) {
+        offer.phase = .ready
+        offer.failure = TrayAction.Failure(title: Copy.tryAgain, announcement: Copy.failure)
+    }
+
+    // MARK: - Paid tray -
+
+    /// Pays and sends the link from a Paid start tray's swipe. Throws ``SwipeControlFailure`` for a
+    /// known failure, and any other error to reset the swipe without one.
+    func sendPaid(_ offer: MentionInviteOffer) async throws {
+        guard offer.phase == .ready else { throw CancellationError() }
+        offer.phase = .sending
+        announce(Copy.sending)
+
+        guard let link = await link(for: offer) else {
+            offer.phase = .ready
+            throw SwipeControlFailure()
+        }
+
+        if offer.dmID == nil {
+            offer.dmID = services.existingDM(with: offer.key.user)
+        }
+
+        if offer.dmID == nil {
+            if !offer.paid {
+                try await pay(offer)
+            }
+            guard let dmID = await services.waitForDM(with: offer.key.user, timeout: dmTimeout) else {
+                offer.phase = .paymentSent
+                announce(Copy.paymentSent)
+                throw CancellationError()
+            }
+            offer.dmID = dmID
+        }
+
+        guard let dmID = offer.dmID, await services.post(link.absoluteString, to: dmID) else {
+            offer.phase = .ready
+            throw SwipeControlFailure()
+        }
+
+        offer.phase = .sent
+        announce(Copy.sent)
+    }
+
+    /// Pays once. The block on later paid trays goes up before the payment leaves and comes down
+    /// only when nothing could have been charged.
+    private func pay(_ offer: MentionInviteOffer) async throws {
+        guard let payment = offer.payment else {
+            offer.phase = .ready
+            throw CancellationError()
+        }
+        let user = offer.key.user
+        ledger.blockPaid(user)
+        switch await payment.pay() {
+        case .paid:
+            offer.paid = true
+        case .declined:
+            ledger.unblockPaid(user)
+            offer.phase = .ready
+            throw CancellationError()
+        case .refused:
+            ledger.unblockPaid(user)
+            offer.phase = .ready
+            throw SwipeControlFailure()
+        case .noAnswer:
+            offer.phase = .paymentUnknown
+            announce(Copy.unknown)
+            throw CancellationError()
+        }
+    }
+
+    // MARK: - Link -
+
+    private func link(for offer: MentionInviteOffer) async -> URL? {
+        if let link = offer.link { return link }
+        offer.link = try? await services.inviteLink(for: offer.key.group, canInvite: offer.canInvite)
+        return offer.link
+    }
+}

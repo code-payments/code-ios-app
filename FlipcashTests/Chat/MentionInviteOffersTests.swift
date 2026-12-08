@@ -1,0 +1,591 @@
+//
+//  MentionInviteOffersTests.swift
+//  FlipcashTests
+//
+
+import Foundation
+import Testing
+import FlipcashCore
+import FlipcashUI
+@testable import Flipcash
+
+// MARK: - Fixtures -
+
+private let group = ConversationID.test(1)
+private let otherGroup = ConversationID.test(2)
+private let sharedGroup = ConversationID.test(3)
+private let bobDM = ConversationID.test(10)
+private let carolDM = ConversationID.test(11)
+private let link = URL(string: "https://app.flipcash.com/g/invite")!
+
+private let me = UserID()
+private let bob = UserID()
+private let carol = UserID()
+
+private let groupChat = MentionInviteChat(id: group, isGroup: true, canInvite: true)
+private let otherChat = MentionInviteChat(id: otherGroup, isGroup: true, canInvite: true)
+
+private struct Boom: Error {}
+
+private final class FakePayment: MentionInvitePaying {
+    var amount: FiatAmount? = FiatAmount(value: 1, currency: .usd)
+    var selectedBalance: ExchangedBalance?
+    var paymentOptions: [ExchangedBalance] = []
+    var depositMint: PublicKey?
+    var results: [MentionInvitePayResult] = [.paid]
+    var payCalls = 0
+    /// Runs as the payment goes out, before its result.
+    var onPay: () -> Void = {}
+    /// Runs when the payment lands.
+    var onPaid: () -> Void = {}
+
+    func select(_ balance: ExchangedBalance) {}
+    func prewarm() async {}
+
+    func pay() async -> MentionInvitePayResult {
+        payCalls += 1
+        onPay()
+        let result = results.isEmpty ? .paid : results.removeFirst()
+        if result == .paid { onPaid() }
+        return result
+    }
+}
+
+private final class FakeServices: MentionInviteServices {
+    var people: [String: MentionInvitePerson] = [
+        "me": person(me, "me", isOwn: true),
+        "bob": person(bob, "bob"),
+        "carol": person(carol, "carol"),
+    ]
+    var members: [UserID: MembershipCheck] = [:]
+    var blocked: Set<UserID> = []
+    var dms: [UserID: ConversationID] = [:]
+    var shared: [UserID: ConversationID] = [:]
+    var sharedError: (any Error)?
+    var sharedCalls = 0
+    var linkError: (any Error)?
+    var linkRequests: [(ConversationID, Bool)] = []
+    var startError: (any Error)?
+    var starts: [(recipient: UserID, proof: ConversationID, key: UUID)] = []
+    /// What each post answers, in order; true once they run out.
+    var postResults: [Bool] = []
+    var posts: [(text: String, to: ConversationID)] = []
+    /// The DM a payment opens: set into `dms` when the payment lands.
+    var dmOpenedByPayment: [UserID: ConversationID] = [:]
+    var payments: [UserID: FakePayment] = [:]
+
+    static func person(_ id: UserID, _ name: String, isOwn: Bool = false) -> MentionInvitePerson {
+        MentionInvitePerson(userID: id, displayName: name, username: Username(name), profile: .empty, isOwn: isOwn)
+    }
+
+    func person(_ username: Username) async -> MentionInvitePerson? {
+        people[username.value]
+    }
+
+    func membership(of user: UserID, in group: ConversationID) async -> MembershipCheck {
+        members[user] ?? .notMember
+    }
+
+    func isBlocked(_ user: UserID) -> Bool {
+        blocked.contains(user)
+    }
+
+    func existingDM(with user: UserID) -> ConversationID? {
+        dms[user]
+    }
+
+    func sharedGroup(with user: UserID, excluding group: ConversationID) async throws -> ConversationID? {
+        sharedCalls += 1
+        if let sharedError { throw sharedError }
+        return shared[user]
+    }
+
+    func inviteLink(for group: ConversationID, canInvite: Bool) async throws -> URL {
+        linkRequests.append((group, canInvite))
+        if let linkError { throw linkError }
+        return link
+    }
+
+    func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> ConversationID {
+        starts.append((recipient, rosterProof, idempotencyKey))
+        if let startError { throw startError }
+        let id = ConversationID.test(UInt8(20 + starts.count))
+        dms[recipient] = id
+        return id
+    }
+
+    func post(_ text: String, to conversation: ConversationID) async -> Bool {
+        posts.append((text, conversation))
+        return postResults.isEmpty ? true : postResults.removeFirst()
+    }
+
+    func waitForDM(with user: UserID, timeout: Duration) async -> ConversationID? {
+        dms[user]
+    }
+
+    func payment(to person: MentionInvitePerson) -> any MentionInvitePaying {
+        let payment = payments[person.userID] ?? FakePayment()
+        payments[person.userID] = payment
+        if let dm = dmOpenedByPayment[person.userID] {
+            payment.onPaid = { [weak self] in
+                self?.dms[person.userID] = dm
+            }
+        }
+        return payment
+    }
+}
+
+@MainActor
+private struct Harness {
+    let services = FakeServices()
+    let ledger = MentionInviteLedger()
+    let offers: MentionInviteOffers
+    var announcements: [String] { recorder.lines }
+    private let recorder: Announcements
+
+    private final class Announcements {
+        var lines: [String] = []
+    }
+
+    init() {
+        let recorder = Announcements()
+        self.recorder = recorder
+        offers = MentionInviteOffers(
+            services: services,
+            ledger: ledger,
+            successHold: .zero,
+            dmTimeout: .zero,
+            announce: { recorder.lines.append($0) }
+        )
+    }
+
+    var current: MentionInviteOffer? { offers.presented?.flow.current }
+
+    /// Sends `text` in `chat` and returns the tray now showing.
+    @discardableResult
+    func send(_ text: String, in chat: MentionInviteChat = groupChat) async -> MentionInviteOffer? {
+        await offers.messageSent(text, in: chat)
+        return current
+    }
+}
+
+// MARK: - Trigger -
+
+@MainActor
+@Suite("Mention invite offers")
+struct MentionInviteOffersTests {
+
+    @Test("Case 1: a non-member with a DM gets a free tray that sends the link into it")
+    func existingDM() async throws {
+        let h = Harness()
+        h.services.dms[bob] = bobDM
+
+        let offer = try #require(await h.send("hey @bob"))
+        #expect(offer.route == .existing(bobDM))
+        #expect(offer.payment == nil)
+
+        await h.offers.sendFree(offer)
+
+        #expect(h.services.posts.map(\.to) == [bobDM])
+        #expect(h.services.posts.map(\.text) == [link.absoluteString])
+        #expect(offer.phase == .sent)
+        #expect(h.offers.presented == nil)
+        #expect(h.announcements == ["Sending invite.", "Invite sent."])
+    }
+
+    @Test("Case 2: a member gets no tray")
+    func member() async {
+        let h = Harness()
+        h.services.members[bob] = .confirmed
+        #expect(await h.send("@bob") == nil)
+    }
+
+    @Test("Case 3: the sender, an unknown name, a blocked user and a DM chat get no tray")
+    func dropped() async {
+        let h = Harness()
+        h.services.blocked = [carol]
+        #expect(await h.send("@me @nobody @carol") == nil)
+        #expect(await h.send("@bob", in: MentionInviteChat(id: group, isGroup: false, canInvite: true)) == nil)
+    }
+
+    @Test("Case 4: a shared private group starts the DM free with it as the proof")
+    func freeStart() async throws {
+        let h = Harness()
+        h.services.shared[bob] = sharedGroup
+
+        let offer = try #require(await h.send("@bob"))
+        #expect(offer.route == .freeStart(rosterProof: sharedGroup))
+
+        await h.offers.sendFree(offer)
+
+        #expect(h.services.starts.map(\.recipient) == [bob])
+        #expect(h.services.starts.map(\.proof) == [sharedGroup])
+        #expect(h.services.posts.count == 1)
+        #expect(offer.phase == .sent)
+    }
+
+    @Test("Case 5: no DM and no shared group gets a paid tray that pays, waits for the DM, then sends")
+    func paidStart() async throws {
+        let h = Harness()
+        h.services.dmOpenedByPayment[bob] = bobDM
+
+        let offer = try #require(await h.send("@bob"))
+        #expect(offer.route == .paidStart)
+
+        try await h.offers.sendPaid(offer)
+
+        #expect(h.services.payments[bob]?.payCalls == 1)
+        #expect(h.services.posts.map(\.to) == [bobDM])
+        #expect(offer.phase == .sent)
+    }
+
+    @Test("Case 6 and 14: a tray closed without sending sends nothing and isn't offered again")
+    func closedNotReoffered() async throws {
+        let h = Harness()
+        let offer = try #require(await h.send("@bob"))
+
+        h.offers.finish(offer)
+
+        #expect(h.offers.presented == nil)
+        #expect(await h.send("@bob again") == nil)
+        #expect(h.services.posts.isEmpty)
+        #expect(h.services.payments[bob]?.payCalls == 0)
+    }
+
+    @Test("Case 7: a payment whose DM never appears ends in Payment Sent, and bob gets no paid tray again")
+    func paymentSent() async throws {
+        let h = Harness()
+        let offer = try #require(await h.send("@bob"))
+
+        await #expect(throws: CancellationError.self) { try await h.offers.sendPaid(offer) }
+
+        #expect(offer.phase == .paymentSent)
+        #expect(h.services.posts.isEmpty)
+        #expect(h.announcements.last == "Payment sent. Check the chat for the invite.")
+        h.offers.finish(offer)
+        #expect(await h.send("@bob", in: otherChat) == nil)
+    }
+
+    @Test("Case 11: a failed route lookup offers nothing, and a later mention asks again")
+    func lookupFails() async {
+        let h = Harness()
+        h.services.sharedError = Boom()
+        #expect(await h.send("@bob") == nil)
+
+        h.services.sharedError = nil
+        #expect(await h.send("@bob") != nil)
+    }
+
+    @Test("Case 12: a refused StartChat is a known failure with no paid fallback")
+    func startDenied() async throws {
+        let h = Harness()
+        h.services.shared[bob] = sharedGroup
+        h.services.startError = Boom()
+        let offer = try #require(await h.send("@bob"))
+
+        await h.offers.sendFree(offer)
+
+        #expect(offer.phase == .ready)
+        #expect(offer.failure != nil)
+        #expect(h.services.posts.isEmpty)
+        #expect(h.services.payments.isEmpty)
+    }
+
+    @Test("A retried free start reuses its idempotency key")
+    func freeStartRetryKey() async throws {
+        let h = Harness()
+        h.services.shared[bob] = sharedGroup
+        h.services.startError = Boom()
+        let offer = try #require(await h.send("@bob"))
+
+        await h.offers.sendFree(offer)
+        h.services.startError = nil
+        await h.offers.sendFree(offer)
+
+        #expect(h.services.starts.count == 2)
+        #expect(Set(h.services.starts.map(\.key)).count == 1)
+        #expect(offer.phase == .sent)
+    }
+
+    @Test("Case 13: two mentions show one tray at a time, in the order typed")
+    func queue() async throws {
+        let h = Harness()
+        let first = try #require(await h.send("@bob and @carol"))
+        #expect(first.typedName == "bob")
+
+        h.offers.finish(first)
+
+        #expect(h.current?.typedName == "carol")
+        h.offers.finish(try #require(h.current))
+        #expect(h.offers.presented == nil)
+    }
+
+    @Test("A mention while a tray shows queues behind it")
+    func queueAcrossMessages() async throws {
+        let h = Harness()
+        let first = try #require(await h.send("@bob"))
+        await h.send("@carol")
+
+        #expect(h.current === first)
+        h.offers.finish(first)
+        #expect(h.current?.typedName == "carol")
+    }
+
+    @Test("Case 15 and 16: the link request carries whether the sender can mint")
+    func linkMinting() async throws {
+        let h = Harness()
+        h.services.dms[bob] = bobDM
+        h.services.dms[carol] = carolDM
+        let bobOffer = try #require(await h.send("@bob", in: MentionInviteChat(id: group, isGroup: true, canInvite: false)))
+        await h.offers.sendFree(bobOffer)
+        let carolOffer = try #require(await h.send("@carol"))
+        await h.offers.sendFree(carolOffer)
+
+        #expect(h.services.linkRequests.map(\.1) == [false, true])
+    }
+
+    @Test("Case 17: a failed mint sends nothing and is a known failure")
+    func mintFails() async throws {
+        let h = Harness()
+        h.services.dms[bob] = bobDM
+        h.services.linkError = Boom()
+        let offer = try #require(await h.send("@bob"))
+
+        await h.offers.sendFree(offer)
+
+        #expect(h.services.posts.isEmpty)
+        #expect(offer.failure != nil)
+        #expect(offer.phase == .ready)
+    }
+
+    @Test("Case 18: a failed send then X isn't offered again in this group")
+    func sendFailsThenClose() async throws {
+        let h = Harness()
+        h.services.dms[bob] = bobDM
+        h.services.postResults = [false]
+        let offer = try #require(await h.send("@bob"))
+
+        await h.offers.sendFree(offer)
+        #expect(offer.failure != nil)
+        h.offers.finish(offer)
+
+        #expect(await h.send("@bob") == nil)
+    }
+
+    @Test("A known failure makes a new failure each time, so its shake replays")
+    func failureIdentity() async throws {
+        let h = Harness()
+        h.services.dms[bob] = bobDM
+        h.services.postResults = [false, false]
+        let offer = try #require(await h.send("@bob"))
+
+        await h.offers.sendFree(offer)
+        let first = offer.failure
+        await h.offers.sendFree(offer)
+
+        #expect(offer.failure != nil)
+        #expect(offer.failure != first)
+    }
+
+    @Test("Case 19: an unreadable member set offers nothing")
+    func membershipFails() async {
+        let h = Harness()
+        h.services.members[bob] = .failed
+        #expect(await h.send("@bob") == nil)
+    }
+
+    @Test("Case 20: a second Send Invite while one is out sends once")
+    func doubleTap() async throws {
+        let h = Harness()
+        h.services.dms[bob] = bobDM
+        let offer = try #require(await h.send("@bob"))
+
+        async let first: Void = h.offers.sendFree(offer)
+        async let second: Void = h.offers.sendFree(offer)
+        _ = await (first, second)
+        await h.offers.sendFree(offer)
+
+        #expect(h.services.posts.count == 1)
+    }
+}
+
+// MARK: - Paid -
+
+@MainActor
+@Suite("Mention invite paid trays")
+struct MentionInvitePaidTests {
+
+    @Test("Paid trays for bob are blocked before the payment goes out")
+    func blockedBeforePaying() async throws {
+        let h = Harness()
+        h.services.dmOpenedByPayment[bob] = bobDM
+        let offer = try #require(await h.send("@bob"))
+        let payment = try #require(h.services.payments[bob])
+        var blockedWhilePaying = false
+        payment.onPay = {
+            blockedWhilePaying = h.ledger.isPaidBlocked(bob)
+        }
+
+        try await h.offers.sendPaid(offer)
+
+        #expect(blockedWhilePaying)
+    }
+
+    @Test("Case 21: no answer ends in Payment Status Unknown, with no retry and no paid tray again")
+    func noAnswer() async throws {
+        let h = Harness()
+        let offer = try #require(await h.send("@bob"))
+        h.services.payments[bob]?.results = [.noAnswer]
+
+        await #expect(throws: CancellationError.self) { try await h.offers.sendPaid(offer) }
+
+        #expect(offer.phase == .paymentUnknown)
+        #expect(h.announcements.last == "Payment status unknown. Check Activity for the result.")
+        #expect(h.ledger.isPaidBlocked(bob))
+        await #expect(throws: CancellationError.self) { try await h.offers.sendPaid(offer) }
+        #expect(h.services.payments[bob]?.payCalls == 1)
+
+        h.offers.finish(offer)
+        #expect(await h.send("@bob", in: otherChat) == nil)
+    }
+
+    @Test("A refused payment is a known failure, lifts the block, and Try Again pays again")
+    func refused() async throws {
+        let h = Harness()
+        h.services.dmOpenedByPayment[bob] = bobDM
+        let offer = try #require(await h.send("@bob"))
+        h.services.payments[bob]?.results = [.refused, .paid]
+
+        await #expect(throws: SwipeControlFailure.self) { try await h.offers.sendPaid(offer) }
+        #expect(offer.phase == .ready)
+        #expect(!h.ledger.isPaidBlocked(bob))
+
+        try await h.offers.sendPaid(offer)
+        #expect(h.services.payments[bob]?.payCalls == 2)
+        #expect(offer.phase == .sent)
+    }
+
+    @Test("A payment stopped before it went out resets the swipe and lifts the block")
+    func declined() async throws {
+        let h = Harness()
+        let offer = try #require(await h.send("@bob"))
+        h.services.payments[bob]?.results = [.declined]
+
+        await #expect(throws: CancellationError.self) { try await h.offers.sendPaid(offer) }
+
+        #expect(offer.phase == .ready)
+        #expect(!h.ledger.isPaidBlocked(bob))
+        #expect(h.services.posts.isEmpty)
+    }
+
+    @Test("Case 25: a send that fails after the payment retries the send only")
+    func sendFailsAfterPaying() async throws {
+        let h = Harness()
+        h.services.dmOpenedByPayment[bob] = bobDM
+        h.services.postResults = [false]
+        let offer = try #require(await h.send("@bob"))
+
+        await #expect(throws: SwipeControlFailure.self) { try await h.offers.sendPaid(offer) }
+        try await h.offers.sendPaid(offer)
+
+        #expect(h.services.payments[bob]?.payCalls == 1)
+        #expect(h.services.posts.map(\.to) == [bobDM, bobDM])
+        #expect(offer.phase == .sent)
+    }
+
+    @Test("A DM that opened after the tray showed is used without paying")
+    func dmAppearedBeforeSwipe() async throws {
+        let h = Harness()
+        let offer = try #require(await h.send("@bob"))
+        h.services.dms[bob] = bobDM
+
+        try await h.offers.sendPaid(offer)
+
+        #expect(h.services.payments[bob]?.payCalls == 0)
+        #expect(h.services.posts.map(\.to) == [bobDM])
+    }
+
+    @Test("A failed mint stops the swipe before any payment")
+    func mintFailsBeforePaying() async throws {
+        let h = Harness()
+        h.services.linkError = Boom()
+        let offer = try #require(await h.send("@bob"))
+
+        await #expect(throws: SwipeControlFailure.self) { try await h.offers.sendPaid(offer) }
+
+        #expect(h.services.payments[bob]?.payCalls == 0)
+        #expect(!h.ledger.isPaidBlocked(bob))
+    }
+
+    @Test("A paid tray whose payment may have charged in one group isn't offered in another")
+    func blockAcrossGroups() async throws {
+        let h = Harness()
+        h.ledger.blockPaid(bob)
+        #expect(await h.send("@bob") == nil)
+
+        h.services.dms[bob] = bobDM
+        #expect(await h.send("@bob", in: otherChat)?.route == .existing(bobDM))
+    }
+}
+
+// MARK: - Payment result -
+
+@Suite("Mention invite payment result")
+struct MentionInvitePayResultTests {
+
+    @Test("A success is paid")
+    func success() {
+        #expect(SendAmountInvitePayment.result(of: .success, attempt: .none) == .paid)
+    }
+
+    @Test("A failure with no send attempted charged nothing")
+    func declined() {
+        #expect(SendAmountInvitePayment.result(of: .failed, attempt: .none) == .declined)
+        #expect(SendAmountInvitePayment.result(of: .recipientNotFound, attempt: .none) == .declined)
+    }
+
+    @Test("A send that landed before a later step failed counts as charged")
+    func landed() {
+        #expect(SendAmountInvitePayment.result(of: .failed, attempt: .succeeded) == .noAnswer)
+    }
+
+    @Test("A check before the intent left the device is a refusal")
+    func refusedLocally() {
+        #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(Session.Error.verifiedStateStale)) == .refused)
+        #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(Session.Error.vmMetadataMissing)) == .refused)
+    }
+
+    @Test("An unreadable error may have settled")
+    func unknown() {
+        #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(Boom())) == .noAnswer)
+        #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(CancellationError())) == .noAnswer)
+    }
+}
+
+// MARK: - Ledger -
+
+@MainActor
+@Suite("Mention invite ledger")
+struct MentionInviteLedgerTests {
+
+    private let key = MentionInviteLedger.Key(group: group, user: bob)
+
+    @Test("A key under evaluation can't be reserved twice")
+    func reserveOnce() {
+        let ledger = MentionInviteLedger()
+        #expect(ledger.reserve(key))
+        #expect(!ledger.reserve(key))
+        ledger.release(key)
+        #expect(ledger.reserve(key))
+    }
+
+    @Test("A prompted key is never reserved again; another group's is")
+    func prompted() {
+        let ledger = MentionInviteLedger()
+        #expect(ledger.reserve(key))
+        ledger.markPrompted(key)
+        ledger.release(key)
+        #expect(!ledger.reserve(key))
+        #expect(ledger.reserve(.init(group: otherGroup, user: bob)))
+    }
+}
