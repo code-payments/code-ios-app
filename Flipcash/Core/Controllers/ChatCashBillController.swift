@@ -59,6 +59,9 @@ final class ChatCashBillController {
     var somethingOnTop: () -> Bool = { false }
     var isBillShowing: () -> Bool = { false }
     var isForeground: () -> Bool = { UIApplication.shared.applicationState == .active }
+    /// The device clock the watch estimates server time on. It must keep counting while the device
+    /// sleeps, or time away would not count toward a new watch's anchor.
+    var monotonicNow: () -> ContinuousClock.Instant = { ContinuousClock.now }
     /// Subscribes the mint and waits for the verified state the bill's give operation needs.
     var verifiedState: (ExchangedFiat) async -> VerifiedState? = { _ in nil }
     var present: (Session.BillDescription) -> Void = { _ in }
@@ -80,7 +83,8 @@ final class ChatCashBillController {
         #endif
     }
 
-    /// The server time of the current watch's first ping, or `nil` before it.
+    /// The current watch's anchor: the estimated server time when it started, or its first ping's
+    /// time when the process had seen no ping by then; `nil` with no anchor.
     var watchAnchor: Date? { watch.anchor }
 
     /// Whether `messageID` is showing, or about to show, the bill, so the chat skips its own buzz.
@@ -90,7 +94,7 @@ final class ChatCashBillController {
 
     /// The chat on screen changed; `nil` when no chat is visible.
     func chatBecameVisible(_ conversationID: ConversationID?) {
-        watch.chatBecameVisible(conversationID)
+        watch.chatBecameVisible(conversationID, at: monotonicNow())
     }
 
     /// The app went to the background.
@@ -100,12 +104,13 @@ final class ChatCashBillController {
 
     /// The app came back to the foreground. A return from inactive alone changes nothing.
     func appEnteredForeground() {
-        watch.appEnteredForeground()
+        watch.appEnteredForeground(at: monotonicNow())
     }
 
-    /// The event stream pinged with the server's time.
-    func streamPinged(at serverTime: Date) {
-        watch.streamPinged(at: serverTime)
+    /// The event stream pinged with the server's time. `receivedAt` is the `ContinuousClock` reading
+    /// taken when the stream read the ping, before it was queued to this actor.
+    func streamPinged(at serverTime: Date, receivedAt: ContinuousClock.Instant) {
+        watch.streamPinged(at: serverTime, receivedAt: receivedAt)
     }
 
     /// Considers messages the live stream delivered and the store just wrote. `storedThrough` is the

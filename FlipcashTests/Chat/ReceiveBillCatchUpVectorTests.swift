@@ -166,7 +166,7 @@ struct ReceiveBillCatchUpVectorTests {
                 foreground = true
                 bills.appEnteredForeground()
             case .ping(let ts):
-                bills.streamPinged(at: Date(timeIntervalSince1970: ts))
+                bills.streamPinged(at: Date(timeIntervalSince1970: ts), receivedAt: bills.monotonicNow())
             case .drop:
                 break
             case .sheet(let up):

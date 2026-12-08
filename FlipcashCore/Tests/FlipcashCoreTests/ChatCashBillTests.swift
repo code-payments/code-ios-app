@@ -15,6 +15,8 @@ struct ChatCashBillTests {
     private let third = UUID()
     private let chatA = ConversationID(data: Data(repeating: 0xA1, count: 32))
     private let chatB = ConversationID(data: Data(repeating: 0xB2, count: 32))
+    /// The device clock reading every watch event in a test is taken at, unless it says otherwise.
+    private let t0 = ContinuousClock.now
 
     private func cash(
         from sender: UUID? = nil,
@@ -171,8 +173,8 @@ struct ChatCashBillTests {
     /// A watch on `chatA`, anchored at 100 s unless `anchor` is nil.
     private func watching(anchor: TimeInterval? = 100) -> ChatCashBill.Watch {
         var watch = ChatCashBill.Watch(selfUserID: me)
-        watch.chatBecameVisible(chatA)
-        if let anchor { watch.streamPinged(at: Date(timeIntervalSince1970: anchor)) }
+        watch.chatBecameVisible(chatA, at: t0)
+        if let anchor { watch.streamPinged(at: Date(timeIntervalSince1970: anchor), receivedAt: t0) }
         return watch
     }
 
@@ -218,7 +220,7 @@ struct ChatCashBillTests {
     func backgroundEndsWatch() {
         var watch = watching()
         watch.appEnteredBackground()
-        watch.appEnteredForeground()
+        watch.appEnteredForeground(at: t0)
         #expect(watch.conversationID == chatA)
         #expect(watch.anchor == nil)
         #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA) == nil)
@@ -227,7 +229,7 @@ struct ChatCashBillTests {
     @Test("Returning from inactive without a background keeps the watch and its anchor")
     func inactiveKeepsWatch() {
         var watch = watching()
-        watch.appEnteredForeground()
+        watch.appEnteredForeground(at: t0)
         #expect(watch.anchor == Date(timeIntervalSince1970: 100))
         #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA)?.id.value == 6)
     }

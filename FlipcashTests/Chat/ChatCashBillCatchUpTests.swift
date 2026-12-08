@@ -97,7 +97,7 @@ struct ChatCashBillCatchUpTests {
             try #require(controller.messages(for: chat).last?.id.value == 40)
             controller.visibleConversationID = chat
             if let pingTime {
-                mock.emitConnectionState(.pinged(serverTime: pingTime))
+                mock.emitConnectionState(.pinged(serverTime: pingTime, receivedAt: .now))
                 try await waitUntil { self.bills.watchAnchor == pingTime }
             }
         }

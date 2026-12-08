@@ -941,8 +941,8 @@ final class ConversationController {
                     } else {
                         self.hasSeenStreamLive = true
                     }
-                case .pinged(let serverTime):
-                    self.chatCashBills?.streamPinged(at: serverTime)
+                case .pinged(let serverTime, let receivedAt):
+                    self.chatCashBills?.streamPinged(at: serverTime, receivedAt: receivedAt)
                 case .followingArchive:
                     self.archiveFollow.noteFollowAcknowledged()
                     // The stream carries archived groups from here, so the groups read now can't
