@@ -808,6 +808,8 @@ final class SessionContainer {
     let groupInviteLinks: GroupInviteLinksRegistry
     /// Which hosted groups' link cards show the plain link (Approve New Members), on this device.
     let approveNewMembers: ApproveNewMembers
+    /// Who this run's mention invites have offered, and who no paid invite may charge again.
+    let mentionInviteLedger = MentionInviteLedger()
     let inviteLanding: GroupInviteLanding
 
     /// The group payment requests the signed-in user's private chats carry, refetched by the chat screen.
