@@ -86,17 +86,18 @@ struct MentionInviteSandbox: View {
 
     private func open(_ scenario: Scenario) {
         last = scenario.title
-        let offers = MentionInviteOffers(services: SandboxServices(scenario), ledger: MentionInviteLedger())
+        let offers = MentionInviteOffers(services: MentionInviteSandboxServices(scenario), ledger: MentionInviteLedger())
         self.offers = offers
         Task {
             await offers.messageSent(scenario.text, in: MentionInviteChat(id: Self.group, isGroup: true, canInvite: true))
         }
     }
 
-    fileprivate static let group = ConversationID(data: Data(repeating: 1, count: 32))
+    static let group = ConversationID(data: Data(repeating: 1, count: 32))
 }
 
-private final class SandboxServices: MentionInviteServices {
+/// Fake services for one sandbox scenario; the large-text snapshots draw the trays over them too.
+final class MentionInviteSandboxServices: MentionInviteServices {
 
     private let scenario: MentionInviteSandbox.Scenario
     private var people: [String: UserID] = ["bob": UserID(), "carol": UserID()]
@@ -167,11 +168,11 @@ private final class SandboxServices: MentionInviteServices {
         case .paidUnknown: .noAnswer
         case .free, .freeFailure, .existing, .queue, .paid, .paidSent: .paid
         }
-        return SandboxPayment(result: result)
+        return MentionInviteSandboxPayment(result: result)
     }
 }
 
-private final class SandboxPayment: MentionInvitePaying {
+private final class MentionInviteSandboxPayment: MentionInvitePaying {
 
     private let result: MentionInvitePayResult
 

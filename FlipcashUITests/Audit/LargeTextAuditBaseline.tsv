@@ -26,3 +26,16 @@ Amount tray	dynamicType	staticText "$1,250.00 available"	unowned
 Amount tray	dynamicType	staticText "0"	unowned
 Amount tray	textClipped	staticText "$1,250.00 available"	unowned
 Amount tray	textClipped	staticText "Add Cash"	unowned
+Mention invite free tray	dynamicType	staticText "Send Invite to @bob?"	#1394
+Mention invite free tray	dynamicType	staticText "They aren’t in this group yet"	#1394
+Mention invite free tray	textClipped	staticText "Send Invite to @bob?"	#1394
+Mention invite free tray	textClipped	staticText "They aren’t in this group yet"	#1394
+Mention invite paid tray	dynamicType	staticText "$1.00 to start a chat"	#1394
+Mention invite paid tray	dynamicType	staticText "Send Invite to @bob?"	#1394
+Mention invite paid tray	dynamicType	staticText "They aren’t in this group yet"	#1394
+Mention invite paid tray	dynamicType	staticText "USDF Coin"	#1394
+Mention invite paid tray	textClipped	button "Swipe to Invite"	#1394
+Mention invite paid tray	textClipped	staticText "$1.00 to start a chat"	#1394
+Mention invite paid tray	textClipped	staticText "Send Invite to @bob?"	#1394
+Mention invite paid tray	textClipped	staticText "They aren’t in this group yet"	#1394
+Mention invite paid tray	textClipped	staticText "USDF Coin"	#1394
