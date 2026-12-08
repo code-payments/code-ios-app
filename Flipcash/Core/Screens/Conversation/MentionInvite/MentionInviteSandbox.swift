@@ -20,7 +20,7 @@ struct MentionInviteSandbox: View {
 
     /// One way the offers can play out.
     enum Scenario: String, CaseIterable, Identifiable {
-        case free, freeFailure, existing, paid, paidRefused, paidUnknown, paidSent, queue
+        case free, freeFailure, existing, paid, paidRefused, paidUnknown, paidSent, queue, paidShort
 
         var id: String { rawValue }
 
@@ -34,12 +34,13 @@ struct MentionInviteSandbox: View {
             case .paidUnknown: "Paid start, no answer"
             case .paidSent: "Paid start, DM never appears"
             case .queue: "Two mentions in one message"
+            case .paidShort: "Paid start, short, then Add More Cash"
             }
         }
 
         var text: String {
             switch self {
-            case .queue: "@bob and @carol should join"
+            case .queue, .paidShort: "@bob and @carol should join"
             case .free, .freeFailure, .existing, .paid, .paidRefused, .paidUnknown, .paidSent: "hey @bob"
             }
         }
@@ -116,7 +117,7 @@ final class MentionInviteSandboxServices: MentionInviteServices {
 
     private var isPaid: Bool {
         switch scenario {
-        case .paid, .paidRefused, .paidUnknown, .paidSent: true
+        case .paid, .paidRefused, .paidUnknown, .paidSent, .paidShort: true
         case .free, .freeFailure, .existing, .queue: false
         }
     }
@@ -166,18 +167,23 @@ final class MentionInviteSandboxServices: MentionInviteServices {
         let result: MentionInvitePayResult = switch scenario {
         case .paidRefused: .refused
         case .paidUnknown: .noAnswer
+        case .paidShort: .declined
         case .free, .freeFailure, .existing, .queue, .paid, .paidSent: .paid
         }
-        return MentionInviteSandboxPayment(result: result)
+        return MentionInviteSandboxPayment(result: result, asksForDeposit: scenario == .paidShort)
     }
 }
 
+@Observable
 private final class MentionInviteSandboxPayment: MentionInvitePaying {
 
     private let result: MentionInvitePayResult
+    /// Stands in for `Add More Cash` on the shortfall dialog, which the sandbox doesn't show.
+    private let asksForDeposit: Bool
 
-    init(result: MentionInvitePayResult) {
+    init(result: MentionInvitePayResult, asksForDeposit: Bool = false) {
         self.result = result
+        self.asksForDeposit = asksForDeposit
     }
 
     let amount: FiatAmount? = FiatAmount(value: 1, currency: .usd)
@@ -190,6 +196,7 @@ private final class MentionInviteSandboxPayment: MentionInvitePaying {
 
     func pay() async -> MentionInvitePayResult {
         try? await Task.sleep(for: .seconds(1))
+        if asksForDeposit { depositMint = .usdf }
         return result
     }
 
