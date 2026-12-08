@@ -58,7 +58,7 @@ final class AccessKeyBackupCoordinator {
 
     /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
     @ObservationIgnored var onPromptFinished: () -> Void = {}
-    /// Whether a pending top-up record counts as a payment in flight: one from an earlier launch only while its request is open.
+    /// Whether a pending top-up record counts as a payment in flight: one from an earlier launch only while its request is open, or not stored and its order not read back as failed.
     @ObservationIgnored var hasPendingTopUpRecord: () -> Bool = { false }
     /// Asks the session for a balance load, once a payment result has come back.
     @ObservationIgnored var requestBalanceRefresh: () -> Void = {}
@@ -162,6 +162,11 @@ final class AccessKeyBackupCoordinator {
         self.holdings = holdings
         isFirstLoadDone = true
         if startedAt >= lastResultAt { isBalanceRefreshOwed = false }
+        evaluate()
+    }
+
+    /// A leftover top-up record's standing was resolved after the last check, so the prompt asks again.
+    func topUpRecordDidResolve() {
         evaluate()
     }
 

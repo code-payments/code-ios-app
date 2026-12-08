@@ -17,6 +17,14 @@ nonisolated private let logger = Logger(label: "flipcash.collection-funding")
 @MainActor
 final class CollectionFundingStore {
 
+    /// Where a payment request stands, as far as this launch can tell.
+    enum RequestStanding: Equatable {
+        case open
+        case ended
+        /// Neither a held nor a stored copy exists.
+        case unknown
+    }
+
     /// A top-up ordered for a payment whose Dollars haven't been seen yet.
     struct PendingTopUp: Codable, Equatable {
         /// The order's `partnerOrderRef`, for tracing it with Coinbase.
@@ -42,15 +50,25 @@ final class CollectionFundingStore {
     private let swapsKey: String
     private let lastPaidKey: String
     private let topUpsKey: String
-    /// The requests whose top-up record an earlier launch wrote and none has written since.
-    private var leftoverTopUps: Set<String>
+    /// How far an earlier launch's top-up record has been checked this launch.
+    private enum LeftoverCheck {
+        case unchecked
+        /// Its order is being read back from Coinbase, once.
+        case lookingUp
+        /// Coinbase read its order back as failed.
+        case orderFailed
+    }
+
+    /// The requests whose top-up record an earlier launch wrote and none has written since. A
+    /// request not here has a record written this launch.
+    private var leftoverTopUps: [String: LeftoverCheck]
 
     init(userID: UserID, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.swapsKey = "collectionFunding.swapIDs.\(userID.uuidString)"
         self.lastPaidKey = "collectionFunding.lastPaidCurrency.\(userID.uuidString)"
         self.topUpsKey = "collectionFunding.pendingTopUps.\(userID.uuidString)"
-        self.leftoverTopUps = Set((defaults.dictionary(forKey: topUpsKey) as? [String: Data] ?? [:]).keys)
+        self.leftoverTopUps = (defaults.dictionary(forKey: topUpsKey) as? [String: Data] ?? [:]).mapValues { _ in .unchecked }
     }
 
     // MARK: - Swap ids -
@@ -175,7 +193,7 @@ final class CollectionFundingStore {
         var topUps = topUps
         topUps[requestID.data.hexEncodedString()] = try? JSONEncoder().encode(topUp)
         self.topUps = topUps
-        leftoverTopUps.remove(requestID.data.hexEncodedString())
+        leftoverTopUps[requestID.data.hexEncodedString()] = nil
     }
 
     /// Marks the pending top-up authorized, once Apple Pay says so, keeping Coinbase's `orderID`.
@@ -199,14 +217,55 @@ final class CollectionFundingStore {
     }
 
     /// Whether a top-up record counts as a payment in flight for the Access Key prompt. One written
-    /// since this store was made always does. One an earlier launch left behind does only while
-    /// `isOpen` says its request is still open; for a request that has ended it is ignored, and
-    /// stays stored, since the app clears a record only once its Dollars land or its order fails.
-    func hasInFlightTopUp(isOpen: (PaymentRequestID) -> Bool) -> Bool {
+    /// since this store was made always does. One an earlier launch left behind does while its
+    /// request is open, and not once `standing` says it has ended; it stays stored either way, since
+    /// the app clears a record only once its Dollars land, its order fails during a payment, or the
+    /// payment finds it has nothing to pay.
+    ///
+    /// A leftover record whose request isn't stored counts too, until `orderFailed` reads its order
+    /// back from Coinbase as failed. That lookup starts once per record per launch, from here, and
+    /// `onResolved` runs when it confirms the failure so the caller can ask again. A record with no
+    /// order id can't be read back and keeps counting, as does one whose lookup fails or times out.
+    func hasInFlightTopUp(
+        standing: (PaymentRequestID) -> RequestStanding,
+        orderFailed: @escaping @MainActor (String) async -> Bool,
+        onResolved: @escaping @MainActor () -> Void
+    ) -> Bool {
         topUps.keys.contains { key in
-            guard leftoverTopUps.contains(key) else { return true }
+            guard let check = leftoverTopUps[key] else { return true }
             guard let data = Self.data(fromHex: key) else { return false }
-            return isOpen(PaymentRequestID(data: data))
+            let requestID = PaymentRequestID(data: data)
+            switch standing(requestID) {
+            case .open: return true
+            case .ended: return false
+            case .unknown:
+                switch check {
+                case .orderFailed:
+                    return false
+                case .lookingUp:
+                    return true
+                case .unchecked:
+                    startLookup(key: key, requestID: requestID, orderFailed: orderFailed, onResolved: onResolved)
+                    return true
+                }
+            }
+        }
+    }
+
+    private func startLookup(
+        key: String,
+        requestID: PaymentRequestID,
+        orderFailed: @escaping @MainActor (String) async -> Bool,
+        onResolved: @escaping @MainActor () -> Void
+    ) {
+        guard let orderID = pendingTopUp(for: requestID)?.orderID else { return }
+        leftoverTopUps[key] = .lookingUp
+        Task { @MainActor [weak self] in
+            guard await orderFailed(orderID) else { return }
+            // A payment may have written the record again while the lookup ran.
+            guard let self, self.leftoverTopUps[key] != nil else { return }
+            self.leftoverTopUps[key] = .orderFailed
+            onResolved()
         }
     }
 

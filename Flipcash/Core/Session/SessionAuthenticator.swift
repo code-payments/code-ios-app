@@ -393,8 +393,17 @@ final class SessionAuthenticator {
         let session = sessionContainer.session
         let collectionFunding = sessionContainer.collectionFunding
         let paymentRequests = sessionContainer.paymentRequests
-        accessKeyBackup.hasPendingTopUpRecord = { [weak collectionFunding, weak paymentRequests] in
-            collectionFunding?.hasInFlightTopUp { paymentRequests?.isOpen($0, at: .now) ?? false } ?? false
+        let coinbase = sessionContainer.coinbaseService.coinbase
+        accessKeyBackup.hasPendingTopUpRecord = { [weak collectionFunding, weak paymentRequests, weak accessKeyBackup] in
+            collectionFunding?.hasInFlightTopUp(
+                standing: { paymentRequests?.standing(of: $0, at: .now) ?? .ended },
+                orderFailed: {
+                    await SessionCollectionTopUpper.orderFailed(
+                        orderID: $0, ordering: coinbase, timeout: SessionCollectionTopUpper.orderLookupTimeout
+                    )
+                },
+                onResolved: { accessKeyBackup?.topUpRecordDidResolve() }
+            ) ?? false
         }
         accessKeyBackup.requestBalanceRefresh = { [weak session] in session?.updateBalance() }
         session.observeBalances { [weak accessKeyBackup] holdings in
