@@ -761,7 +761,9 @@ final class PaymentRequestPayment {
         if let outcome = await refetchIfNeeded() { return outcome }
 
         if let pending = fundingStore.pendingTopUp(for: requestID) {
-            // Waiting on an earlier attempt's top-up resumes it, which is in flight as its order was.
+            // Waiting on an earlier attempt's top-up resumes it, which is in flight as its order was,
+            // and the record is this process's again.
+            fundingStore.markTopUpLive(for: requestID)
             accessKeyBackup.paymentDidStart()
             if let outcome = await finish(pending, finishing: finishing) {
                 return outcome
@@ -876,7 +878,8 @@ final class PaymentRequestPayment {
         return await joiningTopUpRun { [self] in
             if let outcome = await refetchIfNeeded() { return outcome }
             guard let pending = fundingStore.pendingTopUp(for: requestID) else { return nil }
-            // A resume is in flight as its order was.
+            // A resume is in flight as its order was, and the record is this process's again.
+            fundingStore.markTopUpLive(for: requestID)
             accessKeyBackup.paymentDidStart()
             let outcome = await finish(pending)
             paymentDidEnd()

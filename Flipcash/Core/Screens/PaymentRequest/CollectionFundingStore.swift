@@ -53,14 +53,17 @@ final class CollectionFundingStore {
     /// How far an earlier launch's top-up record has been checked this launch.
     private enum LeftoverCheck {
         case unchecked
-        /// Its order is being read back from Coinbase, once.
+        /// Its order is being read back from Coinbase.
         case lookingUp
         /// Coinbase read its order back as failed.
         case orderFailed
+        /// Its order was read back and hasn't failed, or the read failed or timed out. The record
+        /// keeps counting until a foreground re-reads it.
+        case notFailed
     }
 
-    /// The requests whose top-up record an earlier launch wrote and none has written since. A
-    /// request not here has a record written this launch.
+    /// The requests whose top-up record an earlier launch wrote and this process hasn't written,
+    /// resumed or retried since. A request not here has a record this process owns.
     private var leftoverTopUps: [String: LeftoverCheck]
 
     init(userID: UserID, defaults: UserDefaults = .standard) {
@@ -223,9 +226,9 @@ final class CollectionFundingStore {
     /// payment finds it has nothing to pay.
     ///
     /// A leftover record whose request isn't stored counts too, until `orderFailed` reads its order
-    /// back from Coinbase as failed. That lookup starts once per record per launch, from here, and
-    /// `onResolved` runs when it confirms the failure so the caller can ask again. A record with no
-    /// order id can't be read back and keeps counting, as does one whose lookup fails or times out.
+    /// back from Coinbase as failed. That lookup starts from here, again after ``rereadLeftovers()``,
+    /// and `onResolved` runs when it confirms the failure so the caller can ask again. A record with
+    /// no order id can't be read back and keeps counting, as does one whose lookup fails or times out.
     func hasInFlightTopUp(
         standing: (PaymentRequestID) -> RequestStanding,
         orderFailed: @escaping @MainActor (String) async -> Bool,
@@ -242,7 +245,7 @@ final class CollectionFundingStore {
                 switch check {
                 case .orderFailed:
                     return false
-                case .lookingUp:
+                case .lookingUp, .notFailed:
                     return true
                 case .unchecked:
                     startLookup(key: key, requestID: requestID, orderFailed: orderFailed, onResolved: onResolved)
@@ -261,11 +264,30 @@ final class CollectionFundingStore {
         guard let orderID = pendingTopUp(for: requestID)?.orderID else { return }
         leftoverTopUps[key] = .lookingUp
         Task { @MainActor [weak self] in
-            guard await orderFailed(orderID) else { return }
-            // A payment may have written the record again while the lookup ran.
-            guard let self, self.leftoverTopUps[key] != nil else { return }
+            let failed = await orderFailed(orderID)
+            // A payment may have written the record again, or cleared it, while the lookup ran.
+            guard let self, self.leftoverTopUps[key] == .lookingUp else { return }
+            guard failed else {
+                self.leftoverTopUps[key] = .notFailed
+                return
+            }
             self.leftoverTopUps[key] = .orderFailed
             onResolved()
+        }
+    }
+
+    /// Marks `requestID`'s stored record live: this process resumed or retried it, so it counts
+    /// as in flight with no request or order lookup until it clears.
+    func markTopUpLive(for requestID: PaymentRequestID) {
+        leftoverTopUps[requestID.data.hexEncodedString()] = nil
+    }
+
+    /// Lets every leftover record whose order lookup finished without a failure be read again,
+    /// as a foreground after a background does. A lookup still running, a failed order and a
+    /// live record are left as they are.
+    func rereadLeftovers() {
+        for (key, check) in leftoverTopUps where check == .notFailed {
+            leftoverTopUps[key] = .unchecked
         }
     }
 

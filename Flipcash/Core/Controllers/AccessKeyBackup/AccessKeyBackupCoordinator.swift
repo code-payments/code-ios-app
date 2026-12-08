@@ -36,6 +36,8 @@ final class AccessKeyBackupCoordinator {
     /// The next foreground may arm the prompt: true at launch and after the app was backgrounded,
     /// so an active phase that only follows a Control Center pull does not arm it.
     private var isForegroundDue = true
+    /// The app went to the background and hasn't come back; false at launch, whose first activation reads the record on its own.
+    private var isReturningFromBackground = false
     /// The prompt cover has appeared since ``isPresenting`` last became true.
     private var isPromptOnScreen = false
     private var surface: AccessKeyBackupPolicy.Surface = .unknown
@@ -63,8 +65,10 @@ final class AccessKeyBackupCoordinator {
 
     /// Runs as the prompt leaves after success, to land the user on the Groups tab root (A6 step 3).
     @ObservationIgnored var onPromptFinished: () -> Void = {}
-    /// Whether a pending top-up record counts as a payment in flight: one from an earlier launch only while its request is open, or not stored and its order not read back as failed.
+    /// Whether a pending top-up record counts as a payment in flight: one from an earlier launch only while its request is open, or not stored and its order not read back as failed; one this process wrote, resumed or retried always counts.
     @ObservationIgnored var hasPendingTopUpRecord: () -> Bool = { false }
+    /// Reads a leftover top-up record again; a read that fails or times out leaves it counting.
+    @ObservationIgnored var rereadTopUpRecord: () -> Void = {}
     /// Asks the session for a balance load, once a payment result has come back.
     @ObservationIgnored var requestBalanceRefresh: () -> Void = {}
     /// Whether a balance update counts the account as funded whatever it holds, for the debug flag.
@@ -189,6 +193,7 @@ final class AccessKeyBackupCoordinator {
         isPaymentInFlight = false
         isBalanceRefreshOwed = true
         lastResultAt = now()
+        if hasPendingTopUpRecord() { rereadTopUpRecord() }
         requestBalanceRefresh()
         evaluate()
     }
@@ -204,9 +209,14 @@ final class AccessKeyBackupCoordinator {
     /// or a return from the background lets the prompt present over the restored screen.
     func appDidBecomeActive() {
         isAwaitingForegroundAfterPrompt = false
+        let followsBackground = isReturningFromBackground
+        isReturningFromBackground = false
         if isForegroundDue {
             isForegroundArmed = true
             isForegroundDue = false
+        }
+        if followsBackground, !isPaymentInFlight, hasPendingTopUpRecord() {
+            rereadTopUpRecord()
         }
         if isRecordUnread { readRecord() }
         retryUnsavedRecord()
@@ -216,6 +226,7 @@ final class AccessKeyBackupCoordinator {
     /// The app went to the background; its next return counts as a foreground.
     func appDidEnterBackground() {
         isForegroundDue = true
+        isReturningFromBackground = true
     }
 
     /// The prompt cover is on screen; from here only ``promptDidFinish()`` takes it down (A3).

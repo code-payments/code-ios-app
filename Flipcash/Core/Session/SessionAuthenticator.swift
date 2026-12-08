@@ -405,6 +405,7 @@ final class SessionAuthenticator {
                 onResolved: { accessKeyBackup?.topUpRecordDidResolve() }
             ) ?? false
         }
+        accessKeyBackup.rereadTopUpRecord = { [weak collectionFunding] in collectionFunding?.rereadLeftovers() }
         accessKeyBackup.requestBalanceRefresh = { [weak session] in session?.updateBalance() }
         session.observeBalances { [weak accessKeyBackup] holdings in
             accessKeyBackup?.balanceDidChange(holdings: holdings.map { .init(mint: $0.mint, quarks: $0.quarks) })
