@@ -44,6 +44,8 @@ struct GroupListSearchField: View {
                 if !query.isEmpty {
                     Button {
                         query = ""
+                        // As the system field does: clearing with the keyboard down starts typing again.
+                        isFocused.wrappedValue = true
                     } label: {
                         Image.icon(.circleXFilled)
                             .iconSize(20)

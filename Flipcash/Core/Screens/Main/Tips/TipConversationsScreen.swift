@@ -37,8 +37,6 @@ struct TipConversationsScreen: View {
     @State private var search = GroupListSearchModel()
     @FocusState private var isSearchFocused: Bool
 
-    /// Whether a search is open: the field focused, or holding a query after the keyboard went down.
-    private var isSearching: Bool { isSearchFocused || !search.query.isEmpty }
     /// The bar and the list's top for a search, moved together inside one animation.
     @State private var searchChrome = GroupListSearchChrome()
 
@@ -260,9 +258,6 @@ struct TipConversationsScreen: View {
         .toolbar(removing: isSelecting ? nil : .title)
         // A search takes the screen: the title and its buttons give way, and the field rises to the top.
         .toolbar(searchChrome.hidesBar ? .hidden : .automatic, for: .navigationBar)
-        .onChange(of: isSearching) { _, isSearching in
-            moveSearchChrome(open: isSearching)
-        }
         // An archived or left chat drops out of the picks, so no action reaches a chat no longer listed.
         .onChange(of: conversationController.chatListProjection.main) { _, ids in
             selection.retain(Set(ids))
@@ -276,17 +271,13 @@ struct TipConversationsScreen: View {
             selection.end()
             endSearch()
         }
-        // Messages are read when a search starts, so a search sees the chats as they are now.
+        // A search ends only on Cancel, a result or leaving the screen, so a scroll that drops the
+        // keyboard keeps it open. Focus also opens one that didn't start with a tap, as from VoiceOver.
+        // Messages are read on focus, so a search sees the chats as they are now.
         .onChange(of: isSearchFocused) { _, isFocused in
-            if isFocused {
-                readSearchMessages()
-            } else if search.query.isEmpty {
-                search.end()
-            }
-        }
-        // Cleared with the keyboard down: the search is over, so the next one reads messages afresh.
-        .onChange(of: search.query) { _, query in
-            if query.isEmpty, !isSearchFocused { search.end() }
+            guard isFocused else { return }
+            if !searchChrome.hidesBar { moveSearchChrome(open: true) }
+            readSearchMessages()
         }
         .toolbar {
             if isSelecting {
