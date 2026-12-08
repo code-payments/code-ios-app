@@ -328,6 +328,20 @@ struct GroupListSearchTests {
         #expect(Set(model.messageHits.map(\.conversationID)) == [bookClubID])
     }
 
+    @Test("A failed first read never settles, so the search shows no false No Results, and the next read does")
+    func failedFirstReadStaysUnsettled() async throws {
+        let model = GroupListSearchModel()
+        model.begin(loading: { throw CancellationError() })
+        model.query = "dune"
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!model.isSettled)
+
+        let stored = messages
+        model.begin(loading: { stored })
+        try await waitUntil { model.isSettled }
+        #expect(Set(model.messageHits.map(\.conversationID)) == [bookClubID])
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<100 where !condition() {
             try await Task.sleep(for: .milliseconds(20))
@@ -408,7 +422,7 @@ struct GroupListSearchChromeTests {
         let chrome = GroupListSearchChrome()
         let open = chrome.beginMove(opening: true)
 
-        // A row tapped mid-open: the screen ends the search before the open lands.
+        // A row tapped mid-open drops the open's pending focus; leaving the screen then ends the search.
         chrome.cancelPendingMoves()
         let close = chrome.beginMove(opening: false)
 

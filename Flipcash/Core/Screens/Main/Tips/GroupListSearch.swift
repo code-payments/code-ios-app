@@ -108,7 +108,7 @@ nonisolated enum GroupListSearch {
     ) -> Snippet {
         let author: String?
         if let senderID = hit.senderID, senderID == selfUserID {
-            author = "You"
+            author = String(localized: "You", comment: "Author of the viewer's own message in a Groups search result")
         } else if conversation.type == .group, let senderID = hit.senderID {
             author = [conversation.members.first { $0.userID == senderID }?.displayName, knownName(senderID)]
                 .compactMap { $0 }
@@ -191,11 +191,12 @@ final class GroupListSearchModel {
             }
             guard !Task.isCancelled, let self else { return }
             self.loadTask = nil
+            // A failed first read stays unsettled, so it never shows as "No Results"; the next search reads again.
             if let messages {
                 self.messages = messages
                 self.senders = GroupListSearch.senders(in: messages)
+                self.hasLoaded = true
             }
-            self.hasLoaded = true
             // Found here rather than in a task, so the read never shows as settled with no hits yet.
             self.hitsTask?.cancel()
             if let query = self.normalizedQuery {

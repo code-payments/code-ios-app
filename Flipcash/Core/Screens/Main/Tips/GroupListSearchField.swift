@@ -51,8 +51,7 @@ struct GroupListSearchField: View {
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
-                    // A List row runs its first default-styled button on a tap anywhere in it.
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                     .accessibilityLabel("Clear search")
                     .accessibilityIdentifier("group-list-search-clear")
                 }

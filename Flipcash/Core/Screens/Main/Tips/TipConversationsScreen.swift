@@ -111,8 +111,7 @@ struct TipConversationsScreen: View {
                                 }
                                 if projection.archivedRowVisible {
                                     ArchivedRow(count: projection.archivedRowCount) {
-                                        // As in ``openChat(_:)``: down first, or the keyboard returns over the list.
-                                        isSearchFocused = false
+                                        leaveSearchFocus()
                                         router.push(.archivedChats)
                                     }
                                     .listRowSeparator(.hidden, edges: .top)
@@ -471,6 +470,9 @@ struct TipConversationsScreen: View {
     /// in the same frame holds the move until the keyboard starts, a third of a second on a simulator.
     private func beginSearch() {
         guard !isSelecting else { return }
+        // Reopened before Cancel's close landed: the field never lost focus, so the focus change
+        // that reads the messages won't come.
+        if isSearchFocused { readSearchMessages() }
         moveSearchChrome(open: true, focusOnArrival: true)
     }
 
@@ -584,16 +586,23 @@ struct TipConversationsScreen: View {
             .listRowBackground(Color.clear)
     }
 
-    /// Opens a chat at its bottom. The keyboard goes down first, or UIKit restores the field's
-    /// focus on the way back while the chat is still on top, and the keyboard comes back over the list.
-    private func openChat(_ id: ConversationID) {
+    /// Puts the keyboard down before a push, and stops an open still moving from focusing the field
+    /// once the pushed screen covers it. Without this, UIKit restores the field's focus on the way
+    /// back while the chat is still on top, and the keyboard comes back over the list.
+    private func leaveSearchFocus() {
+        searchChrome.cancelPendingMoves()
         isSearchFocused = false
+    }
+
+    /// Opens a chat at its bottom, putting the keyboard down first.
+    private func openChat(_ id: ConversationID) {
+        leaveSearchFocus()
         router.push(.tipConversation(id))
     }
 
-    /// Opens a chat at the message a search found, putting the keyboard down first as ``openChat(_:)`` does.
+    /// Opens a chat at the message a search found, putting the keyboard down first.
     private func openMessage(_ hit: ChatSearchMessageHit) {
-        isSearchFocused = false
+        leaveSearchFocus()
         router.push(.chatMessage(hit.conversationID, MessageLanding(messageID: hit.messageID, returnTo: nil)))
     }
 
