@@ -1,7 +1,7 @@
 {
   "algorithm": "receive-bill-catch-up",
   "source": "docs/specs/payments/receive-bill-catch-up.md; flipcash2-client-protocol event.v1 ServerPing.timestamp, messaging.v1 Message.ts",
-  "note": "Run each case's steps in order from the initial state (flag on, nothing stored, app in the foreground, no chat visible, unless initial says otherwise). expectedBills lists the message ids that raise a receive bill, in order. Default chat is c1. ts is server time in seconds.",
+  "note": "Run each case's steps in order from the initial state (flag on, nothing stored, no ping yet, clock at 0, app in the foreground, no chat visible, unless initial says otherwise). expectedBills lists the message ids that raise a receive bill, in order. Default chat is c1. ts is server time in seconds.",
   "cases": [
     {
       "name": "live payment with the chat open bills",
@@ -70,6 +70,9 @@
         },
         {
           "drop": true
+        },
+        {
+          "elapse": 200
         },
         {
           "ping": 300
@@ -187,7 +190,7 @@
       "expectedBills": []
     },
     {
-      "name": "no ping in this watch: reconnect catch-up does not bill",
+      "name": "no ping yet in this process: reconnect catch-up does not bill",
       "steps": [
         {
           "open": "c1"
@@ -229,6 +232,9 @@
           "drop": true
         },
         {
+          "elapse": 100
+        },
+        {
           "foreground": true
         },
         {
@@ -260,6 +266,9 @@
         },
         {
           "background": true
+        },
+        {
+          "elapse": 200
         },
         {
           "foreground": true
@@ -301,6 +310,9 @@
           "drop": true
         },
         {
+          "elapse": 100
+        },
+        {
           "leave": true
         },
         {
@@ -338,6 +350,9 @@
         },
         {
           "drop": true
+        },
+        {
+          "elapse": 100
         },
         {
           "open": "c2"
@@ -382,6 +397,9 @@
         },
         {
           "leave": true
+        },
+        {
+          "elapse": 100
         },
         {
           "open": "c1"
@@ -1191,6 +1209,9 @@
           "leave": true
         },
         {
+          "elapse": 100
+        },
+        {
           "open": "c1"
         },
         {
@@ -1309,6 +1330,239 @@
       "expectedBills": [
         41
       ]
+    },
+    {
+      "name": "chat list refresh stores a payment before the first ping in the watch, then the stream delivers it: bills",
+      "steps": [
+        {
+          "ping": 100
+        },
+        {
+          "elapse": 20
+        },
+        {
+          "open": "c1"
+        },
+        {
+          "sideWrite": [
+            {
+              "id": 41,
+              "ts": 130,
+              "chat": "c1",
+              "kind": "cash",
+              "from": "other",
+              "toSelf": true
+            }
+          ]
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 130,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "warm open: payment sent before the chat was opened does not bill",
+      "steps": [
+        {
+          "ping": 100
+        },
+        {
+          "elapse": 50
+        },
+        {
+          "open": "c1"
+        },
+        {
+          "sideWrite": [
+            {
+              "id": 41,
+              "ts": 140,
+              "chat": "c1",
+              "kind": "cash",
+              "from": "other",
+              "toSelf": true
+            }
+          ]
+        },
+        {
+          "live": {
+            "id": 41,
+            "ts": 140,
+            "chat": "c1",
+            "kind": "cash",
+            "from": "other",
+            "toSelf": true
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "warm open, stream drops before any ping in the watch: reconnect catch-up bills",
+      "steps": [
+        {
+          "ping": 100
+        },
+        {
+          "elapse": 20
+        },
+        {
+          "open": "c1"
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 130,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "a ping during the watch does not move the anchor",
+      "steps": [
+        {
+          "ping": 100
+        },
+        {
+          "elapse": 20
+        },
+        {
+          "open": "c1"
+        },
+        {
+          "elapse": 10
+        },
+        {
+          "ping": 130
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 125,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": [
+        41
+      ]
+    },
+    {
+      "name": "time in the background counts toward the anchor: payment sent while away does not bill",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "background": true
+        },
+        {
+          "elapse": 600
+        },
+        {
+          "foreground": true
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 650,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
+    },
+    {
+      "name": "a ping read late after a suspend does not pull the anchor back",
+      "steps": [
+        {
+          "open": "c1"
+        },
+        {
+          "ping": 100
+        },
+        {
+          "background": true
+        },
+        {
+          "elapse": 600
+        },
+        {
+          "ping": 110
+        },
+        {
+          "foreground": true
+        },
+        {
+          "drop": true
+        },
+        {
+          "catchUp": {
+            "trigger": "reconnect",
+            "messages": [
+              {
+                "id": 41,
+                "ts": 650,
+                "chat": "c1",
+                "kind": "cash",
+                "from": "other",
+                "toSelf": true
+              }
+            ]
+          }
+        }
+      ],
+      "expectedBills": []
     }
   ]
 }
