@@ -9,6 +9,7 @@
 #   1. Push your branch to origin
 #   2. Run: fastlane deploy                     (triggers the "Deploy Flipcash" Xcode Cloud workflow)
 #      or:  fastlane deploy group:'Internal'    (also waits, then assigns the build to a TestFlight group)
+#      or:  fastlane deploy_local               (warm local archive → upload directly to TestFlight)
 #      add: notes_file:<path>                   (sets the build's TestFlight "What to Test")
 #
 # Required environment variables (set in fastlane/.env):
@@ -22,9 +23,12 @@
 #                      (overridden by group:'Name'); keeps the name out of the repo
 #
 
+require "base64"
+require "fileutils"
 require "net/http"
 require "json"
 require "spaceship"
+require "tmpdir"
 require_relative "release_manifest"
 
 default_platform(:ios)
@@ -178,9 +182,6 @@ platform :ios do
     group_name = options[:group] || ENV["TESTFLIGHT_GROUP"]
     notes = resolve_beta_notes(options)
     dry_run = options[:dry_run].to_s == "true"
-    # Only block for the (long) Xcode Cloud build when there's something to do with
-    # the finished build — hand it to a group, give it notes, or both.
-    should_wait = options.key?(:wait) ? options[:wait].to_s == "true" : !(group_name.nil? && notes.nil?)
 
     ensure_branch_on_origin(branch)
 
@@ -188,13 +189,35 @@ platform :ios do
     workflow = find_ci_workflow(token.text, workflow_name)
     git_ref = find_git_reference(token.text, workflow[:repo_id], branch)
 
+    groups = testflight_groups(token)
+    target_group = group_name ? groups.find { |g| g.name == group_name } : nil
+    auto_group = auto_distributed_group?(target_group)
+
+    # Only block for the (long) Xcode Cloud build when there is post-processing
+    # work to do: setting "What to Test" notes, or assigning to a group that does
+    # NOT auto-receive every build. Internal groups with has_access_to_all_builds
+    # (e.g. Employees) receive new builds automatically once Apple finishes
+    # processing, so waiting without notes is a 30+ minute no-op.
+    needs_post_processing = !notes.nil? || (!group_name.nil? && !auto_group)
+    should_wait = options.key?(:wait) ? options[:wait].to_s == "true" : needs_post_processing
+
     if dry_run
       UI.success("Dry run — nothing triggered")
       UI.message("Workflow  '#{workflow_name}' → #{workflow[:id]}")
       UI.message("Branch    '#{branch}' → git reference #{git_ref[:id]}")
-      names = testflight_group_names(token)
+      names = groups.map(&:name)
       UI.message("TestFlight groups: #{names.empty? ? '(none)' : names.join(', ')}")
-      UI.message(group_name ? "group:'#{group_name}' #{names.include?(group_name) ? '✓ matches' : "✗ NOT FOUND — pick one of the above"}" : "Pass group:'<name>' to assign the build to a TestFlight group.")
+      if group_name
+        if target_group.nil?
+          UI.message("group:'#{group_name}' ✗ NOT FOUND — pick one of the above")
+        elsif auto_group
+          UI.message("group:'#{group_name}' ✓ matches (internal, auto-distributed — no wait needed unless notes are passed)")
+        else
+          UI.message("group:'#{group_name}' ✓ matches")
+        end
+      else
+        UI.message("Pass group:'<name>' to assign the build to a TestFlight group.")
+      end
       UI.message(notes ? "What to Test: #{notes.bytesize} bytes — would be set once the build finishes processing." : "Pass notes:'…' or notes_file:<path> to set the build's TestFlight 'What to Test'.")
       next
     end
@@ -205,16 +228,142 @@ platform :ios do
     UI.message("Track it in App Store Connect → Xcode Cloud → Builds.")
     dispatch_release_manifest_update
 
+    if auto_group && notes.nil? && !should_wait
+      UI.message("Group '#{group_name}' is an internal group with automatic distribution — it will receive build ##{run[:number]} automatically once Apple finishes processing. Skipping wait.")
+      next
+    end
+
     next if group_name.nil? && notes.nil?
 
     unless should_wait
-      pending = [group_name && "assign it to '#{group_name}'", notes && "set its 'What to Test'"].compact.join(" and ")
-      UI.important("Not waiting. Run `fastlane distribute …` once build ##{run[:number]} finishes processing to #{pending}.")
+      pending = [group_name && !auto_group && "assign it to '#{group_name}'", notes && "set its 'What to Test'"].compact.join(" and ")
+      UI.important("Not waiting. Run `fastlane distribute …` once build ##{run[:number]} finishes processing to #{pending}.") unless pending.empty?
       next
     end
 
     wait_for_build_run(run[:id])
     distribute(group: group_name, notes: notes)
+  end
+
+  # ──────────────────────────────────────────────────────────────────
+  # Local Deploy Lane (warm local archive → TestFlight)
+  # ──────────────────────────────────────────────────────────────────
+
+  desc "Archive locally with warm DerivedData and upload directly to TestFlight"
+  desc "Usage: fastlane deploy_local"
+  desc "       fastlane deploy_local build:450                     # explicit CFBundleVersion"
+  desc "       fastlane deploy_local group:'Internal Team'         # upload, wait, then assign to an external group"
+  desc "       fastlane deploy_local notes_file:/tmp/what-to-test.txt"
+  desc "       fastlane deploy_local clean:true                    # clean before archiving"
+  desc "       fastlane deploy_local dry_run:true                  # validate creds, build number, and group without archiving"
+  lane :deploy_local do |options|
+    group_name = options[:group] || ENV["TESTFLIGHT_GROUP"]
+    notes = resolve_beta_notes(options)
+    dry_run = options[:dry_run].to_s == "true"
+    clean = options[:clean].to_s == "true"
+    team_id = options[:team_id] || ENV["APPLE_TEAM_ID"] || "SC677X4LH6"
+
+    token = asc_token
+    Spaceship::ConnectAPI.token = token
+    app = Spaceship::ConnectAPI::App.find(ENV["APP_IDENTIFIER"])
+    UI.user_error!("App '#{ENV['APP_IDENTIFIER']}' not found in App Store Connect") unless app
+
+    groups = app.get_beta_groups
+    target_group = group_name ? groups.find { |g| g.name == group_name } : nil
+    UI.user_error!("No TestFlight group named '#{group_name}'. Available: #{groups.map(&:name).join(', ')}") if group_name && target_group.nil?
+
+    auto_group = auto_distributed_group?(target_group)
+    needs_post_processing = !notes.nil? || (!group_name.nil? && !auto_group)
+    should_wait = options.key?(:wait) ? options[:wait].to_s == "true" : needs_post_processing
+
+    build_number = (options[:build] || next_build_number(app)).to_s
+    branch = sh("git rev-parse --abbrev-ref HEAD", log: false).strip
+
+    if dry_run
+      UI.success("Dry run — nothing archived or uploaded")
+      UI.message("Branch:       #{branch}")
+      UI.message("Build number: #{build_number} (CURRENT_PROJECT_VERSION)")
+      UI.message("Team ID:      #{team_id}")
+      if group_name
+        detail = auto_group ? "internal, auto-distributed — no wait needed unless notes are passed" : "manual assignment — will wait for ASC processing"
+        UI.message("Group:        '#{group_name}' (#{detail})")
+      else
+        UI.message("Group:        (none)")
+      end
+      UI.message("What to Test: #{notes ? "#{notes.bytesize} bytes — will wait for ASC processing and set" : '(none — TestFlight keeps committed WhatToTest.en-US.txt)'}")
+      UI.message("Wait:         #{should_wait}")
+      next
+    end
+
+    repo_root = File.expand_path("..", __dir__)
+    key_id = ENV["ASC_KEY_ID"]
+    issuer_id = ENV["ASC_ISSUER_ID"]
+    key_pem = Base64.decode64(ENV["ASC_KEY_CONTENT"])
+
+    UI.message("Archiving Flipcash (build #{build_number}) from #{branch} using warm local DerivedData…")
+
+    Dir.mktmpdir("flipcash-deploy-local-") do |tmpdir|
+      key_path = File.join(tmpdir, "AuthKey_#{key_id}.p8")
+      File.write(key_path, key_pem)
+      File.chmod(0o600, key_path)
+
+      archive_path = File.join(tmpdir, "Flipcash.xcarchive")
+      export_path = File.join(tmpdir, "export")
+      export_options_path = File.join(tmpdir, "ExportOptions.plist")
+      File.write(export_options_path, app_store_export_options_plist(team_id))
+
+      auth_args = [
+        "-allowProvisioningUpdates",
+        "-authenticationKeyPath", key_path,
+        "-authenticationKeyID", key_id,
+        "-authenticationKeyIssuerID", issuer_id
+      ]
+
+      archive_cmd = [
+        "xcodebuild",
+        *(clean ? ["clean"] : []),
+        "archive",
+        "-project", File.join(repo_root, "Code.xcodeproj"),
+        "-scheme", "Flipcash",
+        "-configuration", "Release",
+        "-destination", "generic/platform=iOS",
+        "-archivePath", archive_path,
+        "CURRENT_PROJECT_VERSION=#{build_number}",
+        "-skipMacroValidation",
+        *auth_args
+      ]
+
+      export_cmd = [
+        "xcodebuild",
+        "-exportArchive",
+        "-archivePath", archive_path,
+        "-exportPath", export_path,
+        "-exportOptionsPlist", export_options_path,
+        *auth_args
+      ]
+
+      sh(*archive_cmd)
+      UI.message("Uploading build #{build_number} to App Store Connect…")
+      sh(*export_cmd)
+    end
+
+    UI.success("🚀 Uploaded build #{build_number} to App Store Connect")
+    dispatch_release_manifest_update
+
+    if auto_group && notes.nil? && !should_wait
+      UI.message("Group '#{group_name}' is an internal group with automatic distribution — it will receive build #{build_number} automatically once Apple finishes processing (~5–10 min). Skipping wait.")
+      next
+    end
+
+    next if group_name.nil? && notes.nil?
+
+    unless should_wait
+      pending = [group_name && !auto_group && "assign it to '#{group_name}'", notes && "set its 'What to Test'"].compact.join(" and ")
+      UI.important("Not waiting. Run `fastlane distribute build:#{build_number} …` once build #{build_number} finishes processing to #{pending}.") unless pending.empty?
+      next
+    end
+
+    distribute(group: group_name, build: build_number, notes: notes)
   end
 
   # ──────────────────────────────────────────────────────────────────
@@ -272,8 +421,12 @@ platform :ios do
     set_beta_build_notes(build, notes) if notes
 
     if group
-      build.add_beta_groups(beta_groups: [group])
-      UI.success("✅ Added build #{build.version} to TestFlight group '#{group_name}'")
+      if auto_distributed_group?(group)
+        UI.message("Group '#{group_name}' is an internal group with automatic distribution — build #{build.version} is already distributed to it.")
+      else
+        build.add_beta_groups(beta_groups: [group])
+        UI.success("✅ Added build #{build.version} to TestFlight group '#{group_name}'")
+      end
     end
   end
 
@@ -877,12 +1030,60 @@ platform :ios do
     "#{truncated}..."
   end
 
-  # Names of every TestFlight group on the app, for picking a `group:` value.
-  def testflight_group_names(token)
+  # Every TestFlight group on the app.
+  def testflight_groups(token)
     Spaceship::ConnectAPI.token = token
     app = Spaceship::ConnectAPI::App.find(ENV["APP_IDENTIFIER"])
     UI.user_error!("App '#{ENV['APP_IDENTIFIER']}' not found in App Store Connect") unless app
-    app.get_beta_groups.map(&:name)
+    app.get_beta_groups
+  end
+
+  # True when `group` is an Apple Internal group with automatic distribution
+  # enabled — every uploaded build reaches it as soon as ASC finishes processing.
+  def auto_distributed_group?(group)
+    return false unless group
+
+    group.is_internal_group == true && group.has_access_to_all_builds == true
+  end
+
+  # Next CFBundleVersion above the highest recently-uploaded iOS build (floored
+  # at the static project.pbxproj value so a brand-new app still increments).
+  def next_build_number(app)
+    builds = Spaceship::ConnectAPI.get_builds(
+      filter: {
+        app: app.id,
+        processingState: "PROCESSING,FAILED,INVALID,VALID"
+      },
+      includes: Spaceship::ConnectAPI::Build::ESSENTIAL_INCLUDES,
+      sort: "-uploadedDate",
+      limit: 25
+    ).to_models.select do |b|
+      b.pre_release_version&.platform == Spaceship::ConnectAPI::Platform::IOS
+    end
+
+    highest = builds.map { |b| b.version.to_i }.max.to_i
+    [highest, 272].max + 1
+  end
+
+  def app_store_export_options_plist(team_id)
+    <<~PLIST
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+        <key>destination</key>
+        <string>upload</string>
+        <key>method</key>
+        <string>app-store-connect</string>
+        <key>signingStyle</key>
+        <string>automatic</string>
+        <key>teamID</key>
+        <string>#{team_id}</string>
+        <key>uploadSymbols</key>
+        <true/>
+      </dict>
+      </plist>
+    PLIST
   end
 
 end
