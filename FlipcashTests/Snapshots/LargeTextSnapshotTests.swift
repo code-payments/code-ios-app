@@ -101,6 +101,22 @@ struct LargeTextSnapshotTests {
         )
     }
 
+    /// The free tray's buttons and the paid tray's fee line and Swipe to Invite, which must fit at AX5.
+    @Test("Mention invite tray", arguments: ["free", "paid"], SnapshotTextSize.allCases)
+    func mentionInvite(_ scenarioName: String, _ size: SnapshotTextSize) async throws {
+        let scenario = try #require(MentionInviteSandbox.Scenario(rawValue: scenarioName))
+        let offers = MentionInviteOffers(services: MentionInviteSandboxServices(scenario), ledger: MentionInviteLedger())
+        await offers.messageSent(
+            scenario.text,
+            in: MentionInviteChat(id: MentionInviteSandbox.group, isGroup: true, canInvite: true)
+        )
+        let presented = try #require(offers.presented)
+        LargeTextSnapshot.assert(
+            MentionInviteTray(offers: offers, presented: presented, onDeposit: { _ in }),
+            named: "mention-invite-\(scenarioName)", size: size
+        )
+    }
+
     /// The Group Money shell, so its tab bar draws with each tab.
     @Test("Shell tabs", arguments: [HomeTab.chat, .wallet], SnapshotTextSize.allCases)
     func shell(_ tab: HomeTab, _ size: SnapshotTextSize) throws {
