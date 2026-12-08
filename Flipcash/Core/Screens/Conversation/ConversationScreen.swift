@@ -116,6 +116,10 @@ struct ConversationScreen: View {
     @State private var pinnedList = PinnedMessagesPresentation()
     /// Whether a private group's Money sheet (Send or Request) is open.
     @State private var isShowingMoneyActions = false
+    /// The invite trays for non-members this screen's messages @mention; made on the first send.
+    @State private var mentionInvites: MentionInviteOffers?
+    /// The deposit screen an invite tray's `Add More Cash` asked for, opened once the tray has gone.
+    @State private var mentionInviteDeposit: PublicKey?
     /// The Money sheet's choice, run once that sheet has gone so the next one can present.
     @State private var pendingMoneyAction: MoneyAction?
     /// Whether the Request Money flow is open.
@@ -558,6 +562,7 @@ struct ConversationScreen: View {
             onCameraCapture: stageCapturedPhoto,
             onPhotosAdded: stageAddedPhotos,
             onImagesDropped: stageProvidedImages,
+            onTextSent: offerMentionInvites,
             onImagesPasted: stageProvidedImages,
             mintMediaURL: mintMediaURL,
             mediaBlobDecrypt: mediaBlobDecrypt,
@@ -1173,6 +1178,13 @@ struct ConversationScreen: View {
         }
         .tray(isPresented: $isShowingEncryptionInfo) {
             E2eeLearnMoreSheet(kind: .dm, isPresented: $isShowingEncryptionInfo)
+        }
+        .tray(item: mentionInviteTray, onDismiss: mentionInviteTrayDismissed) { presented in
+            if let mentionInvites {
+                MentionInviteTray(offers: mentionInvites, presented: presented) { mint in
+                    mentionInviteDeposit = mint
+                }
+            }
         }
         .fullScreenCover(item: $messageShare) { share in
             ShareToChatsSheet(
@@ -1896,6 +1908,34 @@ struct ConversationScreen: View {
             router.push(.currencyInfo(fiat.mint))
         case .text, .deleted, .encrypted, .widget, .media, .system:
             break
+        }
+    }
+
+    /// Offers a DM invite to each non-member `text`, just sent here, @mentions.
+    private func offerMentionInvites(_ text: String) {
+        guard let conversationID, let group = groupConversation else { return }
+        let offers = mentionInvites ?? MentionInviteOffers(
+            services: SessionMentionInviteServices(container: sessionContainer),
+            ledger: sessionContainer.mentionInviteLedger
+        )
+        mentionInvites = offers
+        let chat = MentionInviteChat(id: conversationID, isGroup: true, canInvite: group.canInvite)
+        Task { await offers.messageSent(text, in: chat) }
+    }
+
+    /// The sheet the invite trays share; it goes when the last tray closes or it's dragged away.
+    private var mentionInviteTray: Binding<MentionInviteOffers.Presented?> {
+        Binding(
+            get: { mentionInvites?.presented },
+            set: { if $0 == nil { mentionInvites?.dismissed() } }
+        )
+    }
+
+    private func mentionInviteTrayDismissed() {
+        mentionInvites?.dismissed()
+        if let mint = mentionInviteDeposit {
+            mentionInviteDeposit = nil
+            router.push(.currencyInfoForDeposit(mint))
         }
     }
 
