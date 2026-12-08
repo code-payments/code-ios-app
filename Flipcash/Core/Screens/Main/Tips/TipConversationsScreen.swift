@@ -25,7 +25,7 @@ struct TipConversationsScreen: View {
     /// The screen's top safe area, the status bar's and the navigation bar's.
     @State private var topSafeArea: CGFloat = 0
     @State private var notificationsCard = NotificationsCardModel()
-    /// Set by the card's cadence driver, which runs whether or not the card's row is built.
+    /// Set by the card's cadence driver, which runs whether or not the card is shown.
     @State private var showsNotificationsCard = false
     /// Select mode, owned by the tab view so it can swap the tab bar for the action capsules. Where no
     /// tab view provides one (the `.tips` sheet), the screen keeps its own.
@@ -39,6 +39,8 @@ struct TipConversationsScreen: View {
 
     /// The bar and the list's top for a search, moved together inside one animation.
     @State private var searchChrome = GroupListSearchChrome()
+    /// How far the list is scrolled under the card and field above it.
+    @State private var headerScroll = GroupListHeaderScroll()
 
     /// The projection once per body pass: rows, the Archived row and the badge agree.
     private var projection: ChatListProjection<ConversationID> {
@@ -100,13 +102,6 @@ struct TipConversationsScreen: View {
                             )
                         } else {
                             Section {
-                                // The first row, so it scrolls away with the chats.
-                                if showsNotificationsCard, !isSelecting {
-                                    NotificationsOffCard(model: notificationsCard)
-                                        .listRowInsets(Self.notificationsCardInsets)
-                                        .listRowSeparator(.hidden)
-                                        .listRowBackground(Color.clear)
-                                }
                                 if projection.archivedRowVisible {
                                     ArchivedRow(count: projection.archivedRowCount) {
                                         leaveSearchFocus()
@@ -153,24 +148,41 @@ struct TipConversationsScreen: View {
                             }
                         }
                     }
-                    // Outside the list, so results replacing the rows never rebuild the field and
-                    // take its keyboard, and it stays on top while results scroll.
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        // With every chat archived there is nothing here to search. The `.tips` sheet
-                        // keeps its own search button instead.
-                        if !conversations.isEmpty, !showsSearchButton {
-                            GroupListSearchField(
-                                query: $search.query,
-                                isFocused: $isSearchFocused,
-                                isSearching: searchChrome.hidesBar,
-                                onBegin: beginSearch,
-                                onCancel: cancelSearch
-                            )
-                            .disabled(isSelecting)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 8)
-                            .background(Color.backgroundMain)
+                        GroupListSearchHeader(
+                            scroll: headerScroll,
+                            showsCard: showsNotificationsCard && !isSelecting,
+                            isSearching: searchChrome.hidesBar
+                        ) {
+                            NotificationsOffCard(model: notificationsCard)
+                                .padding(Self.notificationsCardInsets)
+                        } field: {
+                            // With every chat archived there is nothing here to search. The `.tips`
+                            // sheet keeps its own search button instead.
+                            if !conversations.isEmpty, !showsSearchButton {
+                                GroupListSearchField(
+                                    query: $search.query,
+                                    isFocused: $isSearchFocused,
+                                    isSearching: searchChrome.hidesBar,
+                                    onBegin: beginSearch,
+                                    onCancel: cancelSearch
+                                )
+                                .disabled(isSelecting)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 8)
+                                .background(Color.backgroundMain)
+                            }
                         }
+                    }
+                    // Lifts the card and field with the rows until the card is gone. Clamped here, so
+                    // scrolling further down the list writes nothing.
+                    .onScrollGeometryChange(for: CGFloat.self) { [headerScroll] geometry in
+                        GroupListHeaderLayout.lift(
+                            scrolled: geometry.contentOffset.y + geometry.contentInsets.top,
+                            cardHeight: headerScroll.cardHeight ?? 0
+                        )
+                    } action: { _, scrolled in
+                        headerScroll.scrolled = scrolled
                     }
                     // The top comes from `searchChrome` rather than the live inset, which a search's
                     // bar hide changes in one pass while the bar itself is still sliding.

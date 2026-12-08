@@ -443,3 +443,31 @@ struct GroupListSearchChromeTests {
         #expect(chrome.isLatestMove(reopen))
     }
 }
+
+@Suite("Groups list header layout")
+struct GroupListHeaderLayoutTests {
+
+    @Test("The card and field rise with the rows until the card is out of sight, then the field pins")
+    func liftFollowsTheScrollUpToTheCard() {
+        #expect(GroupListHeaderLayout.lift(scrolled: 0, cardHeight: 96) == 0)
+        #expect(GroupListHeaderLayout.lift(scrolled: 40, cardHeight: 96) == 40)
+        #expect(GroupListHeaderLayout.lift(scrolled: 96, cardHeight: 96) == 96)
+        #expect(GroupListHeaderLayout.lift(scrolled: 500, cardHeight: 96) == 96)
+    }
+
+    @Test("A pull past the top leaves the card and field where they rest")
+    func pullPastTheTopDoesNotLower() {
+        #expect(GroupListHeaderLayout.lift(scrolled: -60, cardHeight: 96) == 0)
+    }
+
+    @Test("With no card, or a collapsed one, the field is pinned from the start")
+    func noCardPinsTheField() {
+        #expect(GroupListHeaderLayout.lift(scrolled: 200, cardHeight: 0) == 0)
+    }
+
+    @Test("The card shows whole at rest and collapses fully, height and opacity, while a search is open")
+    func cardCollapsesForASearch() {
+        #expect(GroupListHeaderLayout.cardFraction(isSearching: false) == 1)
+        #expect(GroupListHeaderLayout.cardFraction(isSearching: true) == 0)
+    }
+}
