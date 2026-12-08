@@ -33,6 +33,11 @@ final class AccessKeyBackupCoordinator {
     private(set) var isPaymentInFlight = false
 
     private var isForegroundArmed = false
+    /// The next foreground may arm the prompt: true at launch and after the app was backgrounded,
+    /// so an active phase that only follows a Control Center pull does not arm it.
+    private var isForegroundDue = true
+    /// The prompt cover has appeared since ``isPresenting`` last became true.
+    private var isPromptOnScreen = false
     private var surface: AccessKeyBackupPolicy.Surface = .unknown
     private var settlingHolds = 0
     private var shellHasOpenPresentation = true
@@ -141,6 +146,7 @@ final class AccessKeyBackupCoordinator {
     func beginLocalPresentation() {
         localPresentationHolds += 1
         surface.hasOpenPresentation = true
+        evaluate()
     }
 
     /// Ends a hold from ``beginLocalPresentation()``.
@@ -194,20 +200,36 @@ final class AccessKeyBackupCoordinator {
         trackFundingOverride()
     }
 
-    /// The app came to the foreground: the prompt may present over the restored screen, and push
-    /// asks held after a completed prompt are released.
+    /// The app became active: push asks held after a completed prompt are released, and a launch
+    /// or a return from the background lets the prompt present over the restored screen.
     func appDidBecomeActive() {
         isAwaitingForegroundAfterPrompt = false
-        isForegroundArmed = true
+        if isForegroundDue {
+            isForegroundArmed = true
+            isForegroundDue = false
+        }
         if isRecordUnread { readRecord() }
         retryUnsavedRecord()
         evaluate()
+    }
+
+    /// The app went to the background; its next return counts as a foreground.
+    func appDidEnterBackground() {
+        isForegroundDue = true
+    }
+
+    /// The prompt cover is on screen; from here only ``promptDidFinish()`` takes it down (A3).
+    func promptDidAppear() {
+        // An appearance that lands after the prompt was withdrawn must not pin the next latch.
+        guard isPresenting else { return }
+        isPromptOnScreen = true
     }
 
     /// A processing screen or a settling payment is showing; the prompt waits until it ends.
     func beginSettling() {
         settlingHolds += 1
         surface.isSettling = true
+        evaluate()
     }
 
     /// Ends a hold from ``beginSettling()``.
@@ -233,6 +255,7 @@ final class AccessKeyBackupCoordinator {
         // Navigates while the cover still hides the tabs, so the user never sees the screen left.
         onPromptFinished()
         isPresenting = false
+        isPromptOnScreen = false
         isForegroundArmed = false
         isAwaitingForegroundAfterPrompt = true
     }
@@ -294,8 +317,11 @@ final class AccessKeyBackupCoordinator {
         save(record)
     }
 
+    /// Presents the prompt when the gate opens. A prompt whose cover has not appeared yet is
+    /// withdrawn when the gate closes, because a cover cannot present over a screen's own sheet
+    /// and would otherwise stay latched with nothing shown; one already on screen stays (A3).
     private func evaluate() {
-        guard !isPresenting else { return }
+        guard !isPresenting || !isPromptOnScreen else { return }
         // A foreground only counts for a prompt already owed; money that arrives later waits for
         // the Groups root (row 2). The arm survives a settling payment, an open sheet, and the
         // wait for the first balance load.
@@ -312,8 +338,9 @@ final class AccessKeyBackupCoordinator {
             holdings: holdings,
             treatsAsFunded: treatsAsFunded()
         )
-        if AccessKeyFunding.shouldPresent(presentation) {
-            isPresenting = true
+        let shouldPresent = AccessKeyFunding.shouldPresent(presentation)
+        if shouldPresent != isPresenting {
+            isPresenting = shouldPresent
         }
     }
 }

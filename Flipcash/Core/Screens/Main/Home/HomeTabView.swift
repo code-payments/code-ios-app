@@ -1115,9 +1115,15 @@ private struct AccessKeyBackupReporting: ViewModifier {
                 )
             }
             // `initial` counts a cold launch as a foreground, so a killed prompt comes back (row 6).
+            // Only a return from `.background` arms the prompt; a Control Center pull passes
+            // through `.inactive` and back without leaving it.
             .onChange(of: scenePhase, initial: true) { _, phase in
-                guard phase == .active else { return }
-                accessKeyBackup.appDidBecomeActive()
+                switch phase {
+                case .active: accessKeyBackup.appDidBecomeActive()
+                case .background: accessKeyBackup.appDidEnterBackground()
+                case .inactive: break
+                @unknown default: break
+                }
             }
     }
 }

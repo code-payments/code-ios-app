@@ -31,6 +31,8 @@ private struct AccessKeyBackupPresentationHold: ViewModifier {
             .onChange(of: isPresenting, initial: true) { _, isPresenting in
                 setHolding(isPresenting)
             }
+            // A pop back to this screen re-reads the state, since the hold ended when it left.
+            .onAppear { setHolding(isPresenting) }
             // A screen that leaves with its tray still open must not keep the prompt held.
             .onDisappear { setHolding(false) }
     }

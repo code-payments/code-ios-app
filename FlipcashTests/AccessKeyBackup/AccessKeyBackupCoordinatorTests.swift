@@ -559,6 +559,7 @@ struct AccessKeyBackupCoordinatorTests {
     func presenting_balanceDrops_staysUp() {
         let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
         atGroupsRoot(coordinator)
+        coordinator.promptDidAppear()
         #expect(coordinator.isPresenting)
 
         coordinator.balanceDidChange(holdings: [])
@@ -724,5 +725,131 @@ struct AccessKeyBackupCoordinatorTests {
         let (coordinator, _) = makeCoordinator(stored: .required)
         #expect(!coordinator.allowsPushAsk(after: .addMoney))
         #expect(coordinator.allowsPushAsk(after: .transaction))
+    }
+
+    // MARK: - A prompt latched before its cover could present -
+
+    @Test("A3: a local cover that opens before the prompt is on screen takes the latch back, and closing it presents again")
+    func localCover_beforePromptAppears_retractsLatch() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        atGroupsRoot(coordinator)
+        #expect(coordinator.isPresenting)
+
+        coordinator.beginLocalPresentation()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.endLocalPresentation()
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("A3: a settling payment that starts before the prompt is on screen takes the latch back")
+    func settling_beforePromptAppears_retractsLatch() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        atGroupsRoot(coordinator)
+        #expect(coordinator.isPresenting)
+
+        coordinator.beginSettling()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.endSettling()
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("A3: a router sheet that opens before the prompt is on screen takes the latch back")
+    func routerSheet_beforePromptAppears_retractsLatch() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        atGroupsRoot(coordinator)
+        #expect(coordinator.isPresenting)
+
+        coordinator.updateSurface(isGroupsRootIdle: true, hasOpenPresentation: true, hasOpenDialog: false)
+        #expect(!coordinator.isPresenting)
+
+        atGroupsRoot(coordinator)
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("A3: once the prompt is on screen, a local cover or a settling payment does not take it down")
+    func promptOnScreen_staysUntilFinished() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        atGroupsRoot(coordinator)
+        coordinator.promptDidAppear()
+
+        coordinator.beginLocalPresentation()
+        coordinator.beginSettling()
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: true, hasOpenDialog: true)
+
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("A3: a prompt appearance that lands after the withdrawal does not pin the next latch")
+    func lateAppearance_doesNotPinNextLatch() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        atGroupsRoot(coordinator)
+        coordinator.beginLocalPresentation()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.promptDidAppear()
+        coordinator.endLocalPresentation()
+        #expect(coordinator.isPresenting)
+
+        coordinator.beginLocalPresentation()
+        #expect(!coordinator.isPresenting)
+    }
+
+    @Test("A3: a retracted prompt that is later shown and finished clears as usual")
+    func retractedPrompt_finishesNormally() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        atGroupsRoot(coordinator)
+        coordinator.beginLocalPresentation()
+        coordinator.endLocalPresentation()
+        coordinator.promptDidAppear()
+        coordinator.recordBackup(method: .screenshot)
+        coordinator.promptDidFinish()
+
+        #expect(!coordinator.isPresenting)
+        coordinator.beginLocalPresentation()
+        coordinator.endLocalPresentation()
+        #expect(!coordinator.isPresenting)
+    }
+
+    // MARK: - Foreground arm -
+
+    /// A coordinator past its cold-launch foreground, off the Groups root, whose account then
+    /// becomes funded: only a foreground arm can present it.
+    private func fundedAfterColdLaunch() -> AccessKeyBackupCoordinator {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
+        coordinator.serverBalanceDidLoad(holdings: [], startedAt: Self.clockStart)
+        coordinator.appDidBecomeActive()
+        coordinator.balanceDidChange(holdings: [Self.usdf(1_000_000)])
+        return coordinator
+    }
+
+    @Test("Row 6: a Control Center pull (active, inactive, active) does not arm the prompt off the Groups root")
+    func foregroundArm_controlCenterPull_doesNotArm() {
+        let coordinator = fundedAfterColdLaunch()
+        #expect(!coordinator.isPresenting)
+
+        coordinator.appDidBecomeActive()
+        #expect(!coordinator.isPresenting)
+    }
+
+    @Test("Row 6: coming back from the background arms the prompt off the Groups root")
+    func foregroundArm_afterBackground_arms() {
+        let coordinator = fundedAfterColdLaunch()
+
+        coordinator.appDidEnterBackground()
+        coordinator.appDidBecomeActive()
+        #expect(coordinator.isPresenting)
+    }
+
+    @Test("Row 6: the cold launch's first active arms the prompt off the Groups root")
+    func foregroundArm_coldLaunch_arms() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        coordinator.updateSurface(isGroupsRootIdle: false, hasOpenPresentation: false, hasOpenDialog: false)
+        #expect(!coordinator.isPresenting)
+
+        coordinator.appDidBecomeActive()
+        #expect(coordinator.isPresenting)
     }
 }

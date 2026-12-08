@@ -16,10 +16,12 @@ struct AccessKeyBackupPromptScreen: View {
     @State private var model: AccessKeyBackupPromptModel
 
     private let mnemonic: MnemonicPhrase
+    private let coordinator: AccessKeyBackupCoordinator
 
     /// Creates the prompt for `mnemonic`, reporting the backup to `coordinator`.
     init(mnemonic: MnemonicPhrase, coordinator: AccessKeyBackupCoordinator) {
         self.mnemonic = mnemonic
+        self.coordinator = coordinator
         _model = State(initialValue: AccessKeyBackupPromptModel(dependencies: .live(
             mnemonic: mnemonic,
             coordinator: coordinator
@@ -75,6 +77,9 @@ struct AccessKeyBackupPromptScreen: View {
             model.scenePhaseChanged(isActive: phase == .active)
             guard phase == .active else { return }
             Task { await model.appDidBecomeActive() }
+        }
+        .onAppear {
+            coordinator.promptDidAppear()
         }
         .onDisappear {
             model.promptDisappeared()
