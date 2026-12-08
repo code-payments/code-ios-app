@@ -2029,11 +2029,12 @@ struct ConversationScreen: View {
         Task { await offers.messageSent(text, in: chat) }
     }
 
-    /// The sheet the invite trays share; it goes when the last tray closes or it's dragged away.
+    /// The sheet the invite trays share; it goes when the last tray closes or it's dragged away, and
+    /// a drag-down brings the next person's tray back in a new sheet.
     private var mentionInviteTray: Binding<MentionInviteOffers.Presented?> {
         Binding(
             get: { mentionInvites?.presented },
-            set: { if $0 == nil { mentionInvites?.dismissed() } }
+            set: { if $0 == nil { mentionInvites?.dragged() } }
         )
     }
 
