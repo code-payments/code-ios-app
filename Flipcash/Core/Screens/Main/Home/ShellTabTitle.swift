@@ -24,7 +24,7 @@ struct ShellTabTitle: View {
     let barHeight: CGFloat
     /// Whether the title has faded out of the way, as it does for the Groups search.
     var isHidden = false
-    /// The timing of the fade out and back in.
+    /// The timing of the fade, or nil to hide or show it at once.
     var hidingAnimation: Animation? = nil
 
     /// Where the title starts from the screen's leading edge: the bar's leading slot, where it drew
