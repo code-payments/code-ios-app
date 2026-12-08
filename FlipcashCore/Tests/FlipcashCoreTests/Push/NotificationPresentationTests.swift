@@ -43,7 +43,8 @@ struct NotificationPresentationTests {
         let decision = NotificationPayload.presentationDecision(try Self.userInfo(muted: false)) { _ in false }
 
         #expect(decision == .present)
-        #expect(decision.options == [.badge, .list, .sound, .banner])
+        #expect(decision.options == [.list, .sound, .banner])
+        #expect(!decision.options.contains(.badge))
     }
 
     @Test("A push for the chat already on screen presents nothing")
