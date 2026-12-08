@@ -555,6 +555,19 @@ struct AccessKeyBackupCoordinatorTests {
         #expect(!coordinator.isPresenting)
     }
 
+    @Test("Two payments in flight: the first end keeps the prompt waiting and the last ends it")
+    func paymentEnd_overlappingPayments_waitsForTheLast() {
+        let (coordinator, _) = makeCoordinator(stored: .required, funded: true)
+        coordinator.paymentDidStart()
+        coordinator.paymentDidStart()
+
+        coordinator.paymentDidEnd()
+        #expect(coordinator.isPaymentInFlight)
+
+        coordinator.paymentDidEnd()
+        #expect(!coordinator.isPaymentInFlight)
+    }
+
     @Test("An end with no payment in flight asks for no refresh")
     func paymentEnd_withoutStart_isIgnored() {
         let (coordinator, _) = makeCoordinator(stored: .required, funded: true)

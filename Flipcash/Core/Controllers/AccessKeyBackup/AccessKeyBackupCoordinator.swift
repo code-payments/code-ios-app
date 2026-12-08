@@ -29,8 +29,12 @@ final class AccessKeyBackupCoordinator {
     /// True from the prompt's completion until the next foreground, while push asks wait (B5).
     private(set) var isAwaitingForegroundAfterPrompt = false
 
-    /// An Apple Pay request payment is in flight: Pay was tapped and no result has come back.
-    private(set) var isPaymentInFlight = false
+    /// How many Apple Pay request payments are in flight: Pay was tapped and no result has come back.
+    /// Two requests' runs can overlap, so this counts them and the prompt waits for the last.
+    private var paymentsInFlight = 0
+
+    /// A payment is in flight, so the prompt doesn't present.
+    var isPaymentInFlight: Bool { paymentsInFlight > 0 }
 
     private var isForegroundArmed = false
     /// The next foreground may arm the prompt: true at launch and after the app was backgrounded,
@@ -183,14 +187,15 @@ final class AccessKeyBackupCoordinator {
     /// Pay was tapped and the wallet sheet is opening, or a payment resumes after a relaunch. While
     /// a payment is in flight the prompt doesn't present.
     func paymentDidStart() {
-        isPaymentInFlight = true
+        paymentsInFlight += 1
     }
 
-    /// The payment was sent, failed, or its sheet closed before a charge. The prompt waits for the
-    /// balance load that follows the result, then reads the balance.
+    /// One payment was sent, failed, or its sheet closed before a charge; each start gets one end.
+    /// The prompt waits for the balance load that follows the result, then reads the balance, and
+    /// for any other payment still in flight.
     func paymentDidEnd() {
-        guard isPaymentInFlight else { return }
-        isPaymentInFlight = false
+        guard paymentsInFlight > 0 else { return }
+        paymentsInFlight -= 1
         isBalanceRefreshOwed = true
         lastResultAt = now()
         if hasPendingTopUpRecord() { rereadTopUpRecord() }

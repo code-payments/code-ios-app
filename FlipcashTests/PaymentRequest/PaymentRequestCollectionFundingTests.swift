@@ -1492,6 +1492,18 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.topUpper.orders.isEmpty)
     }
 
+    @Test("An attempt that ends before it starts a payment leaves another request's payment in flight")
+    func addAndPay_endsBeforeStart_keepsOtherPaymentInFlight() async throws {
+        let f = try await rehydratedRateFixture(dollars: 0)
+        let flow = PaymentRequestPayFlow()
+        await flow.attach(requestID, sessionContainer: f.container, payment: f.payment)
+        f.container.accessKeyBackup.paymentDidStart()
+
+        #expect(await f.payment.addAndPay(topUpMicros: 20_000_000) == .failed)
+
+        #expect(f.container.accessKeyBackup.isPaymentInFlight)
+    }
+
     @Test("A top-up the balances no longer match orders nothing and returns the short state")
     func replanDiffersOrdersNothing() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 3_000_000, jeffy: nil)
