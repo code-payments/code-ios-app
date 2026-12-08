@@ -86,6 +86,17 @@ struct AccessKeyBackupCoordinatorTests {
         for _ in 0..<20 { await Task.yield() }
     }
 
+    @Test("A balance above Int64.max still counts as funded")
+    func hugeBalance_countsAsFunded() {
+        let (coordinator, _) = makeCoordinator(stored: .required)
+        atGroupsRoot(coordinator)
+        coordinator.serverBalanceDidLoad(holdings: [Self.usdf(UInt64(Int64.max) + 1)], startedAt: Self.clockStart)
+
+        #expect(coordinator.isPresenting)
+        #expect(AccessKeyFunding.funded([Self.usdf(UInt64.max)]))
+        #expect(AccessKeyFunding.funded([.init(mint: .mock, quarks: UInt64.max)]))
+    }
+
     // MARK: - A1 -
 
     @Test("A1 row 17a: the upgrade migration writes required for an account that started in Group Money")
