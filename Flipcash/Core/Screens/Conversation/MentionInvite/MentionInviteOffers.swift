@@ -127,7 +127,7 @@ final class MentionInviteOffers {
             if visit == self.visit {
                 show(offer)
             } else {
-                ledger.release(offer.key)
+                ledger.withdraw(offer.key)
             }
         }
     }
@@ -202,7 +202,7 @@ final class MentionInviteOffers {
     func leave() {
         let queued = (presented?.flow.upcoming ?? []) + (waiting ?? [])
         for offer in queued {
-            ledger.release(offer.key)
+            ledger.withdraw(offer.key)
         }
         waiting = nil
         presented = nil

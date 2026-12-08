@@ -661,4 +661,13 @@ struct MentionInviteLedgerTests {
         #expect(!ledger.reserve(key))
         #expect(ledger.reserve(.init(group: otherGroup, user: bob)))
     }
+
+    @Test("A withdrawn key, prompted but never shown, can be reserved again")
+    func withdrawn() {
+        let ledger = MentionInviteLedger()
+        #expect(ledger.reserve(key))
+        ledger.markPrompted(key)
+        ledger.withdraw(key)
+        #expect(ledger.reserve(key))
+    }
 }
