@@ -41,6 +41,11 @@ struct TipConversationsScreen: View {
     private var isSearching: Bool { isSearchFocused || !search.query.isEmpty }
     /// The bar and the list's top for a search, moved together inside one animation.
     @State private var searchChrome = GroupListSearchChrome()
+    /// Whether the title and New group button are faded out. Lags the bar on the way back, so they
+    /// appear once it has landed rather than riding it in over the status bar.
+    @State private var headerItemsHidden = false
+    /// Counts chrome moves, so a move's completion acts only while no later move or end has replaced it.
+    @State private var chromeMove = 0
 
     /// The projection once per body pass: rows, the Archived row and the badge agree.
     private var projection: ChatListProjection<ConversationID> {
@@ -166,7 +171,8 @@ struct TipConversationsScreen: View {
                                 query: $search.query,
                                 isFocused: $isSearchFocused,
                                 isSearching: searchChrome.hidesBar,
-                                onCancel: endSearch
+                                onBegin: beginSearch,
+                                onCancel: cancelSearch
                             )
                             .disabled(isSelecting)
                             .padding(.horizontal, 20)
@@ -205,7 +211,7 @@ struct TipConversationsScreen: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
-                    .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting)
+                    .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting || headerItemsHidden)
                     .reportsShellTitleShown(for: .chat)
                     .scrollDismissesKeyboard(.immediately)
                     // With the tab bar on a side edge nothing sits along the bottom, and the blur
@@ -261,9 +267,7 @@ struct TipConversationsScreen: View {
         // A search takes the screen: the title and its buttons give way, and the field rises to the top.
         .toolbar(searchChrome.hidesBar ? .hidden : .automatic, for: .navigationBar)
         .onChange(of: isSearching) { _, isSearching in
-            withAnimation(GroupListSearchMotion.animation(opening: isSearching, reduceMotion: reduceMotion)) {
-                searchChrome.setHidesBar(isSearching)
-            }
+            moveSearchChrome(open: isSearching)
         }
         // An archived or left chat drops out of the picks, so no action reaches a chat no longer listed.
         .onChange(of: conversationController.chatListProjection.main) { _, ids in
@@ -298,7 +302,7 @@ struct TipConversationsScreen: View {
                         .foregroundStyle(Color.textMain)
                         .accessibilityIdentifier("chat-select-done")
                 }
-            } else if !searchChrome.hidesBar {
+            } else {
                 toolbarTrailingItems
             }
         }
@@ -369,7 +373,14 @@ struct TipConversationsScreen: View {
     /// in its place and the count in the bar, so it hides there, keeping its place so nothing under
     /// it moves. `shellTitle` takes it out of the accessibility tree there.
     private var title: some View {
-        ShellTabTitle(tab: .chat, title: "Groups", accessibilityIdentifier: "chat-list-title", barHeight: barHeight)
+        ShellTabTitle(
+            tab: .chat,
+            title: "Groups",
+            accessibilityIdentifier: "chat-list-title",
+            barHeight: barHeight,
+            isHidden: headerItemsHidden,
+            hidingAnimation: headerFade
+        )
             .opacity(isSelecting ? 0 : 1)
     }
 
@@ -445,6 +456,12 @@ struct TipConversationsScreen: View {
         } outgoing: { _ in
             ShellProfileAvatar()
         }
+        .shellChromeHidden(headerItemsHidden, animation: headerFade)
+    }
+
+    /// The header items' fade for the way they are heading.
+    private var headerFade: Animation {
+        GroupListSearchMotion.headerFade(hiding: headerItemsHidden)
     }
 
     // MARK: - Search -
@@ -455,10 +472,57 @@ struct TipConversationsScreen: View {
         search.begin(loading: { try await database.searchableMessages() })
     }
 
-    /// Closes the search: clears the query and puts the keyboard down.
+    /// A tap on the field: the chrome moves first and the keyboard is asked for once it lands. Focus
+    /// in the same frame holds the move until the keyboard starts, a third of a second on a simulator.
+    private func beginSearch() {
+        guard !isSelecting else { return }
+        moveSearchChrome(open: true, focusOnArrival: true)
+    }
+
+    /// Cancel: the chrome starts back in the same frame the list replaces the results, rather than
+    /// when the keyboard reports the field unfocused a few frames later.
+    private func cancelSearch() {
+        search.end()
+        moveSearchChrome(open: false)
+    }
+
+    /// Moves the bar and the field to or from the search's docked top. The header items fade out as
+    /// the move starts, and fade back in once the bar has landed.
+    private func moveSearchChrome(open: Bool, focusOnArrival: Bool = false) {
+        guard searchChrome.hidesBar != open else {
+            if open, focusOnArrival { isSearchFocused = true }
+            return
+        }
+        chromeMove += 1
+        let thisMove = chromeMove
+        let move = GroupListSearchMotion.animation(opening: open, reduceMotion: reduceMotion)
+        if open {
+            headerItemsHidden = true
+            withAnimation(move) {
+                searchChrome.setHidesBar(true)
+            } completion: {
+                if focusOnArrival, chromeMove == thisMove { isSearchFocused = true }
+            }
+        } else {
+            withAnimation(move, completionCriteria: .removed) {
+                searchChrome.setHidesBar(false)
+            } completion: {
+                guard chromeMove == thisMove else { return }
+                headerItemsHidden = false
+                isSearchFocused = false
+                // Keys typed while the field was closing go with it, or they'd hold a query with no Cancel.
+                search.end()
+            }
+        }
+    }
+
+    /// Closes the search: clears the query and puts the keyboard down, including a search whose
+    /// open is still moving and has not focused the field yet.
     private func endSearch() {
+        chromeMove += 1
         isSearchFocused = false
         search.end()
+        moveSearchChrome(open: false)
     }
 
     /// The people a row can be found by, besides its name.

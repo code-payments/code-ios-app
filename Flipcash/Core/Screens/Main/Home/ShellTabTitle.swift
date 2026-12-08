@@ -22,6 +22,10 @@ struct ShellTabTitle: View {
     let accessibilityIdentifier: String
     /// The height of the band the title draws in: the navigation bar's, above where the content starts.
     let barHeight: CGFloat
+    /// Whether the title has faded out of the way, as it does for the Groups search.
+    var isHidden = false
+    /// The timing of the fade out and back in.
+    var hidingAnimation: Animation? = nil
 
     /// Where the title starts from the screen's leading edge: the bar's leading slot, where it drew
     /// when it was a bar item.
@@ -56,6 +60,7 @@ struct ShellTabTitle: View {
         .frame(maxWidth: .infinity, minHeight: Self.itemRowHeight, maxHeight: Self.itemRowHeight, alignment: .leading)
         .padding(.leading, Self.leadingInset)
         .frame(height: Self.bandHeight(barHeight: barHeight), alignment: .top)
+        .shellChromeHidden(isHidden, animation: hidingAnimation)
     }
 
     private static func text(_ title: String) -> some View {
@@ -175,5 +180,17 @@ private struct ShellStatusBarInsetReader: ViewModifier {
         content
             .environment(\.shellStatusBarInset, inset)
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { inset = $0 }
+    }
+}
+
+extension View {
+
+    /// Fades a shell header item out while `hidden`, leaving it out of taps and VoiceOver. The
+    /// timing is set on the item, so it doesn't rely on the caller's transaction crossing into the bar.
+    func shellChromeHidden(_ hidden: Bool, animation: Animation?) -> some View {
+        opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .animation(animation, value: hidden)
     }
 }

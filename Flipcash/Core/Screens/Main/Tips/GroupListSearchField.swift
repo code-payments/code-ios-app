@@ -17,6 +17,8 @@ struct GroupListSearchField: View {
     var isFocused: FocusState<Bool>.Binding
     /// Whether a search is open (the field focused or holding a query), which shows Cancel.
     let isSearching: Bool
+    /// Starts a search from a tap on the field while none is open.
+    let onBegin: () -> Void
     /// Ends the search: called when Cancel is tapped.
     let onCancel: () -> Void
 
@@ -66,6 +68,18 @@ struct GroupListSearchField: View {
                     .onTapGesture { isFocused.wrappedValue = true }
                     .accessibilityHidden(true)
             }
+            .overlay {
+                // Over the text field, so a tap starts the search rather than focusing the field in the
+                // same frame. Hidden from VoiceOver, which focuses the field itself.
+                // Only while empty, so it never covers the clear button.
+                if !isSearching, query.isEmpty {
+                    Capsule()
+                        .fill(Color.clear)
+                        .contentShape(Capsule())
+                        .onTapGesture(perform: onBegin)
+                        .accessibilityHidden(true)
+                }
+            }
 
             if isSearching {
                 Button(action: onCancel) {
@@ -96,5 +110,11 @@ enum GroupListSearchMotion {
     /// the bar, and a field that cut ahead of it sat under the returning title for a few frames.
     static func animation(opening: Bool, reduceMotion: Bool) -> Animation {
         reduceMotion ? .smooth(duration: 0.2) : .spring(duration: opening ? 0.3 : 0.22, bounce: 0)
+    }
+
+    /// The title and New group button fading: out from the tap as the bar leaves, and back in once
+    /// it has landed, rather than riding the bar across the status bar.
+    static func headerFade(hiding: Bool) -> Animation {
+        .smooth(duration: hiding ? 0.15 : 0.2)
     }
 }
