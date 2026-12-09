@@ -24,11 +24,17 @@ class BetaFlags {
     static let shared = BetaFlags()
     private(set) var options: Set<Option> = []
     private(set) var accessGranted: Bool = false
-    
+
+    /// The developer's choice for Coinbase availability, or `nil` to follow the server. Kept apart
+    /// from ``options`` because it is a tri-state: "on" and "off" both override the account's
+    /// `hasCoinbase`, and "unset" defers to it.
+    private(set) var coinbaseOverride: Bool?
+
     // Stored as raw strings, not as `Option`: decoding a `Set<Option>` fails
     // whole when it holds a case that has since been removed, silently resetting
     // every other flag with it.
     @ObservationIgnored @Defaults(.betaFlags) private var storedOptions: Set<String>?
+    @ObservationIgnored @Defaults(.coinbaseOverride) private var storedCoinbaseOverride: Bool?
     @ObservationIgnored @SecureString(.betaFlagsEnabled) private var storedAccessGranted: String?
 
     // The options whose `isOnByDefault` has already been applied. Kept apart
@@ -50,6 +56,7 @@ class BetaFlags {
     // verifiable by constructing an instance per simulated launch.
     init() {
         readStoredOptions()
+        coinbaseOverride = storedCoinbaseOverride
         applyDefaults()
         readAccessGranted()
         lastKnownStaff = storedLastKnownStaff ?? [:]
@@ -141,6 +148,27 @@ class BetaFlags {
         writeToCache()
     }
     
+    /// Sets the Coinbase override, or clears it with `nil` so availability follows the server again.
+    func setCoinbaseOverride(_ value: Bool?) {
+        coinbaseOverride = value
+        storedCoinbaseOverride = value
+    }
+
+    /// What the Enable Coinbase toggle shows: the override when set, else what the server says.
+    static func coinbaseToggleValue(override: Bool?, serverHasCoinbase: Bool) -> Bool {
+        override ?? serverHasCoinbase
+    }
+
+    /// A `Binding` for the Enable Coinbase toggle. Flipping it writes an explicit override either
+    /// way, so the toggle never silently snaps back to the server's value.
+    func coinbaseBinding(serverHasCoinbase: Bool) -> Binding<Bool> {
+        Binding { [weak self] in
+            Self.coinbaseToggleValue(override: self?.coinbaseOverride, serverHasCoinbase: serverHasCoinbase)
+        } set: { [weak self] enabled in
+            self?.setCoinbaseOverride(enabled)
+        }
+    }
+
     /// Resets every flag, then enables each option named in the
     /// `--beta-flags=<comma-separated rawValues>` launch argument.
     func applyLaunchArgumentOverrides() {
@@ -164,6 +192,7 @@ class BetaFlags {
             .compactMap { Option(rawValue: String($0)) }
 
         options = Set(enabled ?? [])
+        setCoinbaseOverride(nil)
 
         // Clearing `options` above is an override, not a user turning the
         // default-on flags off, so the record of the offer goes with it. Left
@@ -245,6 +274,10 @@ class BetaFlags {
     private func readStoredOptions() {
         if let stored = storedOptions {
             self.options = Set(stored.compactMap(Option.init(rawValue:)))
+            // A removed option, such as the old `enableCoinbase` on/off flag, is dropped here and
+            // from the store, so the person falls back to the new default (follow the server)
+            // instead of being forced on.
+            if options.count != stored.count { writeToCache() }
         }
     }
 }
@@ -255,15 +288,11 @@ extension BetaFlags {
     enum Option: String, Hashable, Equatable, Codable, CaseIterable, Identifiable {
 
         case vibrateOnScan
-        case enableCoinbase
         case chatCashBill
         case leftAlignedTabBar
         case shortNotificationsCardCadence
         case treatAccessKeyBackupAsFunded
         case currencySettingsRows
-        #if DEBUG
-        case forceOnrampOff
-        #endif
 
         var id: String {
             localizedTitle
@@ -273,8 +302,6 @@ extension BetaFlags {
             switch self {
             case .vibrateOnScan:
                 return "Vibrate on scan"
-            case .enableCoinbase:
-                return "Enable Coinbase"
             case .chatCashBill:
                 return "Chat Cash Bill"
             case .leftAlignedTabBar:
@@ -285,10 +312,6 @@ extension BetaFlags {
                 return "Treat Access Key Backup as Funded"
             case .currencySettingsRows:
                 return "Currencies in Settings"
-            #if DEBUG
-            case .forceOnrampOff:
-                return "Force Onramp Off"
-            #endif
             }
         }
 
@@ -296,8 +319,6 @@ extension BetaFlags {
             switch self {
             case .vibrateOnScan:
                 return "If enabled, the device will vibrate to indicate that the camera has registered the code on the bill"
-            case .enableCoinbase:
-                return "If enabled, Coinbase onramp will be available regardless of region"
             case .chatCashBill:
                 return "Show the bill when someone sends you cash in the chat you have open."
             case .leftAlignedTabBar:
@@ -308,10 +329,6 @@ extension BetaFlags {
                 return "When enabled, the Access Key backup prompt counts this account as funded, so it can be checked without a balance."
             case .currencySettingsRows:
                 return "If enabled, Settings lists Create Your Own Currency and Currency Leaderboard, which otherwise open only from the Currencies screen."
-            #if DEBUG
-            case .forceOnrampOff:
-                return "Debug builds only. If enabled, Apple Pay through Coinbase is never offered, even with Enable Coinbase on, so the USDC deposit paths show."
-            #endif
             }
         }
 
@@ -319,15 +336,11 @@ extension BetaFlags {
         var availability: Availability {
             switch self {
             case .vibrateOnScan:  return .developer
-            case .enableCoinbase: return .developer
             case .chatCashBill:   return .publicBeta
             case .leftAlignedTabBar: return .developer
             case .shortNotificationsCardCadence: return .developer
             case .treatAccessKeyBackupAsFunded: return .developer
             case .currencySettingsRows: return .developer
-            #if DEBUG
-            case .forceOnrampOff: return .developer
-            #endif
             }
         }
 
@@ -336,15 +349,11 @@ extension BetaFlags {
         var isOnByDefault: Bool {
             switch self {
             case .vibrateOnScan:  return false
-            case .enableCoinbase: return false
             case .chatCashBill:   return true
             case .leftAlignedTabBar: return false
             case .shortNotificationsCardCadence: return false
             case .treatAccessKeyBackupAsFunded: return false
             case .currencySettingsRows: return false
-            #if DEBUG
-            case .forceOnrampOff: return false
-            #endif
             }
         }
 
@@ -352,6 +361,11 @@ extension BetaFlags {
         /// their gate is the account rather than the easter egg.
         static let staffOptions: Set<Option> = [.leftAlignedTabBar]
     }
+
+    /// The Enable Coinbase toggle's copy. It is not an ``Option``: its value is the
+    /// ``BetaFlags/coinbaseOverride`` tri-state, not membership in a set.
+    static let coinbaseTitle = "Enable Coinbase"
+    static let coinbaseDescription = "Shows what the server says about Coinbase onramp for this account. Turn it off to test the flows people outside the US see, or on to force Coinbase on regardless of region."
 
     /// Where a beta flag's toggle appears in Settings.
     enum Availability {

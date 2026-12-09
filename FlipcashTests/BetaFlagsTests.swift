@@ -35,8 +35,10 @@ struct BetaFlagsTests {
     init() {
         var storedOptions = Defaults<Set<String>>(.betaFlags)
         var appliedDefaults = Defaults<Set<String>>(.appliedBetaFlagDefaults)
+        var storedCoinbase = Defaults<Bool>(.coinbaseOverride)
         storedOptions.wrappedValue = nil
         appliedDefaults.wrappedValue = nil
+        storedCoinbase.wrappedValue = nil
     }
 
     @Test("A fresh install starts the default-on flags on", needsADefaultOnOption)
@@ -196,37 +198,89 @@ struct BetaFlagsTests {
         #expect(second.hasEnabled(.vibrateOnScan))
     }
 
-    @Test("Force Onramp Off hides the onramp over both Enable Coinbase and account access")
-    func forceOnrampOff_overridesEveryOnrampSource() {
-        let flags = BetaFlags()
-        flags.set(.enableCoinbase, enabled: true)
-        #expect(Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: true))
+    // MARK: - Enable Coinbase override -
 
-        flags.set(.forceOnrampOff, enabled: true)
-
-        #expect(!Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: true))
-        #expect(!Session.offersCoinbaseOnramp(flags: flags, userHasCoinbase: false))
+    @Test("Unset, the onramp follows the server: on when the account has Coinbase, off when it doesn't")
+    func coinbase_unsetFollowsServer() {
+        #expect(Session.offersCoinbaseOnramp(coinbaseOverride: nil, userHasCoinbase: true))
+        #expect(!Session.offersCoinbaseOnramp(coinbaseOverride: nil, userHasCoinbase: false))
+        #expect(Session.onrampEligibility(coinbaseOverride: nil, userHasCoinbase: true, flagsResolved: true) == .offered)
+        #expect(Session.onrampEligibility(coinbaseOverride: nil, userHasCoinbase: false, flagsResolved: true) == .off)
     }
 
-    @Test("M15: the onramp is loading, not off, until the account's flags have been read")
-    func onrampEligibility_isLoadingUntilFlagsResolve() {
-        let flags = BetaFlags()
-
-        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: false) == .loading)
-        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: true) == .off)
+    @Test("M15: unset, the onramp is loading, not off, until the account's flags have been read")
+    func coinbase_unsetIsLoadingUntilFlagsResolve() {
+        #expect(Session.onrampEligibility(coinbaseOverride: nil, userHasCoinbase: false, flagsResolved: false) == .loading)
         // A cached grant already says offered; waiting for the refresh changes nothing.
-        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: true, flagsResolved: false) == .offered)
-        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: true, flagsResolved: true) == .offered)
+        #expect(Session.onrampEligibility(coinbaseOverride: nil, userHasCoinbase: true, flagsResolved: false) == .offered)
     }
 
-    @Test("M15: Enable Coinbase offers the onramp without waiting, and Force Onramp Off turns it off at once")
-    func onrampEligibility_overridesApplyImmediately() {
-        let flags = BetaFlags()
-        flags.set(.enableCoinbase, enabled: true)
-        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: false) == .offered)
+    @Test("Override off hides the onramp even when the server grants Coinbase, at once")
+    func coinbase_overrideOffBeatsServerTrue() {
+        #expect(!Session.offersCoinbaseOnramp(coinbaseOverride: false, userHasCoinbase: true))
+        #expect(Session.onrampEligibility(coinbaseOverride: false, userHasCoinbase: true, flagsResolved: true) == .off)
+        #expect(Session.onrampEligibility(coinbaseOverride: false, userHasCoinbase: true, flagsResolved: false) == .off)
+    }
 
-        flags.set(.forceOnrampOff, enabled: true)
-        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: false, flagsResolved: false) == .off)
-        #expect(Session.onrampEligibility(flags: flags, userHasCoinbase: true, flagsResolved: false) == .off)
+    @Test("Override on offers the onramp when the server says no, at once")
+    func coinbase_overrideOnBeatsServerFalse() {
+        #expect(Session.offersCoinbaseOnramp(coinbaseOverride: true, userHasCoinbase: false))
+        #expect(Session.onrampEligibility(coinbaseOverride: true, userHasCoinbase: false, flagsResolved: true) == .offered)
+        #expect(Session.onrampEligibility(coinbaseOverride: true, userHasCoinbase: false, flagsResolved: false) == .offered)
+    }
+
+    @Test("The toggle shows the server value until the override is set, then the override")
+    func coinbase_toggleValue() {
+        #expect(BetaFlags.coinbaseToggleValue(override: nil, serverHasCoinbase: true))
+        #expect(!BetaFlags.coinbaseToggleValue(override: nil, serverHasCoinbase: false))
+        #expect(!BetaFlags.coinbaseToggleValue(override: false, serverHasCoinbase: true))
+        #expect(BetaFlags.coinbaseToggleValue(override: true, serverHasCoinbase: false))
+    }
+
+    @Test("Flipping the toggle writes an explicit override either way, and it survives a relaunch")
+    func coinbase_bindingWritesOverrideAndPersists() {
+        let flags = BetaFlags()
+        #expect(flags.coinbaseOverride == nil)
+
+        // The US account's toggle starts on; flipping it off is an override, not a no-op.
+        let binding = flags.coinbaseBinding(serverHasCoinbase: true)
+        #expect(binding.wrappedValue)
+        binding.wrappedValue = false
+        #expect(flags.coinbaseOverride == false)
+        #expect(!binding.wrappedValue)
+
+        #expect(BetaFlags().coinbaseOverride == false)
+
+        binding.wrappedValue = true
+        #expect(flags.coinbaseOverride == true)
+        #expect(BetaFlags().coinbaseOverride == true)
+    }
+
+    @Test("Resetting beta flags clears the override back to following the server")
+    func coinbase_launchResetClearsOverride() {
+        let flags = BetaFlags()
+        flags.setCoinbaseOverride(false)
+
+        flags.applyLaunchArgumentOverrides(arguments: ["-ui-testing"])
+
+        #expect(flags.coinbaseOverride == nil)
+        #expect(BetaFlags().coinbaseOverride == nil)
+    }
+
+    @Test("A stored enableCoinbase from the old on/off flag is dropped, so the account follows the server")
+    func coinbase_staleStoredOptionIsDropped() {
+        var storedOptions = Defaults<Set<String>>(.betaFlags)
+        storedOptions.wrappedValue = ["enableCoinbase", "forceOnrampOff", "vibrateOnScan"]
+
+        let flags = BetaFlags()
+
+        #expect(flags.coinbaseOverride == nil)
+        #expect(flags.hasEnabled(.vibrateOnScan))
+        #expect(!Session.offersCoinbaseOnramp(coinbaseOverride: flags.coinbaseOverride, userHasCoinbase: false))
+        // And the stale raw values are gone from disk, not only ignored.
+        let onDisk = Defaults<Set<String>>(.betaFlags).wrappedValue ?? []
+        #expect(onDisk.contains("vibrateOnScan"))
+        #expect(!onDisk.contains("enableCoinbase"))
+        #expect(!onDisk.contains("forceOnrampOff"))
     }
 }
