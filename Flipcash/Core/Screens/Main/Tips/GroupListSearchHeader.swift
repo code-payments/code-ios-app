@@ -156,7 +156,7 @@ struct GroupListFieldBackdrop: View {
     /// Whether the fade below the field shows, while the field is docked for a search.
     let fadesBelow: Bool
 
-    /// How far the fade runs below the field.
+    /// How far the fade runs below the field, as far as the fade under the chat search chips.
     private static let fadeHeight: CGFloat = 32
 
     var body: some View {
