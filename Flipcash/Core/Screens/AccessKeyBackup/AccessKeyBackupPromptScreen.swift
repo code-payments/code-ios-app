@@ -37,17 +37,11 @@ struct AccessKeyBackupPromptScreen: View {
                     VStack(alignment: .center, spacing: 30) {
                         accessKey
 
-                        VStack(spacing: 12) {
-                            Text("Your Access Key is the only way to recover your account and money. Please keep it private and safe.")
-                                .font(.appTextSmall)
-                                .foregroundStyle(.textMain)
-
-                            Text("You can also take a screenshot of this screen to continue.")
-                                .font(.appTextCaption)
-                                .foregroundStyle(.textSecondary)
-                        }
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
+                        Text("Your Access Key is the only way to recover your account and money. Please keep it private and safe. You can also take a screenshot of this screen to continue.")
+                            .font(.appTextSmall)
+                            .foregroundStyle(.textMain)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
                     }
                     .padding(.bottom, 40)
 
