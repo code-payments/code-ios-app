@@ -1243,6 +1243,10 @@ struct ConversationComposer: View {
             .tint(Color.textMain)
             .lineLimit(1...7)
             .focused($isFocused)
+            // Keep ancestor bar animations (reply strip, chip strip, link preview, edit swap) off
+            // the text view's update transaction — an animated update against UITextView can
+            // coalesce away a draft clear, leaving sent text behind with the binding already empty.
+            .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(minHeight: BarMetrics.fieldMinHeight)
             // Not `.clipped()`: SwiftUI's clip here tears down the attach menu over the keyboard.
@@ -1387,7 +1391,10 @@ struct ConversationComposer: View {
                         .frame(width: BarMetrics.accessorySize, height: BarMetrics.accessorySize)
                         .background(Color.action, in: Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SendButtonStyle {
+                    guard isFocused else { return }
+                    UIApplication.shared.focusedTextView?.acceptPendingCorrection()
+                })
                 .accessibilityLabel(composer.isEditing ? "Save" : "Send")
                 .accessibilityIdentifier("send-message-button")
                 // Pop from 60% + fade, so the opacity ramp actually reads
@@ -1453,10 +1460,13 @@ struct ConversationComposer: View {
         // A fast tap on Send can arrive before the keyboard's correction of the last word reaches the
         // draft binding. Apply it on the field itself and take the field's text, so the corrected word
         // is what goes out.
-        if isFocused, let field = UIApplication.shared.focusedTextView {
-            field.acceptPendingCorrection()
-            if field.text != composer.draft {
-                composer.draft = field.text
+        let focusedField = isFocused ? UIApplication.shared.focusedTextView : nil
+        if let focusedField {
+            focusedField.acceptPendingCorrection()
+            focusedField.unmarkText()
+            let fieldText = focusedField.text ?? ""
+            if fieldText != composer.draft {
+                composer.draft = fieldText
             }
         }
         // A photo-only send leaves the draft as it was, so the draft's own dismissal never fires.
@@ -1481,6 +1491,7 @@ struct ConversationComposer: View {
             case .media(_, let caption): caption.flatMap(composer.linkPreview.attachment(for:))
             }
             composer.clear()
+            focusedField?.replaceTextNow(with: composer.draft)
             isFocused = true
             switch outgoing {
             case .text(let text):
@@ -1517,10 +1528,25 @@ struct ConversationComposer: View {
             // the same text — the button is always there to be pressed.
             let text = composer.submission
             composer.endEditing()
+            focusedField?.replaceTextNow(with: composer.draft)
             isFocused = true
             guard let text else { return }
             Task { await conversationController.edit(messageID: messageID, in: conversationID, to: text) }
         }
+    }
+}
+
+/// Plain button style that flushes any pending keyboard correction on press-down, giving iOS's
+/// async keyboard pipeline the touch-down-to-up window to commit the word before `submit()` reads
+/// the field.
+private struct SendButtonStyle: ButtonStyle {
+    let onPressDown: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, pressed in
+                if pressed { onPressDown() }
+            }
     }
 }
 
