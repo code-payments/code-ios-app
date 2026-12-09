@@ -746,6 +746,8 @@ private struct PaymentRequestPaySheetPresenter: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            // The prompt cannot cover this sheet, nor the gap before a deposit navigation follows it.
+            .holdsAccessKeyBackupPrompt(whilePresenting: flow.isPaying || pendingDeposit != nil)
             .onChange(of: flow.payment?.depositMint) { _, mint in
                 guard let mint else { return }
                 flow.payment?.depositMint = nil

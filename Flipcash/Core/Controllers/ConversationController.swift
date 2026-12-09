@@ -683,6 +683,9 @@ final class ConversationController {
     /// ``pendingMedia``.
     @ObservationIgnored var restoredPhotoUploader: ((ConversationID) -> ChatMediaUploader)?
 
+    /// Runs after each message send the server accepts, for the first-message push ask (spec B3).
+    @ObservationIgnored var messageAccepted: (@MainActor () async -> Void)?
+
     /// The chip behind each photo send not yet confirmed, keyed by its client id: its local image
     /// draws the pending bubble, and a failed send uploads or posts again through it.
     @ObservationIgnored private var pendingMediaChips: [UUID: ComposerChip] = [:]
@@ -929,7 +932,8 @@ final class ConversationController {
                 case .live:
                     if self.hasSeenStreamLive {
                         // Not awaited, so the pings behind it reach the bill watch when they arrive:
-                        // a ping read late could anchor a watch that began after it.
+                        // a ping read late could anchor a cold watch (one that began with no ping
+                        // seen) that began after it.
                         let previous = self.reconnectRefetchTask
                         self.reconnectRefetchTask = Task {
                             await previous?.value
@@ -938,8 +942,8 @@ final class ConversationController {
                     } else {
                         self.hasSeenStreamLive = true
                     }
-                case .pinged(let serverTime):
-                    self.chatCashBills?.streamPinged(at: serverTime)
+                case .pinged(let serverTime, let receivedAt):
+                    self.chatCashBills?.streamPinged(at: serverTime, receivedAt: receivedAt)
                 case .followingArchive:
                     self.archiveFollow.noteFollowAcknowledged()
                     // The stream carries archived groups from here, so the groups read now can't
@@ -3519,6 +3523,7 @@ final class ConversationController {
             // back by an earlier failure has been sent and must not be restored again.
             failedSends?.didSucceed(clientMessageID: clientMessageID)
             Analytics.sentMessage(chatType: chatType)
+            notifyMessageAccepted()
             return true
         } catch {
             store.markPending(clientMessageID: clientMessageID, status: .failed, refused: error as? ErrorSendMessage == .denied, in: conversationID)
@@ -3583,6 +3588,7 @@ final class ConversationController {
                 refreshFeedPreview(for: conversationID)
                 persistConversation(conversationID)
                 Analytics.sentMessage(chatType: chatType)
+                notifyMessageAccepted()
                 return true
             } catch {
                 lastError = error
@@ -3967,6 +3973,7 @@ final class ConversationController {
             refreshFeedPreview(for: conversationID)
             persistConversation(conversationID)
             Analytics.sentMessage(chatType: chatType)
+            notifyMessageAccepted()
             return true
         } catch {
             chip.progress.fail()
@@ -4162,3 +4169,12 @@ struct CounterpartSeed: Sendable {
 }
 
 extension ConversationController: ChatMessagePosting {}
+
+// MARK: - First-message push ask -
+
+extension ConversationController {
+    fileprivate func notifyMessageAccepted() {
+        guard let messageAccepted else { return }
+        Task { await messageAccepted() }
+    }
+}

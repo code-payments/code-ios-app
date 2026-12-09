@@ -23,6 +23,9 @@ struct TipConversationsScreen: View {
     @Environment(\.floatingTabBar) private var floatingTabBar
     @Environment(\.colorScheme) private var colorScheme
     @State private var isTabBarOnSide = false
+    @State private var notificationsCard = NotificationsCardModel()
+    /// Set by the card's cadence driver, which runs whether or not the card's row is built.
+    @State private var showsNotificationsCard = false
     /// Select mode, owned by the tab view so it can swap the tab bar for the action capsules. Where no
     /// tab view provides one (the `.tips` sheet), the screen keeps its own.
     @Environment(ChatSelection.self) private var sharedSelection: ChatSelection?
@@ -51,13 +54,30 @@ struct TipConversationsScreen: View {
 
         Background(color: .backgroundMain) {
             if nothingAtAll {
-                // Blank until the feed is known, so a cold launch onto this tab doesn't flash "No
-                // Chats Yet" in the moment before the cache hydrates.
-                if conversationController.hasResolvedFeed {
-                    NoChatsView()
+                VStack(spacing: 0) {
+                    // No list to hold it, so the card sits above the empty state.
+                    if showsNotificationsCard, !isSelecting {
+                        NotificationsOffCard(model: notificationsCard)
+                            .padding(Self.notificationsCardInsets)
+                    }
+                    // Blank until the feed is known, so a cold launch onto this tab doesn't flash "No
+                    // Chats Yet" in the moment before the cache hydrates.
+                    if conversationController.hasResolvedFeed {
+                        NoChatsView()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
                 }
             } else {
                 List {
+                        // The first row, so it scrolls away with the chats.
+                        if showsNotificationsCard, !isSelecting {
+                            NotificationsOffCard(model: notificationsCard)
+                                .listRowInsets(Self.notificationsCardInsets)
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
                         if projection.archivedRowVisible {
                             ArchivedRow(count: projection.archivedRowCount) {
                                 router.push(.archivedChats)
@@ -142,9 +162,11 @@ struct TipConversationsScreen: View {
                     }
             }
         }
+        .modifier(NotificationsOffCardDriver(model: notificationsCard, isVisible: $showsNotificationsCard))
         .tray(item: $muteTarget) { target in
             MuteChatSheet(conversationIDs: target.ids, isPresented: isPickingMuteDuration)
         }
+        .holdsAccessKeyBackupPrompt(whilePresenting: muteTarget != nil)
         // The title names the screen for VoiceOver and the back button. The bar draws it only for
         // select mode's centred count: the shell has its own title in the leading slot.
         .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : "Groups")
@@ -230,6 +252,9 @@ struct TipConversationsScreen: View {
 
     /// The height of the iOS 26 system tab bar's pill, measured on a 402pt-wide iPhone.
     private static let tabBarPillHeight: CGFloat = 62
+
+    /// The notifications card's margins: the chat rows' 20 pt sides, 8 pt above and below.
+    private static let notificationsCardInsets = EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
 
     /// Whether a system tab bar sits below the list, faded out for select mode, so the capsules can
     /// take its pill's slot. The legacy pill hides instead, which clears `floatingTabBar`.

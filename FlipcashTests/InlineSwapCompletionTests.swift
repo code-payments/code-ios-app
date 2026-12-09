@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 import UserNotifications
+import FlipcashUI
 @testable import FlipcashCore
 @testable import Flipcash
 
@@ -134,12 +135,20 @@ struct InlineSwapCompletionTests {
     func requestHeldThenConsumedOnce() {
         let prompt = TransactionNotificationPrompt()
         #expect(!prompt.pending)
-        #expect(!prompt.consume())
+        #expect(prompt.consume() == nil)
         prompt.request()
         #expect(prompt.pending)
-        #expect(prompt.consume())
+        #expect(prompt.consume() == .transaction)
         #expect(!prompt.pending)
-        #expect(!prompt.consume())
+        #expect(prompt.consume() == nil)
+    }
+
+    @Test("B2: an Add Money request keeps its origin until consumed")
+    func addMoneyRequestKeepsOrigin() {
+        let prompt = TransactionNotificationPrompt()
+        prompt.request(.addMoney)
+        #expect(prompt.consume() == .addMoney)
+        #expect(prompt.consume() == nil)
     }
 
     @Test("A dismissing sheet is tracked until its onDismiss reports")
@@ -179,5 +188,47 @@ struct InlineSwapCompletionTests {
         await prompt.presentIfNeeded { _ in presented += 1 }
         #expect(presented == 0)
         #expect(!prompt.hasShown)
+    }
+
+    @Test("B5: an Access Key gate that closes while push status is read keeps the explainer unshown")
+    func notificationPromptRechecksGateAfterStatus() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        var gateOpen = true
+        var presented = 0
+        let prompt = NotificationPrompt(
+            defaults: defaults,
+            status: {
+                gateOpen = false
+                return .notDetermined
+            },
+            authorize: {},
+            allowsAsk: { gateOpen }
+        )
+        await prompt.presentIfNeeded { _ in presented += 1 }
+        #expect(presented == 0)
+        #expect(!prompt.hasShown)
+    }
+
+    @Test("B5: Turn On Notifications asks only if the Access Key gate is still open", arguments: [true, false])
+    func notificationPromptRechecksGate(_ isOpen: Bool) async throws {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        var authorizations = 0
+        var gateOpen = true
+        let prompt = NotificationPrompt(
+            defaults: defaults,
+            status: { .notDetermined },
+            authorize: { authorizations += 1 },
+            allowsAsk: { gateOpen }
+        )
+        var dialog: DialogItem?
+        await prompt.presentIfNeeded { dialog = $0 }
+        let turnOn = try #require(dialog?.actions.first { $0.title == "Turn On Notifications" })
+
+        gateOpen = isOpen
+        turnOn.action()
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(authorizations == (isOpen ? 1 : 0))
+        #expect(prompt.hasShown)
     }
 }

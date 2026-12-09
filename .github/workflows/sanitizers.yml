@@ -1,0 +1,154 @@
+name: Thread Sanitizer
+
+# Runs the `Sanitizers` test plan (FlipcashTests + FlipcashCoreTests under
+# Thread Sanitizer) on every push to main so /release can verify green CI
+# instead of paying a cold local Variant-TSan compile + run at release time.
+#
+# Uses its own DerivedData cache (`.derived/tsan`) so it never collides with
+# `vectors.yml`'s non-TSan cache (which strips Variant-TSan).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Don't cancel in-progress runs on main so the DerivedData cache seed lands.
+concurrency:
+  group: sanitizers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sanitizers:
+    name: Sanitizers (TSan)
+    runs-on: macos-15
+    timeout-minutes: 90
+    # Mirrors QUARANTINED in vectors.yml — tests that fail due to the runner's
+    # Xcode/simulator environment rather than app regressions.
+    env:
+      QUARANTINED: |
+        FlipcashTests/AttachPanelPlacementTests/openPanel_sitsAbovePlus()
+        FlipcashTests/GroupMoneyShellSpecTests/barSwitch_fadesTitleAndSettlesOnOne(leftAligned:)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest installed Xcode
+        run: |
+          set -euo pipefail
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$XCODE" ]; then
+            sudo xcode-select -s "$XCODE"
+          fi
+          xcodebuild -version
+
+      - name: Cache key
+        id: key
+        run: echo "dd=tsan-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore TSan DerivedData
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: .derived/tsan
+          key: ${{ steps.key.outputs.dd }}-${{ github.sha }}
+          restore-keys: |
+            ${{ steps.key.outputs.dd }}-
+            tsan-dd-${{ runner.os }}-
+
+      - name: Drop build products restored from other packages
+        if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
+        run: find .derived/tsan -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
+
+      - name: Restore source mtimes
+        run: python3 Scripts/source-mtimes.py restore .derived/tsan/source-mtimes.json
+
+      - name: Pick a simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Build for testing (Sanitizers)
+        id: build
+        run: |
+          set -euo pipefail
+          BUILD="$GITHUB_WORKSPACE/.derived/tsan/Build"
+          rm -rf "$BUILD"/Products/*.xctestrun
+          xcodebuild build-for-testing -scheme Flipcash -testPlan Sanitizers \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.derived/tsan" \
+            -skipMacroValidation \
+            -quiet \
+            COMPILER_INDEX_STORE_ENABLE=NO
+          shopt -s nullglob
+          runs=("$BUILD"/Products/Flipcash_Sanitizers_*.xctestrun)
+          if [ "${#runs[@]}" -ne 1 ]; then
+            echo "::error::Expected one Flipcash_Sanitizers .xctestrun in $BUILD/Products, found ${#runs[@]}"
+            exit 1
+          fi
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Record source mtimes
+        if: github.ref == 'refs/heads/main'
+        run: python3 Scripts/source-mtimes.py save .derived/tsan/source-mtimes.json
+
+      - name: Save TSan DerivedData
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .derived/tsan
+          key: ${{ steps.key.outputs.dd }}-${{ github.sha }}
+
+      # Booted after the build, not during it (see vectors.yml).
+      - name: Boot the simulator
+        run: |
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+
+      - name: Run Sanitizers tests
+        env:
+          TEST_RUNNER_TSAN_OPTIONS: "log_path=${{ runner.temp }}/tsan"
+        run: |
+          set -o pipefail
+          skips=()
+          for test in $QUARANTINED; do skips+=(-skip-testing:"$test"); done
+
+          set +e
+          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -parallel-testing-enabled NO \
+            -only-testing:FlipcashTests \
+            -only-testing:FlipcashCoreTests \
+            "${skips[@]}" \
+            -resultBundlePath "${{ runner.temp }}/Sanitizers.xcresult" \
+            2>&1 | tee "${{ runner.temp }}/sanitizers.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+
+          races_log=$(grep -c 'WARNING: ThreadSanitizer: data race' "${{ runner.temp }}/sanitizers.log" || true)
+          shopt -s nullglob
+          tsan_files=("${{ runner.temp }}"/tsan.*)
+          races_files=0
+          for f in "${tsan_files[@]}"; do
+            c=$(grep -c 'WARNING: ThreadSanitizer: data race' "$f" || true)
+            races_files=$((races_files + c))
+          done
+          failed=$(grep -c ' failed on ' "${{ runner.temp }}/sanitizers.log" || true)
+          swift_issues=$(grep -c 'recorded an issue' "${{ runner.temp }}/sanitizers.log" || true)
+
+          echo "TSan summary: exit=$rc races_log=$races_log races_files=$races_files failed=$failed swift_testing_issues=$swift_issues"
+          if [ "$rc" -ne 0 ] || [ "$races_log" -gt 0 ] || [ "$races_files" -gt 0 ]; then
+            exit 1
+          fi
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizers-artifacts
+          path: |
+            ${{ runner.temp }}/Sanitizers.xcresult
+            ${{ runner.temp }}/sanitizers.log
+            ${{ runner.temp }}/tsan.*
+          if-no-files-found: ignore
+          retention-days: 7

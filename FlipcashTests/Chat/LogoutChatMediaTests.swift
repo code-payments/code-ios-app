@@ -70,6 +70,21 @@ struct LogoutChatMediaTests {
         }
     }
 
+    @Test("Logging out clears the developer's Coinbase override")
+    func logoutClearsCoinbaseOverride() {
+        let flags = BetaFlags.shared
+        let priorOverride = flags.coinbaseOverride
+        defer { flags.setCoinbaseOverride(priorOverride) }
+        flags.setCoinbaseOverride(true)
+
+        let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+        defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
+
+        SessionAuthenticator(container: .mock).logout()
+
+        #expect(flags.coinbaseOverride == nil)
+    }
+
     /// Stores a cacheable response in `cache`'s memory under a URL no other cache or test uses.
     /// Memory only, because with disk storage allowed the entry sometimes survived
     /// `removeAllCachedResponses()` when the test read it back straight afterwards.

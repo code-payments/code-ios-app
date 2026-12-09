@@ -32,6 +32,20 @@ struct ActivityHistoryResyncTests {
         #expect(error.warrantsFullResync)
     }
 
+    @Test("A paged fetch keeps INTERNAL apart from other server anomalies")
+    func pagedFetch_internalSeparated() {
+        #expect(ErrorFetchTransactionHistory.from(pagedFetchError: RPCError(code: .internalError, message: "")) == .internalFailure)
+        #expect(ErrorFetchTransactionHistory.internalFailure.warrantsFullResync)
+        #expect(ErrorFetchTransactionHistory.internalFailure.reportingLevel == .error)
+        for code: RPCError.Code in [.unknown, .aborted, .resourceExhausted, .dataLoss] {
+            #expect(ErrorFetchTransactionHistory.from(pagedFetchError: RPCError(code: code, message: "")) == .unknown)
+        }
+        #expect(ErrorFetchTransactionHistory.from(pagedFetchError: RPCError(code: .deadlineExceeded, message: "")) == .transportFailure)
+        #expect(ErrorFetchTransactionHistory.from(pagedFetchError: RPCError(code: .unavailable, message: "")) == .transportFailure)
+        #expect(ErrorFetchTransactionHistory.from(pagedFetchError: RPCError(code: .cancelled, message: "")) == .cancelled)
+        #expect(ErrorFetchTransactionHistory.from(pagedFetchError: RPCError(code: .notFound, message: "")) == .rejected)
+    }
+
     @Test("Transient and terminal outcomes do not warrant a full resync")
     func otherOutcomesDoNotResync() {
         // Refetching all of history would be wasteful for a dropped

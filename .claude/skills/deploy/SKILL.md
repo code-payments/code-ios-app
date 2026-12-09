@@ -2,14 +2,17 @@
 name: deploy
 description: Use when the user wants to trigger an Xcode Cloud build for the current branch, kick off the "Deploy Flipcash" workflow, ship an ad-hoc / dogfood build, push a branch build to a TestFlight group, or set a TestFlight build's "What to Test" notes — anything short of a versioned release (for cutting a version, use /release instead).
 argument-hint: [testflight-group]
-allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git push *), Bash(git ls-remote *), Bash(git fetch *), Bash(git log *), Bash(git merge-base *), Bash(fastlane deploy *), Bash(fastlane distribute *), Read, Write, Agent
+allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git push *), Bash(git ls-remote *), Bash(git fetch *), Bash(git log *), Bash(git merge-base *), Bash(fastlane deploy *), Bash(fastlane deploy_local *), Bash(fastlane distribute *), Read, Write, Agent
 ---
 
 # Deploy
 
-Triggers the **Deploy Flipcash** Xcode Cloud workflow for the **current branch**, and optionally waits, gives the resulting build its TestFlight "What to Test" notes, and assigns it to a TestFlight group. Wraps `fastlane deploy`.
+Two ways to ship a TestFlight build short of a versioned release:
 
-**Not a release.** This builds an arbitrary branch on demand. To cut a version (tag → App Store), use `/release`.
+- **`fastlane deploy_local`** *(fast path, ~8–12 min total)* — archives locally on your Mac using warm DerivedData and uploads straight to App Store Connect. Best for quick internal dogfooding to `Employees` (skips Xcode Cloud's 15–30 min cold compile). Doesn't require pushing the branch first.
+- **`fastlane deploy`** *(Xcode Cloud, ~25–45 min total)* — triggers the **Deploy Flipcash** Xcode Cloud workflow for a pushed branch on `origin`. Best when you want a clean CI build, are building another branch, or don't want to tie up your Mac.
+
+**Not a release.** Both build an arbitrary branch on demand. To cut a version (tag → App Store), use `/release`.
 
 ## When to use
 
@@ -19,7 +22,7 @@ Triggers the **Deploy Flipcash** Xcode Cloud workflow for the **current branch**
 
 ## Preconditions
 
-Xcode Cloud builds the commit at the **tip of the branch on origin**, and the lane refuses to run otherwise. Before invoking:
+For **`fastlane deploy` (Xcode Cloud)**, Xcode Cloud builds the commit at the **tip of the branch on origin**, and the lane refuses to run otherwise. Before invoking:
 
 1. Confirm the branch is pushed and up to date:
    ```bash
@@ -29,7 +32,9 @@ Xcode Cloud builds the commit at the **tip of the branch on origin**, and the la
    ```
 2. If origin is missing the branch or behind local HEAD, offer to `git push -u origin <branch>` (ask first).
 
-`fastlane/.env` must hold the ASC API creds (`ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT`, `APP_IDENTIFIER`). If the lane reports one missing, tell the user to run `Scripts/pull_secrets fastlane` (or restore `fastlane/.env`).
+For **`fastlane deploy_local`**, the archive is built from your local working tree (no push needed), and the build number (`CURRENT_PROJECT_VERSION`) is automatically set to one above the highest build in App Store Connect (override with `build:<number>`).
+
+Both lanes read ASC API creds from `fastlane/.env` (`ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_CONTENT`, `APP_IDENTIFIER`). If either reports one missing, tell the user to run `Scripts/pull_secrets fastlane` (or restore `fastlane/.env`).
 
 ## What to Test
 
@@ -100,20 +105,24 @@ Run from the repo root.
 
 | Intent | Command |
 |--------|---------|
-| Validate + list TestFlight groups, trigger nothing | `fastlane deploy dry_run:true` |
-| Just trigger a build | `fastlane deploy` |
-| Trigger a specific branch | `fastlane deploy branch:<name>` |
-| Trigger **and** assign to a TestFlight group | `fastlane deploy group:'<Group Name>'` |
-| Trigger, set "What to Test", assign | `fastlane deploy group:'<Group Name>' notes_file:<path>` |
+| **Fast local archive → TestFlight** (auto-increments build number) | `fastlane deploy_local` |
+| Validate local deploy (build number + group), archive nothing | `fastlane deploy_local dry_run:true` |
+| Local archive → TestFlight + set "What to Test" | `fastlane deploy_local notes_file:<path>` |
+| Local archive → TestFlight + assign to external group | `fastlane deploy_local group:'<Group Name>'` |
+| Validate Xcode Cloud + list TestFlight groups, trigger nothing | `fastlane deploy dry_run:true` |
+| Just trigger an Xcode Cloud build | `fastlane deploy` |
+| Trigger Xcode Cloud for a specific branch | `fastlane deploy branch:<name>` |
+| Trigger Xcode Cloud **and** assign to a TestFlight group | `fastlane deploy group:'<Group Name>'` |
+| Trigger Xcode Cloud, set "What to Test", assign | `fastlane deploy group:'<Group Name>' notes_file:<path>` |
 | Set "What to Test" without changing groups | `fastlane deploy notes_file:<path>` |
 
 **Pick the group first.** The group name must match a TestFlight group exactly (case-sensitive) or the lane errors. A default lives in the `TESTFLIGHT_GROUP` env var (in `fastlane/.env`, kept out of the repo); an explicit `group:'Name'` overrides it. If neither is set and the user hasn't named one, run `fastlane deploy dry_run:true` — it prints the available groups (and confirms the workflow + branch resolve) without triggering anything — then confirm the group with the user before the real run.
 
-`group:` makes the lane **block** through the whole Xcode Cloud build + processing (10–30+ min) before assigning — expected, not a hang. Stream the output and report progress. If the user doesn't want to wait, run `fastlane deploy group:'<Group>' wait:false` and tell them to run `fastlane distribute group:'<Group>'` once the build finishes processing.
+**Smart waiting:** Internal TestFlight groups with automatic distribution enabled (such as `Employees`, where `hasAccessToAllBuilds = true`) receive every uploaded build automatically as soon as Apple finishes processing. When targeting an auto-distributed group with **no** `notes_file:`, both `deploy` and `deploy_local` return immediately after triggering/uploading instead of blocking. Passing `notes_file:` or targeting a manual/external group (e.g. `Internal Team`, `Alpha Testers`) turns waiting on so the lane can attach notes / assign the group after processing (override with `wait:false`, then run `fastlane distribute` once processed).
 
 Act on an already-built build without triggering a new one: `fastlane distribute group:'<Group>' [build:<number>] [notes_file:<path>]` — `group:` and `notes_file:` are independently optional, so this also re-writes the notes on a build that's already with its testers. Dry-run the upload half with `fastlane distribute group:'<Group>' dry_run:true` — it confirms the group resolves and reports which build it would act on (and whether it's processed), without changing anything and without blocking.
 
-**The release manifest records the build by itself.** Every real `fastlane deploy` dispatches `release-manifest.yml` (through `gh`), which waits for the build to process and commits its number to `main`, so TestFlight installs see it. If the lane prints that the dispatch failed, run the command it gives once the build processes.
+**The release manifest records the build by itself.** Every real `fastlane deploy` and `fastlane deploy_local` dispatches `release-manifest.yml` (through `gh`), which waits for the build to process and commits its number to `main`, so TestFlight installs see it. If the lane prints that the dispatch failed, run the command it gives once the build processes.
 
 **From GitHub instead of locally:** the same flow is exposed as the `Deploy to TestFlight (Xcode Cloud)` workflow (`.github/workflows/deploy.yml`) — Actions tab → Run workflow → pick a branch. It runs the lane on an ubuntu runner using the repo's ASC secrets, and assigns to the `TESTFLIGHT_GROUP` secret when the group field is left blank. Its `notes` field is the "What to Test" — a single-line box, so line breaks go in as literal `\n` and the workflow expands them. Point users there when they can't or don't want to run fastlane locally.
 

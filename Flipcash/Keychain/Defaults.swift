@@ -26,6 +26,7 @@ enum DefaultsKey: String {
 
     case betaFlags = "com.flipcash.betaFlags"
     case appliedBetaFlagDefaults = "com.flipcash.betaFlags.appliedDefaults"
+    case coinbaseOverride = "com.flipcash.betaFlags.coinbaseOverride"
     case lastKnownStaff = "com.flipcash.betaFlags.lastKnownStaff"
 
     case contactsConnected = "com.flipcash.contacts.connected"
@@ -36,6 +37,12 @@ enum DefaultsKey: String {
     case updateToastShownVersion = "com.flipcash.update.toastShownVersion"
     case installChannel = "com.flipcash.update.installChannel"
     case latestTestFlightBuild = "com.flipcash.update.latestTestFlightBuild"
+
+    case firstMessagePushAskDone = "com.flipcash.push.firstMessageAskDone"
+    case pushDeniedAt = "com.flipcash.push.deniedAt"
+    case pushBarDismissedAt = "com.flipcash.push.barDismissedAt"
+
+    case accessKeyRefusedPhotosTap = "com.flipcash.accessKey.refusedPhotosTap"
 }
 
 private let defaultsEncoder = JSONEncoder()

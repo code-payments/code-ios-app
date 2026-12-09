@@ -142,9 +142,15 @@ struct RootSheetHostModifier: ViewModifier {
             // Offers notifications after an in-place transaction success, once the
             // flow's sheet has finished dismissing so the dialog never races it.
             .onChange(of: notificationPromptReady) { _, isReady in
-                guard isReady, session.transactionNotificationPrompt.consume() else { return }
+                // Consumed before the Access Key check so a held-back ask is dropped, not queued (spec B2, B5).
+                guard isReady,
+                      let origin = session.transactionNotificationPrompt.consume(),
+                      sessionContainer.accessKeyBackup.allowsPushAsk(after: origin)
+                else { return }
                 // Unstructured so the consume that flips `isReady` back doesn't cancel it.
-                Task { await NotificationPrompt().presentIfNeeded { session.dialogItem = $0 } }
+                let accessKeyBackup = sessionContainer.accessKeyBackup
+                let prompt = NotificationPrompt(allowsAsk: { accessKeyBackup.allowsPushAsk(after: origin) })
+                Task { await prompt.presentIfNeeded { session.dialogItem = $0 } }
             }
     }
 }

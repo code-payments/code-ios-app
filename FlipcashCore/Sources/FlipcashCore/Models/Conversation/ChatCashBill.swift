@@ -44,8 +44,12 @@ public enum ChatCashBill {
     ///
     /// A watch is one unbroken stretch where a chat is visible and the app is in the foreground;
     /// backgrounding ends it, inactive (Control Center, the app switcher) does not. Its anchor is the
-    /// server time of the first stream ping during the watch. Seen holds every message already
-    /// decided, for the life of the process, so no payment bills twice.
+    /// server time when the watch started, estimated from the pings received so far on a clock that
+    /// keeps counting while the device sleeps. Before any ping, the first ping during the watch sets
+    /// it. A set anchor never moves. Seen holds every message already decided, for the life of the
+    /// session, so no payment bills twice.
+    ///
+    /// The watch reads no clock: callers pass the `ContinuousClock` reading for each event.
     public struct Watch: Sendable {
 
         private struct Key: Hashable, Sendable {
@@ -58,8 +62,11 @@ public enum ChatCashBill {
         private var inForeground = true
         /// The chat being watched, if any.
         public private(set) var conversationID: ConversationID?
-        /// The server time of the first ping in this watch; `nil` until it arrives.
+        /// The server time a stored-first or recovered message must be at or after to be owed; `nil`
+        /// when no chat is watched, or before the session has seen a ping.
         public private(set) var anchor: Date?
+        /// Server time on the device clock, kept for the life of the watch's owner, across watches.
+        private var serverClock = ServerClock()
         private var seen: Set<Key> = []
 
         public init(selfUserID: UserID) {
@@ -67,10 +74,10 @@ public enum ChatCashBill {
         }
 
         /// The chat on screen changed. Opening a chat starts a new watch; leaving ends it.
-        public mutating func chatBecameVisible(_ conversationID: ConversationID?) {
+        public mutating func chatBecameVisible(_ conversationID: ConversationID?, at now: ContinuousClock.Instant) {
             guard conversationID != visibleConversationID else { return }
             visibleConversationID = conversationID
-            startWatch()
+            startWatch(at: now)
         }
 
         /// The app went to the background, which ends the watch.
@@ -80,14 +87,17 @@ public enum ChatCashBill {
         }
 
         /// The app came back from the background, which starts a new watch on the visible chat.
-        public mutating func appEnteredForeground() {
+        public mutating func appEnteredForeground(at now: ContinuousClock.Instant) {
             guard !inForeground else { return }
             inForeground = true
-            startWatch()
+            startWatch(at: now)
         }
 
-        /// The stream pinged with the server's time. The first ping in a watch sets its anchor.
-        public mutating func streamPinged(at serverTime: Date) {
+        /// The stream pinged with the server's time; `receivedAt` is the device clock when the ping
+        /// was read. Every ping feeds the server-time estimate. A running watch with no anchor (the
+        /// session had seen no ping when it started) takes this ping's time as its anchor.
+        public mutating func streamPinged(at serverTime: Date, receivedAt: ContinuousClock.Instant) {
+            serverClock.record(serverTime: serverTime, receivedAt: receivedAt)
             guard conversationID != nil, anchor == nil else { return }
             anchor = serverTime
         }
@@ -138,14 +148,46 @@ public enum ChatCashBill {
             message.cashReceived(by: selfUserID) != nil
         }
 
-        private mutating func startWatch() {
+        private mutating func startWatch(at now: ContinuousClock.Instant) {
             conversationID = inForeground ? visibleConversationID : nil
-            anchor = nil
+            anchor = conversationID == nil ? nil : serverClock.estimate(at: now)
         }
 
+        /// Ends the watch. The server-time estimate stays for the next one.
         private mutating func endWatch() {
             conversationID = nil
             anchor = nil
+        }
+    }
+
+    /// The server's time as the device estimates it, from stream pings read on a monotonic clock.
+    ///
+    /// A ping is read at or after the moment the server stamped it, so each sample
+    /// `serverTime − receivedAt` is at or below the true offset by that ping's delay. The sample with
+    /// the largest offset (the least delay) is kept; a ping read late, such as one buffered while the
+    /// process was suspended, gives a lower one and is ignored.
+    struct ServerClock: Sendable {
+
+        private var best: (serverTime: Date, receivedAt: ContinuousClock.Instant)?
+
+        /// Keeps this sample if its offset is larger than the one kept.
+        mutating func record(serverTime: Date, receivedAt: ContinuousClock.Instant) {
+            if let best,
+               serverTime.timeIntervalSince(best.serverTime) <= Self.seconds(receivedAt - best.receivedAt) {
+                return
+            }
+            best = (serverTime, receivedAt)
+        }
+
+        /// The server's time at device instant `now`; `nil` before the first ping.
+        func estimate(at now: ContinuousClock.Instant) -> Date? {
+            guard let best else { return nil }
+            return best.serverTime.addingTimeInterval(Self.seconds(now - best.receivedAt))
+        }
+
+        private static func seconds(_ duration: Duration) -> TimeInterval {
+            let (seconds, attoseconds) = duration.components
+            return TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18
         }
     }
 

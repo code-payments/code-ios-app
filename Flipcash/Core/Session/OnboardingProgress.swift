@@ -55,7 +55,7 @@ enum OnboardingProgress {
     ///
     /// The keychain outlives an uninstall but UserDefaults does not, so a first launch that
     /// already finds a signed-in account is a reinstall: the permission decisions are gone and
-    /// the marker with them. That case reopens the marker so the push step is offered again.
+    /// the marker with them. That case reopens the marker so the resume steps run again.
     static func launchRoute(for owner: PublicKey, isFreshInstall: Bool = false) -> LaunchRoute {
         if isFreshInstall {
             setCompleted(false, owner: owner)

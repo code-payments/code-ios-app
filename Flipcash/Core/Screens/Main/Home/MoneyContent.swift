@@ -14,13 +14,11 @@ enum MoneyHeaderContent {
     static let seeMoreTitle = String(localized: "See More", comment: "Money tab button under recent activity that opens the full activity list")
     static let seeMoreAccessibilityLabel = String(localized: "See all activity", comment: "Money tab: VoiceOver label for the See More button under recent activity")
 
-    /// The line under the balance that opens the currencies held: "1 currency",
-    /// "54 currencies".
-    static func currencyCountText(_ count: Int) -> String {
-        if count == 1 {
-            return String(localized: "1 currency", comment: "Money tab: number of currencies held, singular")
-        }
-        return String(localized: "\(count) currencies", comment: "Money tab: number of currencies held, plural")
+    /// The line under the balance that opens the currencies held: "2 currencies",
+    /// "54 currencies". Nil with none or one held, where there is nothing to list.
+    static func currencyCountText(_ count: Int) -> String? {
+        guard count > 1 else { return nil }
+        return String(localized: "\(count) currencies", comment: "Money tab: number of currencies held, shown when more than one is held")
     }
 }
 
@@ -29,8 +27,9 @@ enum MoneyHeaderContent {
 enum MoneyAction {
     /// The avatar: You, as tapping the You tab would.
     case profile
-    /// Add Money: Deposit USDC directly, in place of the Add Dollars With picker (Q5).
-    case addMoney
+    /// Add Money: Deposit USDC directly when the Coinbase onramp isn't offered, otherwise
+    /// the Add Money sheet the wallet's Add Money opens (Q5).
+    case addMoney(onrampOffered: Bool)
     /// Withdraw: today's Withdraw Dollars tile.
     case withdraw
     /// "N currencies": the currencies held.
@@ -40,13 +39,42 @@ enum MoneyAction {
         switch self {
         case .profile:
             router.showOwnTipCard()
-        case .addMoney:
-            Analytics.addMoneyOpened(source: .balance)
-            router.push(.moneyDeposit)
+        case .addMoney(let onrampOffered):
+            if onrampOffered {
+                router.presentAddMoney(.general, source: .balance)
+            } else {
+                Analytics.addMoneyOpened(source: .balance)
+                router.push(.moneyDeposit)
+            }
         case .withdraw:
             router.push(.withdrawCurrency(nil))
         case .currencies:
             router.push(.walletCurrencies)
         }
+    }
+}
+
+/// One Add Money tap on the Money screen: waits out a still-loading onramp, then routes by the
+/// settled answer. A tap while an earlier one is still resolving does nothing, so a double tap
+/// can't stack two Add Money sheets or push Deposit USDC twice.
+@MainActor
+final class AddMoneyTap {
+    private var isResolving = false
+
+    /// Resolves the onramp, then routes through `route` with whether it is offered. Returns
+    /// whether this tap was taken; false when another tap was still resolving.
+    @discardableResult
+    func tap(
+        settle: () async -> Bool,
+        onrampOffered: () -> Bool,
+        route: (MoneyAction) -> Void
+    ) async -> Bool {
+        guard !isResolving else { return false }
+        isResolving = true
+        defer { isResolving = false }
+
+        _ = await settle()
+        route(.addMoney(onrampOffered: onrampOffered()))
+        return true
     }
 }

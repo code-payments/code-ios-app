@@ -55,6 +55,7 @@ struct ReceiveBillCatchUpVectorTests {
         case background
         case foreground
         case ping(Double)
+        case elapse(Double)
         case drop
         case sheet(Bool)
         case billDismissed
@@ -64,7 +65,7 @@ struct ReceiveBillCatchUpVectorTests {
         case sideWrite([Message])
 
         private enum Key: String, CodingKey {
-            case open, leave, background, foreground, ping, drop, sheet, billDismissed, live, catchUp, page, sideWrite
+            case open, leave, background, foreground, ping, elapse, drop, sheet, billDismissed, live, catchUp, page, sideWrite
         }
 
         init(from decoder: Decoder) throws {
@@ -78,6 +79,7 @@ struct ReceiveBillCatchUpVectorTests {
             case .background:    self = .background
             case .foreground:    self = .foreground
             case .ping:          self = .ping(try container.decode(Double.self, forKey: key))
+            case .elapse:        self = .elapse(try container.decode(Double.self, forKey: key))
             case .drop:          self = .drop
             case .sheet:         self = .sheet(try container.decode(Bool.self, forKey: key))
             case .billDismissed: self = .billDismissed
@@ -94,11 +96,21 @@ struct ReceiveBillCatchUpVectorTests {
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     }
 
-    nonisolated static let caseNames: [String] = (try? loadFixture().cases.map(\.name)) ?? []
+    /// The case names, or one name standing for a fixture that fails to load, so `runCase` reports
+    /// the load error instead of running zero cases.
+    nonisolated static let caseNames: [String] = {
+        do {
+            return try loadFixture().cases.map(\.name)
+        } catch {
+            return ["fixture did not load: \(error)"]
+        }
+    }()
 
-    @Test("fixture holds the 35 cases at f069dec")
+    @Test("fixture holds the 41 canonical cases, each named once")
     func fixtureSize() throws {
-        #expect(try Self.loadFixture().cases.count == 35)
+        #expect(try Self.loadFixture().cases.count == 41)
+        #expect(Self.caseNames.count == 41)
+        #expect(Set(Self.caseNames).count == Self.caseNames.count)
     }
 
     @Test("case", arguments: caseNames)
@@ -121,6 +133,9 @@ struct ReceiveBillCatchUpVectorTests {
         var onTop = false
         var billShowing = false
         var presented: [UInt64] = []
+        /// The device's monotonic clock: `base` plus what `elapse` steps have added.
+        let base = ContinuousClock.now
+        var elapsed: Duration = .zero
 
         init(initial: Case.Initial?) throws {
             database = try Database.makeTemp().database
@@ -131,6 +146,7 @@ struct ReceiveBillCatchUpVectorTests {
             bills.somethingOnTop = { [unowned self] in onTop }
             bills.isForeground = { [unowned self] in foreground }
             bills.isBillShowing = { [unowned self] in billShowing }
+            bills.monotonicNow = { [unowned self] in base.advanced(by: elapsed) }
             bills.verifiedState = { _ in .fresh() }
             bills.present = { [unowned self] _ in
                 billShowing = true
@@ -166,7 +182,9 @@ struct ReceiveBillCatchUpVectorTests {
                 foreground = true
                 bills.appEnteredForeground()
             case .ping(let ts):
-                bills.streamPinged(at: Date(timeIntervalSince1970: ts))
+                bills.streamPinged(at: Date(timeIntervalSince1970: ts), receivedAt: bills.monotonicNow())
+            case .elapse(let seconds):
+                elapsed += .seconds(seconds)
             case .drop:
                 break
             case .sheet(let up):

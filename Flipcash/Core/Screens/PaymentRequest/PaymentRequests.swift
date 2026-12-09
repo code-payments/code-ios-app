@@ -196,6 +196,13 @@ final class PaymentRequests {
         requests[id]
     }
 
+    /// Where `id` stands as of `now`, read from the held copy or else the stored one, which is all a
+    /// launch has before a chat loads. Unknown when there is neither.
+    func standing(of id: PaymentRequestID, at now: Date) -> CollectionFundingStore.RequestStanding {
+        guard let known = requests[id] ?? (try? database?.paymentRequest(id: id)) else { return .unknown }
+        return known.effectiveStatus(at: now) == .open ? .open : .ended
+    }
+
     /// A collection's "<amount> each", which names it on the chat list's "sent request for" line;
     /// `nil` for a split.
     func collectionSubject(of id: PaymentRequestID, copy: PaymentRequestCopy) -> String? {

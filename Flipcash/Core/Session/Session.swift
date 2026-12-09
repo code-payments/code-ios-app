@@ -129,16 +129,13 @@ class Session {
     }
     
     var hasCoinbaseOnramp: Bool {
-        Self.offersCoinbaseOnramp(flags: BetaFlags.shared, userHasCoinbase: userFlags?.hasCoinbase == true)
+        Self.offersCoinbaseOnramp(coinbaseOverride: BetaFlags.shared.coinbaseOverride, userHasCoinbase: userFlags?.hasCoinbase == true)
     }
 
-    /// Whether the Coinbase onramp is offered: Enable Coinbase or the account's Coinbase access
-    /// turns it on, and in debug builds Force Onramp Off overrides both.
-    static func offersCoinbaseOnramp(flags: BetaFlags, userHasCoinbase: Bool) -> Bool {
-        #if DEBUG
-        if flags.hasEnabled(.forceOnrampOff) { return false }
-        #endif
-        return flags.hasEnabled(.enableCoinbase) || userHasCoinbase
+    /// Whether the Coinbase onramp is offered: the developer's Enable Coinbase override when set,
+    /// else the account's Coinbase access.
+    static func offersCoinbaseOnramp(coinbaseOverride: Bool?, userHasCoinbase: Bool) -> Bool {
+        coinbaseOverride ?? userHasCoinbase
     }
 
     /// Whether the Coinbase onramp is on, off, or not yet known.
@@ -153,17 +150,15 @@ class Session {
     /// The onramp's eligibility, telling "still loading" from "confirmed off". An override or an
     /// account grant already read decides at once; otherwise it's `.loading` until the account's
     /// flags have been fetched once this session.
-    static func onrampEligibility(flags: BetaFlags, userHasCoinbase: Bool, flagsResolved: Bool) -> OnrampEligibility {
-        if offersCoinbaseOnramp(flags: flags, userHasCoinbase: userHasCoinbase) { return .offered }
-        #if DEBUG
-        if flags.hasEnabled(.forceOnrampOff) { return .off }
-        #endif
+    static func onrampEligibility(coinbaseOverride: Bool?, userHasCoinbase: Bool, flagsResolved: Bool) -> OnrampEligibility {
+        if let coinbaseOverride { return coinbaseOverride ? .offered : .off }
+        if userHasCoinbase { return .offered }
         return flagsResolved ? .off : .loading
     }
 
     var onrampEligibility: OnrampEligibility {
         Self.onrampEligibility(
-            flags: BetaFlags.shared,
+            coinbaseOverride: BetaFlags.shared.coinbaseOverride,
             userHasCoinbase: userFlags?.hasCoinbase == true,
             flagsResolved: hasFetchedUserFlags
         )
@@ -347,6 +342,25 @@ class Session {
     private var updateableBalances: Updateable<[StoredBalance]>!
     private var updateableLimits: Updateable<Limits?>!
 
+    @ObservationIgnored private var balanceObserver: ((_ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void)?
+    @ObservationIgnored private var serverBalanceObserver: ((_ startedAt: Date, _ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void)?
+
+    /// Calls `observer` with every stored balance's mint and raw quarks, now and after every balance update.
+    func observeBalances(_ observer: @escaping (_ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void) {
+        balanceObserver = observer
+        observer(storedHoldings)
+    }
+
+    /// Calls `observer` after each balance load from the server, with when the load began and the
+    /// balances it read.
+    func observeServerBalanceLoads(_ observer: @escaping (_ startedAt: Date, _ holdings: [(mint: PublicKey, quarks: UInt64)]) -> Void) {
+        serverBalanceObserver = observer
+    }
+
+    private var storedHoldings: [(mint: PublicKey, quarks: UInt64)] {
+        updateableBalances.value.map { (mint: $0.mint, quarks: $0.quarks) }
+    }
+
     // MARK: - Init -
 
     /// `rebuiltUnits` are the store units this launch's open rebuilt empty.
@@ -367,6 +381,7 @@ class Session {
         } didSet: { [weak self] in
             self?.ensureValidTokenSelection()
             self?.updateStreamingMints()
+            if let self { self.balanceObserver?(self.storedHoldings) }
         }
 
         self.updateableLimits = Updateable { [weak self] in
@@ -750,6 +765,7 @@ class Session {
     
     // MARK: - Balance -
     
+    /// Reads the primary accounts and their mints from the server and stores the balances.
     func fetchBalance() async throws {
         let now = Date.now
         
@@ -768,6 +784,7 @@ class Session {
         )
 
         storeBalances(accounts, at: now)
+        serverBalanceObserver?(now, accounts.map { (mint: $0.mint, quarks: $0.quarks) })
     }
 
     /// Writes `accounts`' balances and reads them back, so `balances` shows them as soon as this

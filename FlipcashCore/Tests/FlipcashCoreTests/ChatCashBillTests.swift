@@ -15,6 +15,8 @@ struct ChatCashBillTests {
     private let third = UUID()
     private let chatA = ConversationID(data: Data(repeating: 0xA1, count: 32))
     private let chatB = ConversationID(data: Data(repeating: 0xB2, count: 32))
+    /// The device clock reading every watch event in a test is taken at, unless it says otherwise.
+    private let t0 = ContinuousClock.now
 
     private func cash(
         from sender: UUID? = nil,
@@ -171,8 +173,8 @@ struct ChatCashBillTests {
     /// A watch on `chatA`, anchored at 100 s unless `anchor` is nil.
     private func watching(anchor: TimeInterval? = 100) -> ChatCashBill.Watch {
         var watch = ChatCashBill.Watch(selfUserID: me)
-        watch.chatBecameVisible(chatA)
-        if let anchor { watch.streamPinged(at: Date(timeIntervalSince1970: anchor)) }
+        watch.chatBecameVisible(chatA, at: t0)
+        if let anchor { watch.streamPinged(at: Date(timeIntervalSince1970: anchor), receivedAt: t0) }
         return watch
     }
 
@@ -214,20 +216,74 @@ struct ChatCashBillTests {
         #expect(other.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatB) == nil)
     }
 
-    @Test("Backgrounding ends the watch; coming back starts a new one that needs its own ping")
+    @Test("Backgrounding ends the watch; coming back starts a new one anchored at the server time on return")
     func backgroundEndsWatch() {
         var watch = watching()
         watch.appEnteredBackground()
-        watch.appEnteredForeground()
+        #expect(watch.conversationID == nil)
+        #expect(watch.anchor == nil)
+        watch.appEnteredForeground(at: t0 + .seconds(600))
+        #expect(watch.conversationID == chatA)
+        #expect(watch.anchor == Date(timeIntervalSince1970: 700))
+        #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA) == nil)
+        #expect(watch.owedAfterCatchUp(stored: [payment(7, at: 700)], in: chatA)?.id.value == 7)
+    }
+
+    @Test("Before any ping, a watch restarted by coming back needs its own ping")
+    func backgroundBeforeAnyPing() {
+        var watch = watching(anchor: nil)
+        watch.appEnteredBackground()
+        watch.appEnteredForeground(at: t0)
         #expect(watch.conversationID == chatA)
         #expect(watch.anchor == nil)
         #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA) == nil)
+        watch.streamPinged(at: Date(timeIntervalSince1970: 150), receivedAt: t0 + .seconds(5))
+        #expect(watch.anchor == Date(timeIntervalSince1970: 150))
+    }
+
+    @Test("A ping outside any watch anchors the next watch at the estimated server time")
+    func pingBeforeWatchSeedsAnchor() {
+        var watch = ChatCashBill.Watch(selfUserID: me)
+        watch.streamPinged(at: Date(timeIntervalSince1970: 100), receivedAt: t0)
+        #expect(watch.anchor == nil)
+        watch.chatBecameVisible(chatA, at: t0 + .seconds(20))
+        #expect(watch.anchor == Date(timeIntervalSince1970: 120))
+    }
+
+    @Test("A later ping that raises the offset moves the next watch's anchor")
+    func laterPingRaisesOffset() {
+        var watch = ChatCashBill.Watch(selfUserID: me)
+        watch.streamPinged(at: Date(timeIntervalSince1970: 100), receivedAt: t0 + .seconds(8))
+        watch.streamPinged(at: Date(timeIntervalSince1970: 110), receivedAt: t0 + .seconds(10))
+        watch.chatBecameVisible(chatA, at: t0 + .seconds(20))
+        // Offset 100 from the second ping, not 92 from the first (which would give 112).
+        #expect(watch.anchor == Date(timeIntervalSince1970: 120))
+        #expect(watch.owedLive([payment(6, at: 115)], in: chatA, storedThrough: MessageID(value: 6)).isEmpty)
+        #expect(ids(watch.owedLive([payment(7, at: 120)], in: chatA, storedThrough: MessageID(value: 7))) == [7])
+    }
+
+    @Test("A ping during a watch does not move its anchor")
+    func pingKeepsSetAnchor() {
+        var watch = ChatCashBill.Watch(selfUserID: me)
+        watch.streamPinged(at: Date(timeIntervalSince1970: 100), receivedAt: t0)
+        watch.chatBecameVisible(chatA, at: t0 + .seconds(20))
+        watch.streamPinged(at: Date(timeIntervalSince1970: 135), receivedAt: t0 + .seconds(30))
+        #expect(watch.anchor == Date(timeIntervalSince1970: 120))
+    }
+
+    @Test("A ping read late does not pull the next watch's anchor back")
+    func latePingIgnored() {
+        var watch = ChatCashBill.Watch(selfUserID: me)
+        watch.streamPinged(at: Date(timeIntervalSince1970: 100), receivedAt: t0)
+        watch.streamPinged(at: Date(timeIntervalSince1970: 110), receivedAt: t0 + .seconds(600))
+        watch.chatBecameVisible(chatA, at: t0 + .seconds(600))
+        #expect(watch.anchor == Date(timeIntervalSince1970: 700))
     }
 
     @Test("Returning from inactive without a background keeps the watch and its anchor")
     func inactiveKeepsWatch() {
         var watch = watching()
-        watch.appEnteredForeground()
+        watch.appEnteredForeground(at: t0)
         #expect(watch.anchor == Date(timeIntervalSince1970: 100))
         #expect(watch.owedAfterCatchUp(stored: [payment(6, at: 200)], in: chatA)?.id.value == 6)
     }

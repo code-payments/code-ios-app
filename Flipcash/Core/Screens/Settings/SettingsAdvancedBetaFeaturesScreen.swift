@@ -22,6 +22,7 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
     @Environment(BetaFlags.self) private var betaFlags
     @Environment(Session.self) private var session
     @Environment(Container.self) private var container
+    @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
 
     @State private var isConfirmingUnlinkEmail: Bool = false
     @State private var isConfirmingUnlinkPhone: Bool = false
@@ -66,6 +67,12 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
                     SettingsSectionHeader("Swipe Showcase")
                     unlinkRow(title: "Swipe to Send", isDisabled: false) { isShowingSwipeShowcase = true }
                         .accessibilityIdentifier("swipe-showcase")
+                    SettingsSectionHeader("Prompts")
+                    unlinkRow(title: "Reset Access Key Backup", isDisabled: false) { accessKeyBackup.resetForTesting() }
+                        .accessibilityIdentifier("reset-access-key-backup")
+                    // The card reads its dates at launch, so the reset shows after a relaunch.
+                    unlinkRow(title: "Reset Push Prompts", isDisabled: false) { resetPushPrompts() }
+                        .accessibilityIdentifier("reset-push-prompts")
                     #endif
 
                     ForEach(publicOptions) { option in
@@ -74,6 +81,20 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
 
                     if !developerOptions.isEmpty {
                         SettingsSectionHeader("Developer")
+
+                        if betaFlags.accessGranted {
+                            BetaFlagToggleRow(
+                                title: BetaFlags.coinbaseTitle,
+                                detail: BetaFlags.coinbaseDescription,
+                                isOn: betaFlags.coinbaseBinding(serverHasCoinbase: session.userFlags?.hasCoinbase ?? false)
+                            )
+                            .accessibilityIdentifier("beta-flag-enable-coinbase")
+
+                            if betaFlags.coinbaseOverride != nil {
+                                unlinkRow(title: "Follow server", isDisabled: false) { betaFlags.clearCoinbaseOverride() }
+                                    .accessibilityIdentifier("beta-flag-follow-server")
+                            }
+                        }
 
                         ForEach(developerOptions) { option in
                             BetaFlagToggleRow(option: option, isOn: betaFlags.bindingFor(option: option))
@@ -172,6 +193,16 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
     }
 
     // MARK: - Actions -
+
+    #if DEBUG
+    /// Clears the first-message ask and the notifications card's dates, as on a fresh install.
+    private func resetPushPrompts() {
+        let keys: [DefaultsKey] = [.firstMessagePushAskDone, .pushDeniedAt, .pushBarDismissedAt]
+        for key in keys {
+            UserDefaults.standard.removeObject(forKey: key.rawValue)
+        }
+    }
+    #endif
 
     private func unlinkEmail() async {
         guard let email = session.profile?.email else {

@@ -141,10 +141,11 @@ struct CollectionTopUpOrderLookupTests {
         #expect(ContinuousClock.now - started < .seconds(10))
     }
 
-    @Test("Placing an order has a 60 s limit, reading one back 15 s, and an authorized payment waits 60 s for Coinbase to commit it")
+    @Test("Placing an order has a 60 s limit, reading one back 15 s (5 s at launch), and an authorized payment waits 60 s for Coinbase to commit it")
     func timeouts() {
         #expect(SessionCollectionTopUpper.orderTimeout == .seconds(60))
         #expect(SessionCollectionTopUpper.orderLookupTimeout == .seconds(15))
+        #expect(SessionCollectionTopUpper.launchOrderLookupTimeout == .seconds(5))
         #expect(SessionCollectionTopUpper.authorizationTimeout == .seconds(60))
     }
 

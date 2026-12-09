@@ -125,6 +125,7 @@ final class PaymentRequestPayment {
     @ObservationIgnored private let requests: PaymentRequests
     @ObservationIgnored private let session: Session
     @ObservationIgnored private let ratesController: RatesController
+    @ObservationIgnored private let accessKeyBackup: AccessKeyBackupCoordinator
     @ObservationIgnored private let payer: any RequestedPaying
     @ObservationIgnored private let resolver: any RecipientResolving
     @ObservationIgnored private let clock: () -> Date
@@ -155,11 +156,12 @@ final class PaymentRequestPayment {
         clock: @escaping () -> Date = Date.init
     ) {
         let session = sessionContainer.session
-        let fundingStore = fundingStore ?? CollectionFundingStore(userID: session.userID)
+        let fundingStore = fundingStore ?? sessionContainer.collectionFunding
         self.requestID = requestID
         self.requests = requests ?? sessionContainer.paymentRequests
         self.session = session
         self.ratesController = sessionContainer.ratesController
+        self.accessKeyBackup = sessionContainer.accessKeyBackup
         self.payer = payer ?? session
         self.resolver = resolver ?? session
         self.clock = clock
@@ -745,15 +747,45 @@ final class PaymentRequestPayment {
     /// and the sheet shows the new short state. `finishing` runs as "Finishing Payment" starts.
     func addAndPay(topUpMicros: Int64, finishing: @escaping @MainActor () -> Void = {}) async -> Outcome {
         guard fundsCollection else { return .failed }
-        return await joiningTopUpRun { [self] in await runAddAndPay(topUpMicros: topUpMicros, finishing: finishing) } ?? .failed
+        // The run that started the payment ends it, so a second tap joining that run never ends it
+        // twice or ends another run's.
+        return await joiningTopUpRun { [self] in
+            let outcome = await runAddAndPay(topUpMicros: topUpMicros, finishing: finishing)
+            paymentDidEnd()
+            return outcome
+        } ?? .failed
+    }
+
+    /// Whether this payment's run holds one of the Access Key prompt's payments in flight. Another
+    /// request's payment can be in flight at once, and its count is the coordinator's.
+    @ObservationIgnored private var holdsPaymentInFlight = false
+
+    /// Starts this payment's part in the Access Key prompt's payment in flight, once per run.
+    private func paymentDidStart() {
+        guard !holdsPaymentInFlight else { return }
+        holdsPaymentInFlight = true
+        accessKeyBackup.paymentDidStart()
+    }
+
+    /// Ends this payment's part in the payment in flight, whatever the outcome; nothing when it
+    /// never started one.
+    private func paymentDidEnd() {
+        guard holdsPaymentInFlight else { return }
+        holdsPaymentInFlight = false
+        accessKeyBackup.paymentDidEnd()
     }
 
     private func runAddAndPay(topUpMicros: Int64, finishing: @MainActor () -> Void) async -> Outcome {
         if let outcome = await refetchIfNeeded() { return outcome }
 
-        if let pending = fundingStore.pendingTopUp(for: requestID),
-           let outcome = await finish(pending, finishing: finishing) {
-            return outcome
+        if let pending = fundingStore.pendingTopUp(for: requestID) {
+            // Waiting on an earlier attempt's top-up resumes it, which is in flight as its order was,
+            // and the record is this process's again.
+            fundingStore.markTopUpLive(for: requestID)
+            paymentDidStart()
+            if let outcome = await finish(pending, finishing: finishing) {
+                return outcome
+            }
         }
 
         guard let request, let payable, let fiat = payableFiat(payable, of: request),
@@ -812,6 +844,10 @@ final class PaymentRequestPayment {
         // Apple Pay, as it does for the sheet's own Add button.
         isPickingUp = false
         let orderRef = topUpper.makeOrderRef()
+        // The Apple Pay money passes straight through to the request, so the Access Key prompt
+        // waits while it is in flight (spec A2, "Direct request payments"); set before the wallet
+        // sheet opens.
+        paymentDidStart()
         // Written before Apple Pay opens, so an attempt that dies mid-order leaves it behind.
         fundingStore.setPendingTopUp(
             .init(
@@ -860,7 +896,12 @@ final class PaymentRequestPayment {
         return await joiningTopUpRun { [self] in
             if let outcome = await refetchIfNeeded() { return outcome }
             guard let pending = fundingStore.pendingTopUp(for: requestID) else { return nil }
-            return await finish(pending)
+            // A resume is in flight as its order was, and the record is this process's again.
+            fundingStore.markTopUpLive(for: requestID)
+            paymentDidStart()
+            let outcome = await finish(pending)
+            paymentDidEnd()
+            return outcome
         }
     }
 
@@ -897,7 +938,8 @@ final class PaymentRequestPayment {
         finishing()
         switch await settle(pending, orderedThisRun: orderedThisRun) {
         case .stopped: return .failed
-        case .cleared: return nil
+        case .cleared:
+            return nil
         case .orderFailed:
             showTopUpNotCharged(.failed)
             return .failed

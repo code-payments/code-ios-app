@@ -3,8 +3,7 @@
 //  Flipcash
 //
 
-import SwiftUI
-import FlipcashUI
+import Foundation
 
 /// A section of the Settings list.
 enum SettingsSection: Hashable {
@@ -14,45 +13,11 @@ enum SettingsSection: Hashable {
     case advanced
     case account
 
-    /// The sections Settings lists, top to bottom. Currencies carries Create Your Own
-    /// Currency and Currency Leaderboard, which the Money screen has no tile for.
-    static let visible: [SettingsSection] = [.security, .privacy, .currencies, .advanced, .account]
-}
-
-/// A row of the Currencies section, in the order the section lists them.
-enum SettingsCurrencyRow: CaseIterable {
-    case createCurrency
-    case leaderboard
-
-    /// The row's label.
-    var title: String {
-        switch self {
-        case .createCurrency: "Create Your Own Currency"
-        case .leaderboard:    "Currency Leaderboard"
-        }
-    }
-
-    /// The glyph the wallet's tile for the same screen draws.
-    var icon: Icon {
-        switch self {
-        case .createCurrency: .coinsAdd
-        case .leaderboard:    .globe
-        }
-    }
-
-    /// The identifier UI tests find the row by.
-    var accessibilityIdentifier: String {
-        switch self {
-        case .createCurrency: "settings-create-currency-row"
-        case .leaderboard:    "settings-currency-leaderboard-row"
-        }
-    }
-
-    /// Opens the row's screen on the visible stack, the one Settings is on.
-    func open(using router: AppRouter) {
-        switch self {
-        case .createCurrency: router.push(.currencyCreationSummary)
-        case .leaderboard:    router.push(.discoverCurrencies)
-        }
+    /// The sections Settings lists, top to bottom. Currencies, which carries the
+    /// ``CurrencyShortcut`` rows, is listed only when `showsCurrencies` is true.
+    static func visible(showsCurrencies: Bool) -> [SettingsSection] {
+        showsCurrencies
+            ? [.security, .privacy, .currencies, .advanced, .account]
+            : [.security, .privacy, .advanced, .account]
     }
 }

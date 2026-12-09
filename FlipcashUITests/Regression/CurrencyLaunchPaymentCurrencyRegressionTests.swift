@@ -38,7 +38,7 @@ final class CurrencyLaunchPaymentCurrencyRegressionTests: BaseUITestCase {
 
         assertMainScreenReached()
 
-        // Wallet → Create a Currency → Create Your Currency summary.
+        // Money → N currencies → Create Your Own Currency → Create Your Currency summary.
         wallet.open(from: self)
         wallet.tapCreateCurrencyTile(from: self)
         creation.assertSummaryReached()
