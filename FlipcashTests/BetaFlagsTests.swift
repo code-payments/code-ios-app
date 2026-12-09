@@ -314,6 +314,8 @@ struct BetaFlagsTests {
     @Test("Unlocking does not touch an existing override")
     func coinbase_unlockKeepsOverride() {
         let flags = BetaFlags()
+        let hadAccess = flags.accessGranted
+        defer { flags.setAccessGranted(hadAccess) }
         flags.setCoinbaseOverride(true)
 
         flags.setAccessGranted(true)
