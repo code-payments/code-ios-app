@@ -99,6 +99,10 @@ extension AppRouter {
         /// the payload only, since the screen is the same from either.
         case setMinimumTip(isSetupStep: Bool)
         case settingsAdvancedBetaFeatures
+        #if DEBUG
+        /// The debug-only Design Playground, pushed from Beta Features.
+        case settingsDesignPlayground
+        #endif
         case settingsAppSettings
         case settingsAccountSelection
         case settingsApplicationLogs
@@ -196,6 +200,10 @@ extension AppRouter {
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw:
                 return .you
+            #if DEBUG
+            case .settingsDesignPlayground:
+                return .you
+            #endif
             case .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
                  .tipConversation, .tipConversationWithKeyboard, .pendingDM, .chatMessage, .chatRequest, .userProfile, .chatProfile,
                  .editGroup, .editGroupName, .editGroupPicture, .editGroupCover,
@@ -244,6 +252,9 @@ extension AppRouter {
             case .username:                     "username"
             case .setMinimumTip:                "setMinimumTip"
             case .settingsAdvancedBetaFeatures: "settingsAdvancedBetaFeatures"
+            #if DEBUG
+            case .settingsDesignPlayground:     "settingsDesignPlayground"
+            #endif
             case .settingsAppSettings:          "settingsAppSettings"
             case .settingsAccountSelection:     "settingsAccountSelection"
             case .settingsApplicationLogs:      "settingsApplicationLogs"
@@ -338,6 +349,10 @@ extension AppRouter {
                  .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
                  .archivedChats, .chatSearch, .requests, .groupInvite:
                 return nil
+            #if DEBUG
+            case .settingsDesignPlayground:
+                return nil
+            #endif
             }
         }
     }

@@ -23,18 +23,13 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
     @Environment(Session.self) private var session
     @Environment(Container.self) private var container
     @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
+    @Environment(AppRouter.self) private var router
 
     @State private var isConfirmingUnlinkEmail: Bool = false
     @State private var isConfirmingUnlinkPhone: Bool = false
     @State private var unlinkAlertTitle: String?
     @State private var unlinkAlertMessage: String?
     @State private var isShowingUnlinkAlert: Bool = false
-    #if DEBUG
-    /// The tray the showcase has up over this screen.
-    @State private var showcaseTray: TrayKind?
-    /// Whether the swipe showcase is up over this screen.
-    @State private var isShowingSwipeShowcase = false
-    #endif
 
     private let publicOptions = BetaFlags.Option.allCases.filter { $0.availability == .publicBeta }
 
@@ -59,14 +54,9 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
             } else {
                 LazyTable(spacing: 0) {
                     #if DEBUG
-                    SettingsSectionHeader("Tray Showcase")
-                    ForEach(TrayKind.allCases) { kind in
-                        unlinkRow(title: kind.name, isDisabled: false) { showcaseTray = kind }
-                            .accessibilityIdentifier("tray-showcase-\(kind.rawValue)")
-                    }
-                    SettingsSectionHeader("Swipe Showcase")
-                    unlinkRow(title: "Swipe to Send", isDisabled: false) { isShowingSwipeShowcase = true }
-                        .accessibilityIdentifier("swipe-showcase")
+                    SettingsSectionHeader("Design")
+                    unlinkRow(title: "Design Playground", isDisabled: false) { router.push(.settingsDesignPlayground) }
+                        .accessibilityIdentifier("design-playground")
                     SettingsSectionHeader("Prompts")
                     unlinkRow(title: "Reset Access Key Backup", isDisabled: false) { accessKeyBackup.resetForTesting() }
                         .accessibilityIdentifier("reset-access-key-backup")
@@ -108,17 +98,6 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
         }
         .navigationTitle("Beta Features")
         .toolbarTitleDisplayMode(.inline)
-        #if DEBUG
-        // Each showcase tray comes up over this screen, as it would over any other.
-        .tray(item: $showcaseTray, isDismissable: showcaseTray?.isDismissable ?? true) { kind in
-            kind.tray
-        }
-        // The swipe showcase comes up in a sheet, as the send screen does.
-        .sheet(isPresented: $isShowingSwipeShowcase) {
-            SwipeShowcaseHost()
-                .presentationDragIndicator(.visible)
-        }
-        #endif
         .alert(
             "Unlink Email?",
             isPresented: $isConfirmingUnlinkEmail
