@@ -33,6 +33,7 @@ private struct WalletScreenContent: View {
 
     let session: Session
 
+    @State private var addMoneyTap = AddMoneyTap()
     @State private var cards: [TokenCardData] = []
     @State private var total: ExchangedFiat
     @State private var hasAddedMoney: Bool
@@ -379,7 +380,15 @@ private struct WalletScreenContent: View {
     private var moneyActions: some View {
         HStack(spacing: Metrics.buttonGap) {
             Button {
-                MoneyAction.addMoney.perform(on: router)
+                // Waits out a still-loading onramp, so a US account's first tap isn't read as "off".
+                // A tap while it waits is ignored.
+                Task {
+                    await addMoneyTap.tap(
+                        settle: { await session.settleOnrampEligibility() },
+                        onrampOffered: { session.hasCoinbaseOnramp },
+                        route: { $0.perform(on: router) }
+                    )
+                }
             } label: {
                 ButtonStateLabel(MoneyHeaderContent.addMoneyTitle, state: .normal)
             }
