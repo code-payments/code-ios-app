@@ -342,6 +342,32 @@ struct GroupListSearchTests {
         #expect(Set(model.messageHits.map(\.conversationID)) == [bookClubID])
     }
 
+    @Test("A failed first read still finds chats by name and stored member, but not by a sender only the messages name")
+    func failedFirstReadKeepsMemberMatches() async throws {
+        let model = GroupListSearchModel()
+        model.begin(loading: { throw CancellationError() })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(model.senders.isEmpty)
+
+        func found(_ query: String) -> [GroupListSearch.ChatMatch] {
+            GroupListSearch.chats([hiking, bookClub], query: query, name: { $0.title ?? "" }) { conversation in
+                GroupListSearch.people(
+                    in: conversation,
+                    selfUserID: me,
+                    senders: model.senders[conversation.id] ?? [],
+                    knownName: knownName
+                )
+            }
+        }
+        #expect(found("alice").map(\.person) == ["Alice"])
+        #expect(found("@ali").map(\.person) == ["@alicew"])
+        #expect(found("book").map(\.id) == [bookClubID])
+        #expect(found("carol").isEmpty)
+        model.query = "alice"
+        #expect(model.messageHits.isEmpty)
+        #expect(!model.isSettled)
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<100 where !condition() {
             try await Task.sleep(for: .milliseconds(20))
