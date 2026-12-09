@@ -148,6 +148,29 @@ struct GroupListFieldSlot: View {
     }
 }
 
+/// The background behind the field over the list. Docked, it runs past the field's bottom in a fade, so
+/// rows scrolling under the field fade out before they reach it, as they do under the title.
+struct GroupListFieldBackdrop: View {
+
+    /// Whether the fade below the field shows, while the field is docked for a search.
+    let fadesBelow: Bool
+
+    /// How far the fade runs below the field.
+    private static let fadeHeight: CGFloat = 32
+
+    var body: some View {
+        Color.backgroundMain
+            .overlay(alignment: .bottom) {
+                LinearGradient(colors: [.backgroundMain, .backgroundMain.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fadeHeight)
+                    .offset(y: Self.fadeHeight)
+                    .opacity(fadesBelow ? 1 : 0)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 /// The field over the list, which holds the text field and its keyboard while results replace the
 /// rows: it moves from the slot to the top as a search opens, stays docked there for the search, and
 /// moves back as it closes. Outside a search the slot row draws the field and this one is hidden.

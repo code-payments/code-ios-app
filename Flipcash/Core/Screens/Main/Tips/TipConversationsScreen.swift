@@ -186,7 +186,7 @@ struct TipConversationsScreen: View {
                                     )
                                     .disabled(isSelecting)
                                     .padding(GroupListSearchField.insets)
-                                    .background(Color.backgroundMain)
+                                    .background { GroupListFieldBackdrop(fadesBelow: searchChrome.hidesBar) }
                                 }
                             }
                         }
