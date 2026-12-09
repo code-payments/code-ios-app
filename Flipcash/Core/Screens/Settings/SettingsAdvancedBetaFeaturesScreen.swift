@@ -82,6 +82,20 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
                     if !developerOptions.isEmpty {
                         SettingsSectionHeader("Developer")
 
+                        if betaFlags.accessGranted {
+                            BetaFlagToggleRow(
+                                title: BetaFlags.coinbaseTitle,
+                                detail: BetaFlags.coinbaseDescription,
+                                isOn: betaFlags.coinbaseBinding(serverHasCoinbase: session.userFlags?.hasCoinbase ?? false)
+                            )
+                            .accessibilityIdentifier("beta-flag-enable-coinbase")
+
+                            if betaFlags.coinbaseOverride != nil {
+                                unlinkRow(title: "Follow server", isDisabled: false) { betaFlags.clearCoinbaseOverride() }
+                                    .accessibilityIdentifier("beta-flag-follow-server")
+                            }
+                        }
+
                         ForEach(developerOptions) { option in
                             BetaFlagToggleRow(option: option, isOn: betaFlags.bindingFor(option: option))
                         }

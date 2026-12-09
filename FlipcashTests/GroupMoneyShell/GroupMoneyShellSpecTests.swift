@@ -35,7 +35,6 @@ struct GroupMoneyShellSpecTests {
     func toggle_unlockedKeepsTodaysFlags() {
         let options = BetaFlags.developerOptions(isStaff: false, accessGranted: true)
         #expect(options.contains(.vibrateOnScan))
-        #expect(options.contains(.enableCoinbase))
     }
 
     // MARK: - Tab set

@@ -129,16 +129,13 @@ class Session {
     }
     
     var hasCoinbaseOnramp: Bool {
-        Self.offersCoinbaseOnramp(flags: BetaFlags.shared, userHasCoinbase: userFlags?.hasCoinbase == true)
+        Self.offersCoinbaseOnramp(coinbaseOverride: BetaFlags.shared.coinbaseOverride, userHasCoinbase: userFlags?.hasCoinbase == true)
     }
 
-    /// Whether the Coinbase onramp is offered: Enable Coinbase or the account's Coinbase access
-    /// turns it on, and in debug builds Force Onramp Off overrides both.
-    static func offersCoinbaseOnramp(flags: BetaFlags, userHasCoinbase: Bool) -> Bool {
-        #if DEBUG
-        if flags.hasEnabled(.forceOnrampOff) { return false }
-        #endif
-        return flags.hasEnabled(.enableCoinbase) || userHasCoinbase
+    /// Whether the Coinbase onramp is offered: the developer's Enable Coinbase override when set,
+    /// else the account's Coinbase access.
+    static func offersCoinbaseOnramp(coinbaseOverride: Bool?, userHasCoinbase: Bool) -> Bool {
+        coinbaseOverride ?? userHasCoinbase
     }
 
     /// Whether the Coinbase onramp is on, off, or not yet known.
@@ -153,17 +150,15 @@ class Session {
     /// The onramp's eligibility, telling "still loading" from "confirmed off". An override or an
     /// account grant already read decides at once; otherwise it's `.loading` until the account's
     /// flags have been fetched once this session.
-    static func onrampEligibility(flags: BetaFlags, userHasCoinbase: Bool, flagsResolved: Bool) -> OnrampEligibility {
-        if offersCoinbaseOnramp(flags: flags, userHasCoinbase: userHasCoinbase) { return .offered }
-        #if DEBUG
-        if flags.hasEnabled(.forceOnrampOff) { return .off }
-        #endif
+    static func onrampEligibility(coinbaseOverride: Bool?, userHasCoinbase: Bool, flagsResolved: Bool) -> OnrampEligibility {
+        if let coinbaseOverride { return coinbaseOverride ? .offered : .off }
+        if userHasCoinbase { return .offered }
         return flagsResolved ? .off : .loading
     }
 
     var onrampEligibility: OnrampEligibility {
         Self.onrampEligibility(
-            flags: BetaFlags.shared,
+            coinbaseOverride: BetaFlags.shared.coinbaseOverride,
             userHasCoinbase: userFlags?.hasCoinbase == true,
             flagsResolved: hasFetchedUserFlags
         )

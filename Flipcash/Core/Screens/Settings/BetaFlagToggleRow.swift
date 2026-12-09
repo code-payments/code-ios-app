@@ -10,17 +10,28 @@ import FlipcashUI
 /// and the public "Beta Features" screen.
 struct BetaFlagToggleRow: View {
 
-    let option: BetaFlags.Option
+    let title: String
+    let detail: String
     @Binding var isOn: Bool
+
+    init(option: BetaFlags.Option, isOn: Binding<Bool>) {
+        self.init(title: option.localizedTitle, detail: option.localizedDescription, isOn: isOn)
+    }
+
+    init(title: String, detail: String, isOn: Binding<Bool>) {
+        self.title = title
+        self.detail = detail
+        self._isOn = isOn
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             Toggle(isOn: $isOn) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(option.localizedTitle)
+                    Text(title)
                         .foregroundStyle(.textMain)
                         .font(.appTextMedium)
-                    Text(option.localizedDescription)
+                    Text(detail)
                         .foregroundStyle(.textSecondary)
                         .font(.appTextHeading)
                         .multilineTextAlignment(.leading)
