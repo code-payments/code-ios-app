@@ -21,7 +21,7 @@ final class AccessKeyBackupPromptModel {
     /// The dialog over the prompt.
     var dialogItem: DialogItem?
 
-    /// Whether the static screenshot hint is replaced by "Took a Screenshot Instead?" (A6a).
+    /// Whether "Took a Screenshot Instead?" shows under Save (A6a).
     private(set) var showsScreenshotLink = false
 
     @ObservationIgnored private let dependencies: Dependencies
@@ -142,10 +142,11 @@ final class AccessKeyBackupPromptModel {
             if showsScreenshotLink {
                 self.showsScreenshotLink = true
             }
-            dialogItem = .error(
-                title: "Failed to Save",
-                subtitle: "Please allow Flipcash access to Photos in Settings in order to save your Access Key."
-            ) {
+            // Without the link, access is denied and a screenshot is the only way on besides Settings.
+            let subtitle = showsScreenshotLink
+                ? "Please allow Flipcash access to Photos in Settings in order to save your Access Key."
+                : "Please allow Flipcash access to Photos in Settings to save your Access Key, or close this dialog and take a screenshot."
+            dialogItem = .error(title: "Failed to Save", subtitle: subtitle) {
                 .destructive("Open Settings") {
                     URL.openSettings()
                 };

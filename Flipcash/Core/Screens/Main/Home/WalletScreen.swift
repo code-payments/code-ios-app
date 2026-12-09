@@ -33,6 +33,7 @@ private struct WalletScreenContent: View {
 
     let session: Session
 
+    @State private var addMoneyTap = AddMoneyTap()
     @State private var cards: [TokenCardData] = []
     @State private var total: ExchangedFiat
     @State private var hasAddedMoney: Bool
@@ -276,8 +277,11 @@ private struct WalletScreenContent: View {
                 .frame(height: 60)
                 .padding(.top, moneyBalanceTopPadding)
         case .currencyCount:
-            currencyCountButton
-                .padding(.top, 10)
+            // Nothing to list with none or one held: no row, no gap.
+            if let text = MoneyHeaderContent.currencyCountText(cards.count) {
+                currencyCountButton(text)
+                    .padding(.top, 10)
+            }
         case .actions:
             moneyActions
                 .padding(.top, 40)
@@ -354,12 +358,12 @@ private struct WalletScreenContent: View {
         .accessibilityIdentifier("money-profile-button")
     }
 
-    private var currencyCountButton: some View {
+    private func currencyCountButton(_ text: String) -> some View {
         Button {
             MoneyAction.currencies.perform(on: router)
         } label: {
             HStack(spacing: 4) {
-                Text(MoneyHeaderContent.currencyCountText(cards.count))
+                Text(text)
                 Image(systemName: "chevron.right")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
@@ -376,7 +380,15 @@ private struct WalletScreenContent: View {
     private var moneyActions: some View {
         HStack(spacing: Metrics.buttonGap) {
             Button {
-                MoneyAction.addMoney.perform(on: router)
+                // Waits out a still-loading onramp, so a US account's first tap isn't read as "off".
+                // A tap while it waits is ignored.
+                Task {
+                    await addMoneyTap.tap(
+                        settle: { await session.settleOnrampEligibility() },
+                        onrampOffered: { session.hasCoinbaseOnramp },
+                        route: { $0.perform(on: router) }
+                    )
+                }
             } label: {
                 ButtonStateLabel(MoneyHeaderContent.addMoneyTitle, state: .normal)
             }

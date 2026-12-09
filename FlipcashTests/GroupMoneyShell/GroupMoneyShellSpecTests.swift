@@ -35,7 +35,6 @@ struct GroupMoneyShellSpecTests {
     func toggle_unlockedKeepsTodaysFlags() {
         let options = BetaFlags.developerOptions(isStaff: false, accessGranted: true)
         #expect(options.contains(.vibrateOnScan))
-        #expect(options.contains(.enableCoinbase))
     }
 
     // MARK: - Tab set
@@ -139,9 +138,10 @@ struct GroupMoneyShellSpecTests {
         #expect(MoneyHeaderContent.title == "Money")
     }
 
-    @Test("5.2 one currency reads in the singular")
-    func money_oneCurrency() {
-        #expect(MoneyHeaderContent.currencyCountText(1) == "1 currency")
+    @Test("5.2 the currency count is hidden with none or one currency held")
+    func money_currencyCountHiddenForOneOrFewer() {
+        #expect(MoneyHeaderContent.currencyCountText(0) == nil)
+        #expect(MoneyHeaderContent.currencyCountText(1) == nil)
     }
 
     @Test("5.3 several currencies read in the plural")
@@ -163,14 +163,135 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Money actions
 
-    @Test("6.1 Add Money pushes Deposit USDC directly, with no Add Dollars With picker (Q5)")
-    func addMoney_pushesUsdcDeposit() {
+    @Test("6.1 Add Money pushes Deposit USDC directly when the onramp is off, with no Add Dollars With picker (Q5)")
+    func addMoney_onrampOff_pushesUsdcDeposit() {
         let router = AppRouter()
         router.activeTabStack = .balance
-        MoneyAction.addMoney.perform(on: router)
+        MoneyAction.addMoney(onrampOffered: false).perform(on: router)
 
         #expect(router[.balance] == Self.path(.moneyDeposit))
         #expect(router.presentedSheet == nil)
+    }
+
+    @Test("6.1b Add Money opens the Add Money sheet when the onramp is on, not Deposit USDC (Q5)")
+    func addMoney_onrampOn_presentsAddMoneySheet() {
+        let router = AppRouter()
+        router.activeTabStack = .balance
+        MoneyAction.addMoney(onrampOffered: true).perform(on: router)
+
+        let today = AppRouter()
+        today.activeTabStack = .balance
+        today.presentAddMoney(.general, source: .balance)
+
+        #expect(router[.balance] != Self.path(.moneyDeposit))
+        #expect(router.presentedSheet != nil)
+        #expect(router.presentedSheet == today.presentedSheet)
+    }
+
+    /// An onramp-settle step the test releases by hand, so a tap can be held while it's "loading".
+    @MainActor
+    private final class HeldSettle {
+        private var continuations: [CheckedContinuation<Void, Never>] = []
+        private(set) var calls = 0
+
+        func settle() async -> Bool {
+            calls += 1
+            await withCheckedContinuation { continuations.append($0) }
+            return true
+        }
+
+        func release() {
+            continuations.forEach { $0.resume() }
+            continuations = []
+        }
+
+        /// Lets the tap run until it is parked in `settle`.
+        func untilWaiting() async {
+            while continuations.isEmpty { await Task.yield() }
+        }
+    }
+
+    @Test("6.1c Add Money routes nothing while the onramp is loading, then follows the settled answer (Q5)",
+          arguments: [true, false])
+    func addMoney_waitsForSettle_thenRoutesBySettledValue(offeredOnceSettled: Bool) async {
+        let router = AppRouter()
+        router.activeTabStack = .balance
+        let held = HeldSettle()
+        var offered = false   // what the session says while eligibility is loading
+        let tap = AddMoneyTap()
+
+        let running = Task {
+            await tap.tap(
+                settle: { let done = await held.settle(); offered = offeredOnceSettled; return done },
+                onrampOffered: { offered },
+                route: { $0.perform(on: router) }
+            )
+        }
+        await held.untilWaiting()
+
+        #expect(router[.balance] == NavigationPath())
+        #expect(router.presentedSheets.isEmpty)
+
+        held.release()
+        _ = await running.value
+
+        if offeredOnceSettled {
+            #expect(router.presentedSheets.count == 1)
+            #expect(router[.balance] == NavigationPath())
+        } else {
+            #expect(router[.balance] == Self.path(.moneyDeposit))
+            #expect(router.presentedSheets.isEmpty)
+        }
+    }
+
+    @Test("6.1d a second Add Money tap while the first is resolving is ignored: one route, one opened event",
+          arguments: [true, false])
+    func addMoney_doubleTap_routesOnce(offered: Bool) async {
+        let router = AppRouter()
+        router.activeTabStack = .balance
+        let held = HeldSettle()
+        let tap = AddMoneyTap()
+        var routed = 0
+
+        let first = Task {
+            await tap.tap(
+                settle: { await held.settle() },
+                onrampOffered: { offered },
+                route: { routed += 1; $0.perform(on: router) }
+            )
+        }
+        await held.untilWaiting()
+        // The first tap is still held, so a second one has to come back at once, unrouted.
+        let second = await tap.tap(
+            settle: { await held.settle() },
+            onrampOffered: { offered },
+            route: { routed += 1; $0.perform(on: router) }
+        )
+        #expect(second == false)
+        #expect(held.calls == 1)
+        #expect(routed == 0)
+
+        held.release()
+        #expect(await first.value == true)
+
+        // Every route fires the opened event once, in `perform`, so one route is one event.
+        #expect(routed == 1)
+        if offered {
+            #expect(router.presentedSheets.count == 1)
+        } else {
+            #expect(router[.balance] == Self.path(.moneyDeposit))
+        }
+    }
+
+    @Test("6.1e Add Money takes a new tap once the earlier one has routed")
+    func addMoney_tapAfterSettled_isTaken() async {
+        let tap = AddMoneyTap()
+        var routed = 0
+        for _ in 0..<2 {
+            let taken = await tap.tap(settle: { true }, onrampOffered: { false }, route: { _ in routed += 1 })
+            #expect(taken)
+        }
+        #expect(routed == 2)
     }
 
     @Test("6.2 Withdraw pushes the withdraw flow the wallet's Withdraw tile pushes today")
@@ -824,6 +945,15 @@ struct GroupMoneyShellSpecTests {
         #expect(currencies.maxY <= addMoney.minY)
     }
 
+    @Test("8.21b no currency count row on Money with one currency held")
+    func money_currencyCountHiddenWithOneHolding() async throws {
+        let (window, _) = try await Self.hostedMoney(activities: 0, holdings: Array(Self.currencyHoldings.suffix(1)))
+        defer { window.isHidden = true }
+
+        _ = try await Self.waitForElement(identified: "balance-header", in: window)
+        #expect(Self.element(identified: "money-currencies-button", in: window) == nil)
+    }
+
     // MARK: - Currencies bar through a card's page
 
     @Test("8.24 the currencies bar leads with back with no card open and with the page's close while one is, on the same spot")
@@ -1221,7 +1351,8 @@ extension GroupMoneyShellSpecTests {
         leftAligned: Bool = false
     ) async throws -> (UIWindow, SessionContainer) {
         let (window, container) = try await hostedMoney(activities: 0, holdings: holdings, leftAligned: leftAligned)
-        _ = try await waitForElement(identified: "money-currencies-button", in: window)
+        // The currency count row is hidden below two holdings, so wait on the balance instead.
+        _ = try await waitForElement(identified: "balance-header", in: window)
         MoneyAction.currencies.perform(on: container.appRouter)
         return (window, container)
     }

@@ -21,7 +21,8 @@ nonisolated enum AccessKeySaveStep: Equatable, Sendable {
     case write
     /// Stay on the prompt without a dialog.
     case stay
-    /// Show "Failed to Save"; `showsScreenshotLink` swaps the hint for the confirmation link.
+    /// Show "Failed to Save"; `showsScreenshotLink` adds the confirmation link, for causes Settings
+    /// can't fix.
     case failedToSave(showsScreenshotLink: Bool)
 }
 
