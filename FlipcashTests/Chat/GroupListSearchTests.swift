@@ -509,6 +509,22 @@ struct GroupListHeaderLayoutTests {
         #expect(GroupListHeaderLayout.fieldOffset(scrolled: scrolled, cardHeight: card, lift: lift, rise: 1) == lift)
     }
 
+    @Test(
+        "A field scrolled away during a search never draws above the dock as Cancel closes it",
+        arguments: [(opened: 0, now: 149), (opened: 40, now: 149), (opened: 120, now: 149), (opened: 0, now: 120)] as [(CGFloat, CGFloat)]
+    )
+    func closingFieldStaysUnderTheDock(opened: CGFloat, now: CGFloat) {
+        let lift = GroupListHeaderLayout.lift(scrolled: opened, cardHeight: card, fieldHeight: field)
+        for rise in stride(from: 0 as CGFloat, through: 1, by: 0.125) {
+            // In the field's frame, which the lift has raised `lift × rise` above the dock.
+            let dock = lift * rise
+            let fieldTop = GroupListHeaderLayout.fieldOffset(scrolled: now, cardHeight: card, lift: lift, rise: rise)
+            let cutTop = -GroupListHeaderLayout.fieldClipExtent(lift: lift, rise: rise)
+            let drawnTop = max(fieldTop, cutTop)
+            #expect(drawnTop >= dock - 0.001)
+        }
+    }
+
     @Test("Once open the field stays docked while the results scroll under it")
     func openFieldIgnoresTheScroll() {
         #expect(GroupListHeaderLayout.fieldOffset(scrolled: 0, cardHeight: card, lift: 0, rise: 1) == 0)

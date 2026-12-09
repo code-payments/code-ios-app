@@ -60,6 +60,13 @@ nonisolated enum GroupListHeaderLayout {
         max(cardHeight, 0) - min(max(scrolled, 0), max(cardHeight, 0) + max(fieldHeight, 0))
     }
 
+    /// How far above the field's frame its cut sits, so the field never draws above the dock, the top of
+    /// the unlifted list: at rest that is the frame's top, and through a search's rise it is `lift × rise`
+    /// below it, so a field that scrolled away during the search leaves under the bar on Cancel.
+    static func fieldClipExtent(lift: CGFloat, rise: CGFloat) -> CGFloat {
+        -lift * rise
+    }
+
     /// The scroll the header keeps: a point past the card and the field, the field has scrolled away,
     /// so further scrolling need not redraw it.
     static func headerScroll(_ scrolled: CGFloat, cardHeight: CGFloat, fieldHeight: CGFloat) -> CGFloat {
@@ -141,7 +148,7 @@ struct GroupListFloatingField<Field: View>: View {
         let cardHeight = showsCard ? scroll.cardHeight ?? 0 : 0
         field()
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.fieldHeight = $0 }
-            // On its slot the field passes touches to the slot's row so a drag scrolls the list.
+            // Outside a search the field passes touches to the slot's row so a drag scrolls the list.
             .allowsHitTesting(isSearching)
             .accessibilityHidden(!isSearching)
             .modifier(FieldPlacement(
@@ -181,15 +188,15 @@ struct GroupListFloatingField<Field: View>: View {
                         lift: lift,
                         rise: rise
                     ))
+                    // Cut flat at the dock, so the field never draws over the bar. The strip stays uncut,
+                    // since it covers the lifted rows above the dock.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .clipShape(TopExtendedRect(extent: GroupListHeaderLayout.fieldClipExtent(lift: lift, rise: rise)))
             }
-            // Cut at the list's top, as the rows are, so the field scrolls off under the bar rather
-            // than over it. A lowered list's top sits under the docked field, so the cut rises to it.
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .clipShape(TopExtendedRect(extent: max(0, -lift * rise)))
         }
     }
 
-    /// The frame with its top edge raised by `extent`.
+    /// The frame with its top edge raised by `extent`, or lowered when it is negative.
     private nonisolated struct TopExtendedRect: Shape {
         let extent: CGFloat
 
