@@ -40,6 +40,8 @@ struct GroupListMessageRow: View {
             accessoryPlacement: .titleLine,
             // The bold range moves with each keystroke; a cross-fade there reads as lag.
             animatesSubtitle: false,
+            // One line, as the excerpt is cut for: its start leads to the match, its end trails off.
+            subtitleLineLimit: 1,
             accessibilityLabel: "\(title), \(line)",
             onTap: onTap
         ) {

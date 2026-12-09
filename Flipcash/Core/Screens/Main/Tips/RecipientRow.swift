@@ -37,6 +37,8 @@ struct RecipientRowScaffold<Trailing: View>: View {
     var selection: Bool? = nil
     /// Whether a new subtitle cross-fades in. Off for a line that follows typing, such as a search snippet.
     var animatesSubtitle = true
+    /// How many lines the subtitle may take before it ends in an ellipsis.
+    var subtitleLineLimit = 2
     let accessibilityLabel: String
     let onTap: () -> Void
     @ViewBuilder let trailing: Trailing
@@ -58,7 +60,8 @@ struct RecipientRowScaffold<Trailing: View>: View {
                 blurhash: blurhash,
                 accessoryPlacement: accessoryPlacement,
                 mute: mute,
-                animatesSubtitle: animatesSubtitle
+                animatesSubtitle: animatesSubtitle,
+                subtitleLineLimit: subtitleLineLimit
                 ) {
                     trailing
                 }
@@ -148,6 +151,8 @@ struct RecipientRowBody<Trailing: View>: View {
     var mute: ConversationMuteState? = nil
     /// Whether a new subtitle cross-fades in.
     var animatesSubtitle = true
+    /// How many lines the subtitle may take before it ends in an ellipsis.
+    var subtitleLineLimit = 2
     @ViewBuilder let trailing: Trailing
 
     var body: some View {
@@ -181,7 +186,7 @@ struct RecipientRowBody<Trailing: View>: View {
                         .font(.default(size: 14, weight: .regular))
                         .foregroundStyle(Color.textSecondary)
                         .tracking(0.16)
-                        .lineLimit(2)
+                        .lineLimit(subtitleLineLimit)
                         .contentTransition(.opacity)
                         .transition(.opacity)
                 }
