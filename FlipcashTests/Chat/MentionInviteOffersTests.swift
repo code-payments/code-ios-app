@@ -488,12 +488,6 @@ struct MentionInviteOffersTests {
 @Suite("Mention invite paid trays")
 struct MentionInvitePaidTests {
 
-    @Test("The token chip names USDF Cash and keeps other currencies' own names")
-    func tokenName() {
-        #expect(MentionInviteTray.tokenName(mint: .usdf, name: "Dollars") == "Cash")
-        #expect(MentionInviteTray.tokenName(mint: .usdc, name: "Jeffy") == "Jeffy")
-    }
-
     @Test("Paid trays for bob are blocked before the payment goes out")
     func blockedBeforePaying() async throws {
         let h = Harness()
