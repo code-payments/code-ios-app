@@ -77,10 +77,17 @@ final class BetaAccessUnlockSmokeTests: BaseUITestCase {
 
         scrollUpToAndTap(app.buttons["Beta Features"], in: settings.scrollView)
 
-        // Row wraps its content in a Button, so the combined accessibility
-        // element carries the Button trait despite having no tap action.
-        let ocpRow = app.buttons["contract-row-ocp"]
-        let flipcash2Row = app.buttons["contract-row-flipcash2"]
+        // The rows sit below the flag toggles and the Account section, so they
+        // only enter the accessibility tree once scrolled near the screen. Match
+        // any element type: the row's combined element is not always a Button.
+        let ocpRow = app.descendants(matching: .any)["contract-row-ocp"]
+        let flipcash2Row = app.descendants(matching: .any)["contract-row-flipcash2"]
+
+        var swipes = 0
+        while !flipcash2Row.exists, swipes < 8 {
+            settings.scrollView.swipeUp(velocity: .slow)
+            swipes += 1
+        }
 
         XCTAssertTrue(ocpRow.waitForExistence(timeout: 5))
         XCTAssertTrue(flipcash2Row.exists)

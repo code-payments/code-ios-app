@@ -115,10 +115,18 @@ final class BlockUnblockSmokeTests: BaseUITestCase {
         unblockDialog.buttons["Unblock"].tap()
 
         // MARK: The block is cleared.
-        XCTAssertTrue(
-            blockedRow.waitForNonExistence(timeout: 20),
-            "Expected '\(name)' to leave the Blocked list after unblocking"
-        )
+        // A bare `blockedRow` query would also match this person's rows still in the
+        // tree under the Money tab (recent activity), so the check is scoped to the
+        // Blocked screen: its empty state, or its list without the row.
+        let deadline = Date().addingTimeInterval(20)
+        var cleared = false
+        while Date() < deadline, !cleared {
+            cleared = blocked.emptyStateHeading.exists
+                || (blocked.navigationBar.exists
+                    && blocked.list.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).count == 0)
+            if !cleared { Thread.sleep(forTimeInterval: 0.25) }
+        }
+        XCTAssertTrue(cleared, "Expected '\(name)' to leave the Blocked list after unblocking")
         blockedName = nil
     }
 

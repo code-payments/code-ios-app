@@ -19,7 +19,7 @@ final class WithdrawSmokeTests: BaseUITestCase {
         assertMainScreenReached()
 
         wallet.open(from: self)
-        wallet.tapWithdrawMoneyTile(from: self)
+        wallet.tapWithdraw(from: self)
 
         XCTAssertTrue(
             app.staticTexts["Select Currency"].waitForExistence(timeout: 10),

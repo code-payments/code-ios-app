@@ -97,15 +97,23 @@ class BaseUITestCase: XCTestCase {
         return accessKey.isEmpty || accessKey == "xxx" ? nil : accessKey
     }
 
-    /// Registers a new account via the write-down branch — the fastest path,
-    /// and the only one that needs no Photos permission.
+    /// Registers a new account and walks onboarding to the main screen: Create registers
+    /// the account, then phone, email and display name follow. The Access Key backup is
+    /// no longer an onboarding step; it prompts once money arrives.
     func createFreshAccount() {
+        completeOnboardingFromIntro()
+        assertMainScreenReached()
+    }
+
+    /// Taps "Create a New Account" and drives the steps after it, up to the push
+    /// permission ask when it shows.
+    func completeOnboardingFromIntro() {
         waitAndTap(app.buttons["Create a New Account"])
-        waitAndTap(app.buttons["Wrote the 12 Words Down Instead?"])
-        waitAndTap(app.buttons["Yes, I Wrote Them Down"])
+        // Registration runs behind the Create button before the phone step pushes in.
+        allowPhoneVerificationIfNeeded(timeout: 30)
+        enterEmailIfNeeded()
         enterDisplayNameIfNeeded()
         allowPushNotificationsIfNeeded()
-        assertMainScreenReached()
     }
 
     /// Waits for an element to appear and taps it. Fails the test if the element doesn't appear within the timeout.
@@ -235,9 +243,19 @@ class BaseUITestCase: XCTestCase {
         }
     }
 
-    /// Enters a display name on the onboarding name step — the mandatory step
-    /// that replaced phone verification. Resilient to the screen not appearing
-    /// (e.g. recovering an account that already has a name).
+    /// Links an email on the onboarding email step. The address is saved without a
+    /// verification code, so any well-formed one works. Returns when the step isn't shown.
+    func enterEmailIfNeeded() {
+        let emailField = app.textFields["Email"]
+        guard emailField.waitForExistence(timeout: 15) else { return }
+        emailField.tap()
+        emailField.typeText("uitest@example.com")
+        waitAndTap(app.buttons["onboarding-email-next-button"])
+    }
+
+    /// Enters a display name on the onboarding name step — the last mandatory
+    /// step. Resilient to the screen not appearing (e.g. recovering an account
+    /// that already has a name).
     func enterDisplayNameIfNeeded() {
         // OnboardingNameScreen signature: the "Your Name" text field.
         let nameField = app.textFields["Your Name"]
@@ -254,29 +272,37 @@ class BaseUITestCase: XCTestCase {
     /// Detection uses per-screen elements rather than the navigation title
     /// because both EnterPhoneScreen and ConfirmPhoneScreen render under
     /// the same nav title.
-    func allowPhoneVerificationIfNeeded() {
+    func allowPhoneVerificationIfNeeded(timeout: TimeInterval = 2) {
         // EnterPhoneScreen signature: the "Phone Number" text field.
         let phoneField = app.textFields["Phone Number"]
-        guard phoneField.waitForExistence(timeout: 2) else { return }
+        guard phoneField.waitForExistence(timeout: timeout) else { return }
         phoneField.tap()
         // Enter the mock number in full international form, including the "+1"
         // country code. A valid number auto-advances to the code screen, so no
         // "Next" tap is needed.
         phoneField.typeText("+15005550000")
 
-        // ConfirmPhoneScreen signature: the Confirm button. The hidden
-        // code field auto-focuses ~100ms after appear; six typed digits
-        // trigger `confirmPhoneNumberCodeAction()` via the onChange hook.
-        let confirmButton = app.buttons["Confirm"]
+        // ConfirmPhoneScreen signature: the paragraph under the code boxes. The
+        // button's title differs ("Confirm", or "Next" during onboarding), so the
+        // paragraph, standard or onboarding copy, is the stable marker. The hidden
+        // code field auto-focuses ~100ms after appear; six typed digits trigger
+        // `confirmPhoneNumberCodeAction()` via the onChange hook.
+        let codeExplanation = app.staticTexts.matching(NSPredicate(
+            format: "label IN %@",
+            [
+                "An SMS message was sent to your phone number with a verification code. Please enter the verification code above.",
+                "This confirms that this number belongs to you.",
+            ]
+        )).firstMatch
         XCTAssertTrue(
-            confirmButton.waitForExistence(timeout: 10),
+            codeExplanation.waitForExistence(timeout: 10),
             "Expected `ConfirmPhoneScreen` after submitting the mock phone number"
         )
         app.typeText("123456")
 
-        // Success signal: the Confirm button has gone away.
+        // Success signal: the code screen's paragraph has gone away.
         let dismissed = NSPredicate(format: "exists == false")
-        let expectation = XCTNSPredicateExpectation(predicate: dismissed, object: confirmButton)
+        let expectation = XCTNSPredicateExpectation(predicate: dismissed, object: codeExplanation)
         let result = XCTWaiter().wait(for: [expectation], timeout: 15)
         XCTAssertEqual(
             result, .completed,

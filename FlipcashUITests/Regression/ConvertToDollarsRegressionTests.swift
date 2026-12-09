@@ -12,7 +12,7 @@ import XCTest
 ///   screen onto the same stack rather than presenting a sheet.
 /// - A non-Dollars source defaults its destination to Dollars, so the flow
 ///   reaches confirmation without touching the picker.
-/// - After OK on the processing screen the user lands on the Wallet root:
+/// - After OK on the processing screen the user lands back on the Currencies screen the card was opened from:
 ///   `ConvertFlowDestinationView` pops the convert stack and dismisses the
 ///   token-info card overlay it launched from, so the currency page does not
 ///   come back.
@@ -51,6 +51,6 @@ final class ConvertToDollarsRegressionTests: BaseUITestCase {
 
         processing.waitForCompletionAndDismiss(confirmAnchor: convert.confirmButton)
 
-        assertMainScreenReached("Expected the Wallet root after a completed convert")
+        wallet.assertCurrenciesScreenReached("Expected the Currencies screen after a completed convert")
     }
 }

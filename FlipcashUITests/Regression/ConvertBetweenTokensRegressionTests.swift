@@ -64,6 +64,6 @@ final class ConvertBetweenTokensRegressionTests: BaseUITestCase {
 
         processing.waitForCompletionAndDismiss(confirmAnchor: convert.confirmButton)
 
-        assertMainScreenReached("Expected the Wallet root after a completed convert")
+        wallet.assertCurrenciesScreenReached("Expected the Currencies screen after a completed convert")
     }
 }

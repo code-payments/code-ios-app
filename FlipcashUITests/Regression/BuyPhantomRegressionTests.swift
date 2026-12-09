@@ -35,7 +35,7 @@ final class BuyPhantomRegressionTests: BaseUITestCase {
 
         // Navigate: Wallet tab → Add Dollars tile → Add Dollars With → Phantom.
         wallet.open(from: self)
-        wallet.tapAddMoneyTile(from: self)
+        wallet.tapAddMoney(from: self)
         addMoney.assertMethodPickerReached()
         addMoney.selectPhantom(from: self)
 
