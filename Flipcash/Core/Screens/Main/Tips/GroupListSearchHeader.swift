@@ -105,19 +105,35 @@ struct GroupListCardRow<Card: View>: View {
     }
 }
 
-/// The empty row the field rests on, as tall as the field, which starts the search on a tap. Outside a
-/// search it stands in for the field with VoiceOver, so the card above reads first.
+/// The row the field rests on, as tall as the field, which starts the search on a tap. Outside a search
+/// it draws the field, so the field scrolls and passes under the bar's edge as the rows do, and stands
+/// in for it with VoiceOver, so the card above reads first.
 struct GroupListFieldSlot: View {
 
     let scroll: GroupListHeaderScroll
     /// Whether a search is open.
     let isSearching: Bool
+    /// Whether the field is drawn here rather than over the list.
+    let drawsField: Bool
     /// Whether the list is in select mode, which dims the field, so VoiceOver reads Search as unavailable.
     let isSelecting: Bool
     let onBegin: () -> Void
 
+    @FocusState private var neverFocused: Bool
+
     var body: some View {
-        Color.clear
+        // The same view as the floating field, so the two match where they swap. It takes no touches,
+        // so it never focuses; the row's tap starts the search.
+        GroupListSearchField(
+            query: .constant(""),
+            isFocused: $neverFocused,
+            isSearching: false,
+            onBegin: {},
+            onCancel: {}
+        )
+            .padding(GroupListSearchField.insets)
+            .allowsHitTesting(false)
+            .opacity(drawsField ? 1 : 0)
             .frame(height: scroll.fieldHeight ?? GroupListHeaderLayout.fieldHeightEstimate)
             .contentShape(Rectangle())
             .onTapGesture(perform: onBegin)
@@ -132,9 +148,11 @@ struct GroupListFieldSlot: View {
     }
 }
 
-/// The field over the list: on the slot outside a search, scrolling off the list's top with it, and
-/// docked at the top for a search. While the search lifts the list, a strip of the background covers
-/// the lifted part, so no row shows above the field under the status bar.
+/// The field over the list, which holds the text field and its keyboard while results replace the
+/// rows: it moves from the slot to the top as a search opens, stays docked there for the search, and
+/// moves back as it closes. Outside a search the slot row draws the field and this one is hidden.
+/// While the search lifts the list, a strip of the background covers the lifted part, so no row shows
+/// above the field under the status bar.
 struct GroupListFloatingField<Field: View>: View {
 
     let scroll: GroupListHeaderScroll
@@ -142,12 +160,15 @@ struct GroupListFloatingField<Field: View>: View {
     let showsCard: Bool
     /// Whether a search is open.
     let isSearching: Bool
+    /// Whether the slot row draws the field, which hides this one.
+    let fieldIsOnSlot: Bool
     @ViewBuilder let field: () -> Field
 
     var body: some View {
         let cardHeight = showsCard ? scroll.cardHeight ?? 0 : 0
         field()
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.fieldHeight = $0 }
+            .opacity(fieldIsOnSlot ? 0 : 1)
             // Outside a search the field passes touches to the slot's row so a drag scrolls the list.
             .allowsHitTesting(isSearching)
             .accessibilityHidden(!isSearching)

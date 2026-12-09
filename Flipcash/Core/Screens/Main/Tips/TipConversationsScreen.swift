@@ -103,6 +103,7 @@ struct TipConversationsScreen: View {
                                     GroupListFieldSlot(
                                         scroll: headerScroll,
                                         isSearching: searchChrome.hidesBar,
+                                        drawsField: searchChrome.fieldIsOnSlot,
                                         isSelecting: isSelecting,
                                         onBegin: beginSearch
                                     )
@@ -173,7 +174,8 @@ struct TipConversationsScreen: View {
                                 GroupListFloatingField(
                                     scroll: headerScroll,
                                     showsCard: showsCardRow,
-                                    isSearching: searchChrome.hidesBar
+                                    isSearching: searchChrome.hidesBar,
+                                    fieldIsOnSlot: searchChrome.fieldIsOnSlot
                                 ) {
                                     GroupListSearchField(
                                         query: $search.query,
@@ -183,8 +185,7 @@ struct TipConversationsScreen: View {
                                         onCancel: cancelSearch
                                     )
                                     .disabled(isSelecting)
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 8)
+                                    .padding(GroupListSearchField.insets)
                                     .background(Color.backgroundMain)
                                 }
                             }
@@ -557,6 +558,7 @@ struct TipConversationsScreen: View {
                 cardHeight: showsCardRow ? headerScroll.cardHeight ?? 0 : 0,
                 fieldHeight: headerScroll.fieldHeight ?? GroupListHeaderLayout.fieldHeightEstimate
             )
+            searchChrome.liftFieldOffSlot()
             withAnimation(move) {
                 searchChrome.setHidesBar(true)
             }
@@ -572,6 +574,7 @@ struct TipConversationsScreen: View {
             withAnimation(move, completionCriteria: .removed) {
                 searchChrome.setHidesBar(false)
             } completion: {
+                searchChrome.closeFinished()
                 guard searchChrome.isLatestMove(thisMove) else { return }
                 isSearchFocused = false
                 // Keys typed while the field was closing go with it, or they'd hold a query with no Cancel.

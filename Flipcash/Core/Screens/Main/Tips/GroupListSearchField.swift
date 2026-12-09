@@ -22,6 +22,9 @@ struct GroupListSearchField: View {
     /// Ends the search: called when Cancel is tapped.
     let onCancel: () -> Void
 
+    /// The space around the field in the Groups header, the same in its slot row and docked.
+    static let insets = EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {

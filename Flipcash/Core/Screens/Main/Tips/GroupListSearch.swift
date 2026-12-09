@@ -249,6 +249,9 @@ final class GroupListSearchChrome {
     private(set) var topInset: CGFloat?
     /// Whether the title and New group button are faded out for a search.
     private(set) var hidesHeaderItems = false
+    /// Whether the field is drawn in its slot row, scrolling with the list, rather than over the list:
+    /// from the end of a close until the next search opens.
+    private(set) var fieldIsOnSlot = true
     /// The live top inset last seen with the bar shown (false) and hidden (true).
     private var measured: [Bool: CGFloat] = [:]
     /// Counts moves, so a move's completion acts only while no later move or end has replaced it.
@@ -270,6 +273,18 @@ final class GroupListSearchChrome {
     /// Drops every pending move step, so an open just started won't focus the field.
     func cancelPendingMoves() {
         latestMove += 1
+    }
+
+    /// Lifts the field out of its slot row so it can move to the dock. Called before a search opens,
+    /// outside the move's animation, so the swap is a cut at the slot.
+    func liftFieldOffSlot() {
+        fieldIsOnSlot = false
+    }
+
+    /// Puts the field back in its slot row once a close has finished, unless a search has opened since.
+    /// Every close reaches this, whichever later move replaced its token.
+    func closeFinished() {
+        if !hidesBar { fieldIsOnSlot = true }
     }
 
     /// Shows or hides the bar, moving the top in the same change when the inset there is known.

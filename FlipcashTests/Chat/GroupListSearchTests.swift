@@ -442,6 +442,35 @@ struct GroupListSearchChromeTests {
         #expect(chrome.hidesHeaderItems)
         #expect(chrome.isLatestMove(reopen))
     }
+
+    @Test("The field rests in its slot row, leaves it for a search, and returns once the close finishes")
+    func fieldReturnsToSlotAfterClose() {
+        let chrome = GroupListSearchChrome()
+        #expect(chrome.fieldIsOnSlot)
+
+        chrome.liftFieldOffSlot()
+        chrome.setHidesBar(true)
+        #expect(chrome.fieldIsOnSlot == false)
+
+        chrome.setHidesBar(false)
+        #expect(chrome.fieldIsOnSlot == false)
+        chrome.closeFinished()
+        #expect(chrome.fieldIsOnSlot)
+    }
+
+    @Test("A close that finishes after a new search opened leaves the field off its slot")
+    func reopenedSearchKeepsFieldOffSlot() {
+        let chrome = GroupListSearchChrome()
+        chrome.liftFieldOffSlot()
+        chrome.setHidesBar(true)
+        chrome.setHidesBar(false)
+
+        chrome.liftFieldOffSlot()
+        chrome.setHidesBar(true)
+        chrome.closeFinished()
+
+        #expect(chrome.fieldIsOnSlot == false)
+    }
 }
 
 @Suite("Groups list header layout")
