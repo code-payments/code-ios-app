@@ -126,20 +126,55 @@ nonisolated enum GroupListSearch {
     /// Every message in `messages` whose searchable text matches `query`, newest first; of two sent
     /// at the same instant, the higher message id first.
     static func hits(in messages: [SearchableMessage], query: String) -> [ChatSearchMessageHit] {
-        messages
-            .compactMap { item -> ChatSearchMessageHit? in
-                guard let text = ChatSearchMessages.searchableText(of: item.message), matches(text, query) else {
-                    return nil
-                }
-                return ChatSearchMessageHit(
-                    conversationID: item.conversationID,
-                    messageID: item.message.id,
-                    senderID: item.message.senderID,
-                    date: item.message.date,
-                    text: text
-                )
+        hits(in: messages, query: query, check: {})
+    }
+
+    /// ``hits(in:query:)`` off the main actor, throwing `CancellationError` once the calling task is cancelled.
+    @concurrent
+    static func scanHits(in messages: [SearchableMessage], query: String) async throws -> [ChatSearchMessageHit] {
+        try hits(in: messages, query: query, check: Task.checkCancellation)
+    }
+
+    /// What a read of stored messages gives the search: each chat's senders, and the hits for a query.
+    struct Index: Sendable {
+        /// As ``senders(in:)`` gives them.
+        let senders: [ConversationID: [UserID]]
+        /// As ``hits(in:query:)`` gives them, or none without a query.
+        let hits: [ChatSearchMessageHit]
+    }
+
+    /// The senders of `messages` and the hits for `query` in them, worked out off the main actor;
+    /// throws `CancellationError` once the calling task is cancelled.
+    @concurrent
+    static func index(_ messages: [SearchableMessage], query: String?) async throws -> Index {
+        let senders = try Self.senders(in: messages, check: Task.checkCancellation)
+        let hits = try query.map { try Self.hits(in: messages, query: $0, check: Task.checkCancellation) } ?? []
+        return Index(senders: senders, hits: hits)
+    }
+
+    /// How many messages a scan passes between cancellation checks.
+    private static let checkStride = 256
+
+    private static func hits(
+        in messages: [SearchableMessage],
+        query: String,
+        check: () throws -> Void
+    ) rethrows -> [ChatSearchMessageHit] {
+        var hits: [ChatSearchMessageHit] = []
+        for (offset, item) in messages.enumerated() {
+            if offset % checkStride == 0 { try check() }
+            guard let text = ChatSearchMessages.searchableText(of: item.message), matches(text, query) else {
+                continue
             }
-            .sorted { ($0.date, $0.messageID.value) > ($1.date, $1.messageID.value) }
+            hits.append(ChatSearchMessageHit(
+                conversationID: item.conversationID,
+                messageID: item.message.id,
+                senderID: item.message.senderID,
+                date: item.message.date,
+                text: text
+            ))
+        }
+        return hits.sorted { ($0.date, $0.messageID.value) > ($1.date, $1.messageID.value) }
     }
 
     /// The names and @handles of a chat's members, in roster order, then the known names of its
@@ -159,11 +194,20 @@ nonisolated enum GroupListSearch {
     /// The senders of `messages`, by chat, each chat's ordered by their latest message, newest
     /// first; of two latest messages sent at the same instant, the higher message id first.
     static func senders(in messages: [SearchableMessage]) -> [ConversationID: [UserID]] {
+        senders(in: messages, check: {})
+    }
+
+    private static func senders(
+        in messages: [SearchableMessage],
+        check: () throws -> Void
+    ) rethrows -> [ConversationID: [UserID]] {
         let newestFirst = messages.sorted {
             ($0.message.date, $0.message.id.value) > ($1.message.date, $1.message.id.value)
         }
+        try check()
         var senders: [ConversationID: [UserID]] = [:]
-        for item in newestFirst {
+        for (offset, item) in newestFirst.enumerated() {
+            if offset % checkStride == 0 { try check() }
             guard let senderID = item.message.senderID,
                   senders[item.conversationID]?.contains(senderID) != true
             else { continue }
@@ -263,38 +307,43 @@ final class GroupListSearchModel {
     @ObservationIgnored private var messages: [SearchableMessage] = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var hitsTask: Task<Void, Never>?
+    /// Counts searches, so a scan that lands after its search ended publishes nothing.
+    @ObservationIgnored private var session = 0
 
     /// Reads the stored messages afresh unless a read is under way, keeping the earlier ones until it lands.
     func begin(loading load: @escaping @MainActor () async throws -> [SearchableMessage]) {
         guard loadTask == nil else { return }
+        let session = session
         loadTask = Task { [weak self] in
-            let messages: [SearchableMessage]?
+            let messages: [SearchableMessage]
             do {
                 messages = try await load()
             } catch {
                 logger.error("Failed to load messages for group list search", metadata: ["error": "\(error)"])
                 ErrorReporting.captureError(error, reason: "Failed to load messages for group list search")
-                messages = nil
+                // A failed first read stays unsettled, so it never shows as "No Results"; the next search reads again.
+                if let self, self.session == session { self.loadTask = nil }
+                return
             }
-            guard !Task.isCancelled, let self else { return }
+            guard let query = self.map({ $0.normalizedQuery }) else { return }
+            guard let index = try? await GroupListSearch.index(messages, query: query),
+                  !Task.isCancelled, let self, self.session == session
+            else { return }
             self.loadTask = nil
-            // A failed first read stays unsettled, so it never shows as "No Results"; the next search reads again.
-            if let messages {
-                self.messages = messages
-                self.senders = GroupListSearch.senders(in: messages)
-                self.hasLoaded = true
-            }
-            // Found here rather than in a task, so the read never shows as settled with no hits yet.
             self.hitsTask?.cancel()
-            if let query = self.normalizedQuery {
-                self.hits = GroupListSearch.hits(in: self.messages, query: query)
-                self.hitsQuery = query
-            }
+            self.messages = messages
+            self.senders = index.senders
+            self.hasLoaded = true
+            // Published with the messages, so the read never shows as settled with no hits yet.
+            self.hits = index.hits
+            self.hitsQuery = query
+            if query != self.normalizedQuery { self.scheduleHits(debounce: false) }
         }
     }
 
     /// Ends the search: clears the field and drops the messages read for it.
     func end() {
+        session += 1
         loadTask?.cancel()
         loadTask = nil
         hitsTask?.cancel()
@@ -317,8 +366,11 @@ final class GroupListSearchModel {
             if debounce {
                 try? await Task.sleep(for: .milliseconds(150))
             }
-            guard !Task.isCancelled, let self else { return }
-            self.hits = GroupListSearch.hits(in: self.messages, query: query)
+            guard !Task.isCancelled, let messages = self?.messages, let session = self?.session else { return }
+            guard let hits = try? await GroupListSearch.scanHits(in: messages, query: query),
+                  !Task.isCancelled, let self, self.session == session, self.normalizedQuery == query
+            else { return }
+            self.hits = hits
             self.hitsQuery = query
         }
     }

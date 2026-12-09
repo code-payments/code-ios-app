@@ -368,6 +368,64 @@ struct GroupListSearchTests {
         #expect(!model.isSettled)
     }
 
+    // MARK: - Off-main scans
+
+    @Test("The off-main scans find what the scans on the caller find")
+    func offMainScansMatch() async throws {
+        let stored = messages + messages.reversed()
+        #expect(try await GroupListSearch.scanHits(in: stored, query: "trail")
+            == GroupListSearch.hits(in: stored, query: "trail"))
+
+        let index = try await GroupListSearch.index(stored, query: "dune")
+        #expect(index.senders == GroupListSearch.senders(in: stored))
+        #expect(index.hits == GroupListSearch.hits(in: stored, query: "dune"))
+        #expect(try await GroupListSearch.index(stored, query: nil).hits.isEmpty)
+    }
+
+    @Test("A cancelled scan stops with CancellationError instead of finishing")
+    func cancelledScansStop() async {
+        let stored = Array(repeating: messages, count: 500).flatMap { $0 }
+        let hits = Task { try await GroupListSearch.scanHits(in: stored, query: "trail") }
+        let index = Task { try await GroupListSearch.index(stored, query: "trail") }
+        hits.cancel()
+        index.cancel()
+        await #expect(throws: CancellationError.self) { try await hits.value }
+        await #expect(throws: CancellationError.self) { try await index.value }
+    }
+
+    @Test("A hit scan under way when the search ends publishes nothing")
+    func scanAfterEndIsDropped() async throws {
+        let model = GroupListSearchModel()
+        let stored = Array(repeating: messages, count: 2_000).flatMap { $0 }
+        model.begin(loading: { stored })
+        model.query = "trail"
+        try await waitUntil { model.isSettled }
+
+        model.query = "dune"
+        try await Task.sleep(for: .milliseconds(160))
+        model.end()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(model.messageHits.isEmpty)
+        #expect(!model.isSettled)
+    }
+
+    @Test("A query typed while the read is under way settles on that query, not the one the read began with")
+    func queryTypedDuringReadSettlesOnLatest() async throws {
+        let model = GroupListSearchModel()
+        let stored = messages
+        let gate = AsyncStream<Void>.makeStream()
+        model.query = "trail"
+        model.begin(loading: {
+            for await _ in gate.stream { break }
+            return stored
+        })
+        model.query = "dune"
+        gate.continuation.yield()
+        try await waitUntil { model.isSettled }
+        #expect(model.normalizedQuery == "dune")
+        #expect(Set(model.messageHits.map(\.conversationID)) == [bookClubID])
+    }
+
     private func waitUntil(_ condition: () -> Bool) async throws {
         for _ in 0..<100 where !condition() {
             try await Task.sleep(for: .milliseconds(20))
