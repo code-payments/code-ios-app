@@ -192,7 +192,8 @@ extension EncryptedChatClient: ConversationMessaging {
         }
     }
 
-    /// Requests exist only in private groups, which always encrypt, so a chat without a seal fails.
+    /// Requests exist only in private groups and encrypting contact DMs, and the widget is only ever
+    /// sent sealed, so a chat without a seal fails rather than sending it plain.
     func sendPaymentRequestMessage(owner: KeyPair, conversationID: ConversationID, paymentRequestID id: PaymentRequestID, clientMessageID: UUID) async throws -> ConversationMessage {
         try await refetchingOnRefusal(conversationID) {
             guard let seal = try await sealForSending(conversationID, owner: owner) else {

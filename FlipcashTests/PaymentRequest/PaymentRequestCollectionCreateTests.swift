@@ -42,13 +42,13 @@ struct PaymentRequestCollectionCreateTests {
         let store = PaymentRequests(
             getChatPage: { _, _, _ in [] },
             getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
-            createCollection: { _, _, collection in
+            createCollection: { _, _, _, collection in
                 sent = collection
                 return created
             }
         )
 
-        let request = try await store.create(idempotencyKey: Data([1]), in: chat, collection: asked)
+        let request = try await store.create(idempotencyKey: Data([1]), kind: .groupChat, in: chat, collection: asked)
 
         #expect(sent == asked)
         #expect(request.id == created.id)

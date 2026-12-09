@@ -11,7 +11,8 @@ import FlipcashCore
 
 // MARK: - Money actions -
 
-/// The sheet a private group's send-cash button opens: request money, listed first, or send it.
+/// The sheet the send-cash button opens in a private group or an encrypting contact DM: request
+/// money, listed first, or send it. The row subtitles follow ``audience``.
 ///
 /// Two cards like the Add Money sheet's and nothing else, matching Android. Request Money comes
 /// first, reversing the order in design frame 02 (node 12243:1009) by product decision.
@@ -19,17 +20,18 @@ struct MoneyActionsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
+    var audience: PaymentRequestAudience = .group
     let sendMoney: () -> Void
     let requestMoney: () -> Void
 
     var body: some View {
         PartialSheet {
             VStack(spacing: 12) {
-                row(icon: .deposit, title: "Request Money", subtitle: "Collect money from people in the group", identifier: "money-action-request") {
+                row(icon: .deposit, title: "Request Money", subtitle: audience.requestRowSubtitle, identifier: "money-action-request") {
                     dismiss()
                     requestMoney()
                 }
-                row(icon: .withdraw, title: "Send Money", subtitle: "Send money to someone in the group, or multiple people", identifier: "money-action-send") {
+                row(icon: .withdraw, title: "Send Money", subtitle: audience.sendRowSubtitle, identifier: "money-action-send") {
                     dismiss()
                     sendMoney()
                 }
@@ -91,20 +93,21 @@ struct ActionCardRow: View {
 
 // MARK: - Flow -
 
-/// Request Money in a private group: a collection's amount keypad and a confirm.
+/// Request Money in a private group or a contact DM: a collection's amount keypad and a confirm.
 struct PaymentRequestFlow: View {
 
     @Environment(SessionContainer.self) private var sessionContainer
 
     let conversationID: ConversationID
+    var audience: PaymentRequestAudience = .group
 
     var body: some View {
-        PaymentRequestCollectionFlowContent(sessionContainer: sessionContainer, conversationID: conversationID)
+        PaymentRequestCollectionFlowContent(sessionContainer: sessionContainer, conversationID: conversationID, audience: audience)
     }
 }
 
-/// A collection's Request Money: the amount keypad, then "Request <amount> each?" and Send Request.
-/// There is no history, no people and no deadline.
+/// A collection's Request Money: the amount keypad, then the confirm and Send Request. There is no
+/// history, no people and no deadline.
 private struct PaymentRequestCollectionFlowContent: View {
 
     @Environment(\.dismiss) private var dismiss
@@ -112,10 +115,11 @@ private struct PaymentRequestCollectionFlowContent: View {
     @State private var viewModel: PaymentRequestCreateViewModel
     @State private var dialogItem: DialogItem?
 
-    init(sessionContainer: SessionContainer, conversationID: ConversationID) {
+    init(sessionContainer: SessionContainer, conversationID: ConversationID, audience: PaymentRequestAudience) {
         _viewModel = State(initialValue: PaymentRequestCreateViewModel(
             sessionContainer: sessionContainer,
-            conversationID: conversationID
+            conversationID: conversationID,
+            audience: audience
         ))
     }
 
@@ -136,7 +140,8 @@ private struct PaymentRequestCollectionFlowContent: View {
 
     private func confirm() -> DialogItem {
         let amount = viewModel.amount?.formattedDroppingZeroFraction() ?? ""
-        return .info(title: "Request \(amount) each?", subtitle: "You will receive and hold the money collected") {
+        let audience = viewModel.audience
+        return .info(title: audience.confirmTitle(amount: amount), subtitle: audience.confirmSubtitle) {
             DialogAction.standard("Send Request") {
                 Task { await send() }
             }
@@ -178,7 +183,7 @@ private struct PaymentRequestAmountScreen: View {
             .padding(20)
         }
         .ignoresSafeArea(.keyboard)
-        .navigationTitle("Amount Per Person")
+        .navigationTitle(viewModel.audience.amountTitle)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

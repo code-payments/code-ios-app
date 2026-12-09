@@ -254,6 +254,13 @@ struct ConversationScreen: View {
         return target.phoneE164
     }
 
+    /// Who Request Money asks in this DM, when "$" opens the Request/Send sheet here; nil in a group,
+    /// a tip DM, or a DM that can't carry a request, where "$" does what it did before.
+    private var dmRequestAudience: PaymentRequestAudience? {
+        guard let conversationID else { return nil }
+        return PaymentRequestAudience.dm(in: conversationController.conversation(withID: conversationID), title: title)
+    }
+
     private var title: String {
         if let conversationID {
             return conversationController.displayName(forConversationID: conversationID)
@@ -756,13 +763,14 @@ struct ConversationScreen: View {
         }
         .sheet(isPresented: $isShowingMoneyActions, onDismiss: runPendingMoneyAction) {
             MoneyActionsSheet(
+                audience: dmRequestAudience ?? .group,
                 sendMoney: { pendingMoneyAction = .send },
                 requestMoney: { pendingMoneyAction = .request }
             )
         }
         .fullScreenCover(isPresented: $isShowingRequestMoney) {
             if let conversationID {
-                PaymentRequestFlow(conversationID: conversationID)
+                PaymentRequestFlow(conversationID: conversationID, audience: dmRequestAudience ?? .group)
                     .holdsAccessKeyBackupPrompt()
             }
         }
@@ -1856,6 +1864,9 @@ struct ConversationScreen: View {
         switch sendTarget {
         case .privateGroup:
             // Requesting needs no balance, so the give-cash gate waits for the Send choice.
+            afterKeyboardLowered { isShowingMoneyActions = true }
+        case .contact where dmRequestAudience != nil:
+            // The same sheet in a DM that can carry a request; Send still runs the contact send.
             afterKeyboardLowered { isShowingMoneyActions = true }
         case .contact, .tip, .group:
             presentSendAmount(sendTarget)

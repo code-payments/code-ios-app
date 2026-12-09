@@ -35,7 +35,7 @@ final class PaymentRequests {
     /// network call; nil when none opens that way.
     typealias StoredSeal = @Sendable (ConversationID) -> ChatSeal?
     typealias Create = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Split) async throws -> GroupPaymentRequest
-    typealias CreateCollection = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest
+    typealias CreateCollection = @MainActor @Sendable (_ idempotencyKey: Data, GroupPaymentRequest.Kind, ConversationID, GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest
     typealias GetPaymentIntentID = @MainActor @Sendable (PaymentRequestID) async throws -> Data
     typealias GetPaidPayers = @MainActor @Sendable (PaymentRequestID, _ pageSize: Int) async throws -> (payers: [GroupPaymentRequest.Payer], version: UInt64)
     typealias Close = @MainActor @Sendable (PaymentRequestID) async throws -> GroupPaymentRequest
@@ -113,7 +113,7 @@ final class PaymentRequests {
         openingSeal: @escaping OpeningSeal = { _ in nil },
         storedSeal: @escaping StoredSeal = { _ in nil },
         create: @escaping Create = { _, _, _ in throw Unconfigured() },
-        createCollection: @escaping CreateCollection = { _, _, _ in throw Unconfigured() },
+        createCollection: @escaping CreateCollection = { _, _, _, _ in throw Unconfigured() },
         getPaymentIntentID: @escaping GetPaymentIntentID = { _ in throw Unconfigured() },
         getPaidPayers: @escaping GetPaidPayers = { _, _ in throw Unconfigured() },
         close: @escaping Close = { _ in throw Unconfigured() },
@@ -149,9 +149,10 @@ final class PaymentRequests {
         return created
     }
 
-    /// Creates a collection; retrying with the same `idempotencyKey` returns the same request.
-    func create(idempotencyKey: Data, in conversationID: ConversationID, collection: GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest {
-        let created = try await createCollectionRequest(idempotencyKey, conversationID, collection)
+    /// Creates a collection in `conversationID`, a group chat or a DM as `kind` says; retrying with
+    /// the same `idempotencyKey` returns the same request.
+    func create(idempotencyKey: Data, kind: GroupPaymentRequest.Kind, in conversationID: ConversationID, collection: GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest {
+        let created = try await createCollectionRequest(idempotencyKey, kind, conversationID, collection)
         ingest([created])
         return created
     }
