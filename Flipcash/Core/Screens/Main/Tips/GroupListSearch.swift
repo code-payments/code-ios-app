@@ -36,19 +36,85 @@ nonisolated enum GroupListSearch {
         people: (Conversation) -> [String]
     ) -> [ChatMatch] {
         listed.compactMap { conversation in
-            if ChatSearchQuery.matches(name(conversation), query) {
+            if matches(name(conversation), query) {
                 return ChatMatch(conversation: conversation, query: query, person: nil)
             }
-            guard let person = people(conversation).first(where: { ChatSearchQuery.matches($0, query) }) else {
+            guard let person = people(conversation).first(where: { matches($0, query) }) else {
                 return nil
             }
             return ChatMatch(conversation: conversation, query: query, person: person)
         }
     }
 
-    /// Where `query` first matches in `text`, the same way ``ChatSearchQuery/matches(_:_:)`` decides it does.
+    /// The query to search for, or nil when there is nothing to search for. Only the ends are
+    /// trimmed, of Unicode white space other than U+0085, the set Android's `trim()` shares.
+    static func normalized(_ raw: String) -> String? {
+        let scalars = raw.unicodeScalars
+        guard let first = scalars.firstIndex(where: { !isTrimmed($0) }),
+              let last = scalars.lastIndex(where: { !isTrimmed($0) })
+        else { return nil }
+        return String(scalars[first...last])
+    }
+
+    private static func isTrimmed(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace && scalar != "\u{85}"
+    }
+
+    /// Whether `query` matches anywhere in `text`, as ``match(of:in:)`` decides.
+    static func matches(_ text: String?, _ query: String) -> Bool {
+        guard let text else { return false }
+        return match(of: query, in: text) != nil
+    }
+
+    /// Where `query` first matches in `text`, ignoring case and accents, on whole characters.
+    ///
+    /// The rule the shared `group_list_search` vectors pin: each character is decomposed, its
+    /// nonspacing marks dropped and the rest lowercased scalar by scalar. Nothing else folds, so
+    /// ß is not ss, ﬁ is not fi and ς is not σ. A match starts and ends on a character boundary,
+    /// so it never splits an emoji sequence, a letter from its accent, or a Hangul syllable.
     static func match(of query: String, in text: String) -> Range<String.Index>? {
-        text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+        var needle: [Unicode.Scalar] = []
+        for character in query { fold(character, into: &needle) }
+        guard !needle.isEmpty else { return nil }
+
+        // The folded text, and the span each character that folds to something holds in it.
+        var folded: [Unicode.Scalar] = []
+        folded.reserveCapacity(text.utf8.count)
+        var pieces: [(start: Int, end: Int, range: Range<String.Index>)] = []
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(after: index)
+            let start = folded.count
+            fold(text[index], into: &folded)
+            if folded.count > start {
+                pieces.append((start, folded.count, index..<next))
+            }
+            index = next
+        }
+
+        for (first, piece) in pieces.enumerated() where piece.start + needle.count <= folded.count {
+            let end = piece.start + needle.count
+            guard folded[piece.start..<end].elementsEqual(needle) else { continue }
+            var last = first
+            while pieces[last].end < end { last += 1 }
+            if pieces[last].end == end {
+                return piece.range.lowerBound..<pieces[last].range.upperBound
+            }
+        }
+        return nil
+    }
+
+    /// Appends `character` folded for matching: decomposed, nonspacing marks dropped, lowercased.
+    private static func fold(_ character: Character, into folded: inout [Unicode.Scalar]) {
+        let scalars = character.unicodeScalars
+        if scalars.count == 1, let scalar = scalars.first, scalar.isASCII {
+            folded.append(("A"..."Z").contains(scalar) ? Unicode.Scalar(scalar.value + 32)! : scalar)
+            return
+        }
+        for scalar in String(character).decomposedStringWithCanonicalMapping.unicodeScalars
+        where scalar.properties.generalCategory != .nonspacingMark {
+            folded.append(contentsOf: scalar.properties.lowercaseMapping.unicodeScalars)
+        }
     }
 
     /// The hits that sit in one of the `listed` chats, in the order given.
@@ -57,30 +123,51 @@ nonisolated enum GroupListSearch {
         return hits.filter { ids.contains($0.conversationID) }
     }
 
-    /// Every message in `messages` containing `query`, newest first.
+    /// Every message in `messages` whose searchable text matches `query`, newest first; of two sent
+    /// at the same instant, the higher message id first.
     static func hits(in messages: [SearchableMessage], query: String) -> [ChatSearchMessageHit] {
-        ChatSearchMessages.hits(in: messages, query: query).sorted { $0.date > $1.date }
+        messages
+            .compactMap { item -> ChatSearchMessageHit? in
+                guard let text = ChatSearchMessages.searchableText(of: item.message), matches(text, query) else {
+                    return nil
+                }
+                return ChatSearchMessageHit(
+                    conversationID: item.conversationID,
+                    messageID: item.message.id,
+                    senderID: item.message.senderID,
+                    date: item.message.date,
+                    text: text
+                )
+            }
+            .sorted { ($0.date, $0.messageID.value) > ($1.date, $1.messageID.value) }
     }
 
-    /// The names and @handles of a chat's members and of its `senders`, the viewer left out.
+    /// The names and @handles of a chat's members, in roster order, then the known names of its
+    /// `senders`, in the order given; the viewer left out.
     static func people(
         in conversation: Conversation,
         selfUserID: UserID?,
-        senders: Set<UserID>,
+        senders: [UserID],
         knownName: (UserID) -> String?
     ) -> [String] {
         let others = conversation.members.filter { $0.userID == nil || $0.userID != selfUserID }
         let memberNames = others.flatMap { [$0.displayName, $0.username?.handle].compactMap { $0 } }
-        let senderNames = senders.subtracting([selfUserID].compactMap { $0 }).compactMap(knownName)
+        let senderNames = senders.filter { $0 != selfUserID }.compactMap(knownName)
         return (memberNames + senderNames).filter { !$0.isEmpty }
     }
 
-    /// The senders of `messages`, by chat.
-    static func senders(in messages: [SearchableMessage]) -> [ConversationID: Set<UserID>] {
-        var senders: [ConversationID: Set<UserID>] = [:]
-        for item in messages {
-            guard let senderID = item.message.senderID else { continue }
-            senders[item.conversationID, default: []].insert(senderID)
+    /// The senders of `messages`, by chat, each chat's ordered by their latest message, newest
+    /// first; of two latest messages sent at the same instant, the higher message id first.
+    static func senders(in messages: [SearchableMessage]) -> [ConversationID: [UserID]] {
+        let newestFirst = messages.sorted {
+            ($0.message.date, $0.message.id.value) > ($1.message.date, $1.message.id.value)
+        }
+        var senders: [ConversationID: [UserID]] = [:]
+        for item in newestFirst {
+            guard let senderID = item.message.senderID,
+                  senders[item.conversationID]?.contains(senderID) != true
+            else { continue }
+            senders[item.conversationID, default: []].append(senderID)
         }
         return senders
     }
@@ -125,7 +212,7 @@ nonisolated enum GroupListSearch {
     /// `text` on one line, cut at a word shortly before `query`'s first match and marked with "…".
     static func excerpt(of text: String, query: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-        guard let match = line.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]),
+        guard let match = GroupListSearch.match(of: query, in: line),
               line.distance(from: line.startIndex, to: match.lowerBound) > excerptLead
         else { return line }
         var start = line.index(match.lowerBound, offsetBy: -excerptLead)
@@ -151,12 +238,12 @@ final class GroupListSearchModel {
     }
 
     /// The query to filter by, or nil when the field is blank and the full list shows.
-    var normalizedQuery: String? { ChatSearchQuery.normalized(query) }
+    var normalizedQuery: String? { GroupListSearch.normalized(query) }
 
     /// The messages matching the current query, newest first, or the earlier query's hits that still match until its scan lands.
     var messageHits: [ChatSearchMessageHit] {
         guard let query = normalizedQuery else { return [] }
-        return hitsQuery == query ? hits : hits.filter { ChatSearchQuery.matches($0.text, query) }
+        return hitsQuery == query ? hits : hits.filter { GroupListSearch.matches($0.text, query) }
     }
 
     /// Whether the message hits are in for the current query, so "No Results" never shows early.
@@ -165,7 +252,7 @@ final class GroupListSearchModel {
     }
 
     /// The senders of each chat's stored messages, read with them.
-    private(set) var senders: [ConversationID: Set<UserID>] = [:]
+    private(set) var senders: [ConversationID: [UserID]] = [:]
 
     private var hasLoaded = false
 
