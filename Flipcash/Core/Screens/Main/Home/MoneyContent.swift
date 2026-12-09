@@ -14,13 +14,11 @@ enum MoneyHeaderContent {
     static let seeMoreTitle = String(localized: "See More", comment: "Money tab button under recent activity that opens the full activity list")
     static let seeMoreAccessibilityLabel = String(localized: "See all activity", comment: "Money tab: VoiceOver label for the See More button under recent activity")
 
-    /// The line under the balance that opens the currencies held: "1 currency",
-    /// "54 currencies".
-    static func currencyCountText(_ count: Int) -> String {
-        if count == 1 {
-            return String(localized: "1 currency", comment: "Money tab: number of currencies held, singular")
-        }
-        return String(localized: "\(count) currencies", comment: "Money tab: number of currencies held, plural")
+    /// The line under the balance that opens the currencies held: "2 currencies",
+    /// "54 currencies". Nil with none or one held, where there is nothing to list.
+    static func currencyCountText(_ count: Int) -> String? {
+        guard count > 1 else { return nil }
+        return String(localized: "\(count) currencies", comment: "Money tab: number of currencies held, shown when more than one is held")
     }
 }
 
