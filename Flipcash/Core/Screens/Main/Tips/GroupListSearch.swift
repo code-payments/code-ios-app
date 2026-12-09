@@ -273,6 +273,13 @@ final class GroupListSearchChrome {
         token == latestMove
     }
 
+    /// Whether a search on the Groups tab stays open once the active tab's stack is `stack`. Scan and You
+    /// draw over a still-selected Groups tab, so the list never disappears and only the stack says it was
+    /// left.
+    static func keepsSearch(activeTabStack stack: AppRouter.Stack?) -> Bool {
+        stack == .tips
+    }
+
     /// Drops every pending move step, so an open just started won't focus the field.
     func cancelPendingMoves() {
         latestMove += 1

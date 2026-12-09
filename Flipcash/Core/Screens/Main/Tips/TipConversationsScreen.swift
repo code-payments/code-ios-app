@@ -91,14 +91,6 @@ struct TipConversationsScreen: View {
                     List {
                             // The slot leads every state of the list, so a query never moves the rows out from under the field.
                             Section {
-                                if showsCardRow {
-                                    GroupListCardRow(scroll: headerScroll, isSearching: searchChrome.hidesBar) {
-                                        NotificationsOffCard(model: notificationsCard)
-                                            .padding(Self.notificationsCardInsets)
-                                    }
-                                    .headerRow()
-                                    .id(Self.cardRowID)
-                                }
                                 if showsSearchField(conversations) {
                                     GroupListFieldSlot(
                                         scroll: headerScroll,
@@ -109,6 +101,14 @@ struct TipConversationsScreen: View {
                                     )
                                         .headerRow()
                                         .id(Self.fieldSlotID)
+                                }
+                                if showsCardRow {
+                                    GroupListCardRow(scroll: headerScroll, isSearching: searchChrome.hidesBar) {
+                                        NotificationsOffCard(model: notificationsCard)
+                                            .padding(Self.notificationsCardInsets)
+                                    }
+                                    .headerRow()
+                                    .id(Self.cardRowID)
                                 }
                             }
                             if let query {
@@ -173,7 +173,6 @@ struct TipConversationsScreen: View {
                             if showsSearchField(conversations) {
                                 GroupListFloatingField(
                                     scroll: headerScroll,
-                                    showsCard: showsCardRow,
                                     isSearching: searchChrome.hidesBar,
                                     fieldIsOnSlot: searchChrome.fieldIsOnSlot
                                 ) {
@@ -202,11 +201,12 @@ struct TipConversationsScreen: View {
                         }
                         // From `searchChrome` rather than the live inset, which a bar hide changes in one pass mid-slide.
                         .padding(.top, showsSearchButton ? 0 : (searchChrome.topInset ?? 0) - searchLift)
-                        // `List` keeps the rows in place when a row arrives above them, which would leave the card scrolled away.
+                        // `List` keeps the rows in place when a row arrives above them, which would leave the card
+                        // scrolled away when it leads the list, with no field above it.
                         .onChange(of: showsCardRow) { _, shows in
                             if shows {
                                 guard GroupListHeaderLayout.isAtTop(headerScroll.scrolled), !searchChrome.hidesBar else { return }
-                                listScroll.scrollTo(Self.cardRowID, anchor: .top)
+                                listScroll.scrollTo(showsSearchField(conversations) ? Self.fieldSlotID : Self.cardRowID, anchor: .top)
                             } else if searchChrome.hidesBar, headerScroll.lift != 0 {
                                 settleUnderDockedField(listScroll)
                             }
@@ -307,6 +307,11 @@ struct TipConversationsScreen: View {
         // from a result lands on the list. Ended while covered, so neither transition shows it.
         .onDisappear {
             selection.end()
+            endSearch()
+        }
+        // Scan and You cover the Groups tab without deselecting it, so the list never disappears.
+        .onChange(of: router.activeTabStack) { _, stack in
+            guard !showsSearchButton, !GroupListSearchChrome.keepsSearch(activeTabStack: stack) else { return }
             endSearch()
         }
         // A search ends only on Cancel, a result or leaving the screen, so a scroll that drops the
@@ -428,10 +433,10 @@ struct TipConversationsScreen: View {
         !conversations.isEmpty && !showsSearchButton
     }
 
-    /// The card's row, the list's first while it shows.
+    /// The card's row, under the field's slot.
     private static let cardRowID = "group-list-card"
 
-    /// The field's slot row, where results start.
+    /// The field's slot row, the list's first, where results start.
     private static let fieldSlotID = "group-list-field-slot"
 
     /// The height of the iOS 26 system tab bar's pill, measured on a 402pt-wide iPhone.
@@ -551,8 +556,7 @@ struct TipConversationsScreen: View {
         let move = GroupListSearchMotion.animation(opening: open, reduceMotion: reduceMotion)
         if open {
             headerScroll.cardLeftForSearch = false
-            // Taken before the move and held for it: the part of the card in sight now, or of the field
-            // scrolled away.
+            // Taken before the move and held for it, so the rows under the card meet the docked field.
             headerScroll.lift = GroupListHeaderLayout.lift(
                 scrolled: headerScroll.scrolled,
                 cardHeight: showsCardRow ? headerScroll.cardHeight ?? 0 : 0,

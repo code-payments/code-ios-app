@@ -8,8 +8,8 @@
 import SwiftUI
 import FlipcashUI
 
-// A search lifts the whole list past the card rather than shrinking the card's row as Android does,
-// because `List` sets a row's new height in one step and the rows jumped under the rising field.
+// A search lifts the whole list past the card under the field rather than shrinking the card's row as
+// Android does, because `List` sets a row's new height in one step and the rows jumped under the field.
 
 /// The list's scroll and the header's heights, kept apart from the screen so a scroll frame redraws
 /// only the views in the header.
@@ -24,9 +24,9 @@ final class GroupListHeaderScroll {
     var cardHeight: CGFloat?
     /// The field's height, its margins included; nil until it is first laid out.
     var fieldHeight: CGFloat?
-    /// How far an open search lifts the list: the card's visible height when it opened, so the slot
-    /// meets the docked field. Negative when the field had begun to scroll away, which lowers the list
-    /// instead. Zero with no search open.
+    /// How far an open search lifts the list, so the rows under the card meet the docked field: the
+    /// card's height less the scroll when it opened. Negative once the scroll passed the card's height,
+    /// which lowers the list instead. Zero with no search open.
     var lift: CGFloat = 0
     /// Whether the open search's first query took the card out, which keeps it out until the search
     /// closes even once the query is cleared.
@@ -40,22 +40,21 @@ nonisolated enum GroupListHeaderLayout {
     @MainActor static let fieldHeightEstimate: CGFloat = Metrics.buttonHeightThin + 2 * 8
 
     /// How far below the list's top the field sits; negative once it has begun to scroll away. At rest
-    /// (`rise` 0) it is on the slot, right under the card, moving with the rows and scrolling off the
+    /// (`rise` 0) it is on the slot, the list's first row, moving with the rows and scrolling off the
     /// top as the Archived row does; a pull past the top carries it down with them. As a search opens
-    /// (`rise` to 1) it moves with the slot to the top, and once open it stays docked there while the
-    /// results scroll under it.
+    /// (`rise` to 1) it moves to the top, and once open it stays docked there while the results scroll
+    /// under it.
     ///
     /// The list's frame is lifted by `lift × rise` for the search, so the offset adds that back: the
     /// field docks at the top of the unlifted list, where the bar's hide leaves it.
-    static func fieldOffset(scrolled: CGFloat, cardHeight: CGFloat, lift: CGFloat, rise: CGFloat) -> CGFloat {
-        let rest = max(cardHeight, 0) - scrolled
-        return lift * rise + (1 - rise) * rest
+    static func fieldOffset(scrolled: CGFloat, lift: CGFloat, rise: CGFloat) -> CGFloat {
+        lift * rise - (1 - rise) * scrolled
     }
 
-    /// How far a search opened at `scrolled` lifts the list: the part of the card still in sight, so
-    /// the card leaves the screen with the bar and the rows rise with the field. Once the card has
-    /// scrolled away it is negative, the part of the field scrolled off, so the list comes down with
-    /// the field as it slides back into sight.
+    /// How far a search opened at `scrolled` lifts the list, so the rows under the card rise to meet
+    /// the docked field and the card leaves the screen with the bar. Once the scroll passes the card's
+    /// height it is negative, down to the field's height, so the list comes down with the field as it
+    /// slides back into sight.
     static func lift(scrolled: CGFloat, cardHeight: CGFloat, fieldHeight: CGFloat) -> CGFloat {
         max(cardHeight, 0) - min(max(scrolled, 0), max(cardHeight, 0) + max(fieldHeight, 0))
     }
@@ -67,8 +66,8 @@ nonisolated enum GroupListHeaderLayout {
         -lift * rise
     }
 
-    /// The scroll the header keeps: a point past the card and the field, the field has scrolled away,
-    /// so further scrolling need not redraw it.
+    /// The scroll the header keeps: a point past the field and the card, both have scrolled away, so
+    /// further scrolling need not redraw them.
     static func headerScroll(_ scrolled: CGFloat, cardHeight: CGFloat, fieldHeight: CGFloat) -> CGFloat {
         min(scrolled, max(cardHeight, 0) + max(fieldHeight, 0) + 1)
     }
@@ -79,14 +78,15 @@ nonisolated enum GroupListHeaderLayout {
         scrolled < 1
     }
 
-    /// Whether the card has scrolled out of sight above the list's top, so VoiceOver skips it.
-    static func cardIsOutOfSight(scrolled: CGFloat, cardHeight: CGFloat) -> Bool {
-        cardHeight > 0 && scrolled >= cardHeight
+    /// Whether the card, under the field, has scrolled out of sight above the list's top, so VoiceOver
+    /// skips it.
+    static func cardIsOutOfSight(scrolled: CGFloat, cardHeight: CGFloat, fieldHeight: CGFloat) -> Bool {
+        cardHeight > 0 && scrolled >= max(fieldHeight, 0) + cardHeight
     }
 }
 
-/// The card's row. It fades out for a search while the list lifts it away, and leaves VoiceOver for
-/// the search and once it has scrolled out of sight.
+/// The card's row, under the field's slot. It fades out for a search while the list lifts it away, and
+/// leaves VoiceOver for the search and once it has scrolled out of sight.
 struct GroupListCardRow<Card: View>: View {
 
     let scroll: GroupListHeaderScroll
@@ -100,14 +100,18 @@ struct GroupListCardRow<Card: View>: View {
             .opacity(isSearching ? 0 : 1)
             .accessibilityHidden(
                 isSearching
-                    || GroupListHeaderLayout.cardIsOutOfSight(scrolled: scroll.scrolled, cardHeight: scroll.cardHeight ?? 0)
+                    || GroupListHeaderLayout.cardIsOutOfSight(
+                        scrolled: scroll.scrolled,
+                        cardHeight: scroll.cardHeight ?? 0,
+                        fieldHeight: scroll.fieldHeight ?? GroupListHeaderLayout.fieldHeightEstimate
+                    )
             )
     }
 }
 
-/// The row the field rests on, as tall as the field, which starts the search on a tap. Outside a search
-/// it draws the field, so the field scrolls and passes under the bar's edge as the rows do, and stands
-/// in for it with VoiceOver, so the card above reads first.
+/// The list's first row, as tall as the field, which starts the search on a tap. Outside a search it
+/// draws the field, so the field scrolls and passes under the bar's edge as the rows do, and stands in
+/// for it with VoiceOver, so Search reads before the card below.
 struct GroupListFieldSlot: View {
 
     let scroll: GroupListHeaderScroll
@@ -180,8 +184,6 @@ struct GroupListFieldBackdrop: View {
 struct GroupListFloatingField<Field: View>: View {
 
     let scroll: GroupListHeaderScroll
-    /// Whether the card's row is in the list.
-    let showsCard: Bool
     /// Whether a search is open.
     let isSearching: Bool
     /// Whether the slot row draws the field, which hides this one.
@@ -189,7 +191,6 @@ struct GroupListFloatingField<Field: View>: View {
     @ViewBuilder let field: () -> Field
 
     var body: some View {
-        let cardHeight = showsCard ? scroll.cardHeight ?? 0 : 0
         field()
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.fieldHeight = $0 }
             .opacity(fieldIsOnSlot ? 0 : 1)
@@ -198,26 +199,21 @@ struct GroupListFloatingField<Field: View>: View {
             .accessibilityHidden(!isSearching)
             .modifier(FieldPlacement(
                 rise: isSearching ? 1 : 0,
-                cardHeight: cardHeight,
                 lift: scroll.lift,
                 scrolled: scroll.scrolled
             ))
     }
 
-    /// Animates on the search's rise and on the card's height, not on the offset they give, so the
-    /// field reads the same frame of the move as the list's lift and the card's row.
+    /// Animates on the search's rise, not on the offset it gives, so the field reads the same frame of
+    /// the move as the list's lift.
     private struct FieldPlacement: ViewModifier, Animatable {
         var rise: CGFloat
-        var cardHeight: CGFloat
         let lift: CGFloat
         let scrolled: CGFloat
 
-        var animatableData: AnimatablePair<CGFloat, CGFloat> {
-            get { AnimatablePair(rise, cardHeight) }
-            set {
-                rise = newValue.first
-                cardHeight = newValue.second
-            }
+        var animatableData: CGFloat {
+            get { rise }
+            set { rise = newValue }
         }
 
         func body(content: Content) -> some View {
@@ -227,12 +223,7 @@ struct GroupListFloatingField<Field: View>: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 content
-                    .offset(y: GroupListHeaderLayout.fieldOffset(
-                        scrolled: scrolled,
-                        cardHeight: cardHeight,
-                        lift: lift,
-                        rise: rise
-                    ))
+                    .offset(y: GroupListHeaderLayout.fieldOffset(scrolled: scrolled, lift: lift, rise: rise))
                     // Cut flat at the dock, so the field never draws over the bar. The strip stays uncut,
                     // since it covers the lifted rows above the dock.
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
