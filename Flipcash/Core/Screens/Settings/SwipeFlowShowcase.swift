@@ -11,7 +11,7 @@ import FlipcashUI
 import FlipcashCore
 
 /// The swipe showcase's root: the control on its own, and, when signed in, the swipe inside the
-/// real amount screen. Opened from Beta Features and by `--swipe-sandbox`.
+/// real amount screen. Opened from the Design Playground and by `--swipe-sandbox`.
 ///
 /// The amount flow needs the signed-in `Session` and `RatesController` that `EnterAmountView`
 /// reads, so without them (the sandbox) only the control shows.

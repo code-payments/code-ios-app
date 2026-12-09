@@ -201,6 +201,7 @@ struct AppRouterCrossStackTests {
             (AppRouter.Destination.changeDisplayName,               AppRouter.Stack.you),
             (AppRouter.Destination.settingsAppSettings,             AppRouter.Stack.you),
             (AppRouter.Destination.settingsAdvancedBetaFeatures,    AppRouter.Stack.you),
+            (AppRouter.Destination.settingsDesignPlayground,        AppRouter.Stack.you),
             (AppRouter.Destination.settingsAccountSelection,        AppRouter.Stack.you),
             (AppRouter.Destination.settingsApplicationLogs,         AppRouter.Stack.you),
             (AppRouter.Destination.settingsNotificationStatus,      AppRouter.Stack.you),

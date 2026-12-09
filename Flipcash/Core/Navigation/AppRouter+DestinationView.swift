@@ -159,6 +159,11 @@ struct DestinationView: View {
         case .settingsAdvancedBetaFeatures:
             SettingsAdvancedBetaFeaturesScreen()
 
+        #if DEBUG
+        case .settingsDesignPlayground:
+            DesignPlaygroundScreen()
+        #endif
+
         case .settingsAppSettings:
             SettingsAppSettingsScreen()
 
