@@ -11,13 +11,7 @@ final class CurrencySelectionSmokeTests: BaseUITestCase {
 
     func testCurrencySelection_newAccount_changeCurrency_updatesFlag() {
         // Create a brand new empty account
-        waitAndTap(app.buttons["Create a New Account"])
-        waitAndTap(app.buttons["Wrote the 12 Words Down Instead?"])
-        waitAndTap(app.buttons["Yes, I Wrote Them Down"])
-        enterDisplayNameIfNeeded()
-        allowPushNotificationsIfNeeded()
-
-        assertMainScreenReached()
+        createFreshAccount()
 
         let wallet = WalletScreen(app: app)
 

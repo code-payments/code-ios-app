@@ -38,7 +38,7 @@ final class BuyApplePayRegressionTests: BaseUITestCase {
 
         // Navigate: Wallet tab → Add Dollars tile → Add Dollars With → Debit Card.
         wallet.open(from: self)
-        wallet.tapAddMoneyTile(from: self)
+        wallet.tapAddMoney(from: self)
         addMoney.assertMethodPickerReached()
         addMoney.selectPayDebitCard(from: self)
 
