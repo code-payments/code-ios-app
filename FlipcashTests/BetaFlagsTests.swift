@@ -271,6 +271,10 @@ struct BetaFlagsTests {
     func coinbase_staleStoredOptionIsDropped() {
         var storedOptions = Defaults<Set<String>>(.betaFlags)
         storedOptions.wrappedValue = ["enableCoinbase", "forceOnrampOff", "vibrateOnScan"]
+        // Every default-on option counts as already offered, so `applyDefaults()` writes nothing
+        // and the cleanup in `readStoredOptions()` is the only thing that can drop the stale values.
+        var applied = Defaults<Set<String>>(.appliedBetaFlagDefaults)
+        applied.wrappedValue = Set(BetaFlags.Option.allCases.map(\.rawValue))
 
         let flags = BetaFlags()
 
@@ -282,5 +286,53 @@ struct BetaFlagsTests {
         #expect(onDisk.contains("vibrateOnScan"))
         #expect(!onDisk.contains("enableCoinbase"))
         #expect(!onDisk.contains("forceOnrampOff"))
+    }
+
+    @Test("clearCoinbaseOverride drops the override in memory and on disk")
+    func coinbase_clearDropsOverride() {
+        let flags = BetaFlags()
+        flags.setCoinbaseOverride(true)
+
+        flags.clearCoinbaseOverride()
+
+        #expect(flags.coinbaseOverride == nil)
+        #expect(BetaFlags().coinbaseOverride == nil)
+    }
+
+    @Test("Relocking the Beta Features screen clears the Coinbase override")
+    func coinbase_relockClearsOverride() {
+        let flags = BetaFlags()
+        flags.setAccessGranted(true)
+        flags.setCoinbaseOverride(false)
+
+        flags.setAccessGranted(false)
+
+        #expect(flags.coinbaseOverride == nil)
+        #expect(BetaFlags().coinbaseOverride == nil)
+    }
+
+    @Test("Unlocking does not touch an existing override")
+    func coinbase_unlockKeepsOverride() {
+        let flags = BetaFlags()
+        flags.setCoinbaseOverride(true)
+
+        flags.setAccessGranted(true)
+
+        #expect(flags.coinbaseOverride == true)
+    }
+
+    @Test("After a reset the toggle and availability return to the server value")
+    func coinbase_resetReturnsToServer() {
+        let flags = BetaFlags()
+        flags.setCoinbaseOverride(false)
+        #expect(!Session.offersCoinbaseOnramp(coinbaseOverride: flags.coinbaseOverride, userHasCoinbase: true))
+
+        flags.clearCoinbaseOverride()
+
+        for server in [true, false] {
+            #expect(flags.coinbaseBinding(serverHasCoinbase: server).wrappedValue == server)
+            #expect(Session.offersCoinbaseOnramp(coinbaseOverride: flags.coinbaseOverride, userHasCoinbase: server) == server)
+            #expect(Session.onrampEligibility(coinbaseOverride: flags.coinbaseOverride, userHasCoinbase: server, flagsResolved: true) == (server ? .offered : .off))
+        }
     }
 }

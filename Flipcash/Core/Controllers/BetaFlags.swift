@@ -154,6 +154,12 @@ class BetaFlags {
         storedCoinbaseOverride = value
     }
 
+    /// Drops the developer's Coinbase choice so availability follows the server again. Called on
+    /// sign-out, when the Beta Features screen is relocked, and by the "Follow server" row.
+    func clearCoinbaseOverride() {
+        setCoinbaseOverride(nil)
+    }
+
     /// What the Enable Coinbase toggle shows: the override when set, else what the server says.
     static func coinbaseToggleValue(override: Bool?, serverHasCoinbase: Bool) -> Bool {
         override ?? serverHasCoinbase
@@ -226,6 +232,9 @@ class BetaFlags {
             storedAccessGranted = nil
         }
         accessGranted = granted
+        // The override is a developer tool. Once the unlock goes away it must not keep steering
+        // availability with no toggle left to undo it.
+        if !granted { clearCoinbaseOverride() }
     }
     
     /// Creates a two-way `Binding` for use in SwiftUI toggle controls.

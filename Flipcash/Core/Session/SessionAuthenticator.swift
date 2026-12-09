@@ -701,6 +701,9 @@ final class SessionAuthenticator {
 
         accountManager.resetForLogout()
 
+        // A developer's Coinbase override belongs to the account they were testing with.
+        BetaFlags.shared.clearCoinbaseOverride()
+
         // Drop cached notification previews — they hold chat text in cleartext in the App Group.
         NotificationPreviewCache.clear()
 
