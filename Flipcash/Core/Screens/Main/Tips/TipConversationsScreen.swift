@@ -102,7 +102,6 @@ struct TipConversationsScreen: View {
                                 if showsSearchField(conversations) {
                                     GroupListFieldSlot(
                                         scroll: headerScroll,
-                                        showsCard: showsCardRow,
                                         isSearching: searchChrome.hidesBar,
                                         isSelecting: isSelecting,
                                         onBegin: beginSearch
@@ -190,11 +189,12 @@ struct TipConversationsScreen: View {
                                 }
                             }
                         }
-                        // Capped just past the card, so scrolling further down the list writes nothing.
+                        // Capped just past the card and the field, so scrolling further down the list writes nothing.
                         .onScrollGeometryChange(for: CGFloat.self) { [headerScroll] geometry in
                             GroupListHeaderLayout.headerScroll(
                                 geometry.contentOffset.y + geometry.contentInsets.top,
-                                cardHeight: headerScroll.cardHeight ?? 0
+                                cardHeight: headerScroll.cardHeight ?? 0,
+                                fieldHeight: headerScroll.fieldHeight ?? GroupListHeaderLayout.fieldHeightEstimate
                             )
                         } action: { _, scrolled in
                             headerScroll.scrolled = scrolled
@@ -206,7 +206,7 @@ struct TipConversationsScreen: View {
                             if shows {
                                 guard GroupListHeaderLayout.isAtTop(headerScroll.scrolled), !searchChrome.hidesBar else { return }
                                 listScroll.scrollTo(Self.cardRowID, anchor: .top)
-                            } else if searchChrome.hidesBar, headerScroll.lift > 0 {
+                            } else if searchChrome.hidesBar, headerScroll.lift != 0 {
                                 settleUnderDockedField(listScroll)
                             }
                         }
@@ -550,10 +550,12 @@ struct TipConversationsScreen: View {
         let move = GroupListSearchMotion.animation(opening: open, reduceMotion: reduceMotion)
         if open {
             headerScroll.cardLeftForSearch = false
-            // Taken before the move and held for it: the part of the card in sight now.
+            // Taken before the move and held for it: the part of the card in sight now, or of the field
+            // scrolled away.
             headerScroll.lift = GroupListHeaderLayout.lift(
                 scrolled: headerScroll.scrolled,
-                cardHeight: showsCardRow ? headerScroll.cardHeight ?? 0 : 0
+                cardHeight: showsCardRow ? headerScroll.cardHeight ?? 0 : 0,
+                fieldHeight: headerScroll.fieldHeight ?? GroupListHeaderLayout.fieldHeightEstimate
             )
             withAnimation(move) {
                 searchChrome.setHidesBar(true)
