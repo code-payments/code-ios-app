@@ -66,11 +66,6 @@ struct MentionInviteTray: View {
         offers.leave()
         onDeposit(mint)
     }
-
-    /// The token chip's name: "Cash" for USDF, otherwise the currency's own name.
-    static func tokenName(mint: PublicKey, name: String) -> String {
-        mint == .usdf ? "Cash" : name
-    }
 }
 
 /// One person's tray page: the question, and for a Paid start the fee line; or the static text a
@@ -150,10 +145,7 @@ private struct MentionInviteFeeLine: View {
     }
 
     private var selector: some View {
-        TokenSelectorButton(
-            selectedBalance: payment.selectedBalance,
-            name: payment.selectedBalance.map { MentionInviteTray.tokenName(mint: $0.stored.mint, name: $0.stored.name) }
-        ) {
+        TokenSelectorButton(selectedBalance: payment.selectedBalance) {
             isShowingPicker = true
         }
         .buttonStyle(TokenChipStyle())
