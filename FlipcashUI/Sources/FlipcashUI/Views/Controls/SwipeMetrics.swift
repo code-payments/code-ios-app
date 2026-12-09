@@ -117,6 +117,14 @@ enum SwipeMetrics {
     static let failureTintFade: TimeInterval = 0.15
     /// How long the failure shows before the control resets.
     static let failureHold: TimeInterval = 0.6
+
+    // MARK: - Success
+
+    /// How long the check shows before the completion runs.
+    static let successHold: TimeInterval = 1
+    /// How long the check stays after the completion before the control resets, so a caller that
+    /// dismisses on its own clock leaves before the thumb returns.
+    static let successRest: TimeInterval = 1
 }
 
 extension ChatSpring {

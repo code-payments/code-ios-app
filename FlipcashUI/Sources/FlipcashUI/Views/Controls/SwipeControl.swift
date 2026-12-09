@@ -18,9 +18,11 @@ public struct SwipeControlFailure: Error {
 
 /// A slide-to-confirm control. The user drags the knob along the track; once it
 /// passes the commit threshold the `action` runs, showing a loading indicator
-/// and then a success checkmark before the knob resets. An action that throws
-/// ``SwipeControlFailure`` shows a brief failure before the reset; any other
-/// error resets it silently.
+/// and then a success checkmark, held for a second before `completion` runs and
+/// a second more before the knob resets. An action that throws
+/// ``SwipeControlFailure`` shows a brief failure before the reset, or with a
+/// ``Retry`` returns the knob to rest under the retry title; any other error
+/// resets it silently.
 ///
 /// The knob commits when dragged past 70% of the track, or past 50% with a fast
 /// release velocity.
@@ -32,21 +34,37 @@ public struct SwipeControlFailure: Error {
 /// ```
 public struct SwipeControl: View {
 
+    /// What a failed send shows when the user can swipe again at once: the track's label and the
+    /// VoiceOver announcement, both already localized.
+    public struct Retry {
+        let title: String
+        let announcement: String
+
+        /// Creates a retry that relabels the track `title` and announces `announcement`.
+        public init(title: String, announcement: String) {
+            self.title = title
+            self.announcement = announcement
+        }
+    }
+
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var knobX: CGFloat = 0
-    @State private var state: KnobState = .normal
+    @State private var commit = SwipeCommit()
     @State private var shakePhase: Double = 0
 
     private let text: String
+    private let retry: Retry?
     private let action: ThrowingAction
     private let completion: ThrowingAction?
 
     /// Creates the control with `text` on its track, which callers pass already localized; `action`
-    /// runs on commit and `completion` after the success check shows.
-    public init(text: String, action: @escaping ThrowingAction, completion: ThrowingAction? = nil) {
+    /// runs on commit and `completion` once the success check has shown for a second. With a
+    /// `retry`, a ``SwipeControlFailure`` shakes the track and relabels it instead of showing the
+    /// cross.
+    public init(text: String, retry: Retry? = nil, action: @escaping ThrowingAction, completion: ThrowingAction? = nil) {
         self.text = text
+        self.retry = retry
         self.action = action
         self.completion = completion
     }
@@ -54,12 +72,15 @@ public struct SwipeControl: View {
     // Built in stages: Xcode 26 times out type-checking the whole chain as one expression.
     public var body: some View {
         styledTrack
-            .sensoryFeedback(.impact(weight: .heavy), trigger: state, condition: Self.entersLoading)
-            .sensoryFeedback(.error, trigger: state, condition: Self.entersFailure)
-            .onChange(of: state, shakeOnFailure)
+            .sensoryFeedback(.impact(weight: .heavy), trigger: commit.phase, condition: Self.entersLoading)
+            .sensoryFeedback(.error, trigger: commit.failures)
+            .onChange(of: commit.failures, playFailure)
+            .onChange(of: commit.phase, stopShakeOnRetry)
+            .onDisappear { commit.cancel() }
+            .preference(key: SwipeControlInFlightKey.self, value: commit.isInFlight)
             .accessibilityRepresentation {
-                Button(action: commitFromAccessibility) {
-                    Text(verbatim: text)
+                Button(action: start) {
+                    Text(verbatim: label)
                 }
             }
     }
@@ -77,23 +98,20 @@ public struct SwipeControl: View {
     private var trackBackground: some View {
         Capsule()
             .fill(trackFill)
-            .animation(.easeOut(duration: SwipeMetrics.failureTintFade), value: isFailed)
+            .animation(.easeOut(duration: SwipeMetrics.failureTintFade), value: commit.isWashed)
     }
 
-    private var isFailed: Bool {
-        state == .failure
+    /// The track's label: the retry title after a failed send, when the control offers one.
+    private var label: String {
+        if commit.offersRetry, let retry { retry.title } else { text }
     }
 
     private var trackOpacity: Double {
         isEnabled ? 1 : SwipeMetrics.disabledOpacity
     }
 
-    private static func entersLoading(_ oldState: KnobState, _ newState: KnobState) -> Bool {
-        newState == .loading
-    }
-
-    private static func entersFailure(_ oldState: KnobState, _ newState: KnobState) -> Bool {
-        newState == .failure
+    private static func entersLoading(_ oldPhase: SwipeCommit.Phase, _ newPhase: SwipeCommit.Phase) -> Bool {
+        newPhase == .loading
     }
 
     private var track: some View {
@@ -104,67 +122,46 @@ public struct SwipeControl: View {
             let maxX = geometry.size.width - thumbWidth
 
             SwipingTrack(
-                text: text,
+                text: label,
                 diameter: diameter,
                 thumbWidth: thumbWidth,
                 maxX: maxX,
-                knobX: knobX,
-                state: state
-            ) {
+                knobX: commit.phase == .normal ? 0 : maxX,
+                state: commit.phase,
                 // Parks the thumb in the release's own update, so it never springs back first.
-                knobX = maxX
-                Task { await commit(maxX: maxX) }
-            }
+                onCommit: start
+            )
         }
     }
 
-    private func shakeOnFailure(_ oldState: KnobState, _ newState: KnobState) {
-        if newState == .failure && !reduceMotion {
+    private func start() {
+        commit.start(retries: retry != nil, action: action, completion: completion)
+    }
+
+    private func playFailure(_ oldCount: Int, _ newCount: Int) {
+        if !reduceMotion {
             withAnimation(.linear(duration: SwipeMetrics.shakeDuration)) {
                 shakePhase += 1
             }
         }
+        if commit.offersRetry, let retry {
+            AccessibilityNotification.Announcement(retry.announcement).post()
+        }
     }
 
-    private func commitFromAccessibility() {
-        Task {
-            do {
-                try await action()
-                try await completion?()
-            } catch {}
+    /// A retry swiped while the shake still plays settles the track at once: a step of the phase
+    /// with no animation lands on a whole value, where the shake sits still.
+    private func stopShakeOnRetry(_ oldPhase: SwipeCommit.Phase, _ newPhase: SwipeCommit.Phase) {
+        guard newPhase == .loading, commit.failures > 0 else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            shakePhase += 1
         }
     }
 
     private var trackFill: Color {
-        switch state {
-        case .failure:
-            .bannerError.opacity(SwipeMetrics.failureTint)
-        case .normal, .loading, .success:
-            SwipeMetrics.trackFill
-        }
-    }
-
-    private func commit(maxX: CGFloat) async {
-        state = .loading
-        knobX = maxX
-        do {
-            try await action()
-        } catch {
-            if error is SwipeControlFailure {
-                state = .failure
-                try? await Task.delay(milliseconds: Int(SwipeMetrics.failureHold * 1000))
-            }
-            state = .normal
-            knobX = 0
-            return
-        }
-        do {
-            state = .success
-            try await completion?()
-            try await Task.delay(seconds: 2)
-        } catch {}
-        state = .normal
-        knobX = 0
+        commit.isWashed ? .bannerError.opacity(SwipeMetrics.failureTint) : SwipeMetrics.trackFill
     }
 
     /// Whether a release at `percent` of the track, with the predicted end
@@ -186,7 +183,7 @@ private struct SwipingTrack: View {
     let thumbWidth: CGFloat
     let maxX: CGFloat
     let knobX: CGFloat
-    let state: KnobState
+    let state: SwipeCommit.Phase
     let onCommit: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
@@ -385,11 +382,14 @@ nonisolated private enum Layout {
     static let velocityAssistMinimum: CGFloat = 200
 }
 
-private enum KnobState {
-    case normal
-    case loading
-    case success
-    case failure
+/// Whether a ``SwipeControl`` below has a send under way, from its commit until its check clears;
+/// a tray reads it to hold its X and its drag-down while a payment is out.
+struct SwipeControlInFlightKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
 }
 
 #Preview {

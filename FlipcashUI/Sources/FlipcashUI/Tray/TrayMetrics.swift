@@ -29,6 +29,8 @@ enum TrayMetrics {
     static let closeFillOpacity: Double = 0.05
     /// The close control's circle: white at `closeFillOpacity` in dark, a grey wash in light.
     static let closeFill = Color(light: Color(r: 116, g: 116, b: 128, o: 0.08), dark: .white.opacity(closeFillOpacity))
+    /// The X's opacity while a swipe's send is out and it can't be tapped.
+    static let closeSendingOpacity: Double = 0.2
     static let actionHeight: CGFloat = Metrics.buttonHeight
     static let actionGap: CGFloat = Metrics.buttonGap
     /// The card's top corners on the floating sheet; 39.5 draws the system sheet's 38 at the

@@ -14,6 +14,10 @@ import SwiftUI
 /// spring with its content and actions, so the actions hold still on screen. The X goes back a
 /// step from the second step on and dismisses on the root, where it is hidden for a tray
 /// presented with `isDismissable: false`.
+///
+/// When the flow queues another tray, the X on the root swaps it in instead: the whole card
+/// crossfades and resizes in the same sheet, and ignores taps until it settles. While a swipe's
+/// send is out, the X is held at 20% opacity.
 public struct TrayStack<Step: Hashable, Page: View>: View {
 
     private let flow: TrayFlow<Step>
@@ -26,6 +30,10 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     private let page: (Step) -> Page
 
     @State private var title: String?
+    @State private var isSending = false
+    /// Set while a tray that just took the old one's place resizes, so a tap meant for the old one
+    /// can't land on the new one.
+    @State private var isSettling = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.trayIsDismissable) private var isDismissable
@@ -81,7 +89,11 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
             // A tray whose content is its own set of choices has no bar.
             if !actions(flow.current).isEmpty {
-                TrayActionBar(actions: actions(flow.current), movesForward: flow.direction == .forward)
+                TrayActionBar(
+                    actions: actions(flow.current),
+                    movesForward: flow.direction == .forward,
+                    stepIdentity: TrayStepIdentity(generation: flow.generation, step: flow.current)
+                )
                     .padding(.top, TrayMetrics.contentToActions)
                     .accessibilitySortPriority(2)
             }
@@ -91,7 +103,12 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         // height while the content springs.
         .background { TrayFill(style: style) }
         .animation(TrayMotion.resize.animation, value: flow.path)
+        .animation(TrayMotion.resize.animation, value: flow.generation)
+        .allowsHitTesting(!isSettling)
+        .environment(\.traySendInFlight, isSending)
         .onPreferenceChange(TrayTitleKey.self) { title = $0 }
+        .onPreferenceChange(SwipeControlInFlightKey.self) { isSending = $0 }
+        .task(id: flow.generation) { await settleAfterSwap() }
         // UI tests find a dialog by its title, and the tray stands in for dialogs.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(title ?? headerTitle(flow.current) ?? "Tray")
@@ -100,7 +117,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     private var pageRegion: some View {
         ZStack(alignment: .topLeading) {
             page(flow.current)
-                .id(flow.current)
+                .id(TrayStepIdentity(generation: flow.generation, step: flow.current))
                 .transition(pageTransition)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -116,7 +133,8 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                 if let icon = icon(flow.current) {
                     TrayIconView(icon: icon, color: style.iconColor)
                         // The same icon on the next step stays put; only a change swaps it.
-                        .id(iconVaries ? icon.identity ?? AnyHashable(flow.current) : nil)
+                        // A queued tray's icon crossfades in with it.
+                        .id(TrayStepIdentity(generation: flow.generation, step: iconVaries ? icon.identity ?? AnyHashable(flow.current) : AnyHashable(0)))
                         .transition(pageTransition)
                 } else if let title = headerTitle(flow.current) {
                     Text(title)
@@ -129,7 +147,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                         .frame(minHeight: TrayMetrics.closeSize, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         // The same title on the next step stays put; a new one crossfades in place.
-                        .id("title:" + title)
+                        .id(TrayStepIdentity(generation: flow.generation, step: "title:" + title))
                         .transition(headerTitleTransition)
                 }
             }
@@ -143,13 +161,29 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
     private var closeButton: some View {
         let isVisible = flow.canGoBack || isDismissable
-        return TrayCloseButton(accessibilityLabel: flow.canGoBack ? "Back" : "Close") {
-            flow.close { dismiss() }
+        return ZStack {
+            TrayCloseButton(accessibilityLabel: flow.canGoBack ? "Back" : "Close") {
+                flow.close { dismiss() }
+            }
+            .opacity(isVisible ? (isSending ? TrayMetrics.closeSendingOpacity : 1) : 0)
+            .disabled(isSending)
+            .allowsHitTesting(isVisible)
+            .accessibilityHidden(!isVisible)
+            // Each queued tray brings its own X, fading in with its page.
+            .id(flow.generation)
+            .transition(pageTransition)
         }
-        .opacity(isVisible ? 1 : 0)
-        .allowsHitTesting(isVisible)
-        .accessibilityHidden(!isVisible)
         .accessibilitySortPriority(1)
+    }
+
+    /// Holds taps off a tray that just took the old one's place until its resize settles, then
+    /// moves VoiceOver to it.
+    private func settleAfterSwap() async {
+        guard flow.generation > 0 else { return }
+        isSettling = true
+        try? await Task.sleep(for: .seconds(TrayMotion.resize.spring.settlingDuration))
+        isSettling = false
+        AccessibilityNotification.ScreenChanged(nil).post()
     }
 
     // MARK: - Transitions
@@ -263,7 +297,17 @@ extension Tray where Content == EmptyView {
     }
 }
 
+/// One tray's step: the same step in a later queued tray is a new page, so its state starts over.
+struct TrayStepIdentity<Step: Hashable>: Hashable {
+    let generation: Int
+    let step: Step
+}
+
 extension EnvironmentValues {
     /// Whether the presented tray can be dismissed; set by `.tray(…)`.
     @Entry var trayIsDismissable = true
+
+    /// Whether the tray's swipe has a send out, from its commit until its check clears; a page
+    /// disables its own controls, such as a token selector, while it is.
+    @Entry public var traySendInFlight = false
 }

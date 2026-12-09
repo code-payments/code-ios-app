@@ -1,0 +1,144 @@
+//
+//  SwipeCommitTests.swift
+//  FlipcashTests
+//
+//  Copyright © 2026 Code Inc. All rights reserved.
+//
+
+import Foundation
+import Testing
+@testable import FlipcashUI
+
+@MainActor
+@Suite("SwipeCommit")
+struct SwipeCommitTests {
+
+    /// Records what a send does, in order, with a sleep that returns at once.
+    @MainActor
+    final class Recorder {
+        var events: [String] = []
+        var washedDuringHold: [Bool] = []
+        var phaseDuringHold: [SwipeCommit.Phase] = []
+        weak var commit: SwipeCommit?
+        var sleepError: Error?
+
+        func makeCommit() -> SwipeCommit {
+            let commit = SwipeCommit { [unowned self] seconds in
+                events.append("hold \(seconds)")
+                washedDuringHold.append(self.commit?.isWashed ?? false)
+                phaseDuringHold.append(self.commit?.phase ?? .normal)
+                if let sleepError { throw sleepError }
+            }
+            self.commit = commit
+            return commit
+        }
+    }
+
+    struct OtherError: Error {}
+
+    @Test("The check holds for a second before the completion runs, and a second after")
+    func successHoldsBeforeCompletion() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+        var phaseDuringCompletion: SwipeCommit.Phase?
+
+        await commit.send(
+            retries: false,
+            action: { recorder.events.append("action") },
+            completion: {
+                recorder.events.append("completion")
+                phaseDuringCompletion = commit.phase
+            }
+        )
+
+        #expect(recorder.events == ["action", "hold 1.0", "completion", "hold 1.0"])
+        #expect(phaseDuringCompletion == .success)
+        #expect(commit.phase == .normal)
+    }
+
+    @Test("A hold cut short skips the completion")
+    func cancelledHoldSkipsCompletion() async {
+        let recorder = Recorder()
+        recorder.sleepError = CancellationError()
+        let commit = recorder.makeCommit()
+
+        await commit.send(
+            retries: false,
+            action: {},
+            completion: { recorder.events.append("completion") }
+        )
+
+        #expect(!recorder.events.contains("completion"))
+        #expect(commit.phase == .normal)
+    }
+
+    @Test("The send counts as in flight while it runs and while its check shows")
+    func inFlightThroughHold() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+        var inFlightDuringAction = false
+
+        await commit.send(
+            retries: false,
+            action: { inFlightDuringAction = commit.isInFlight },
+            completion: nil
+        )
+
+        #expect(inFlightDuringAction)
+        #expect(recorder.phaseDuringHold.allSatisfy { $0 == .success })
+        #expect(!commit.isInFlight)
+    }
+
+    @Test("With a retry, a failed send returns the thumb to rest under the retry title")
+    func retryReturnsToRest() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+
+        await commit.send(retries: true, action: { throw SwipeControlFailure() }, completion: nil)
+
+        #expect(commit.phase == .normal)
+        #expect(commit.offersRetry)
+        #expect(commit.failures == 1)
+        #expect(recorder.phaseDuringHold == [.normal])
+        #expect(recorder.washedDuringHold == [true])
+        #expect(!commit.isWashed)
+    }
+
+    @Test("Without a retry, a failed send shows the cross for the hold, then resets")
+    func failureWithoutRetryShowsCross() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+
+        await commit.send(retries: false, action: { throw SwipeControlFailure() }, completion: nil)
+
+        #expect(recorder.phaseDuringHold == [.failure])
+        #expect(commit.phase == .normal)
+        #expect(!commit.offersRetry)
+        #expect(commit.failures == 1)
+    }
+
+    @Test("Any other error resets silently")
+    func otherErrorResetsSilently() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+
+        await commit.send(retries: true, action: { throw OtherError() }, completion: nil)
+
+        #expect(recorder.events.isEmpty)
+        #expect(commit.phase == .normal)
+        #expect(commit.failures == 0)
+        #expect(!commit.offersRetry)
+    }
+
+    @Test("A send that succeeds after a failure drops the retry title")
+    func successClearsRetry() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+
+        await commit.send(retries: true, action: { throw SwipeControlFailure() }, completion: nil)
+        await commit.send(retries: true, action: {}, completion: nil)
+
+        #expect(!commit.offersRetry)
+        #expect(commit.failures == 1)
+    }
+}
