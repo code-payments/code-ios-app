@@ -448,28 +448,53 @@ struct GroupListSearchChromeTests {
         let chrome = GroupListSearchChrome()
         #expect(chrome.fieldIsOnSlot)
 
+        _ = chrome.beginMove(opening: true)
         chrome.liftFieldOffSlot()
         chrome.setHidesBar(true)
         #expect(chrome.fieldIsOnSlot == false)
 
+        let close = chrome.beginMove(opening: false)
         chrome.setHidesBar(false)
         #expect(chrome.fieldIsOnSlot == false)
-        chrome.closeFinished()
+        chrome.closeFinished(close)
         #expect(chrome.fieldIsOnSlot)
     }
 
     @Test("A close that finishes after a new search opened leaves the field off its slot")
     func reopenedSearchKeepsFieldOffSlot() {
         let chrome = GroupListSearchChrome()
+        _ = chrome.beginMove(opening: true)
         chrome.liftFieldOffSlot()
         chrome.setHidesBar(true)
+        let close = chrome.beginMove(opening: false)
         chrome.setHidesBar(false)
 
+        _ = chrome.beginMove(opening: true)
         chrome.liftFieldOffSlot()
         chrome.setHidesBar(true)
-        chrome.closeFinished()
+        chrome.closeFinished(close)
 
         #expect(chrome.fieldIsOnSlot == false)
+    }
+
+    @Test("Only the latest close puts the field back, not one a later close replaced")
+    func replacedCloseLeavesFieldOffSlot() {
+        let chrome = GroupListSearchChrome()
+        _ = chrome.beginMove(opening: true)
+        chrome.liftFieldOffSlot()
+        chrome.setHidesBar(true)
+        let first = chrome.beginMove(opening: false)
+        chrome.setHidesBar(false)
+        _ = chrome.beginMove(opening: true)
+        chrome.liftFieldOffSlot()
+        chrome.setHidesBar(true)
+        let second = chrome.beginMove(opening: false)
+        chrome.setHidesBar(false)
+
+        chrome.closeFinished(first)
+        #expect(chrome.fieldIsOnSlot == false)
+        chrome.closeFinished(second)
+        #expect(chrome.fieldIsOnSlot)
     }
 }
 

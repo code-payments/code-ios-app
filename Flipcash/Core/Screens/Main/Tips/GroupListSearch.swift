@@ -256,12 +256,15 @@ final class GroupListSearchChrome {
     private var measured: [Bool: CGFloat] = [:]
     /// Counts moves, so a move's completion acts only while no later move or end has replaced it.
     private var latestMove = 0
+    /// The token of the latest close, so only its completion puts the field back in its slot row.
+    private var latestClose = 0
 
     /// Starts a move to or from the docked top, hiding the header items when opening and showing them
     /// when closing. Returns the move's token for its completion.
     func beginMove(opening: Bool) -> Int {
         latestMove += 1
         hidesHeaderItems = opening
+        if !opening { latestClose = latestMove }
         return latestMove
     }
 
@@ -281,10 +284,10 @@ final class GroupListSearchChrome {
         fieldIsOnSlot = false
     }
 
-    /// Puts the field back in its slot row once a close has finished, unless a search has opened since.
-    /// Every close reaches this, whichever later move replaced its token.
-    func closeFinished() {
-        if !hidesBar { fieldIsOnSlot = true }
+    /// Puts the field back in its slot row once the latest close has finished, unless a search has
+    /// opened since. A close replaced by a later close leaves the field over the list for that one.
+    func closeFinished(_ token: Int) {
+        if token == latestClose, !hidesBar { fieldIsOnSlot = true }
     }
 
     /// Shows or hides the bar, moving the top in the same change when the inset there is known.

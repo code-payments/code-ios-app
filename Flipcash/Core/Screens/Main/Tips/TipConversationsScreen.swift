@@ -574,7 +574,7 @@ struct TipConversationsScreen: View {
             withAnimation(move, completionCriteria: .removed) {
                 searchChrome.setHidesBar(false)
             } completion: {
-                searchChrome.closeFinished()
+                searchChrome.closeFinished(thisMove)
                 guard searchChrome.isLatestMove(thisMove) else { return }
                 isSearchFocused = false
                 // Keys typed while the field was closing go with it, or they'd hold a query with no Cancel.

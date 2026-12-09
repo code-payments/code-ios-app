@@ -122,8 +122,8 @@ struct GroupListFieldSlot: View {
     @FocusState private var neverFocused: Bool
 
     var body: some View {
-        // The same view as the floating field, so the two match where they swap. It takes no touches,
-        // so it never focuses; the row's tap starts the search.
+        // The same view as the floating field, so the two match where they swap. It takes no touches
+        // or keyboard focus, so it never focuses; the row's tap starts the search.
         GroupListSearchField(
             query: .constant(""),
             isFocused: $neverFocused,
@@ -131,6 +131,7 @@ struct GroupListFieldSlot: View {
             onBegin: {},
             onCancel: {}
         )
+            .disabled(true)
             .padding(GroupListSearchField.insets)
             .allowsHitTesting(false)
             .opacity(drawsField ? 1 : 0)
@@ -165,8 +166,8 @@ struct GroupListFieldBackdrop: View {
                     .frame(height: Self.fadeHeight)
                     .offset(y: Self.fadeHeight)
                     .opacity(fadesBelow ? 1 : 0)
+                    .allowsHitTesting(false)
             }
-            .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 }
