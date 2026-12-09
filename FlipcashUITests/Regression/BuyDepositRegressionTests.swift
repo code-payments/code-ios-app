@@ -37,7 +37,7 @@ final class BuyDepositRegressionTests: BaseUITestCase {
         // Navigate: Wallet tab → Add Dollars tile → Add Dollars With → Other Wallet →
         // USDC education pre-flight → Next → USDC deposit-address screen.
         wallet.open(from: self)
-        wallet.tapAddMoneyTile(from: self)
+        wallet.tapAddMoney(from: self)
         addMoney.assertMethodPickerReached()
         addMoney.selectOtherWallet(from: self)
 

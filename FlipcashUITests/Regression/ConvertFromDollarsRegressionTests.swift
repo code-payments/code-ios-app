@@ -15,7 +15,7 @@ import XCTest
 ///   touching the picker.
 /// - A covered amount routes straight to the swap: the Add Money picker must
 ///   never appear.
-/// - After OK the user lands on the Wallet root, not back on the Dollars page.
+/// - After OK the user lands back on the Currencies screen, not on the Dollars page.
 ///
 /// Moves ~$0.01 of real dev-environment value per run.
 ///
@@ -61,6 +61,6 @@ final class ConvertFromDollarsRegressionTests: BaseUITestCase {
 
         processing.waitForCompletionAndDismiss(confirmAnchor: convert.confirmButton)
 
-        assertMainScreenReached("Expected the Wallet root after a completed convert")
+        wallet.assertCurrenciesScreenReached("Expected the Currencies screen after a completed convert")
     }
 }

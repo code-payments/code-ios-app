@@ -58,7 +58,7 @@ final class DepositSmokeTests: BaseUITestCase {
         let wallet = WalletScreen(app: app)
         let addMoney = AddMoneyStartScreen(app: app)
         wallet.open(from: self)
-        wallet.tapAddMoneyTile(from: self)
+        wallet.tapAddMoney(from: self)
         addMoney.assertMethodPickerReached()
         addMoney.selectOtherWallet(from: self)
     }

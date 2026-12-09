@@ -46,13 +46,13 @@ struct WalletScreen {
     /// The balance header button that shows the flag + total amount + chevron.
     var balanceHeader: XCUIElement { app.buttons["balance-header"] }
 
-    /// The "Add Money" tile. Matched by identifier, which is stable
-    /// across label changes.
-    var addMoneyTile: XCUIElement { app.buttons["wallet-tile-add-money"] }
+    /// The "Add Money" button in the Money header. Matched by identifier, which is
+    /// stable across label changes.
+    var addMoneyButton: XCUIElement { app.buttons["money-add-money-button"] }
 
-    /// The "Withdraw Money" tile, which pushes the currency picker onto the
-    /// wallet's own stack.
-    var withdrawMoneyTile: XCUIElement { app.buttons["wallet-tile-withdraw-money"] }
+    /// The "Withdraw" button in the Money header, which pushes the currency picker
+    /// onto the wallet's own stack.
+    var withdrawButton: XCUIElement { app.buttons["money-withdraw-button"] }
 
     /// "N currencies" under the balance, which pushes the currencies screen.
     var currenciesButton: XCUIElement { app.buttons["money-currencies-button"] }
@@ -78,15 +78,14 @@ struct WalletScreen {
         testCase.waitAndTap(balanceHeader)
     }
 
-    /// Scrolls the "Add Money" tile into view and taps it. The tiles sit below
-    /// the card deck and the recent activity, so they start off-screen.
-    func tapAddMoneyTile(from testCase: BaseUITestCase) {
-        testCase.scrollUpToAndTap(addMoneyTile, in: scrollView)
+    /// Taps "Add Money" in the Money header, which is on screen without scrolling.
+    func tapAddMoney(from testCase: BaseUITestCase) {
+        testCase.waitAndTap(addMoneyButton)
     }
 
-    /// Scrolls the "Withdraw Money" tile into view and taps it.
-    func tapWithdrawMoneyTile(from testCase: BaseUITestCase) {
-        testCase.scrollUpToAndTap(withdrawMoneyTile, in: scrollView)
+    /// Taps "Withdraw" in the Money header.
+    func tapWithdraw(from testCase: BaseUITestCase) {
+        testCase.waitAndTap(withdrawButton)
     }
 
     /// Opens the currencies screen from "N currencies", the screen the
@@ -113,8 +112,30 @@ struct WalletScreen {
         testCase.scrollUpToAndTap(createCurrencyTile, in: scrollView)
     }
 
+    /// Asserts the Currencies screen is showing, which is where a flow launched from
+    /// a currency card returns once it pops back to its root.
+    func assertCurrenciesScreenReached(_ message: String = "Expected the Currencies screen", timeout: TimeInterval = 30) {
+        XCTAssertTrue(app.navigationBars["Currencies"].waitForExistence(timeout: timeout), message)
+    }
+
+    /// Opens the currencies screen when it isn't showing. The cards live there, not on
+    /// Money, and "N currencies" only appears once the account holds more than one.
+    private func showCurrenciesDeck() {
+        if app.navigationBars["Currencies"].exists { return }
+        XCTAssertTrue(
+            currenciesButton.waitForExistence(timeout: 30),
+            "Expected \"N currencies\" on Money; the account must hold more than one currency"
+        )
+        currenciesButton.tap()
+        XCTAssertTrue(
+            app.navigationBars["Currencies"].waitForExistence(timeout: 10),
+            "Expected the Currencies screen after tapping N currencies"
+        )
+    }
+
     /// Opens the first non-USDF currency's info page.
     func selectFirstCurrency() {
+        showCurrenciesDeck()
         XCTAssertTrue(
             firstCurrencyRow.waitForExistence(timeout: 30),
             "Expected at least one currency in the Wallet"
@@ -129,6 +150,7 @@ struct WalletScreen {
     /// like every other card, so anything worth less is drawn on top of it and
     /// a centre tap opens that card instead.
     func selectUsdfCurrency() {
+        showCurrenciesDeck()
         XCTAssertTrue(
             usdfRow.waitForExistence(timeout: 30),
             "Expected the USDF card in the Wallet"
