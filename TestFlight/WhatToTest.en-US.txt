@@ -1,5 +1,21 @@
 What to test in this build
 
+New in this release — verify each end to end:
+• Groups and Money is on for everyone: create a group, invite people, and request or pay a group collection
+• Group collection payments fund one plan per tap and show Finishing Payment while they settle
+• Pay a request by USDC deposit or in a direct message when Apple Pay is off
+• Groups have public profile pages
+• Light mode
+• Chat rows show an unread count; the filter chips are gone and a DMs filter replaces Groups
+• Archived chats stay in sync with the server
+• Refreshed look: chat transcript and composer, tab bar, icons, buttons, text font, sheets and dialogs as trays, rebuilt swipe to send
+• Photos download when their message arrives; the attach menu lists Photos above Camera
+• Hardware keyboard: Return, Tab and Esc work in text fields
+• Access Key backup prompt, and the notification prompt no longer appears in onboarding
+• Add Money shows the Deposit USDC shortcut only when Coinbase is available
+• Large text sizes: text and controls scale correctly
+• Chat notifications and the app icon badge clear when you read or log out
+
 Baseline — always verify these core money flows:
 • Claim a Cash Link on an empty account, then buy a currency with the received balance
 • Add money to your balance (Phantom or Coinbase)
