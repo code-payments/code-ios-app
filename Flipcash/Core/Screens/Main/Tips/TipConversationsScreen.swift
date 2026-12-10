@@ -21,6 +21,9 @@ struct TipConversationsScreen: View {
     @Environment(ToastController.self) private var toasts
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTabBarOnSide = false
+    @Environment(\.shellStatusBarInset) private var statusBarInset
+    /// The screen's top safe area, the status bar's and the navigation bar's.
+    @State private var topSafeArea: CGFloat = 0
     @State private var notificationsCard = NotificationsCardModel()
     /// Set by the card's cadence driver, which runs whether or not the card's row is built.
     @State private var showsNotificationsCard = false
@@ -53,6 +56,8 @@ struct TipConversationsScreen: View {
         Background(color: .backgroundMain) {
             if nothingAtAll {
                 VStack(spacing: 0) {
+                    title
+                        .shellTitleOverlapsBar(barHeight: barHeight)
                     // No list to hold it, so the card sits above the empty state.
                     if showsNotificationsCard, !isSelecting {
                         NotificationsOffCard(model: notificationsCard)
@@ -134,6 +139,8 @@ struct TipConversationsScreen: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting)
+                    .reportsShellTitleShown(for: .chat)
                     // With the tab bar on a side edge nothing sits along the bottom, and the blur
                     // the search field adds there would otherwise linger after Search closes.
                     // `tabBarPlacement` still reads `.bottomBar` there, so this goes by which
@@ -167,13 +174,14 @@ struct TipConversationsScreen: View {
                     }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeArea = $0 }
         .modifier(NotificationsOffCardDriver(model: notificationsCard, isVisible: $showsNotificationsCard))
         .tray(item: $muteTarget) { target in
             MuteChatSheet(conversationIDs: target.ids, isPresented: isPickingMuteDuration)
         }
         .holdsAccessKeyBackupPrompt(whilePresenting: muteTarget != nil)
         // The title names the screen for VoiceOver and the back button. The bar draws it only for
-        // select mode's centred count: the shell has its own title in the leading slot.
+        // select mode's centred count: the shell's own title scrolls with the content.
         .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : "Groups")
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: isSelecting ? nil : .title)
@@ -192,7 +200,6 @@ struct TipConversationsScreen: View {
                         .accessibilityIdentifier("chat-select-done")
                 }
             } else {
-                ShellTabTitle(tab: .chat, title: "Groups", accessibilityIdentifier: "chat-list-title")
                 toolbarTrailingItems
             }
         }
@@ -255,6 +262,17 @@ struct TipConversationsScreen: View {
     }
 
     private var isSelecting: Bool { selection.isActive }
+
+    /// The navigation bar's height: the top safe area inside the stack less the status bar's.
+    private var barHeight: CGFloat { max(0, topSafeArea - statusBarInset) }
+
+    /// The shell's title, over the top of the content and scrolling with it. Select mode puts Done
+    /// in its place and the count in the bar, so it hides there, keeping its place so nothing under
+    /// it moves. `shellTitle` takes it out of the accessibility tree there.
+    private var title: some View {
+        ShellTabTitle(tab: .chat, title: "Groups", accessibilityIdentifier: "chat-list-title", barHeight: barHeight)
+            .opacity(isSelecting ? 0 : 1)
+    }
 
     /// The height of the iOS 26 system tab bar's pill, measured on a 402pt-wide iPhone.
     private static let tabBarPillHeight: CGFloat = 62

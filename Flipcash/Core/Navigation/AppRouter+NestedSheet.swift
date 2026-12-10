@@ -135,6 +135,7 @@ struct TipsSheetRoot: View {
                     }
                 }
         }
+        .measuresShellStatusBarInset()
         // A rejected blob is terminal and a reserved upload is signed against
         // one byte count, so dismissing mid-upload loses real work.
         .interactiveDismissDisabled(creationState.isUploading)
