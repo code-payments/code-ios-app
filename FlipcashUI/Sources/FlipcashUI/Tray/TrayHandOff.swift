@@ -24,7 +24,7 @@ struct TrayFlowFrame<Step: Hashable>: Equatable {
 }
 
 /// Moves a tray in a sheet on to the next queued tray: the outgoing tray stays on screen while its
-/// send runs or shows a failure, until a send succeeds or its X lets it go, then the sheet slides
+/// swipe send runs or shows a failure, until a send succeeds or its X lets it go, then the sheet slides
 /// off with it and back up with the next one.
 @MainActor @Observable
 final class TrayHandOff<Step: Hashable> {

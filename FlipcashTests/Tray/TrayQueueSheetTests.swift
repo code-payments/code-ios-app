@@ -78,15 +78,18 @@ struct TrayQueueSheetTests {
         try await host.present()
         let restingTop = try #require(host.top(of: "bob"))
 
+        let finished = CACurrentMediaTime()
         host.flow.finish { host.finishDismissals += 1 }
 
         var bobLowestOpacity: Float = 1
         var carolFirstOpacity: Float?
+        var carolShown: CFTimeInterval?
         var farthestMove: CGFloat = 0
         for frame in 0..<TrayQueueSheetHost.maxFrames {
             await host.nextFrame()
             let bob = host.top(of: "bob")
             let carol = host.top(of: "carol")
+            if carolShown == nil, carol != nil { carolShown = CACurrentMediaTime() }
             for top in [bob, carol].compactMap({ $0 }) {
                 farthestMove = max(farthestMove, abs(top - restingTop))
             }
@@ -99,6 +102,9 @@ struct TrayQueueSheetTests {
         }
         await host.settle()
 
+        let faded = try #require(carolShown) - finished
+        // Past the spring's duration, the fade's settling tail leaves a blank screen that ignores taps.
+        #expect(faded < TrayMotion.sheetHandOff.duration + 0.15, "bob's tray took \(faded) s to fade before carol's came in")
         #expect(farthestMove <= 1, "a tray moved \(farthestMove) pt instead of fading in place")
         #expect(bobLowestOpacity < 0.05, "bob's tray was still showing when carol's took its place")
         #expect(try #require(carolFirstOpacity, "carol's tray never presented") < 0.05, "carol's tray appeared at full strength instead of fading in")

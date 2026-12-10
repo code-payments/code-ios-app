@@ -174,10 +174,14 @@ final class TraySheetDriver {
     /// Reduce Motion's cycle: the card and its dim fade out in place, `swap` runs while they are
     /// clear, and both fade back in.
     private func fadeCycle(card: UIView, dims: [UIView], container: UIView, spring: ChatSpring, swap: () -> Void) async {
+        // Cut off at the spring's duration, as the slide is: the settling tail is all but invisible,
+        // and the screen ignores taps until the next tray comes in.
         await run {
-            card.layer.add(Self.fade(spring, from: card.layer.opacity, to: 0, holds: true), forKey: Self.fadeKey)
+            let fade = Self.fade(spring, from: card.layer.opacity, to: 0, holds: true)
+            card.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.fadeKey)
             for dim in dims {
-                dim.layer.add(Self.fade(spring, from: dim.layer.opacity, to: 0, holds: true), forKey: Self.dimKey)
+                let dimFade = Self.fade(spring, from: dim.layer.opacity, to: 0, holds: true)
+                dim.layer.add(Self.endingAtDuration(dimFade, spring), forKey: Self.dimKey)
             }
         }
         swap()
