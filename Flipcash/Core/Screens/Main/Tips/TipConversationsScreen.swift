@@ -1125,10 +1125,13 @@ struct TipConversationRow: View {
 }
 
 extension TipConversationRow: Equatable {
-    /// Rows are equal when they draw the same chat in the same select state. `onTap` is left out:
-    /// every caller's closure acts on `conversation` alone, so an older copy does the same thing.
+    /// Rows are equal when they draw the same chat in the same select state and search match.
+    /// `onTap` is left out: every caller's closure acts on `conversation` alone, so an older copy
+    /// does the same thing.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.conversation == rhs.conversation && lhs.selection == rhs.selection
+        lhs.conversation == rhs.conversation
+            && lhs.selection == rhs.selection
+            && lhs.searchMatch == rhs.searchMatch
     }
 }
 
