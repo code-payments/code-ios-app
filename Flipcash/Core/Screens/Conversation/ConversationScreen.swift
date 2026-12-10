@@ -255,7 +255,7 @@ struct ConversationScreen: View {
     }
 
     /// Who Request Money asks in this DM, when "$" opens the Request/Send sheet here; nil in a group,
-    /// a tip DM, or a DM that can't carry a request, where "$" does what it did before.
+    /// a contact DM, or a tip DM that can't carry a request, where "$" does what it did before.
     private var dmRequestAudience: PaymentRequestAudience? {
         guard let conversationID else { return nil }
         return PaymentRequestAudience.dm(in: conversationController.conversation(withID: conversationID), title: title)
@@ -757,7 +757,11 @@ struct ConversationScreen: View {
             paymentRequestDetails = PaymentRequestSelection(id: openRequest)
         }
         .fullScreenCover(item: $paymentRequestDetails) { selection in
-            PaymentRequestDetailsScreen(requestID: selection.id)
+            PaymentRequestDetailsScreen(requestID: selection.id, draftInChat: { chatID, text in
+                // Only into this chat, and only into an empty composer, as a stored draft would be.
+                guard chatID == conversationID else { return }
+                composer.restore(ChatDraft(text: text))
+            })
                 // The cover's own hold: the screen's presenter may disappear underneath it.
                 .holdsAccessKeyBackupPrompt()
         }
@@ -1865,8 +1869,8 @@ struct ConversationScreen: View {
         case .privateGroup:
             // Requesting needs no balance, so the give-cash gate waits for the Send choice.
             afterKeyboardLowered { isShowingMoneyActions = true }
-        case .contact where dmRequestAudience != nil:
-            // The same sheet in a DM that can carry a request; Send still runs the contact send.
+        case .tip where dmRequestAudience != nil:
+            // The same sheet in a tip DM that can carry a request; Send still runs the tip send.
             afterKeyboardLowered { isShowingMoneyActions = true }
         case .contact, .tip, .group:
             presentSendAmount(sendTarget)

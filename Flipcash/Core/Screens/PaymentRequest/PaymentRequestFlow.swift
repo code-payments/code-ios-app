@@ -11,7 +11,7 @@ import FlipcashCore
 
 // MARK: - Money actions -
 
-/// The sheet the send-cash button opens in a private group or an encrypting contact DM: request
+/// The sheet the send-cash button opens in a private group or an encrypting tip DM: request
 /// money, listed first, or send it. The row subtitles follow ``audience``.
 ///
 /// Two cards like the Add Money sheet's and nothing else, matching Android. Request Money comes
@@ -93,7 +93,7 @@ struct ActionCardRow: View {
 
 // MARK: - Flow -
 
-/// Request Money in a private group or a contact DM: a collection's amount keypad and a confirm.
+/// Request Money in a private group or a tip DM: a collection's amount keypad and a confirm.
 struct PaymentRequestFlow: View {
 
     @Environment(SessionContainer.self) private var sessionContainer

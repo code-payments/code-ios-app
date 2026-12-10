@@ -37,22 +37,29 @@ struct PaymentRequestDmCreateTests {
 
     // MARK: - T12: where the sheet shows -
 
-    @Test("T12: an encrypting contact DM gets the sheet, asking the counterpart by first name")
-    func encryptingContactDmGetsSheet() {
-        let audience = PaymentRequestAudience.dm(in: conversation(type: .contactDm), title: "Alice Smith")
+    @Test("T12: an encrypting tip DM gets the sheet, asking the counterpart by first name")
+    func encryptingTipDmGetsSheet() {
+        let audience = PaymentRequestAudience.dm(in: conversation(type: .tipDm), title: "Alice Smith")
 
         #expect(audience == .counterpart(firstName: "Alice"))
         #expect(audience?.kind == .dm)
     }
 
-    @Test("T12: no sheet in a DM with use_e2ee off, an unknown DM, the @flipcash DM, a tip DM or a group")
+    @Test("A counterpart with no name is asked by the first word of the fallback name")
+    func unnamedCounterpartUsesFallbackFirstWord() {
+        let audience = PaymentRequestAudience.dm(in: conversation(type: .tipDm), title: Conversation.fallbackCounterpartName)
+
+        #expect(audience == .counterpart(firstName: "Flipcash"))
+    }
+
+    @Test("T12: no sheet in a tip DM with use_e2ee off, a DM with no chat id, the @flipcash DM, a contact DM or a group")
     func otherChatsGetNoDmSheet() throws {
         let flipcash = try #require(E2eePolicy.flipcashUserID)
 
-        #expect(PaymentRequestAudience.dm(in: conversation(type: .contactDm, useE2Ee: false), title: "Alice") == nil)
+        #expect(PaymentRequestAudience.dm(in: conversation(type: .tipDm, useE2Ee: false), title: "Alice") == nil)
         #expect(PaymentRequestAudience.dm(in: nil, title: "Alice") == nil)
-        #expect(PaymentRequestAudience.dm(in: conversation(type: .contactDm, counterpart: flipcash), title: "Flipcash") == nil)
-        #expect(PaymentRequestAudience.dm(in: conversation(type: .tipDm), title: "Alice") == nil)
+        #expect(PaymentRequestAudience.dm(in: conversation(type: .tipDm, counterpart: flipcash), title: "Flipcash") == nil)
+        #expect(PaymentRequestAudience.dm(in: conversation(type: .contactDm), title: "Alice") == nil)
         #expect(PaymentRequestAudience.dm(in: conversation(type: .group), title: "Group") == nil)
         #expect(PaymentRequestAudience.dm(in: conversation(type: .group, isPrivate: true), title: "Group") == nil)
     }
@@ -121,5 +128,63 @@ struct PaymentRequestDmCreateTests {
         #expect(sentKind == .dm)
         #expect(sentChat == chat)
         #expect(request.kind == .dm)
+    }
+
+    // MARK: - T10: details -
+
+    private func dmRequest(kind: GroupPaymentRequest.Kind = .dm, paidCount: Int = 0) -> GroupPaymentRequest {
+        GroupPaymentRequest(
+            id: PaymentRequestID(data: Data([3])),
+            creator: me,
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            status: .open,
+            closedAt: nil,
+            version: 1,
+            kind: kind,
+            chatID: .test(2),
+            split: nil,
+            collection: PaymentRequestCreateViewModel.collection(asking: FiatAmount(value: 10, currency: .usd)),
+            payerSummary: .init(payerCount: 1, paidCount: paidCount, nativeAmountDue: 0, nativeAmountPaid: Double(paidCount) * 10)
+        )
+    }
+
+    private func details(_ request: GroupPaymentRequest, viewer: UserID, viewerHasPaid: Bool?) throws -> PaymentRequestDetailsContent {
+        try #require(PaymentRequestDetailsContent(
+            collection: request,
+            paidPayers: [],
+            viewerHasPaid: viewerHasPaid,
+            viewer: viewer,
+            copy: PaymentRequestCopy(displayCurrency: .usd, rates: [:]),
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            name: { _ in "Me Myself" }
+        ))
+    }
+
+    @Test("T10: the creator gets Close and no Pay; the unpaid counterpart gets Pay $10; a paid one gets no Pay")
+    func detailsPayAndClose() throws {
+        let asCreator = try details(dmRequest(), viewer: me, viewerHasPaid: false)
+        #expect(asCreator.amounts == "$10.00")
+        #expect(asCreator.requestedBy == "Requested by you")
+        #expect(asCreator.payTitle == nil)
+        #expect(asCreator.canClose)
+
+        let unpaid = try details(dmRequest(), viewer: alice, viewerHasPaid: false)
+        #expect(unpaid.requestedBy == "Requested by Me Myself")
+        #expect(unpaid.payTitle == "Pay $10")
+        #expect(!unpaid.canClose)
+
+        let paid = try details(dmRequest(paidCount: 1), viewer: alice, viewerHasPaid: true)
+        #expect(paid.payTitle == nil)
+
+        let group = try details(dmRequest(kind: .groupChat), viewer: alice, viewerHasPaid: false)
+        #expect(group.payTitle == "Pay $10.00")
+    }
+
+    // MARK: - Q11: Pay Another Way -
+
+    @Test("Q11: Pay Another Way on a DM request drafts into the DM itself; a group request opens a DM with the requester")
+    func payAnotherWayDraftsInTheDm() {
+        #expect(PayAnotherWay.draftChat(for: dmRequest()) == .test(2))
+        #expect(PayAnotherWay.draftChat(for: dmRequest(kind: .groupChat)) == nil)
     }
 }

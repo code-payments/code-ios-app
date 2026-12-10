@@ -128,4 +128,54 @@ struct DmPaymentRequestTests {
         #expect(applied.kind == .dm)
         #expect(applied.payerSummary == summary)
     }
+
+    // MARK: - T9: card and copy -
+
+    private let copy = PaymentRequestCopy(displayCurrency: .usd, rates: [:])
+
+    private func dmRequest(status: GroupPaymentRequest.Status = .open, paidCount: Int = 0, kind: GroupPaymentRequest.Kind = .dm) -> GroupPaymentRequest {
+        GroupPaymentRequest(
+            id: PaymentRequestID(data: requestID),
+            creator: creator,
+            createdAt: now.addingTimeInterval(-60),
+            status: status,
+            closedAt: status == .closed ? now : nil,
+            version: 1,
+            kind: kind,
+            chatID: chat,
+            split: nil,
+            collection: collection,
+            payerSummary: .init(payerCount: 1, paidCount: paidCount, nativeAmountDue: 0, nativeAmountPaid: Double(paidCount) * 10)
+        )
+    }
+
+    @Test("T9: a DM card reads the amount over Not paid yet, then Paid, then Closed once closed")
+    func dmCardStates() throws {
+        let unpaid = try #require(ChatPaymentRequestContent.Card(collection: dmRequest(), copy: copy, now: now))
+        #expect(unpaid.title == "$10")
+        #expect(unpaid.progressLine == "Not paid yet")
+        #expect(unpaid.statusLine == "")
+        #expect(unpaid.fraction == nil)
+
+        let paid = try #require(ChatPaymentRequestContent.Card(collection: dmRequest(paidCount: 1), copy: copy, now: now))
+        #expect(paid.title == "$10")
+        #expect(paid.progressLine == "Paid")
+        #expect(paid.statusLine == "")
+
+        let closed = try #require(ChatPaymentRequestContent.Card(collection: dmRequest(status: .closed, paidCount: 1), copy: copy, now: now))
+        #expect(closed.progressLine == "Paid")
+        #expect(closed.statusLine == "Closed")
+        #expect(closed.isEnded)
+    }
+
+    @Test("A DM request is named \"$10\" with a \"$10.00\" details header; a group collection keeps \"each\"")
+    func dmHeadlineAndDetailsHeader() {
+        #expect(copy.collectionHeadline(dmRequest()) == "$10")
+        #expect(copy.collectionDetailsAmounts(dmRequest()) == "$10.00")
+
+        let group = dmRequest(kind: .groupChat)
+        #expect(copy.collectionHeadline(group) == "$10 each")
+        #expect(copy.collectionProgress(group) == "$0 paid")
+        #expect(copy.collectionDetailsAmounts(group) == "$0 paid · $10.00 each")
+    }
 }

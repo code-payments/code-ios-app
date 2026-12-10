@@ -11,7 +11,7 @@ import FlipcashUI
 
 private let logger = Logger(label: "flipcash.payment-request-create")
 
-/// A new request in a private group or a contact DM: the amount, then the create call and the
+/// A new request in a private group or a tip DM: the amount, then the create call and the
 /// widget that puts it in the chat.
 @MainActor
 @Observable

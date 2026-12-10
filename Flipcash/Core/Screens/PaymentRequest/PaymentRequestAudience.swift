@@ -8,21 +8,22 @@
 import Foundation
 import FlipcashCore
 
-/// Who a new request asks to pay: the members of a private group, or the other member of a contact
-/// DM. It picks the create call's `kind` and the copy of the money-actions sheet and the Request flow.
+/// Who a new request asks to pay: the members of a private group, or the other member of a tip DM. It picks the create call's `kind` and the copy of the money-actions sheet and the Request flow.
 enum PaymentRequestAudience: Hashable {
     /// The members of a private group.
     case group
-    /// The other member of a contact DM, addressed by their first name.
+    /// The other member of a tip DM, addressed by their first name.
     case counterpart(firstName: String)
 
     /// The audience "$" asks in a DM, or nil when "$" should go straight to send. A DM gets the
-    /// Request/Send sheet only when it is a contact DM the server knows (`conversation` is loaded, so
-    /// the app holds its chat id) and the app encrypts it, since the request widget is only ever sent
-    /// sealed. A tip DM keeps the tip flow. `title` is the name the chat is shown under.
+    /// Request/Send sheet only when it is a tip DM the server knows (`conversation` is loaded, so the
+    /// app holds its chat id) and the app encrypts it, since the request widget is only ever sent
+    /// sealed. A contact DM keeps today's contact send. `title` is the name the chat is shown under;
+    /// with no name for the counterpart that is `Conversation.fallbackCounterpartName`, whose first
+    /// word is used.
     static func dm(in conversation: Conversation?, title: String) -> PaymentRequestAudience? {
         guard let conversation,
-              conversation.type == .contactDm,
+              conversation.type == .tipDm,
               E2eePolicy.shouldEncrypt(conversation) else { return nil }
         return .counterpart(firstName: firstName(of: title))
     }

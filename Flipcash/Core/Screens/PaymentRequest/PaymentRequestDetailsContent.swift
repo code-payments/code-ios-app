@@ -97,8 +97,9 @@ struct PaymentRequestDetailsContent: Hashable {
         }
     }
 
-    /// A collection put into words: no title, "<total paid> paid · <amount> each", "Closed" once
-    /// closed, a row for each paid payer newest first, and "Pay <amount>" while the viewer may pay.
+    /// A collection put into words: no title, "<total paid> paid · <amount> each" ("<amount>" in a
+    /// DM), "Closed" once closed, a row for each paid payer newest first, and "Pay <amount>" while the
+    /// viewer may pay ("Pay $10.00" in a group, "Pay $10" in a DM).
     /// `paidPayers` is `nil` until a page is read, and `viewerHasPaid` until a read of the request
     /// answers; Pay shows only once that read says the viewer hasn't paid. `nil` when the amount kind
     /// isn't one this build knows.
@@ -144,7 +145,11 @@ struct PaymentRequestDetailsContent: Hashable {
         emptyLine = paidPayers != nil && rows.isEmpty ? "No payments yet" : nil
 
         payableShare = nil
-        payTitle = isOpen && !isCreator && viewerHasPaid == false ? "Pay \(each.formatted())" : nil
+        let payAmount = switch request.kind {
+        case .groupChat: each.formatted()
+        case .dm:        each.formattedDroppingZeroFraction()
+        }
+        payTitle = isOpen && !isCreator && viewerHasPaid == false ? "Pay \(payAmount)" : nil
     }
 }
 

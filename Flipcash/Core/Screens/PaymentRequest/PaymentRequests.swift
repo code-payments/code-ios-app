@@ -220,11 +220,11 @@ final class PaymentRequests {
         return known.effectiveStatus(at: now) == .open ? .open : .ended
     }
 
-    /// A collection's "<amount> each", which names it on the chat list's "sent request for" line;
-    /// `nil` for a split.
+    /// A collection's "<amount> each", or a DM's "<amount>", which names it on the chat list's
+    /// "sent request for" line; `nil` for a split.
     func collectionSubject(of id: PaymentRequestID, copy: PaymentRequestCopy) -> String? {
         guard let request = requests[id], request.collection != nil, isDrawable(request) else { return nil }
-        return copy.collectionEach(request)
+        return copy.collectionHeadline(request)
     }
 
     /// Whether this build draws `request`: a split or a collection. Anything else draws as
