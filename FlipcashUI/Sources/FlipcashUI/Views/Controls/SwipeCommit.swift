@@ -29,6 +29,8 @@ final class SwipeCommit {
     private(set) var isWashed = false
     /// Bumped by each failed send, which plays the shake, the error haptic and the announcement.
     private(set) var failures = 0
+    /// Whether the last send that ran to an outcome failed.
+    private(set) var lastSendFailed = false
 
     /// Whether a send is under way, from the commit until the check clears.
     var isInFlight: Bool {
@@ -38,12 +40,13 @@ final class SwipeCommit {
         }
     }
 
-    /// Whether the send's action is running; false once it returns, while the check shows and the
-    /// completion runs.
-    var isActionRunning: Bool {
+    /// Whether the send holds its tray in place: while its action runs, and from a failure until a
+    /// send succeeds; false once a send succeeds, so its completion can move the tray on.
+    var holdsTray: Bool {
         switch phase {
-        case .loading: true
-        case .normal, .success, .failure: false
+        case .loading, .failure: true
+        case .success: false
+        case .normal: lastSendFailed
         }
     }
 
@@ -86,6 +89,7 @@ final class SwipeCommit {
 
         switch outcome {
         case .success:
+            lastSendFailed = false
             phase = .success
             do {
                 try await sleep(SwipeMetrics.successHold)
@@ -101,6 +105,7 @@ final class SwipeCommit {
                 return
             }
             failures += 1
+            lastSendFailed = true
             isWashed = true
             if retries {
                 phase = .normal

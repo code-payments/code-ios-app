@@ -344,7 +344,7 @@ private struct TrayQueueInvite: View {
                 }
             }
             // Stands in for the swipe's commit, which a hosted test can't drag.
-            .preference(key: SwipeControlActionRunningKey.self, value: send.isRunning)
+            .preference(key: SwipeControlHoldsTrayKey.self, value: send.isRunning)
         }
     }
 }
@@ -420,7 +420,8 @@ final class TrayQueueProbeView: UIView {}
 
 // MARK: - Send
 
-/// A send the test starts and finishes by hand, reported the way a swipe reports its running action.
+/// A send the test starts and finishes by hand, reported the way a swipe reports a send that holds
+/// its tray.
 @MainActor @Observable
 final class TrayQueueSend {
     var isRunning = false

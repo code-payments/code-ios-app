@@ -89,22 +89,37 @@ struct SwipeCommitTests {
         #expect(!commit.isInFlight)
     }
 
-    @Test("The action counts as running only until it returns, so its completion can move the tray on")
-    func actionRunningEndsBeforeCompletion() async {
+    @Test("A send holds its tray only until its action returns, so its completion can move the tray on")
+    func holdEndsBeforeCompletion() async {
         let recorder = Recorder()
         let commit = recorder.makeCommit()
-        var runningDuringAction = false
-        var runningDuringCompletion = true
+        var heldDuringAction = false
+        var heldDuringCompletion = true
 
         await commit.send(
             retries: false,
-            action: { runningDuringAction = commit.isActionRunning },
-            completion: { runningDuringCompletion = commit.isActionRunning }
+            action: { heldDuringAction = commit.holdsTray },
+            completion: { heldDuringCompletion = commit.holdsTray }
         )
 
-        #expect(runningDuringAction)
-        #expect(!runningDuringCompletion)
-        #expect(!commit.isActionRunning)
+        #expect(heldDuringAction)
+        #expect(!heldDuringCompletion)
+        #expect(!commit.holdsTray)
+    }
+
+    @Test("A failed send holds its tray until a send succeeds", arguments: [true, false])
+    func failureHoldsTrayUntilSuccess(retries: Bool) async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+        var heldDuringCompletion = true
+
+        await commit.send(retries: retries, action: { throw SwipeControlFailure() }, completion: nil)
+        #expect(commit.phase == .normal)
+        #expect(commit.holdsTray)
+
+        await commit.send(retries: retries, action: {}, completion: { heldDuringCompletion = commit.holdsTray })
+        #expect(!heldDuringCompletion)
+        #expect(!commit.holdsTray)
     }
 
     @Test("With a retry, a failed send returns the thumb to rest under the retry title")

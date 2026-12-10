@@ -33,8 +33,8 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
     @State private var title: String?
     @State private var isSending = false
-    /// Whether a swipe's action is running, which holds a hand-off to a queued tray.
-    @State private var isActionRunning = false
+    /// Whether a swipe's send is running or failed, which holds a hand-off to a queued tray.
+    @State private var isHeldBySend = false
     @State private var handOff: TrayHandOff<Step>
     /// Set while a tray that just took the old one's place resizes, so a tap meant for the old one
     /// can't land on the new one.
@@ -124,10 +124,10 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         .environment(\.traySendInFlight, isSending)
         .onPreferenceChange(TrayTitleKey.self) { title = $0 }
         .onPreferenceChange(SwipeControlInFlightKey.self) { isSending = $0 }
-        .onPreferenceChange(SwipeControlActionRunningKey.self) { isActionRunning = $0 }
+        .onPreferenceChange(SwipeControlHoldsTrayKey.self) { isHeldBySend = $0 }
         .onChange(of: flow.generation) { handOffIfQueued() }
-        .onChange(of: isActionRunning) {
-            handOff.isSendActionRunning = isActionRunning
+        .onChange(of: isHeldBySend) {
+            handOff.isHeldBySend = isHeldBySend
             handOffIfQueued()
         }
         .task(id: shown.generation) { await settleAfterSwap() }
@@ -186,9 +186,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         let isVisible = shown.canGoBack || isDismissable
         return ZStack {
             TrayCloseButton(accessibilityLabel: shown.canGoBack ? "Back" : "Close") {
-                // An outgoing tray's X closes only itself, never the queued tray behind it.
-                guard shown.generation == flow.generation else { return }
-                flow.close { dismiss() }
+                handOff.close(flow, cycle: cycle, reduceMotion: reduceMotion) { dismiss() }
             }
             .opacity(isVisible ? (isSending ? TrayMetrics.closeSendingOpacity : 1) : 0)
             .disabled(isSending)

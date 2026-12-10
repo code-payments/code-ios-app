@@ -23,19 +23,22 @@ struct TrayFlowFrame<Step: Hashable>: Equatable {
     var canGoBack: Bool { path.count > 1 }
 }
 
-/// Moves a tray in a sheet on to the next queued tray: the outgoing tray stays on screen until its
-/// send action ends, then the sheet slides off with it and back up with the next one.
+/// Moves a tray in a sheet on to the next queued tray: the outgoing tray stays on screen while its
+/// send runs or shows a failure, until a send succeeds or its X lets it go, then the sheet slides
+/// off with it and back up with the next one.
 @MainActor @Observable
 final class TrayHandOff<Step: Hashable> {
 
     /// The generation of the tray on screen; behind the flow's while a hand-off waits or runs.
     private(set) var presentedGeneration: Int
-    /// Whether the presented tray's send action is running, which holds a hand-off back.
-    var isSendActionRunning = false
+    /// Whether the presented tray's send is running or failed, which holds a hand-off back.
+    var isHeldBySend = false
     /// Whether the sheet is sliding off, swapping or sliding back up.
     private(set) var isCycling = false
 
     @ObservationIgnored private var lastPresented: TrayFlowFrame<Step>
+    /// Set when the X closes a tray its send holds, so the hand-off goes ahead regardless.
+    @ObservationIgnored private var isHoldReleased = false
 
     init(flow: TrayFlow<Step>) {
         presentedGeneration = flow.generation
@@ -50,11 +53,11 @@ final class TrayHandOff<Step: Hashable> {
         return lastPresented
     }
 
-    /// Starts a hand-off to the flow's tray once no send action runs and no hand-off is under way,
-    /// fading in place rather than sliding with `reduceMotion`; a call that finds either waits for
-    /// the next one.
+    /// Starts a hand-off to the flow's tray once no send holds the presented tray and no hand-off is
+    /// under way, fading in place rather than sliding with `reduceMotion`; a call that finds either
+    /// waits for the next one.
     func advance(_ flow: TrayFlow<Step>, cycle: TraySheetCycle, reduceMotion: Bool) {
-        guard !isCycling, !isSendActionRunning, flow.generation != presentedGeneration else { return }
+        guard !isCycling, isHoldReleased || !isHeldBySend, flow.generation != presentedGeneration else { return }
         isCycling = true
         Task { [weak self, weak flow] in
             await cycle.run(reduceMotion: reduceMotion) {
@@ -64,12 +67,30 @@ final class TrayHandOff<Step: Hashable> {
                 withTransaction(transaction) {
                     self.presentedGeneration = flow.generation
                 }
+                self.isHoldReleased = false
             }
             guard let self else { return }
             isCycling = false
             AccessibilityNotification.ScreenChanged(nil).post()
             // The flow may have moved on again while the sheet was down.
             if let flow { advance(flow, cycle: cycle, reduceMotion: reduceMotion) }
+        }
+    }
+
+    /// Does what the presented tray's X does: closes it through the flow, or, when a send holds it
+    /// after the flow has moved on, lets it go to the flow's tray without closing that one. Does
+    /// nothing while a hand-off runs. Outside a sheet, the flow's tray is the presented one.
+    func close(_ flow: TrayFlow<Step>, cycle: TraySheetCycle?, reduceMotion: Bool, dismiss: () -> Void) {
+        guard let cycle else {
+            flow.close(dismiss: dismiss)
+            return
+        }
+        guard !isCycling else { return }
+        if flow.generation == presentedGeneration {
+            flow.close(dismiss: dismiss)
+        } else {
+            isHoldReleased = true
+            advance(flow, cycle: cycle, reduceMotion: reduceMotion)
         }
     }
 }

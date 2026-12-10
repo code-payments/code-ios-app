@@ -64,9 +64,10 @@ public final class TrayFlow<Step: Hashable> {
         upcoming.append(root)
     }
 
-    /// Replaces the whole tray with a new one at `root`; a sheet hands off to it once any running
-    /// send action returns. The outgoing tray leaves with that send's result showing, and its
-    /// completion, which would close the new tray, never runs.
+    /// Replaces the whole tray with a new one at `root`; a sheet hands off to it once the outgoing
+    /// tray's send is neither running nor showing a failure, or once its X lets it go. The outgoing
+    /// tray leaves with a sent check showing, and its completion, which would close the new tray,
+    /// never runs.
     public func replace(with root: Step) {
         direction = .forward
         generation += 1
