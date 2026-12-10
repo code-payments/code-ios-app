@@ -53,8 +53,10 @@ struct GroupCardScreen: View {
 
     let card: Card
 
-    /// Called by Close. The presenter animates the card away with ``fade``.
+    /// Called by Close.
     let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var geometry: GroupQRGeometry?
     @State private var isShowingDownloadOptions = false
@@ -170,7 +172,12 @@ struct GroupCardScreen: View {
                 .accessibilityIdentifier("group-card-title")
 
             if let geometry {
-                GroupQRTile(geometry: geometry)
+                let qrColors = GroupQRTile.colors(for: colorScheme)
+                GroupQRTile(
+                    geometry: geometry,
+                    tileColor: qrColors.tile,
+                    moduleColor: qrColors.module
+                )
                     .frame(width: width * Self.tileFraction, height: width * Self.tileFraction)
                     .padding(.top, width * Self.tileGapFraction)
                     .accessibilityHidden(false)
@@ -185,7 +192,7 @@ struct GroupCardScreen: View {
         .padding(.top, width * Self.contentTopFraction)
         .padding(.bottom, width * Self.bottomInsetFraction)
         .frame(width: width)
-        .darkCardGround(tintOpacity: 0.36)
+        .modifier(GroupCardGround())
         .clipShape(RoundedRectangle(cornerRadius: width * 0.08, style: .continuous))
         .overlay(alignment: .top) {
             avatar
@@ -228,9 +235,8 @@ struct GroupCardScreen: View {
         }
     }
 
-    /// The group's picture, or its initial, centred on the card's top edge and ringed in the dark
-    /// page the card was drawn on, so it reads as cut out of the card. Pinned dark with the card,
-    /// which stays dark in either appearance.
+    /// The group's picture, or its initial, centred on the card's top edge and ringed in the screen
+    /// background so it reads as cut out of the card in both appearances.
     private var avatar: some View {
         let ring = cardWidth * Self.avatarRingFraction
         return ContactAvatarView(
@@ -242,7 +248,6 @@ struct GroupCardScreen: View {
         )
         .padding(ring)
         .background(Color.backgroundMain, in: Circle())
-        .environment(\.colorScheme, .dark)
     }
 
     // MARK: - Download -
@@ -322,5 +327,21 @@ extension GroupCardScreen.Card {
             memberCount: conversation?.rosterSummary.memberCount ?? 0,
             link: link
         )
+    }
+}
+
+/// The group card's surface: soft light grey in light mode, dark card ground in dark mode.
+private struct GroupCardGround: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        switch colorScheme {
+        case .light:
+            content.background(Color.backgroundSecondary)
+        case .dark:
+            content.darkCardGround(tintOpacity: 0.36)
+        @unknown default:
+            content.darkCardGround(tintOpacity: 0.36)
+        }
     }
 }

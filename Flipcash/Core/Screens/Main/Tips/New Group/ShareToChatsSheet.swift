@@ -274,11 +274,13 @@ struct ShareToChatsSheet: View {
                     withAnimation(ProfileCardScreen.fade) { isShowingCard = false }
                 }
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
-            } else if isShowingGroupCard, let groupCard {
+            }
+        }
+        .fullScreenCover(isPresented: $isShowingGroupCard) {
+            if let groupCard {
                 GroupCardScreen(card: groupCard) {
-                    withAnimation(GroupCardScreen.fade) { isShowingGroupCard = false }
+                    isShowingGroupCard = false
                 }
-                .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
         }
         .presentationBackground(Color.backgroundMain)
@@ -292,8 +294,7 @@ struct ShareToChatsSheet: View {
         }
     }
 
-    /// A group's sheet: title bar, the link, its line and the tiles, fitted to their height. The
-    /// card is full height, so the sheet opens to large while it shows.
+    /// A group's sheet: title bar, the link, its line and the tiles, fitted to their height.
     private var groupContent: some View {
         VStack(spacing: 0) {
             header
@@ -309,7 +310,7 @@ struct ShareToChatsSheet: View {
         .onGeometryChange(for: CGFloat.self, of: \.size.height) { fittedHeight = $0 }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .presentationDetents(
-            [isShowingGroupCard || fittedHeight == 0 ? .large : .height(fittedHeight)]
+            [fittedHeight == 0 ? .large : .height(fittedHeight)]
         )
     }
 
@@ -468,10 +469,8 @@ struct ShareToChatsSheet: View {
     private var groupCardTile: some View {
         if Self.showsGroupCardTile(for: subject) {
             ShareTile(title: "QR Code") {
-                Image.icon(HomeTab.scan.icon(isSelected: false))
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
+                Image(systemName: "qrcode")
+                    .font(.system(size: 22, weight: .regular))
             } action: {
                 isMessageFocused = false
                 isShowingGroupCard = true
