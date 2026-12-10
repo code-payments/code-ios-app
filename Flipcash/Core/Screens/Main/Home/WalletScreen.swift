@@ -511,10 +511,24 @@ private struct WalletScreenContent: View {
     }
 }
 
-/// The account's photo as the Money tab's bar draws it, where Groups draws Add.
+/// The account's photo as the Money tab's bar draws it, where Groups draws Add: a ring in
+/// `Color.badgeFocus`, a small gap, then the photo, so it matches Add's 44pt footprint and reads
+/// as a control.
 struct ShellProfileAvatar: View {
 
     @Environment(SessionContainer.self) private var sessionContainer
+
+    /// Outer diameter, matching `NewChatButton.blueGlyph`'s 44pt toolbar slot.
+    static let outerSize: CGFloat = 44
+
+    /// Ring thickness around the avatar.
+    static let ringWidth: CGFloat = 2
+
+    /// Clear gap between the accent ring and the photo.
+    static let ringGap: CGFloat = 2
+
+    /// Inner photo diameter after the ring and gap on both sides (36pt).
+    static let photoSize: CGFloat = outerSize - 2 * (ringWidth + ringGap)
 
     var body: some View {
         let session = sessionContainer.session
@@ -523,7 +537,12 @@ struct ShellProfileAvatar: View {
             displayName: session.profile?.displayName ?? "",
             imageData: sessionContainer.profileAvatars.data(for: session.userID),
             blurhash: session.profile?.profilePicture?.thumbnailBlurhash,
-            size: 44
+            size: Self.photoSize
         )
+        .padding(Self.ringWidth + Self.ringGap)
+        .overlay {
+            Circle().strokeBorder(Color.badgeFocus, lineWidth: Self.ringWidth)
+        }
+        .frame(width: Self.outerSize, height: Self.outerSize)
     }
 }

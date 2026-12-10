@@ -883,10 +883,11 @@ struct NewChatButton: View {
     }
 
     /// The button's face, which the Money tab's bar also draws while it fades in over Groups.
+    /// Always white on the blue fill regardless of appearance.
     static var glyph: some View {
         Image.icon(.plusLarge)
             .iconSize(24)
-            .foregroundStyle(Color.textMain)
+            .foregroundStyle(.white)
     }
 }
 

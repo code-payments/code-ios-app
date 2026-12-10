@@ -1563,7 +1563,7 @@ private struct ComposerCashButton: View {
         Button(action: action) {
             Text(symbol)
                 .font(.appTextXL)
-                .foregroundStyle(Color.textMain)
+                .foregroundStyle(.white)
                 .frame(width: BarMetrics.contentHeight, height: BarMetrics.contentHeight)
                 // Over the bar's glass, so the bud still rides out of the field beneath it.
                 .background {
