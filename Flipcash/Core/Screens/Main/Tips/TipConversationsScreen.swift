@@ -21,6 +21,9 @@ struct TipConversationsScreen: View {
     @Environment(ToastController.self) private var toasts
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTabBarOnSide = false
+    @Environment(\.shellStatusBarInset) private var statusBarInset
+    /// The screen's top safe area, the status bar's and the navigation bar's.
+    @State private var topSafeArea: CGFloat = 0
     @State private var notificationsCard = NotificationsCardModel()
     /// Set by the card's cadence driver, which runs whether or not the card is shown.
     @State private var showsNotificationsCard = false
@@ -72,6 +75,8 @@ struct TipConversationsScreen: View {
         Background(color: .backgroundMain) {
             if nothingAtAll {
                 VStack(spacing: 0) {
+                    title
+                        .shellTitleOverlapsBar(barHeight: barHeight)
                     // No list to hold it, so the card sits above the empty state.
                     if showsNotificationsCard, !isSelecting {
                         NotificationsOffCard(model: notificationsCard)
@@ -202,6 +207,10 @@ struct TipConversationsScreen: View {
                         } action: { _, scrolled in
                             headerScroll.scrolled = scrolled
                         }
+                        // On the list's own top edge, inside the padding below, so the title starts in the bar's
+                        // band and not above the screen once the list ignores the top safe area.
+                        .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting || searchChrome.hidesHeaderItems)
+                        .reportsShellTitleShown(for: .chat)
                         // From `searchChrome` rather than the live inset, which a bar hide changes in one pass mid-slide.
                         .padding(.top, showsSearchButton ? 0 : (searchChrome.topInset ?? 0) - searchLift)
                         // `List` keeps the rows in place when a row arrives above them, which would leave the card
@@ -287,13 +296,14 @@ struct TipConversationsScreen: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeArea = $0 }
         .modifier(NotificationsOffCardDriver(model: notificationsCard, isVisible: $showsNotificationsCard))
         .tray(item: $muteTarget) { target in
             MuteChatSheet(conversationIDs: target.ids, isPresented: isPickingMuteDuration)
         }
         .holdsAccessKeyBackupPrompt(whilePresenting: muteTarget != nil)
         // The title names the screen for VoiceOver and the back button. The bar draws it only for
-        // select mode's centred count: the shell has its own title in the leading slot.
+        // select mode's centred count: the shell's own title scrolls with the content.
         .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : "Groups")
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: isSelecting ? nil : .title)
@@ -334,15 +344,6 @@ struct TipConversationsScreen: View {
                         .accessibilityIdentifier("chat-select-done")
                 }
             } else {
-                // Kept while searching and faded out rather than slid, so the leaving bar never
-                // carries them over the status bar.
-                ShellTabTitle(
-                    tab: .chat,
-                    title: "Groups",
-                    accessibilityIdentifier: "chat-list-title",
-                    isHidden: searchChrome.hidesHeaderItems,
-                    hidingAnimation: headerFade
-                )
                 toolbarTrailingItems
             }
         }
@@ -405,6 +406,25 @@ struct TipConversationsScreen: View {
     }
 
     private var isSelecting: Bool { selection.isActive }
+
+    /// The navigation bar's height: the top safe area inside the stack less the status bar's.
+    private var barHeight: CGFloat { max(0, topSafeArea - statusBarInset) }
+
+    /// The shell's title, over the top of the content and scrolling with it. Select mode puts Done
+    /// in its place and the count in the bar, so it hides there, keeping its place so nothing under
+    /// it moves. A search fades it out rather than sliding it, so the leaving bar never carries it
+    /// over the status bar. `shellTitle` takes it out of the accessibility tree in both.
+    private var title: some View {
+        ShellTabTitle(
+            tab: .chat,
+            title: "Groups",
+            accessibilityIdentifier: "chat-list-title",
+            barHeight: barHeight,
+            isHidden: searchChrome.hidesHeaderItems,
+            hidingAnimation: headerFade
+        )
+        .opacity(isSelecting ? 0 : 1)
+    }
 
     /// Whether the card's row is in the list: off for select mode, once a search has shown results,
     /// and whenever the cadence hides it.
