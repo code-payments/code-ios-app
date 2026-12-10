@@ -13,13 +13,16 @@ struct TrayFlowFrame<Step: Hashable>: Equatable {
     let path: [Step]
     let direction: TrayFlow<Step>.Direction
 
+    /// Captures the flow as it is now.
     init(_ flow: TrayFlow<Step>) {
         generation = flow.generation
         path = flow.path
         direction = flow.direction
     }
 
+    /// The step on top of the path.
     var current: Step { path[path.count - 1] }
+    /// Whether there is a step to go back to.
     var canGoBack: Bool { path.count > 1 }
 }
 
@@ -40,6 +43,7 @@ final class TrayHandOff<Step: Hashable> {
     /// Set when the X closes a tray its send holds, so the hand-off goes ahead regardless.
     @ObservationIgnored private var isHoldReleased = false
 
+    /// Starts with the flow's tray as the presented one.
     init(flow: TrayFlow<Step>) {
         presentedGeneration = flow.generation
         lastPresented = TrayFlowFrame(flow)
@@ -77,10 +81,7 @@ final class TrayHandOff<Step: Hashable> {
         }
     }
 
-    /// Does what the presented tray's X does: closes it through the flow, letting a send's hold go
-    /// when that moves it on to the next tray, or, when a send holds it after the flow has moved
-    /// on, lets it go to the flow's tray without closing that one. Does
-    /// nothing while a hand-off runs. Outside a sheet, the flow's tray is the presented one.
+    /// Does what the presented tray's X does, moving a tray its send holds on to the next queued one.
     func close(_ flow: TrayFlow<Step>, cycle: TraySheetCycle?, reduceMotion: Bool, dismiss: () -> Void) {
         guard let cycle else {
             flow.close(dismiss: dismiss)
@@ -107,6 +108,7 @@ final class TraySheetCycle {
     /// incoming tray reads as at rest.
     private(set) var isRunning = false
 
+    /// The sheet the cycle slides; without one, a cycle swaps in place.
     @ObservationIgnored weak var driver: TraySheetDriver?
 
     /// Slides the sheet off as a dismiss does, runs `swap` while it is hidden, then slides it back

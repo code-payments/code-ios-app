@@ -21,4 +21,11 @@ struct TrayMotionTests {
         #expect(abs(spring.stiffness - systemStiffnessPerMass) < 1)
         #expect(spring.dampingRatio == 1)
     }
+
+    @Test("The outgoing tray slides off before its swipe's success hold would run its completion")
+    @MainActor
+    func handOffBeatsSwipeSuccessHold() {
+        // The swap tears down the outgoing swipe, cancelling a completion that would close the new tray.
+        #expect(TrayMotion.sheetHandOff.duration < SwipeMetrics.successHold)
+    }
 }

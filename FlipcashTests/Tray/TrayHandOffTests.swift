@@ -78,8 +78,10 @@ struct TrayHandOffTests {
         #expect(dismissals == 0)
     }
 
-    @Test("The X going back a step on a held tray doesn't let it go")
-    func backingUpHeldTrayKeepsHold() async {
+    // In the app, the back step also drops the failed step's swipe and with it the hold; this pins
+    // only that the X itself releases a hold just when it moves the sheet to another tray.
+    @Test("The X going back a step doesn't release a hold by itself")
+    func backStepDoesNotReleaseHold() async {
         let flow = TrayFlow(root: "bob", then: ["carol"])
         let handOff = TrayHandOff(flow: flow)
         let cycle = TraySheetCycle()
