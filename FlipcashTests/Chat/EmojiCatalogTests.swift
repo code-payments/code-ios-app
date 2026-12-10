@@ -7,7 +7,9 @@
 
 import Testing
 import Foundation
+import os
 import FlipcashUI
+@testable import Flipcash
 
 @Suite("Emoji catalog")
 struct EmojiCatalogTests {
@@ -54,6 +56,34 @@ struct EmojiCatalogTests {
     private func entry(_ emoji: String, version: String) throws -> EmojiCatalogEntry {
         let json = #"{"emoji":"\#(emoji)","name":"x","category":"Smileys & People","version":"\#(version)","skinTone":false,"keywords":[]}"#
         return try JSONDecoder().decode(EmojiCatalogEntry.self, from: Data(json.utf8))
+    }
+
+    @MainActor
+    @Test("ReactionEmojiCache loads and filters the first category once across opens")
+    func reactionEmojiCacheWarmsOnce() async {
+        let loadCount = OSAllocatedUnfairLock(initialState: 0)
+        let contents = EmojiCatalogContents(
+            categories: ["Smileys", "Animals"],
+            emoji: [
+                EmojiCatalogEntry(emoji: "😀", name: "grin", category: "Smileys", version: "1.0", skinTone: false, keywords: []),
+                EmojiCatalogEntry(emoji: "🫩", name: "undrawable", category: "Smileys", version: "16.0", skinTone: false, keywords: []),
+                EmojiCatalogEntry(emoji: "🐶", name: "dog", category: "Animals", version: "1.0", skinTone: false, keywords: []),
+            ]
+        )
+        let cache = ReactionEmojiCache(
+            loadCatalog: {
+                loadCount.withLock { $0 += 1 }
+                return contents
+            },
+            loadUndrawable: { _ in ["🫩"] }
+        )
+
+        await cache.warmIfNeeded()
+        await cache.warmIfNeeded()
+
+        #expect(loadCount.withLock { $0 } == 1)
+        #expect(cache.undrawable == ["🫩"])
+        #expect(cache.stripCatalog == ["😀"])
     }
 }
 

@@ -30,25 +30,28 @@ final class ChatDraftStore {
 
     /// A stored draft and when it was last written. `savedAt` is kept for a future draft indicator
     /// in the conversation list; nothing reads it yet.
-    private struct Row: Codable {
+    private nonisolated struct Row: Codable, Sendable {
         var draft: ChatDraft
         var savedAt: Date
     }
 
-    private struct File: Codable {
+    private nonisolated struct File: Codable, Sendable {
         var version: Int
         var drafts: [String: Row]
     }
 
-    private static let version = 1
+    private nonisolated static let version = 1
 
     /// Long enough to keep a write off the keystroke path, short enough that an unclean kill
     /// between two keystrokes loses at most a word.
     private static let debounce = Duration.milliseconds(300)
 
     @ObservationIgnored private let url: URL
+    @ObservationIgnored private let writeQueue = DispatchQueue(label: "flipcash.chat-draft-store", qos: .utility)
     @ObservationIgnored private var rows: [String: Row]
+    @ObservationIgnored private var isDirty = false
     @ObservationIgnored private var pendingWrite: Task<Void, Never>?
+    @ObservationIgnored private let lastWrite = LastWrite()
 
     /// Loads the session's drafts. A file that cannot be read is treated as no drafts: the words are
     /// gone either way, and refusing to start the session over them would be worse.
@@ -78,22 +81,30 @@ final class ChatDraftStore {
             remove(for: conversationID)
             return
         }
-        rows[Self.key(conversationID)] = Row(draft: draft, savedAt: .now)
+        let key = Self.key(conversationID)
+        guard rows[key]?.draft != draft else { return }
+        rows[key] = Row(draft: draft, savedAt: .now)
+        isDirty = true
         scheduleWrite()
     }
 
     /// Drops a chat's draft — sending it, leaving the chat, or blocking the person.
     func remove(for conversationID: ConversationID) {
         guard rows.removeValue(forKey: Self.key(conversationID)) != nil else { return }
+        isDirty = true
         scheduleWrite()
     }
 
-    /// Writes now rather than on the debounce — the screen going away, and the app backgrounding,
-    /// since neither guarantees a later callback runs before the process dies.
-    func flush() {
+    /// Writes pending changes now instead of on the debounce, and with `wait` blocks until they land and retries a failed earlier write.
+    func flush(wait: Bool = true) {
         pendingWrite?.cancel()
         pendingWrite = nil
-        write()
+        if wait, !isDirty {
+            let lastWrite = lastWrite
+            guard writeQueue.sync(execute: { lastWrite.failed }) else { return }
+            isDirty = true
+        }
+        write(wait: wait)
     }
 
     private func scheduleWrite() {
@@ -102,17 +113,40 @@ final class ChatDraftStore {
             try? await Task.sleep(for: Self.debounce)
             guard !Task.isCancelled, let self else { return }
             self.pendingWrite = nil
-            self.write()
+            self.write(wait: false)
         }
     }
 
-    private func write() {
-        do {
-            let data = try JSONEncoder().encode(File(version: Self.version, drafts: rows))
-            try data.write(to: url, options: .atomic)
-        } catch {
-            ErrorReporting.captureError(error, reason: "Failed to write chat drafts")
+    private func write(wait: Bool) {
+        guard isDirty else { return }
+        isDirty = false
+        let snapshot = File(version: Self.version, drafts: rows)
+        let destination = url
+        let lastWrite = lastWrite
+        let work: @Sendable () -> Void = { lastWrite.failed = !Self.persist(snapshot, to: destination) }
+        if wait {
+            writeQueue.sync(execute: work)
+        } else {
+            writeQueue.async(execute: work)
         }
+    }
+
+    private nonisolated static func persist(_ file: File, to url: URL) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(file)
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            Task { @MainActor in
+                ErrorReporting.captureError(error, reason: "Failed to write chat drafts")
+            }
+            return false
+        }
+    }
+
+    /// Whether the newest write failed; read and written only on `writeQueue`.
+    private nonisolated final class LastWrite: @unchecked Sendable {
+        var failed = false
     }
 
     /// Base64 of the id's own bytes rather than `base64URLEncoded`, whose decoder takes only the

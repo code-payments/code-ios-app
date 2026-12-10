@@ -8,6 +8,7 @@
 import Testing
 import UIKit
 import Kingfisher
+import FlipcashCore
 @testable import FlipcashUI
 @testable import Flipcash
 
@@ -68,6 +69,23 @@ struct LogoutChatMediaTests {
         for (name, cache, request) in seeded {
             #expect(cache.cachedResponse(for: request) == nil, "\(name)")
         }
+    }
+
+    @Test("Logging out empties the transcript row height cache")
+    func logoutEmptiesRowHeightCache() {
+        let key = ChatRowHeightCache.Key(
+            item: .message(ChatMessage(id: "logout-\(UUID().uuidString)", text: "hi", sender: .other)),
+            width: 390,
+            contentSize: .large
+        )
+        ChatRowHeightCache.shared.store(48, for: key)
+
+        let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+        defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
+
+        SessionAuthenticator(container: .mock).logout()
+
+        #expect(ChatRowHeightCache.shared.height(for: key) == nil)
     }
 
     @Test("Logging out clears the developer's Coinbase override")

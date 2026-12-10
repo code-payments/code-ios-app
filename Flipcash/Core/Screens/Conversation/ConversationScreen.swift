@@ -63,11 +63,12 @@ struct ConversationScreen: View {
     /// The chat's keyboard, handed to the received-bill flow while this screen is up.
     @State private var keyboardHandle = ChatKeyboardHandle()
     @State private var didOpenRequest = false
-    /// The chat whose opening load has landed, for a coordinator built after it.
-    @State private var loadedConversationID: ConversationID?
-    /// The chat whose stored draft has been put back, which is also what permits saving: an empty
-    /// composer must not delete a stored draft in the frame before the restore runs.
-    @State private var restoredDraftID: ConversationID?
+    /// Non-rendered per-visit state (coordinator, draft restore, opening load) kept out of
+    /// SwiftUI `@State` invalidation so Frame 1 renders with the transcript and lifecycle hooks
+    /// don't trigger redundant body rebuilds.
+    @State private var visit = ConversationVisitState()
+    /// Bumped when `visit` swaps its coordinator, so the body redraws with the new one.
+    @State private var coordinatorGeneration = 0
     @State private var barModel = ConversationBarModel()
     @State private var composer = ComposerModel()
     /// The group's mention picker for this visit, or `nil` in a DM.
@@ -76,7 +77,6 @@ struct ConversationScreen: View {
     /// below only corrects it.
     @State private var navBarWidth: CGFloat = UIApplication.shared.firstWindowScene?.coordinateSpace.bounds.width ?? 0
     @State private var presentedCard: ContactCard?
-    @State private var coordinator: ConversationLoadCoordinator?
     /// Tickers for the mints the gate's copy names, resolved from mint metadata. Empty until they
     /// land, and for every ungated chat.
     @State private var mintNames: [PublicKey: String] = [:]
@@ -127,10 +127,6 @@ struct ConversationScreen: View {
     /// The `@handle` being looked up after a tap, or nil. Taps while one is in flight are dropped,
     /// so a slow lookup cannot push the same profile twice.
     @State private var tappedMention: Username?
-    /// Emoji this OS build can't draw, kept out of the strip and the picker's Frequently Used row.
-    @State private var undrawableEmoji: Set<String> = []
-    /// The catalog's first category, in catalog order, that fills the strip after the recents.
-    @State private var stripCatalog: [String] = []
 
     /// The latest request to scroll to a linked message; each new one scrolls once.
     @State private var messageJump: MessageJump?
@@ -172,6 +168,8 @@ struct ConversationScreen: View {
     private var contact: ResolvedContact? {
         context.resolvedContact(in: contactSyncController.resolvedContacts.onFlipcash)
     }
+
+    private var coordinator: ConversationLoadCoordinator? { visit.coordinator }
 
     private var conversationID: ConversationID? {
         switch context {
@@ -655,6 +653,10 @@ struct ConversationScreen: View {
     }
 
     var body: some View {
+        // Builds the first coordinator before Frame 1 reads `transcriptItems`; replacing it on an id
+        // change is left to `.onChange`, since that commits a read pointer and must not run in body.
+        _ = coordinatorGeneration
+        _ = visit.firstCoordinator(for: conversationID, make: makeCoordinator)
         // The UIKit transcript hosts the bar internally and owns all keyboard handling, so there's
         // no SwiftUI `.safeAreaInset` bar here.
         //
@@ -716,7 +718,7 @@ struct ConversationScreen: View {
         }
         .sheet(item: $reactionPickerRequest) { request in
             EmojiPickerSheet(
-                recents: sessionContainer.recentReactions.row(limit: RecentReactionsStore.pickerRowLimit, undrawable: undrawableEmoji)
+                recents: sessionContainer.recentReactions.row(limit: RecentReactionsStore.pickerRowLimit, undrawable: ReactionEmojiCache.shared.undrawable)
             ) { emoji in
                 if let conversationID {
                     conversationController.reactions.toggle(emoji, messageID: request.messageID, in: conversationID)
@@ -1058,13 +1060,7 @@ struct ConversationScreen: View {
             isKeyboardUp = false
         }
         .task {
-            // The probe runs once per OS build; after that this is a cached read.
-            guard let contents = try? await EmojiCatalog.shared.load() else { return }
-            undrawableEmoji = await UndrawableEmojiCache.shared.undrawable(in: contents.emoji)
-            let first = contents.categories.first
-            stripCatalog = contents.emoji
-                .filter { $0.category == first && !undrawableEmoji.contains($0.emoji) }
-                .map(\.emoji)
+            await ReactionEmojiCache.shared.warmIfNeeded()
         }
         // Name the gate's requirement in the token it asks for. The mint may be one the user holds
         // nothing of, so the local store can miss and the fetch is what fills it.
@@ -1330,7 +1326,7 @@ struct ConversationScreen: View {
         // the foreground stops typing now; `AppDelegate` holds the app awake until it is sent.
         .onChange(of: scenePhase) { _, phase in
             guard phase != .active else { return }
-            saveDraft(flushing: true)
+            saveDraft(flushing: .sync)
             coordinator?.pendingRead.commit()
             if let conversationID {
                 conversationController.stopSelfTyping(in: conversationID)
@@ -1340,7 +1336,7 @@ struct ConversationScreen: View {
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil
             }
-            saveDraft(flushing: true)
+            saveDraft(flushing: .async)
             coordinator?.pendingRead.commit()
             if let conversationID {
                 conversationController.flushReadPointer(in: conversationID)
@@ -1379,18 +1375,28 @@ struct ConversationScreen: View {
     /// Silent by design: nothing here touches focus, so a restored draft does not bring the
     /// keyboard up — that is still `openKeyboard`'s alone, set only by the post-tip entry.
     private func restoreDraft(_ id: ConversationID?) {
-        guard let id, restoredDraftID != id else { return }
-        restoredDraftID = id
+        guard let id, visit.restoredDraftID != id else { return }
+        visit.restoredDraftID = id
         guard let stored = sessionContainer.chatDrafts.draft(for: id) else { return }
         composer.restore(stored)
     }
 
+    private enum DraftFlush {
+        case none
+        case async
+        case sync
+    }
+
     /// Records what the composer is holding. Gated on the restore having run for this chat, so the
     /// empty field the screen starts with cannot delete the draft it is about to be given.
-    private func saveDraft(flushing: Bool = false) {
-        guard let conversationID, restoredDraftID == conversationID else { return }
+    private func saveDraft(flushing: DraftFlush = .none) {
+        guard let conversationID, visit.restoredDraftID == conversationID else { return }
         sessionContainer.chatDrafts.save(composer.persistableDraft, for: conversationID)
-        if flushing { sessionContainer.chatDrafts.flush() }
+        switch flushing {
+        case .none:  break
+        case .async: sessionContainer.chatDrafts.flush(wait: false)
+        case .sync:  sessionContainer.chatDrafts.flush(wait: true)
+        }
     }
 
     /// Marks this conversation as the one on screen — the gate for foreground-banner suppression and
@@ -1697,15 +1703,16 @@ struct ConversationScreen: View {
     }
 
     private func reactionStripEntries(selfReactions: [SelfReaction]) -> [ReactionStrip.Entry] {
-        let fixed = RecentReactions.defaults.filter { !undrawableEmoji.contains($0) }
+        let undrawable = ReactionEmojiCache.shared.undrawable
+        let fixed = RecentReactions.defaults.filter { !undrawable.contains($0) }
         let mostUsed = sessionContainer.recentReactions
-            .row(limit: fixed.count + RecentReactionsStore.stripLimit, undrawable: undrawableEmoji)
+            .row(limit: fixed.count + RecentReactionsStore.stripLimit, undrawable: undrawable)
             .filter { !fixed.contains($0) }
             .prefix(RecentReactionsStore.stripLimit)
         let recents = fixed + mostUsed
         return ReactionStrip.filled(
             ReactionStrip.entries(recents: recents, selfReactions: selfReactions),
-            from: stripCatalog,
+            from: ReactionEmojiCache.shared.stripCatalog,
             limit: RecentReactionsStore.stripFillLimit
         )
     }
@@ -2042,7 +2049,7 @@ struct ConversationScreen: View {
         // next transcript landing does, whichever path runs it.
         await conversationController.syncTranscript(for: conversationID, trigger: .open) {
             // The coordinator may not exist yet; `syncCoordinator` applies this when it builds one.
-            loadedConversationID = conversationID
+            visit.loadedConversationID = conversationID
             if let coordinator, coordinator.conversationID == conversationID {
                 coordinator.jumpBadge.openingLoadLanded()
             }
@@ -2240,21 +2247,122 @@ struct ConversationScreen: View {
     /// a re-resolution to a *different* id (a contact's pre-assigned chat id replaced by the
     /// server-assigned one), which must re-window the new conversation, not keep rendering the old.
     private func syncCoordinator(_ id: ConversationID?) {
-        guard coordinator?.conversationID != id else { return }
-        coordinator?.pendingRead.commit()
-        guard let id else { coordinator = nil; return }
-        coordinator = ConversationLoadCoordinator(
+        let held = visit.coordinator
+        if visit.ensureCoordinator(for: id, make: makeCoordinator) !== held {
+            coordinatorGeneration += 1
+        }
+    }
+
+    private func makeCoordinator(_ id: ConversationID) -> ConversationLoadCoordinator {
+        ConversationLoadCoordinator(
             conversationID: id,
             controller: conversationController,
             session: session,
             knownAuthors: sessionContainer.knownAuthors,
             paymentRequests: sessionContainer.paymentRequests,
             sendBack: makeSendBack(id),
-            openingLoadLanded: loadedConversationID == id
+            openingLoadLanded: visit.loadedConversationID == id
         )
     }
 
 
+}
+
+/// A chat screen's per-visit coordinator and load and draft bookkeeping, which nothing rendered observes.
+@MainActor
+final class ConversationVisitState {
+    var coordinator: ConversationLoadCoordinator?
+    var loadedConversationID: ConversationID?
+    var restoredDraftID: ConversationID?
+
+    /// The held coordinator, or one built for `id` when none is held; never replaces or commits a held one.
+    func firstCoordinator(
+        for id: ConversationID?,
+        make: (ConversationID) -> ConversationLoadCoordinator
+    ) -> ConversationLoadCoordinator? {
+        if let coordinator { return coordinator }
+        return ensureCoordinator(for: id, make: make)
+    }
+
+    /// The coordinator for `id`, replacing a held one for another id after committing its pending read.
+    func ensureCoordinator(
+        for id: ConversationID?,
+        make: (ConversationID) -> ConversationLoadCoordinator
+    ) -> ConversationLoadCoordinator? {
+        if coordinator?.conversationID == id {
+            return coordinator
+        }
+        coordinator?.pendingRead.commit()
+        guard let id else {
+            coordinator = nil
+            return nil
+        }
+        let created = make(id)
+        coordinator = created
+        return created
+    }
+}
+
+/// The undrawable emoji and the reaction strip's catalog, loaded once per process off the main thread.
+@MainActor
+final class ReactionEmojiCache {
+
+    /// Shared process-wide cache for reaction strip and emoji picker filtering.
+    static let shared = ReactionEmojiCache()
+
+    /// Immutable filtered catalog data produced off the main thread.
+    nonisolated struct Snapshot: Sendable {
+        let undrawable: Set<String>
+        let stripCatalog: [String]
+    }
+
+    /// Cached snapshot once loaded, or nil before the first load completes.
+    private(set) var snapshot: Snapshot?
+    private var loadTask: Task<Snapshot?, Never>?
+
+    private let loadCatalog: @Sendable () async throws -> EmojiCatalogContents
+    private let loadUndrawable: @Sendable ([EmojiCatalogEntry]) async -> Set<String>
+
+    /// Creates a cache backed by the given catalog and drawability loaders.
+    init(
+        loadCatalog: @escaping @Sendable () async throws -> EmojiCatalogContents = { try await EmojiCatalog.shared.load() },
+        loadUndrawable: @escaping @Sendable ([EmojiCatalogEntry]) async -> Set<String> = { UndrawableEmojiCache.shared.undrawable(in: $0) }
+    ) {
+        self.loadCatalog = loadCatalog
+        self.loadUndrawable = loadUndrawable
+    }
+
+    /// Emoji this OS build cannot draw, or empty while the first load is still in flight.
+    var undrawable: Set<String> { snapshot?.undrawable ?? [] }
+
+    /// The catalog's first category filtered to drawable emoji, or empty while loading.
+    var stripCatalog: [String] { snapshot?.stripCatalog ?? [] }
+
+    /// Loads and filters the catalog off the main thread once; later calls return immediately.
+    func warmIfNeeded() async {
+        if snapshot != nil { return }
+        if let loadTask {
+            _ = await loadTask.value
+            return
+        }
+        let loadCatalog = loadCatalog
+        let loadUndrawable = loadUndrawable
+        let task = Task.detached(priority: .utility) { () -> Snapshot? in
+            guard let contents = try? await loadCatalog() else { return nil }
+            let undrawable = await loadUndrawable(contents.emoji)
+            let first = contents.categories.first
+            let stripCatalog = contents.emoji
+                .filter { $0.category == first && !undrawable.contains($0.emoji) }
+                .map(\.emoji)
+            return Snapshot(undrawable: undrawable, stripCatalog: stripCatalog)
+        }
+        loadTask = task
+        let result = await task.value
+        loadTask = nil
+        if let result {
+            snapshot = result
+        }
+    }
 }
 
 // MARK: - Title -

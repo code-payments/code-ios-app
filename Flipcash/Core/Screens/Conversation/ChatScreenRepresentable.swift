@@ -166,7 +166,9 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         if isReadOnlyPreview { return makePreviewController(context: context) }
         let jump = JumpToBottomModel()
         context.coordinator.jump = jump
+        updateBarCallbacks(on: context.coordinator)
         let barHost = UIHostingController(rootView: bar(coordinator: context.coordinator))
+        context.coordinator.lastBarKey = currentBarKey
         barHost.view.backgroundColor = .clear
         // The bar's content is pinned to the bottom of this view and overhangs the top while the
         // height constraint catches up, so the overhang has to be allowed to draw.
@@ -280,9 +282,14 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         #if DEBUG
         ChatTypingBenchmarkProbe.representableDidUpdate(screen)
         #endif
-        // Re-supply the bar with current inputs; SwiftUI diffs it, so the composer's draft and
-        // focus survive across updates.
-        context.coordinator.barHost?.rootView = bar(coordinator: context.coordinator)
+        // Always refresh the bar's callbacks so closures never capture stale screen state, but
+        // only replace `barHost.rootView` when one of the bar's rendered inputs actually changed.
+        updateBarCallbacks(on: context.coordinator)
+        let barKey = currentBarKey
+        if barKey != context.coordinator.lastBarKey {
+            context.coordinator.lastBarKey = barKey
+            context.coordinator.barHost?.rootView = bar(coordinator: context.coordinator)
+        }
         screen.isTranscriptObscured = gate.obscuresTranscript
         screen.showsGatePlaceholder = showsGatePlaceholder
         screen.barRestingDrop = BarMetrics.compactDrop
@@ -403,32 +410,71 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         lastMessage(of: items)?.id
     }
 
-    private func bar(coordinator: Coordinator) -> AnyView {
-        let attachActions = AttachActions(
-            onCash: onSendCash,
+    private var currentBarKey: BarKey {
+        BarKey(
+            showsSendCash: showsSendCash,
+            conversationID: conversationID,
+            symbol: symbol,
+            gate: gate,
+            gateMintName: gateMintName,
+            gateShortfall: gateShortfall,
+            gateDisplayCurrency: gateDisplayCurrency,
+            isJoiningChat: isJoiningChat,
+            acceptsMedia: acceptsMedia,
+            barModelID: ObjectIdentifier(barModel),
+            composerID: ObjectIdentifier(composer),
+            mentionsID: mentions.map(ObjectIdentifier.init),
+            controllerID: ObjectIdentifier(conversationController),
+            toastsID: ObjectIdentifier(toasts)
+        )
+    }
+
+    private func updateBarCallbacks(on coordinator: Coordinator) {
+        coordinator.barCallbacks = BarCallbacks(
+            onSendCash: onSendCash,
+            onGateAddFunds: onGateAddFunds,
+            onGateJoin: onGateJoin,
+            onCameraCapture: onCameraCapture,
+            onPhotosAdded: onPhotosAdded,
+            onImagesDropped: onImagesDropped
+        )
+        coordinator.attachActions = makeAttachActions(coordinator: coordinator)
+    }
+
+    private func makeAttachActions(coordinator: Coordinator) -> AttachActions {
+        AttachActions(
+            onCash: { [weak coordinator] in coordinator?.barCallbacks.onSendCash() },
             onCamera: { [weak coordinator] in coordinator?.openCard(.camera) },
             onPhotos: { [weak coordinator] in coordinator?.openCard(.photos) },
-            onCameraCapture: { [weak coordinator] capture in coordinator?.closeCard { onCameraCapture(capture) } },
+            onCameraCapture: { [weak coordinator] capture in
+                coordinator?.closeCard { coordinator?.barCallbacks.onCameraCapture(capture) }
+            },
             // Back into the menu, with the keyboard left where it was.
             onCameraCancel: { [model = barModel] in model.returnToMenu() },
-            onPhotosAdd: { [weak coordinator] items, preloader in coordinator?.closeCard { onPhotosAdded(items, preloader) } },
+            onPhotosAdd: { [weak coordinator] items, preloader in
+                coordinator?.closeCard { coordinator?.barCallbacks.onPhotosAdded(items, preloader) }
+            },
             onPhotosBack: { [model = barModel] in model.returnToMenu() }
         )
+    }
+
+    private func bar(coordinator: Coordinator) -> AnyView {
+        let attachActions = makeAttachActions(coordinator: coordinator)
         coordinator.attachActions = attachActions
         return AnyView(
             ConversationBottomBar(
                 showsSendCash: showsSendCash,
                 conversationID: conversationID,
                 symbol: symbol,
-                onSendCash: onSendCash,
+                onSendCash: { [weak coordinator] in coordinator?.barCallbacks.onSendCash() },
                 model: barModel,
                 composer: composer,
                 gate: gate,
                 gateMintName: gateMintName,
                 gateShortfall: gateShortfall,
                 gateDisplayCurrency: gateDisplayCurrency,
-                onGateAddFunds: onGateAddFunds,
-                onGateJoin: onGateJoin,
+                onGateAddFunds: { [weak coordinator] in coordinator?.barCallbacks.onGateAddFunds() },
+                onGateJoin: { [weak coordinator] in coordinator?.barCallbacks.onGateJoin() },
                 isJoiningChat: isJoiningChat,
                 mentions: mentions,
                 acceptsMedia: acceptsMedia,
@@ -436,7 +482,9 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
                     coordinator?.openAttach(acceptsMedia: acceptsMedia)
                 },
                 attachActions: attachActions,
-                onImagesDropped: onImagesDropped,
+                onImagesDropped: { [weak coordinator] providers in
+                    coordinator?.barCallbacks.onImagesDropped(providers)
+                },
                 // Only a member can aim a reply, so the viewer may see what it quotes.
                 quoteThumbnailLocation: { [resolver = coordinator.mediaURLResolver] kind in
                     await resolver.thumbnailLocation(for: kind, canReact: true)
@@ -456,13 +504,35 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
             )
             // Behind the bar and over the transcript, which the bar's host covers while the panel is
             // up: a touch anywhere outside the panel takes it down.
-            .background {
-                if barModel.attachPanel.isOpen {
-                    AttachPanelDismissArea(panel: barModel.attachPanel)
-                }
-            }
+            .background { AttachPanelBackdrop(panel: barModel.attachPanel) }
             .modifier(BarOverflowReporting(model: barModel) { [weak coordinator] in coordinator?.screen })
         )
+    }
+
+    fileprivate struct BarKey: Equatable {
+        let showsSendCash: Bool
+        let conversationID: ConversationID?
+        let symbol: String
+        let gate: ConversationGatePresentation
+        let gateMintName: String?
+        let gateShortfall: FiatAmount?
+        let gateDisplayCurrency: DisplayCurrency
+        let isJoiningChat: Bool
+        let acceptsMedia: Bool
+        let barModelID: ObjectIdentifier
+        let composerID: ObjectIdentifier
+        let mentionsID: ObjectIdentifier?
+        let controllerID: ObjectIdentifier
+        let toastsID: ObjectIdentifier
+    }
+
+    fileprivate struct BarCallbacks {
+        var onSendCash: () -> Void = {}
+        var onGateAddFunds: () -> Void = {}
+        var onGateJoin: () -> Void = {}
+        var onCameraCapture: (ChatCameraCapture) -> ComposerChip.ID? = { _ in nil }
+        var onPhotosAdded: ([PhotosPickerItem], ChatPhotoPreloader<PhotosPickerItem>) -> ComposerChip.ID? = { _, _ in nil }
+        var onImagesDropped: ([NSItemProvider]) -> Void = { _ in }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: barModel, composer: composer) }
@@ -478,6 +548,10 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         let overlay: AttachKeyboardOverlay
         /// What the attach menu and its cards hand back, as of the latest render.
         var attachActions = AttachActions()
+        /// The bar's latest action closures, refreshed on every update without rebuilding `barHost`.
+        fileprivate var barCallbacks = BarCallbacks()
+        /// The bar inputs last rendered into `barHost.rootView`.
+        fileprivate var lastBarKey: BarKey?
         /// The last message jump performed, so a re-render doesn't scroll again.
         var lastJumpToken: Int?
         /// The badge whose count is being pushed to the screen.
@@ -633,4 +707,15 @@ private struct MeasuredBarHeight: ViewModifier {
 private nonisolated struct BarReport: Equatable, Sendable {
     let height: CGFloat
     let accessories: BarAccessories
+}
+
+/// The tap-outside dismiss area, present only while the attach panel is open.
+private struct AttachPanelBackdrop: View {
+    let panel: AttachPanel
+
+    var body: some View {
+        if panel.isOpen {
+            AttachPanelDismissArea(panel: panel)
+        }
+    }
 }

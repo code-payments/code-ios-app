@@ -235,7 +235,8 @@ public final class ChatViewController: UICollectionViewController {
         static var wide: CGFloat { ChatStyle.speakerGap }
     }
 
-    private let chatLayout = CollectionViewChatLayout()
+    private let chatLayout = ChatMeasuringLayout()
+    private let rowHeights: ChatRowHeightCache
     private var items: [ChatItem] = []
     /// Whether the user last left the transcript at the bottom. Updated only on user-driven
     /// scrolls, so content settling or the keyboard can't flip it — it's the gate for following
@@ -366,9 +367,14 @@ public final class ChatViewController: UICollectionViewController {
     /// that raises the keyboard or reflows the transcript waits until the bubble is back in its row.
     private var pendingAfterContextMenu: [() -> Void] = []
 
-    public init() {
+    /// Creates a transcript that sizes rows it has measured before from `rowHeights`.
+    public init(rowHeights: ChatRowHeightCache = .shared) {
+        self.rowHeights = rowHeights
         super.init(collectionViewLayout: chatLayout)
         chatLayout.delegate = self
+        chatLayout.didMeasureItem = { [weak self] indexPath, height in
+            self?.rememberHeight(height, at: indexPath)
+        }
         chatLayout.settings.interItemSpacing = RowGap.normal
         // ChatLayout owns the bottom anchoring: stay pinned to the newest message across batch
         // updates (so an append at the bottom follows and a prepend preserves position). Content
@@ -377,7 +383,8 @@ public final class ChatViewController: UICollectionViewController {
         chatLayout.keepContentOffsetAtBottomOnBatchUpdates = true
         chatLayout.processOnlyVisibleItemsOnAnimatedBatchUpdates = false
         // Estimated size lets ChatLayout place off-screen rows without measuring them; the
-        // native cell self-sizes to its true height, so the estimate never clips content.
+        // native cell self-sizes to its true height, so the estimate never clips content. A row
+        // measured before takes that height instead (see `sizeForItem`).
         chatLayout.settings.estimatedItemSize = CGSize(width: UIScreen.main.bounds.width, height: 56)
     }
 
@@ -498,6 +505,13 @@ public final class ChatViewController: UICollectionViewController {
         }
 
         collectionView.reloadData()
+    }
+
+    public override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // Before the collection view lays out, so the first cells it builds are the ones it opens on
+        // rather than the top of the transcript at offset zero.
+        performInitialScrollIfNeeded()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -1161,34 +1175,38 @@ public final class ChatViewController: UICollectionViewController {
     private func performInitialScrollIfNeeded() {
         guard needsInitialScroll, !items.isEmpty, collectionView.bounds.height > 0 else { return }
         needsInitialScroll = false
-        scrollToBottom(animated: false)
-        armReadReportingOnceLanded()
+        defer { armReadReportingOnceLanded() }
         guard opensAtUnreadDivider, !hasPlacedUnreadDivider,
               let divider = items.firstIndex(where: { if case .unreadDivider = $0 { true } else { false } })
-        else { return }
+        else {
+            scrollToBottom(animated: false)
+            return
+        }
         hasPlacedUnreadDivider = true
         // A date on the same gap is drawn above the divider and goes up with it, so the reader
         // lands on the day as well as the count.
         let headsDivider = divider > 0 && { if case .dateSeparator = items[divider - 1] { true } else { false } }()
-        let indexPath = IndexPath(item: headsDivider ? divider - 1 : divider, section: 0)
-        if isAboveVisibleArea(indexPath) {
-            scrollToRowTop(indexPath)
-            return
-        }
-        // The rows under the divider may not have self-sized yet, so ask again once they have —
-        // queued behind `scrollToBottom`'s own re-anchor, and only if nothing has claimed the
-        // position since.
-        let claim = positionClaim
-        DispatchQueue.main.async { [weak self] in
-            guard let self, positionClaim == claim, isAboveVisibleArea(indexPath) else { return }
-            scrollToRowTop(indexPath)
-        }
+        openAtRowTop(IndexPath(item: headsDivider ? divider - 1 : divider, section: 0))
     }
 
-    /// Whether the row at `indexPath` starts above the top of the visible area.
-    private func isAboveVisibleArea(_ indexPath: IndexPath) -> Bool {
-        guard let frame = chatLayout.layoutAttributesForItem(at: indexPath)?.frame else { return false }
-        return frame.minY < chatLayout.visibleBounds.minY
+    /// Opens with the top of the row at `indexPath` at the top of the visible area, in one pass.
+    ///
+    /// ChatLayout clamps a `.top` restore at the bottom edge, so when every row from this one down
+    /// fits on screen the open lands at the bottom instead — no first stop at the bottom to measure.
+    private func openAtRowTop(_ indexPath: IndexPath) {
+        positionClaim += 1
+        let claim = positionClaim
+        replyReturns.clear()
+        let snapshot = ChatLayoutPositionSnapshot(indexPath: indexPath, edge: .top)
+        chatLayout.restoreContentOffset(with: snapshot)
+        wasAtBottom = isNearBottomByGeometry
+        // The first restore places rows by their estimates; once the rows on screen have self-sized,
+        // the same restore decides again between the row's top and the bottom.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, positionClaim == claim else { return }
+            chatLayout.restoreContentOffset(with: snapshot)
+            wasAtBottom = isNearBottomByGeometry
+        }
     }
 
     /// The stable ids of the message rows that are on screen now, for deciding whether an alert about
@@ -1281,23 +1299,6 @@ public final class ChatViewController: UICollectionViewController {
         chatLayout.restoreContentOffset(with: ChatLayoutPositionSnapshot(indexPath: indexPath, edge: .top, offset: offset))
     }
 
-    /// Puts the top of the row at `indexPath` at the top of the visible area, without animating. The
-    /// top-aligned counterpart to ``scrollToRow(id:animated:)``'s centering, for a heading the reader
-    /// should read down from.
-    private func scrollToRowTop(_ indexPath: IndexPath) {
-        positionClaim += 1
-        let claim = positionClaim
-        // The reader is off the bottom now, so the keyboard must not pull them back down to it.
-        wasAtBottom = false
-        let snapshot = ChatLayoutPositionSnapshot(indexPath: indexPath, edge: .top)
-        chatLayout.restoreContentOffset(with: snapshot)
-        // Re-anchor once the rows above have self-sized, as `scrollToBottom` does for the bottom.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, positionClaim == claim else { return }
-            chatLayout.restoreContentOffset(with: snapshot)
-        }
-    }
-
     /// Flashes the row with `stableID`, and holds it as the attention target for as long as the
     /// flash runs so `willDisplay` can re-attach it.
     ///
@@ -1356,12 +1357,13 @@ public final class ChatViewController: UICollectionViewController {
             indexPath: IndexPath(item: items.count - 1, section: 0),
             edge: .bottom
         )
-        let claim = positionClaim
         // The reader is headed to the bottom, and these programmatic moves don't pass through the
         // drag tracking that normally sets this.
         wasAtBottom = true
         replyReturns.clear()
         guard animated else {
+            positionClaim += 1
+            let claim = positionClaim
             chatLayout.restoreContentOffset(with: snapshot)
             // The first restore positions by the estimate; once the bottom cells self-size, re-anchor
             // so a tall last cell (cash card, long message) sits fully above the bar, not short.
@@ -1372,6 +1374,9 @@ public final class ChatViewController: UICollectionViewController {
             }
             return
         }
+        // Claimed before the at-bottom return too, so an earlier move's pending re-anchor stands down.
+        positionClaim += 1
+        let claim = positionClaim
         let target = chatLayout.collectionViewContentSize.height
             - collectionView.bounds.height
             + collectionView.adjustedContentInset.bottom
@@ -1548,12 +1553,7 @@ public final class ChatViewController: UICollectionViewController {
 
     // MARK: - Read reporting
 
-    /// Turns read reporting on once the opening scroll has landed, and reports what is on screen
-    /// then.
-    ///
-    /// Armed two main-queue turns out, and the report runs a turn after that. The open re-anchors a
-    /// turn after it scrolls. A divider that had not self-sized takes its second look in that same
-    /// turn and re-anchors on the next. The report lands after both.
+    /// Turns read reporting on two main-queue turns out, after the open's one-turn re-anchor, and reports what is on screen then.
     private func armReadReportingOnceLanded() {
         guard !hasPositioned else { return }
         DispatchQueue.main.async { [weak self] in
@@ -1762,10 +1762,37 @@ public final class ChatViewController: UICollectionViewController {
     }
 }
 
-/// The controller is the layout delegate: cells inherit ChatLayout's defaults for sizing and
-/// alignment, and the two hooks below carry the transcript's motion — how an inserted row starts,
-/// and the extra breathing room where the speaker changes.
+/// The controller is the layout delegate: a row starts at the height it last measured, cells inherit
+/// ChatLayout's default alignment, and the two hooks below carry the transcript's motion — how an
+/// inserted row starts, and the extra breathing room where the speaker changes.
 extension ChatViewController: ChatLayoutDelegate {
+
+    /// The height the row last measured at this width and text size, as an estimate its cell still
+    /// corrects, or ChatLayout's flat estimate for a row not measured that way yet.
+    public func sizeForItem(_ chatLayout: CollectionViewChatLayout, at indexPath: IndexPath) -> ItemSize {
+        // Never `.exact`: the cell still measures, so a height that changed without the row changing
+        // (a link card that loaded since) corrects itself and replaces the cached one.
+        guard let key = heightKey(at: indexPath), let height = rowHeights.height(for: key) else { return .auto }
+        return .estimated(CGSize(width: key.width, height: height))
+    }
+
+    /// Keeps the height a cell just measured for the row at `indexPath`.
+    private func rememberHeight(_ height: CGFloat, at indexPath: IndexPath) {
+        guard height > 0, let key = heightKey(at: indexPath) else { return }
+        rowHeights.store(height, for: key)
+    }
+
+    /// What the row at `indexPath` is measured against now, or nil before the transcript has a width
+    /// or for an index past the rows (the layout can ask mid-batch-update).
+    private func heightKey(at indexPath: IndexPath) -> ChatRowHeightCache.Key? {
+        let width = collectionView.bounds.width
+        guard width > 0, items.indices.contains(indexPath.item) else { return nil }
+        return ChatRowHeightCache.Key(
+            item: items[indexPath.item],
+            width: width,
+            contentSize: collectionView.traitCollection.preferredContentSizeCategory
+        )
+    }
 
     public func initialLayoutAttributesForInsertedItem(
         _ chatLayout: CollectionViewChatLayout,

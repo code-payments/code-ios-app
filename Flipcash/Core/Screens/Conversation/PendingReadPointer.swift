@@ -26,6 +26,7 @@ final class PendingReadPointer {
     @ObservationIgnored private let conversationID: ConversationID
     @ObservationIgnored private let delay: Duration
     @ObservationIgnored private var commitTask: Task<Void, Never>?
+    @ObservationIgnored private var committedThrough: MessageID?
 
     init(controller: ConversationController, conversationID: ConversationID, delay: Duration = .milliseconds(500)) {
         self.controller = controller
@@ -49,7 +50,9 @@ final class PendingReadPointer {
     func commit() {
         commitTask?.cancel()
         commitTask = nil
-        guard let seenThrough else { return }
-        controller.advanceReadPointer(to: seenThrough, in: conversationID)
+        guard let seenThrough, committedThrough != seenThrough else { return }
+        if controller.advanceReadPointer(to: seenThrough, in: conversationID) {
+            committedThrough = seenThrough
+        }
     }
 }

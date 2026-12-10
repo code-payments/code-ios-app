@@ -180,15 +180,23 @@ final class ProfileAvatarStore {
     /// that read it; a caller that awaited the set would hold the whole list behind the slowest one.
     func preload(_ members: [(userID: UserID?, picture: ProfilePicture?)]) {
         for member in members {
-            Task { await load(userID: member.userID, picture: member.picture) }
+            guard let userID = member.userID else { continue }
+            preload(.user(userID), picture: member.picture)
         }
     }
 
     /// Warms several subjects' thumbnails at once. See ``preload(_:)``.
     func preload(_ subjects: [(subject: AvatarSubject, picture: ProfilePicture?)]) {
         for subject in subjects {
-            Task { await load(subject.subject, picture: subject.picture) }
+            preload(subject.subject, picture: subject.picture)
         }
+    }
+
+    private func preload(_ subject: AvatarSubject, picture: ProfilePicture?) {
+        guard let blobID = picture.map(subject.blobID(for:)) else { return }
+        if blobBySubject[subject] == blobID, dataBySubject[subject] != nil { return }
+        if inFlight[subject] != nil { return }
+        Task { await load(subject, picture: picture) }
     }
 
     private func store(_ data: Data, subject: AvatarSubject, blobID: BlobID) {

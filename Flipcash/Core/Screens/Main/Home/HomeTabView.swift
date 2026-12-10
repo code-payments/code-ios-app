@@ -857,6 +857,8 @@ private struct TabBarSelectedIcons: UIViewControllerRepresentable {
             apply()
         }
 
+        private weak var cachedTabBar: UITabBar?
+
         /// Quietly does nothing if the bar is not there yet or does not line up
         /// with the tabs — the icons then simply stay outlined, rather than the
         /// wrong glyph being pinned to the wrong tab. Retried on the next turn
@@ -864,7 +866,14 @@ private struct TabBarSelectedIcons: UIViewControllerRepresentable {
         /// where this controller is first added, and may still be
         /// rebuilding on the pass after a change.
         func apply() {
-            guard let bar = resolvedTabBar,
+            let bar: UITabBar?
+            if let cachedTabBar, cachedTabBar.window != nil {
+                bar = cachedTabBar
+            } else {
+                bar = resolvedTabBar
+                cachedTabBar = bar
+            }
+            guard let bar,
                   let items = bar.items,
                   let tabs = layout.barTabs(forItemCount: items.count)
             else {
@@ -874,30 +883,50 @@ private struct TabBarSelectedIcons: UIViewControllerRepresentable {
             installLongPress(on: bar)
             // The glass, its tint and the search glyph resolve in the bar's own traits, so a bar drawn
             // dark over the scanner in a light app is pinned here; otherwise it follows the window.
-            bar.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .unspecified
+            let desiredStyle: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .unspecified
+            if bar.overrideUserInterfaceStyle != desiredStyle {
+                bar.overrideUserInterfaceStyle = desiredStyle
+            }
 
+            let badgedChat = TabBarBadgedIcon.itemImages(for: .chat, count: chatBadgeCount, layout: layout, colorScheme: colorScheme)
             for (item, tab) in zip(items, tabs) {
                 // The drawn-in count is invisible to VoiceOver, so the item
                 // carries it the way the system badge did.
                 if tab == .chat {
-                    item.accessibilityValue = chatBadgeCount > 0 ? "\(chatBadgeCount) unread" : nil
+                    let value = chatBadgeCount > 0 ? "\(chatBadgeCount) unread" : nil
+                    if item.accessibilityValue != value {
+                        item.accessibilityValue = value
+                    }
                 }
                 let images = TabBarItemStyle.itemImages(
                     for: tab,
                     layout: layout,
                     profile: tab == .tipCard ? profileImages : nil,
-                    badged: tab == .chat ? TabBarBadgedIcon.itemImages(for: .chat, count: chatBadgeCount, layout: layout, colorScheme: colorScheme) : nil,
+                    badged: tab == .chat ? badgedChat : nil,
                     colorScheme: colorScheme
                 )
-                item.image = images.normal
-                item.selectedImage = images.selected
+                if item.image !== images.normal {
+                    item.image = images.normal
+                }
+                if item.selectedImage !== images.selected {
+                    item.selectedImage = images.selected
+                }
                 // A title drawn into the image leaves the item none of its own,
                 // so VoiceOver still needs the name.
-                item.title = TabBarItemStyle.showsNativeTitles ? layout.title(for: tab) : nil
-                item.accessibilityLabel = layout.title(for: tab)
+                let title = TabBarItemStyle.showsNativeTitles ? layout.title(for: tab) : nil
+                if item.title != title {
+                    item.title = title
+                }
+                let label = layout.title(for: tab)
+                if item.accessibilityLabel != label {
+                    item.accessibilityLabel = label
+                }
                 // The drawn title stays at the bar's fixed size, as the system's own titles do, so
                 // the bar's Large Content Viewer carries the tab at accessibility text sizes.
-                item.largeContentSizeImage = TabBarItemStyle.largeContentImage(for: tab, layout: layout)
+                let largeImage = TabBarItemStyle.largeContentImage(for: tab, layout: layout)
+                if item.largeContentSizeImage !== largeImage {
+                    item.largeContentSizeImage = largeImage
+                }
             }
         }
 
