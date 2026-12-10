@@ -203,4 +203,75 @@ struct ChatDraftStoreTests {
         store.flush()
         #expect(ChatDraftStore(directory: directory, owner: owner).draft(for: conversationID(14))?.text == "still works")
     }
+
+    @Test("Flushing with no changes does not write a file to disk")
+    func flushWithoutChangesIsANoOp() throws {
+        let directory = try makeDirectory()
+        let store = ChatDraftStore(directory: directory, owner: owner)
+
+        store.flush()
+        store.flush(wait: false)
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(files.isEmpty)
+    }
+
+    @Test("Saving an unchanged draft does not mark the store dirty or rewrite disk")
+    func savingUnchangedDraftDoesNotRewriteDisk() throws {
+        let directory = try makeDirectory()
+        let id = conversationID(15)
+        let draft = ChatDraft(text: "same text", replyTarget: nil)
+        let fileURL = directory.appendingPathComponent("flipcash-\(owner.base58)-drafts.json")
+
+        let store = ChatDraftStore(directory: directory, owner: owner)
+        store.save(draft, for: id)
+        store.flush()
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+
+        // Delete the file on disk: if saving the identical draft + flushing is a true no-op, the
+        // file will not be recreated.
+        try FileManager.default.removeItem(at: fileURL)
+        store.save(draft, for: id)
+        store.flush()
+
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+    }
+
+    @Test("Async flush writes durably off the main thread in serialized order")
+    func asyncFlushWritesDurablyInOrder() async throws {
+        let directory = try makeDirectory()
+        let id = conversationID(16)
+        let store = ChatDraftStore(directory: directory, owner: owner)
+
+        store.save(ChatDraft(text: "first", replyTarget: nil), for: id)
+        store.flush(wait: false)
+        store.save(ChatDraft(text: "second", replyTarget: nil), for: id)
+        store.flush(wait: false)
+        store.save(ChatDraft(text: "final", replyTarget: nil), for: id)
+        store.flush(wait: false)
+
+        try await waitUntil(pollInterval: .milliseconds(10)) {
+            ChatDraftStore(directory: directory, owner: owner).draft(for: id)?.text == "final"
+        }
+    }
+
+    @Test("An async write that failed is retried by the next waiting flush, as leaving a chat runs them")
+    func failedWriteIsRetriedByFlush() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("drafts-\(UUID().uuidString)")
+        let id = conversationID(17)
+        let store = ChatDraftStore(directory: directory, owner: owner)
+
+        store.save(ChatDraft(text: "keep me", replyTarget: nil), for: id)
+        store.flush(wait: false)
+        // The async write must fail before the directory exists; it is a one-row JSON write, so 200 ms
+        // is ample, and the store offers no barrier that holds with its retry switched off.
+        try await Task.sleep(for: .milliseconds(200))
+        try #require(ChatDraftStore(directory: directory, owner: owner).draft(for: id) == nil)
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        store.flush()
+
+        #expect(ChatDraftStore(directory: directory, owner: owner).draft(for: id)?.text == "keep me")
+    }
 }

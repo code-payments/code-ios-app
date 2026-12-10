@@ -146,6 +146,112 @@ struct ChatViewControllerTests {
                 "should open at the bottom — offset \(collectionView.contentOffset.y) vs max \(maxOffset)")
     }
 
+    // MARK: - First layout
+
+    /// Opens `items` the way a push does: handed over before the view loads, then laid out once in a
+    /// window. The window comes back so it outlives the checks.
+    private func openRecordingBuiltRows(
+        _ items: [ChatItem]
+    ) -> (controller: ChatViewController, recorder: BuiltRowRecorder, window: UIWindow) {
+        let controller = ChatViewController()
+        controller.update(items: items)
+        controller.loadViewIfNeeded()
+        let recorder = BuiltRowRecorder(base: controller)
+        controller.collectionView.dataSource = recorder
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.view.layoutIfNeeded()
+        return (controller, recorder, window)
+    }
+
+    private func settle(_ controller: ChatViewController) async {
+        for _ in 0..<6 {
+            controller.view.layoutIfNeeded()
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+    }
+
+    @Test("The first layout builds only the rows at the bottom, not the top of the transcript")
+    func firstLayout_buildsOnlyBottomRows() async {
+        let items = (0..<80).map { item($0, $0.isMultiple(of: 2) ? .me : .other) }
+        let (controller, recorder, window) = openRecordingBuiltRows(items)
+
+        let built = recorder.built
+        #expect(!built.isEmpty)
+        #expect((built.min() ?? 0) >= 50, "the open built rows \(built.sorted())")
+
+        await settle(controller)
+        let collectionView = controller.collectionView!
+        let maxOffset = collectionView.contentSize.height - collectionView.bounds.height + collectionView.adjustedContentInset.bottom
+        #expect(abs(collectionView.contentOffset.y - maxOffset) < 2,
+                "should open at the bottom — offset \(collectionView.contentOffset.y) vs max \(maxOffset)")
+        _ = window
+    }
+
+    @Test("The first layout on an unread divider builds only the rows from the divider down")
+    func firstLayout_unreadDivider_buildsOnlyDividerRows() async {
+        var items = (0..<80).map { item($0, $0.isMultiple(of: 2) ? .me : .other) }
+        items.insert(.unreadDivider(count: 50), at: 30)
+        let (controller, recorder, window) = openRecordingBuiltRows(items)
+
+        let built = recorder.built
+        #expect(!built.isEmpty)
+        #expect(built.allSatisfy { (28...60).contains($0) }, "the open built rows \(built.sorted())")
+
+        await settle(controller)
+        let collectionView = controller.collectionView!
+        let divider = collectionView.layoutAttributesForItem(at: IndexPath(item: 30, section: 0))!.frame
+        let visibleTop = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
+        #expect(abs(divider.minY - visibleTop) < 2, "divider top \(divider.minY) vs visible top \(visibleTop)")
+        _ = window
+    }
+
+    @Test("An unread divider whose rows all fit from the bottom opens at the bottom, building only those rows")
+    func firstLayout_unreadDividerNearBottom_opensAtBottom() async {
+        var items = (0..<80).map { item($0, $0.isMultiple(of: 2) ? .me : .other) }
+        items.insert(.unreadDivider(count: 3), at: 77)
+        let (controller, recorder, window) = openRecordingBuiltRows(items)
+
+        let built = recorder.built
+        #expect((built.min() ?? 0) >= 50, "the open built rows \(built.sorted())")
+
+        await settle(controller)
+        let collectionView = controller.collectionView!
+        let maxOffset = collectionView.contentSize.height - collectionView.bounds.height + collectionView.adjustedContentInset.bottom
+        #expect(abs(collectionView.contentOffset.y - maxOffset) < 2,
+                "should open at the bottom — offset \(collectionView.contentOffset.y) vs max \(maxOffset)")
+        _ = window
+    }
+
+    @Test("A scroll to the bottom in the same turn as a divider open isn't pulled back by the open's re-anchor",
+          arguments: [false, true])
+    func scrollToBottomAfterDividerOpen_staysAtBottom(animated: Bool) async throws {
+        var items = (0..<80).map { item($0, $0.isMultiple(of: 2) ? .me : .other) }
+        items.insert(.unreadDivider(count: 50), at: 30)
+        let (controller, _, window) = openRecordingBuiltRows(items)
+        let opened = controller.collectionView.contentOffset.y
+
+        controller.scrollToBottom(animated: animated)
+        let target = controller.collectionView.contentOffset.y
+        try #require(target - opened > 100, "the scroll moved from \(opened) to \(target)")
+        let offsets = OffsetLog()
+        let observation = controller.collectionView.observe(\.contentOffset, options: [.new]) { _, change in
+            if let y = change.newValue?.y { offsets.ys.append(y) }
+        }
+        // Past the open's queued re-anchor and the scroll's own landing.
+        try await Task.sleep(for: .milliseconds(600))
+        observation.invalidate()
+
+        let lowest = offsets.ys.min() ?? target
+        #expect(lowest > target - 200, "the offset fell back to \(lowest) on the way to \(target)")
+        _ = window
+    }
+
+    private final class OffsetLog: @unchecked Sendable {
+        var ys: [CGFloat] = []
+    }
+
     @Test("A link-bearing message dequeues the tappable link cell; plain text uses the label cell")
     func linkMessage_usesLinkCell() {
         let controller = ChatViewController()
@@ -351,5 +457,25 @@ struct ChatViewControllerCardLayoutWidthTests {
     @Test("The gutter a photo prefetch sizes against is the avatar plus its 8 pt of space")
     func authorGutter_matchesTheAvatar() {
         #expect(ChatPhotoBubbleLayout.authorGutterWidth == ChatAuthorAvatarView.size + 8)
+    }
+}
+
+/// Forwards to the transcript's data source and notes each row a cell is built for.
+@MainActor
+final class BuiltRowRecorder: NSObject, UICollectionViewDataSource {
+    private let base: UICollectionViewDataSource
+    private(set) var built: [Int] = []
+
+    init(base: UICollectionViewDataSource) {
+        self.base = base
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        base.collectionView(collectionView, numberOfItemsInSection: section)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        built.append(indexPath.item)
+        return base.collectionView(collectionView, cellForItemAt: indexPath)
     }
 }

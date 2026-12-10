@@ -9,29 +9,35 @@ import SwiftUI
 import FlipcashCore
 
 /// The request card: "Request", the title, the progress line and bar, and the status line. `nil`
-/// content draws the frame with placeholder lines while the request loads.
+/// content draws the frame with placeholder lines while the request loads. A `placeholderTitle`
+/// marks the title as still sealed: the title line alone draws redacted, sized to it, so the card
+/// keeps its height and its other lines when the title arrives.
 public struct PaymentRequestCard: View {
 
     let content: ChatPaymentRequestContent.Card?
+    let placeholderTitle: String?
 
-    public init(content: ChatPaymentRequestContent.Card?) {
+    public init(content: ChatPaymentRequestContent.Card?, placeholderTitle: String? = nil) {
         self.content = content
+        self.placeholderTitle = placeholderTitle
     }
 
     public var body: some View {
         // A collection has no total, so its card leads with what's been paid and its amount each
         // is the quiet line.
         let isCollection = content.map { $0.fraction == nil } ?? false
+        let knownTitle = placeholderTitle == nil ? content?.title : nil
 
         VStack(alignment: .leading, spacing: 8) {
             Text("Request")
                 .font(.appTextSmall)
                 .foregroundStyle(Color.textSecondary)
 
-            Text(content?.title ?? "Request title")
+            Text(knownTitle ?? placeholderTitle ?? PaymentRequestText.placeholderFiller)
                 .font(isCollection ? AppFont.appTextSmall : AppFont.appTextLarge)
                 .foregroundStyle(isCollection ? Color.textSecondary : Color.textMain)
                 .lineLimit(2)
+                .redacted(reason: knownTitle == nil ? .placeholder : [])
 
             Text(content?.progressLine ?? "$0 paid, $0 requested")
                 .font(isCollection ? AppFont.appTextLarge : AppFont.appTextSmall)
@@ -53,7 +59,18 @@ public struct PaymentRequestCard: View {
         .redacted(reason: content == nil ? .placeholder : [])
         .opacity(content?.isEnded == true ? 0.5 : 1)
         .requestMotion(value: content?.isEnded)
-        .accessibilityElement(children: .combine)
+        // The label is spelled out so a redacted title's placeholder is never spoken.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.spokenText(content: content, placeholderTitle: placeholderTitle))
+    }
+
+    /// What VoiceOver reads for the card: "Request", the title once known, the progress line and the
+    /// status line. A sealed title is left out, as on request rows; a loading card reads "Request".
+    static func spokenText(content: ChatPaymentRequestContent.Card?, placeholderTitle: String?) -> String {
+        let knownTitle = placeholderTitle == nil ? content?.title : nil
+        return ["Request", knownTitle ?? "", content?.progressLine ?? "", content?.statusLine ?? ""]
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 
     private func statusText(_ line: String) -> some View {

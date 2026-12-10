@@ -22,6 +22,9 @@ public final class ChatRequestEventCell: UICollectionViewCell {
     private static let verticalPadding: CGFloat = 6
     static let textMaxWidth: CGFloat = 250
     private static let textColor = UIColor(Color.textSecondary)
+    /// The bar a placeholder title draws behind its hidden words, like SwiftUI's `.placeholder`
+    /// redaction does for the payment request card.
+    private static let redactionColor = UIColor(Color.textSecondary).withAlphaComponent(0.25)
     private static var font: UIFont { AppFont.appTextCaption.uiFont(compatibleWith: .current) }
     private static var emphasisFont: UIFont { .default(size: 12, weight: .bold) }
 
@@ -74,11 +77,12 @@ public final class ChatRequestEventCell: UICollectionViewCell {
     public func configure(with event: ChatRequestEvent, maxWidth: CGFloat) {
         let width = min(Self.textMaxWidth, maxWidth)
         captionWidth.constant = width
-        let showsRing = event.ringFraction != nil && event.title != nil
+        let showsRing = event.ringFraction != nil && event.laidOutTitle != nil
+        let redacts = event.title == nil
         let ringRoom = Self.ringGap + Self.ringDiameter
 
         let first = Self.line(caption: event.caption, amount: event.amount, title: nil, separator: "")
-        let whole = Self.line(caption: event.caption, amount: event.amount, title: event.title, separator: event.titleSeparator)
+        let whole = Self.line(caption: event.caption, amount: event.amount, title: event.laidOutTitle, separator: event.titleSeparator, redacted: redacts)
         let wraps = event.wraps(maxWidth: Double(width)) { includesTitle in
             Double(Self.width(of: includesTitle ? whole : first) + (includesTitle && showsRing ? ringRoom : 0))
         }
@@ -87,9 +91,9 @@ public final class ChatRequestEventCell: UICollectionViewCell {
         lines.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
         var rows: [(text: NSAttributedString, hasRing: Bool)] = []
-        if wraps, let title = event.title {
+        if wraps, let title = event.laidOutTitle {
             rows += Self.wrap(first, maxWidth: width, ring: false).map { ($0, false) }
-            let titleRows = Self.wrap(Self.text(title, font: Self.font, color: Self.textColor), maxWidth: width, ring: showsRing)
+            let titleRows = Self.wrap(Self.title(title, redacted: redacts), maxWidth: width, ring: showsRing)
             rows += titleRows.enumerated().map { ($1, showsRing && $0 == titleRows.count - 1) }
         } else {
             let wrapped = Self.wrap(whole, maxWidth: width, ring: showsRing)
@@ -151,7 +155,13 @@ public final class ChatRequestEventCell: UICollectionViewCell {
     }
 
     /// One line of the row: the caption, the amount, and the title after `separator`.
-    private static func line(caption: [ChatRequestEvent.Span], amount: String?, title: String?, separator: String) -> NSAttributedString {
+    private static func line(
+        caption: [ChatRequestEvent.Span],
+        amount: String?,
+        title: String?,
+        separator: String,
+        redacted: Bool = false
+    ) -> NSAttributedString {
         let line = NSMutableAttributedString()
         for span in caption {
             line.append(text(span.text, font: span.isEmphasized ? emphasisFont : font, color: textColor))
@@ -161,9 +171,20 @@ public final class ChatRequestEventCell: UICollectionViewCell {
             line.append(text(amount, font: emphasisFont, color: textColor))
         }
         if let title {
-            line.append(text(separator + title, font: font, color: textColor))
+            line.append(text(separator, font: font, color: textColor))
+            line.append(Self.title(title, redacted: redacted))
         }
         return line
+    }
+
+    /// The title's text, or, while `redacted`, its words hidden behind bars of the same size.
+    private static func title(_ title: String, redacted: Bool) -> NSAttributedString {
+        guard redacted else { return text(title, font: font, color: textColor) }
+        return NSAttributedString(string: title, attributes: [
+            .font: font,
+            .foregroundColor: UIColor.clear,
+            .backgroundColor: redactionColor,
+        ])
     }
 
     private static func text(_ string: String, font: UIFont, color: UIColor) -> NSAttributedString {

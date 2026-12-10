@@ -185,6 +185,10 @@ struct EncryptedPaymentRequestOfflineTests {
         let restarted = PaymentRequests(getChatPage: { _, _, _ in throw ErrorGetChatPaymentRequests.unknown }, getRequest: { _ in throw ErrorGetPaymentRequest.unknown }, openingSeal: openingSeal(keyring(fresh, online: nil)), database: fresh)
         restarted.ingest([request])
         await restarted.loadSeal(for: chat)
-        #expect(restarted.cardState(for: request.id, in: chat, sentBy: selfID, copy: copy, now: Date(timeIntervalSince1970: 1_800_000_100)) == .loading)
+        let now = Date(timeIntervalSince1970: 1_800_000_100)
+        #expect(restarted.cardState(for: request.id, in: chat, sentBy: selfID, copy: copy, now: now) == .awaitingSeal(
+            ChatPaymentRequestContent.Card(request: request, title: "", copy: copy, now: now),
+            placeholderTitle: try #require(PaymentRequestText.placeholderTitle(for: request))
+        ))
     }
 }

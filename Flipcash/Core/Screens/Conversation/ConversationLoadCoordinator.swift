@@ -127,8 +127,9 @@ final class ConversationLoadCoordinator {
         }
 
         // Read ahead of the first paint, and outside the observation scope, so stored request
-        // cards and rows draw with it instead of filling in and pushing the messages. A DM draws no
-        // request widget, so its open skips the read rather than block on it.
+        // cards and rows draw with it instead of filling in and pushing the messages. A group the
+        // chat list hasn't hydrated holds the paint up to the pre-paint cap for its stored rows; one
+        // it has paints at once. A DM draws no request widget, so its open skips the read.
         switch controller.conversation(withID: conversationID)?.type {
         case .contactDm, .tipDm:
             break
@@ -136,10 +137,15 @@ final class ConversationLoadCoordinator {
             paymentRequests?.hydrateNow(conversationID)
         }
 
-        // First paint is synchronous so an open never flashes an empty transcript; every later
-        // change maps off the main thread.
-        paint(currentInputs())
-        observeInputs()
+        // First paint is synchronous so an open never flashes an empty transcript, and runs inside
+        // the observation scope so the first pass also arms change tracking without evaluating
+        // `currentInputs()` a second time. Every later change maps off the main thread.
+        let initial = withObservationTracking {
+            currentInputs()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeInputs() }
+        }
+        paint(initial)
     }
 
     /// The reader reached the top — reveal older history.

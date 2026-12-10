@@ -9,10 +9,17 @@ import Foundation
 import FlipcashCore
 
 /// A stored payment request a transcript row can name: the request and its title as the viewer
-/// reads it, `nil` for a collection, whose rows draw no title and no ring.
+/// reads it. The title is `nil` for a collection, and for a split whose seal hasn't opened it yet;
+/// rows without one draw no title and no ring, unless a placeholder stands in for it.
 nonisolated struct RequestTimeline: Hashable, Sendable {
     var request: GroupPaymentRequest
     var title: String?
+    /// While the chat's seal hasn't opened a split's title, the redacted text its rows are laid out
+    /// with, sized to the sealed title so the row keeps its height when the title opens.
+    var placeholderTitle: String? = nil
+
+    /// Whether a row taps through to the request: a collection's always, a split's once its title reads.
+    var tapsThrough: Bool { title != nil || request.split == nil }
 }
 
 /// One thing that happened to a request, before a run of them is collapsed into a row.
@@ -144,8 +151,11 @@ nonisolated extension RequestOccurrence {
                 caption: caption,
                 amount: total?.formattedDroppingZeroFraction(),
                 title: request?.title,
-                ringFraction: request.flatMap { $0.title == nil ? nil : $0.request.paidFraction(asOfShareOf: last.member, fallback: last.date) },
-                requestID: request.map { $0.request.id.data },
+                placeholderTitle: request?.placeholderTitle,
+                ringFraction: request.flatMap {
+                    $0.title == nil && $0.placeholderTitle == nil ? nil : $0.request.paidFraction(asOfShareOf: last.member, fallback: last.date)
+                },
+                requestID: request.flatMap { $0.tapsThrough ? $0.request.id.data : nil },
                 serverID: serverID,
                 messageIDs: messages.map(\.stableID)
             )
@@ -165,8 +175,9 @@ nonisolated extension RequestOccurrence {
                 kind: .markedPaid,
                 caption: caption,
                 title: request.title,
+                placeholderTitle: request.placeholderTitle,
                 ringFraction: request.request.paidFraction(asOf: last.date),
-                requestID: request.request.id.data
+                requestID: request.tapsThrough ? request.request.id.data : nil
             )
 
         case .closed:
@@ -176,7 +187,8 @@ nonisolated extension RequestOccurrence {
                 kind: .closed,
                 caption: [leading(first.creator), Span(" closed")],
                 title: request.title,
-                requestID: request.request.id.data
+                placeholderTitle: request.placeholderTitle,
+                requestID: request.tapsThrough ? request.request.id.data : nil
             )
         }
     }

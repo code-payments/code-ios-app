@@ -20,8 +20,6 @@ struct TipConversationsScreen: View {
     @State private var muteTarget: MuteTarget?
     @Environment(ToastController.self) private var toasts
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.floatingTabBar) private var floatingTabBar
-    @Environment(\.colorScheme) private var colorScheme
     @State private var isTabBarOnSide = false
     @State private var notificationsCard = NotificationsCardModel()
     /// Set by the card's cadence driver, which runs whether or not the card's row is built.
@@ -96,6 +94,9 @@ struct TipConversationsScreen: View {
                                     router.push(.tipConversation(conversation.id))
                                 }
                             }
+                            // The tap closure is new on every pass; comparing the row's data instead
+                            // keeps a list update from redrawing rows that didn't change.
+                            .equatable()
                             // Separators divide rows from each other; the first
                             // row's leading one just draws a line under the bar.
                             .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
@@ -123,10 +124,12 @@ struct TipConversationsScreen: View {
                     // pill, which hides for select mode, or a bar on a side edge), the capsules
                     // take an inset of their own so the last row scrolls clear of them.
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if isSelecting, !capsulesTakeTabBarSlot {
-                            selectionActions(for: conversations)
-                                .padding(.bottom, 8)
-                                .transition(capsuleTransition)
+                        if isSelecting {
+                            SelectionCapsuleSite(site: .listInset, isTabBarOnSide: isTabBarOnSide) {
+                                selectionActions(for: conversations)
+                                    .padding(.bottom, 8)
+                            }
+                            .transition(capsuleTransition)
                         }
                     }
                     .listStyle(.plain)
@@ -144,11 +147,13 @@ struct TipConversationsScreen: View {
                     // safe area: the bar keeps its inset, so the list's bottom blur stays exactly
                     // as it is behind the tab bar.
                     .overlay(alignment: .bottom) {
-                        if isSelecting, capsulesTakeTabBarSlot {
-                            selectionActions(for: conversations)
-                                .frame(height: Self.tabBarPillHeight)
-                                .offset(y: Self.tabBarPillHeight)
-                                .transition(capsuleTransition)
+                        if isSelecting {
+                            SelectionCapsuleSite(site: .tabBarSlot, isTabBarOnSide: isTabBarOnSide) {
+                                selectionActions(for: conversations)
+                                    .frame(height: Self.tabBarPillHeight)
+                                    .offset(y: Self.tabBarPillHeight)
+                            }
+                            .transition(capsuleTransition)
                         }
                     }
                     .overlay {
@@ -191,9 +196,10 @@ struct TipConversationsScreen: View {
                 toolbarTrailingItems
             }
         }
-        // Search filters currencies by name over what Discover returned; fetched here so the
-        // Currencies results are ready by the time Search opens.
+        // Search filters currencies by name over what Discover returned; fetched once so the
+        // Currencies results are ready by the time Search opens without re-opening streams on pop.
         .task {
+            guard sessionContainer.discoveredCurrencies.mints.isEmpty else { return }
             await sessionContainer.discoveredCurrencies.refresh()
         }
         // Takes a finished cache read before the first frame, instead of drawing empty until launch
@@ -255,12 +261,6 @@ struct TipConversationsScreen: View {
 
     /// The notifications card's margins: the chat rows' 20 pt sides, 8 pt above and below.
     private static let notificationsCardInsets = EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
-
-    /// Whether a system tab bar sits below the list, faded out for select mode, so the capsules can
-    /// take its pill's slot. The legacy pill hides instead, which clears `floatingTabBar`.
-    private var capsulesTakeTabBarSlot: Bool {
-        floatingTabBar != nil && !isTabBarOnSide
-    }
 
     private var capsuleTransition: AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9, anchor: .bottom))
@@ -398,6 +398,34 @@ struct TipConversationsScreen: View {
 private struct MuteTarget: Identifiable {
     let ids: [ConversationID]
     var id: [ConversationID] { ids }
+}
+
+/// One of the two places select mode's capsules can sit, drawing them only when the tab bar's state
+/// puts them there.
+///
+/// It reads `floatingTabBar` itself, so a push clearing the bar redraws only this view, not the list.
+private struct SelectionCapsuleSite<Content: View>: View {
+
+    enum Site {
+        /// The list's own bottom inset: no tab bar below (the `.tips` sheet, the pre-iOS 26 pill,
+        /// which hides for select mode and clears `floatingTabBar`), or a bar on a side edge.
+        case listInset
+        /// Over the faded system tab bar, in its pill's slot.
+        case tabBarSlot
+    }
+
+    let site: Site
+    let isTabBarOnSide: Bool
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.floatingTabBar) private var floatingTabBar
+
+    var body: some View {
+        let takesTabBarSlot = floatingTabBar != nil && !isTabBarOnSide
+        if takesTabBarSlot == (site == .tabBarSlot) {
+            content()
+        }
+    }
 }
 
 // MARK: - Swipe action glyphs -
@@ -595,11 +623,15 @@ struct TipConversationRow: View {
             async let seal: Void = sessionContainer.paymentRequests.loadSeal(for: conversation.id)
             _ = await (request, seal)
         }
-        // Holding the seal before the chat opens lets the transcript word its request cards on the
-        // first paint.
+        // Holding the stored requests and seal before the chat opens lets the transcript word its
+        // request cards on the first paint without blocking the main thread.
         .task(id: conversation.id) {
-            guard conversation.type == .group, conversation.isPrivate else { return }
-            await sessionContainer.paymentRequests.loadSeal(for: conversation.id)
+            guard conversation.type == .group else { return }
+            async let hydrated: Void = sessionContainer.paymentRequests.hydrate(conversation.id)
+            if conversation.isPrivate {
+                await sessionContainer.paymentRequests.loadSeal(for: conversation.id)
+            }
+            await hydrated
         }
     }
 
@@ -703,6 +735,14 @@ struct TipConversationRow: View {
         case .some(let count) where count > 1: "\(count) unread messages"
         case .some, .none: "unread messages"
         }
+    }
+}
+
+extension TipConversationRow: Equatable {
+    /// Rows are equal when they draw the same chat in the same select state. `onTap` is left out:
+    /// every caller's closure acts on `conversation` alone, so an older copy does the same thing.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.conversation == rhs.conversation && lhs.selection == rhs.selection
     }
 }
 

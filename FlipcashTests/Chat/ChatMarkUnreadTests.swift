@@ -450,6 +450,24 @@ struct ChatMarkUnreadTests {
         #expect(selection.selected.isEmpty)
     }
 
+    @Test("Ending select mode when it is already off doesn't wake the list")
+    func endingInactiveSelectionDoesNotNotify() {
+        let selection = ChatSelection()
+        // `onChange` runs synchronously inside the write below, on this actor.
+        nonisolated(unsafe) var notified = false
+        withObservationTracking {
+            _ = selection.isActive
+            _ = selection.selected
+        } onChange: {
+            notified = true
+        }
+
+        // What the list's `onDisappear` does on every push.
+        selection.end()
+
+        #expect(!notified)
+    }
+
     // MARK: - Analytics
 
     /// The read-action events among `sent`. Reading a chat also sends `Message Received` for what it read.

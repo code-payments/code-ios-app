@@ -73,6 +73,8 @@ final class ChatSelection {
 
     /// Leaves select mode.
     func end() {
+        // The list calls this on every disappear, a push included; a write there would redraw it.
+        guard isActive || !selected.isEmpty else { return }
         isActive = false
         selected = []
     }

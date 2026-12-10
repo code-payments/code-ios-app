@@ -39,7 +39,7 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
     /// The card's height at its width: a hosting view's intrinsic height is its unwrapped one, so a
     /// title that wraps would otherwise be measured a line short and clipped.
     private var fittedHeightConstraint: NSLayoutConstraint!
-    private var shown: ChatPaymentRequestContent.Card??
+    private var shown: ChatPaymentRequestContent?
 
     public override init(frame: CGRect) {
         // Made with the content type `draw` sets later: a hosting content view traps when handed a
@@ -116,9 +116,11 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
         updateColumn(for: message, authorImageData: authorImageData)
 
         // A reconfigure in place (a grouping or reaction change) keeps the card it drew.
-        if shown != .some(request.card) {
-            shown = .some(request.card)
-            content.configuration = UIHostingConfiguration { PaymentRequestCard(content: request.card) }
+        if shown != request {
+            shown = request
+            content.configuration = UIHostingConfiguration {
+                PaymentRequestCard(content: request.card, placeholderTitle: request.placeholderTitle)
+            }
                 .margins(.all, Self.padding)
             accessibilityTraits.insert(.button)
         }
