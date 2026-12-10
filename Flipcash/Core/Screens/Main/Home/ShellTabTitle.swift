@@ -100,8 +100,12 @@ extension View {
 
     /// Draws `title` over this scroll view's top edge, as its content's first item would sit, and
     /// moves it with the scroll offset, so it scrolls away with the content.
-    func shellTitle(_ title: some View, scrollingWith barHeight: CGFloat) -> some View {
-        modifier(ShellTitleScrollingOverlay(title: title, barHeight: barHeight))
+    ///
+    /// The title leaves the accessibility tree once it has faded out, and whenever
+    /// `accessibilityHidden` is set. Pass that here instead of hiding the title itself: this
+    /// modifier's own `accessibilityHidden` would override one set inside `title`.
+    func shellTitle(_ title: some View, scrollingWith barHeight: CGFloat, accessibilityHidden: Bool = false) -> some View {
+        modifier(ShellTitleScrollingOverlay(title: title, barHeight: barHeight, hidden: accessibilityHidden))
     }
 
     /// Writes how much of `tab`'s title this scroll view's offset leaves showing into the
@@ -120,6 +124,8 @@ extension View {
 private struct ShellTitleScrollingOverlay<Title: View>: ViewModifier {
     let title: Title
     let barHeight: CGFloat
+    /// Whether the caller keeps the title out of the accessibility tree, whatever the scroll.
+    let hidden: Bool
     /// How far the content has scrolled from rest; negative while it is pulled down.
     @State private var scrolled: CGFloat = 0
 
@@ -141,6 +147,9 @@ private struct ShellTitleScrollingOverlay<Title: View>: ViewModifier {
                     .allowsHitTesting(false)
                     // Read before the content it sits over.
                     .accessibilitySortPriority(1)
+                    // Drawn over the list rather than in it, VoiceOver can't scroll it back into
+                    // view, so once faded out it leaves the tree instead of being read off screen.
+                    .accessibilityHidden(hidden || ShellTabTitle.shownFraction(scrolled: scrolled) == 0)
             }
     }
 }

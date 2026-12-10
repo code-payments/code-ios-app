@@ -139,7 +139,7 @@ struct TipConversationsScreen: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
-                    .shellTitle(title, scrollingWith: barHeight)
+                    .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting)
                     .reportsShellTitleShown(for: .chat)
                     // With the tab bar on a side edge nothing sits along the bottom, and the blur
                     // the search field adds there would otherwise linger after Search closes.
@@ -268,11 +268,10 @@ struct TipConversationsScreen: View {
 
     /// The shell's title, over the top of the content and scrolling with it. Select mode puts Done
     /// in its place and the count in the bar, so it hides there, keeping its place so nothing under
-    /// it moves.
+    /// it moves. `shellTitle` takes it out of the accessibility tree there.
     private var title: some View {
         ShellTabTitle(tab: .chat, title: "Groups", accessibilityIdentifier: "chat-list-title", barHeight: barHeight)
             .opacity(isSelecting ? 0 : 1)
-            .accessibilityHidden(isSelecting)
     }
 
     /// The height of the iOS 26 system tab bar's pill, measured on a 402pt-wide iPhone.

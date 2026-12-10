@@ -482,6 +482,10 @@ struct GroupMoneyShellSpecTests {
                 // The shell removes the bar's centred title outside select mode; the count brings it back.
                 && Self.titleLabels(in: bar).map(\.text) == ["1 Selected"]
         }
+        // At rest, the content's own title is still out of the tree: the count stands for it.
+        let groupsTitles = Self.elements(under: window, includingTransparent: true)
+            .filter { Self.identifier(of: $0) == "chat-list-title" }
+        #expect(groupsTitles.isEmpty, "\(groupsTitles.map { "\($0.accessibilityLabel ?? "?") \($0.accessibilityFrame)" })")
     }
 
     /// With `leftAligned` the small bar stands in for the system bar, so it has to leave with it:
@@ -750,6 +754,8 @@ struct GroupMoneyShellSpecTests {
         try await Self.expectTitleScrollsAway("Money", resting: title, control: "You", at: avatar, scrolling: scroll, in: window)
     }
 
+    /// Scrolled by less than its row's height, so the title, which leaves the accessibility tree
+    /// once fully faded (8.45), is still there to measure.
     @Test("8.9 Groups' title scrolls up with the list while New group stays, and returns at the top")
     func groupsTitle_scrollsAwayWithContent() async throws {
         let (window, _) = try await Self.hostedShell(leftAligned: false)
@@ -757,7 +763,7 @@ struct GroupMoneyShellSpecTests {
         let title = try await Self.frame(ofHeader: "Groups", in: window)
         let add = try await Self.frame(of: "New group", in: window)
         let list = try #require(Self.largest(Self.collectionViews(in: window).filter { !$0.isHidden && $0.alpha > 0.01 }))
-        try await Self.expectTitleScrollsAway("Groups", resting: title, control: "New group", at: add, scrolling: list, in: window)
+        try await Self.expectTitleScrollsAway("Groups", resting: title, control: "New group", at: add, scrolling: list, by: 20, in: window)
     }
 
     /// A switch fades the new title in over the old one as the tab left drew it. Out of Groups
@@ -790,6 +796,43 @@ struct GroupMoneyShellSpecTests {
             Double(groupsOnly.reduce(0) { $0 + max(0, Int(money[$1]) - Int(capture[$1])) }) / Double(groupsOnly.count) / 255
         }.max() ?? 0
         #expect(darkest < 0.1, "Groups' title drawn \(String(format: "%.2f", darkest)) dark at most where it rests")
+    }
+
+    /// Groups' title is drawn over the list, not in it, so VoiceOver can't scroll it back into
+    /// view. Scrolled away, it leaves the accessibility tree, or VoiceOver reads a title that
+    /// isn't on screen, first because of its sort priority. Back at rest it returns.
+    @Test("8.45 Groups scrolled past its title has no accessible title, and has it back at rest")
+    func groupsTitle_scrolledAwayLeavesAccessibility() async throws {
+        let (window, _) = try await Self.hostedShell(leftAligned: false)
+        defer { window.isHidden = true }
+        _ = try await Self.frame(identified: "chat-list-title", in: window)
+        let list = try #require(Self.largest(Self.collectionViews(in: window).filter { !$0.isHidden && $0.alpha > 0.01 }))
+        // The walk reaches an element both as an accessibility child and through its view.
+        func titles() -> [NSObject] {
+            var seen = Set<ObjectIdentifier>()
+            return Self.elements(in: window)
+                .filter { Self.identifier(of: $0) == "chat-list-title" }
+                .filter { seen.insert(ObjectIdentifier($0)).inserted }
+        }
+        #expect(titles().count == 1, "at rest")
+
+        let rest = list.contentOffset
+        list.contentOffset.y += 100
+        do {
+            try await waitUntil(timeout: .seconds(10)) {
+                window.layoutIfNeeded()
+                return titles().isEmpty
+            }
+        } catch {
+            Issue.record("scrolled away, still accessible: \(titles().map { "\($0.accessibilityLabel ?? "?") \($0.accessibilityFrame)" })")
+            throw error
+        }
+
+        list.contentOffset = rest
+        try await waitUntil(timeout: .seconds(10)) {
+            window.layoutIfNeeded()
+            return titles().count == 1
+        }
     }
 
     // MARK: - Recent activity fills Money
@@ -1824,7 +1867,7 @@ extension GroupMoneyShellSpecTests {
     /// `resting` again.
     fileprivate static func expectTitleScrollsAway(
         _ title: String, resting: CGRect, control: String, at controlFrame: CGRect,
-        scrolling scroll: UIScrollView, in window: UIWindow
+        scrolling scroll: UIScrollView, by distance: CGFloat = 100, in window: UIWindow
     ) async throws {
         let rest = scroll.contentOffset
         func header() -> CGRect? {
@@ -1832,13 +1875,13 @@ extension GroupMoneyShellSpecTests {
                 .first { $0.accessibilityLabel == title && $0.accessibilityTraits.contains(.header) }?
                 .accessibilityFrame
         }
-        scroll.contentOffset.y += 100
+        scroll.contentOffset.y += distance
         var scrolled: CGRect?
         do {
             try await waitUntil(timeout: .seconds(10)) {
                 window.layoutIfNeeded()
                 scrolled = header()
-                return scrolled.map { abs($0.minY - (resting.minY - 100)) <= 0.5 } ?? false
+                return scrolled.map { abs($0.minY - (resting.minY - distance)) <= 0.5 } ?? false
             }
         } catch {
             Issue.record("scrolled \(scrolled.map(String.init(describing:)) ?? "-"), resting \(resting)")
