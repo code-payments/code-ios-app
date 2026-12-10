@@ -15,9 +15,11 @@ import SwiftUI
 /// step from the second step on and dismisses on the root, where it is hidden for a tray
 /// presented with `isDismissable: false`.
 ///
-/// When the flow queues another tray, the X on the root swaps it in instead: the whole card
-/// crossfades and resizes in the same sheet, and ignores taps until it settles. While a swipe's
-/// send is out, the X is held at 20% opacity.
+/// When the flow queues another tray, the X on the root or a finished send hands off to it: in a
+/// `.tray(…)` sheet, the sheet slides off with this tray as a dismiss does and comes back up with
+/// the next as a present does, so the two are never on screen together, and a hand-off waits for a
+/// swipe's running action to return. Outside one, the whole card crossfades and resizes in place,
+/// and ignores taps until it settles. While a swipe's send is out, the X is held at 20% opacity.
 public struct TrayStack<Step: Hashable, Page: View>: View {
 
     private let flow: TrayFlow<Step>
@@ -31,12 +33,16 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
     @State private var title: String?
     @State private var isSending = false
+    /// Whether a swipe's send is running or failed, which holds a hand-off to a queued tray.
+    @State private var isHeldBySend = false
+    @State private var handOff: TrayHandOff<Step>
     /// Set while a tray that just took the old one's place resizes, so a tap meant for the old one
     /// can't land on the new one.
     @State private var isSettling = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.trayIsDismissable) private var isDismissable
+    @Environment(\.traySheetCycle) private var cycle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -65,6 +71,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         @ViewBuilder page: @escaping (Step) -> Page
     ) {
         self.flow = flow
+        self._handOff = State(initialValue: TrayHandOff(flow: flow))
         self.icon = icon
         self.headerTitle = headerTitle
         self.style = style
@@ -72,8 +79,14 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         self.page = page
     }
 
+    /// The tray on screen: in a sheet, the outgoing tray until its hand-off swaps the next one in.
+    private var shown: TrayFlowFrame<Step> {
+        cycle == nil ? TrayFlowFrame(flow) : handOff.frame(of: flow)
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let shown = shown
+        return VStack(alignment: .leading, spacing: 0) {
             header
 
             // A page taller than the screen allows, as at accessibility sizes, scrolls between the
@@ -88,36 +101,45 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
             .accessibilitySortPriority(3)
 
             // A tray whose content is its own set of choices has no bar.
-            if !actions(flow.current).isEmpty {
+            if !actions(shown.current).isEmpty {
                 TrayActionBar(
-                    actions: actions(flow.current),
-                    movesForward: flow.direction == .forward,
-                    stepIdentity: TrayStepIdentity(generation: flow.generation, step: flow.current)
+                    actions: actions(shown.current),
+                    movesForward: shown.direction == .forward,
+                    stepIdentity: TrayStepIdentity(generation: shown.generation, step: shown.current)
                 )
                     .padding(.top, TrayMetrics.contentToActions)
                     .accessibilitySortPriority(2)
             }
         }
+        // A hand-off swaps the whole tray while the sheet is off screen, with none of the in-tray
+        // transitions; in place, the pages and chrome crossfade by their own identities.
+        .id(cycle == nil ? 0 : shown.generation)
         .padding(TrayMetrics.padding)
         // Inside the resize animation with the content: outside it, the surface snaps to the new
         // height while the content springs.
         .background { TrayFill(style: style) }
-        .animation(TrayMotion.resize.animation, value: flow.path)
-        .animation(TrayMotion.resize.animation, value: flow.generation)
+        .animation(TrayMotion.resize.animation, value: shown.path)
+        .animation(TrayMotion.resize.animation, value: shown.generation)
         .allowsHitTesting(!isSettling)
         .environment(\.traySendInFlight, isSending)
         .onPreferenceChange(TrayTitleKey.self) { title = $0 }
         .onPreferenceChange(SwipeControlInFlightKey.self) { isSending = $0 }
-        .task(id: flow.generation) { await settleAfterSwap() }
+        .onPreferenceChange(SwipeControlHoldsTrayKey.self) { isHeldBySend = $0 }
+        .onChange(of: flow.generation) { handOffIfQueued() }
+        .onChange(of: isHeldBySend) {
+            handOff.isHeldBySend = isHeldBySend
+            handOffIfQueued()
+        }
+        .task(id: shown.generation) { await settleAfterSwap() }
         // UI tests find a dialog by its title, and the tray stands in for dialogs.
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(title ?? headerTitle(flow.current) ?? "Tray")
+        .accessibilityIdentifier(title ?? headerTitle(shown.current) ?? "Tray")
     }
 
     private var pageRegion: some View {
         ZStack(alignment: .topLeading) {
-            page(flow.current)
-                .id(TrayStepIdentity(generation: flow.generation, step: flow.current))
+            page(shown.current)
+                .id(TrayStepIdentity(generation: shown.generation, step: shown.current))
                 .transition(pageTransition)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -130,13 +152,13 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 0) {
             ZStack(alignment: .topLeading) {
-                if let icon = icon(flow.current) {
+                if let icon = icon(shown.current) {
                     TrayIconView(icon: icon, color: style.iconColor)
                         // The same icon on the next step stays put; only a change swaps it.
                         // A queued tray's icon crossfades in with it.
-                        .id(TrayStepIdentity(generation: flow.generation, step: iconVaries ? icon.identity ?? AnyHashable(flow.current) : AnyHashable(0)))
+                        .id(TrayStepIdentity(generation: shown.generation, step: iconVaries ? icon.identity ?? AnyHashable(shown.current) : AnyHashable(0)))
                         .transition(pageTransition)
-                } else if let title = headerTitle(flow.current) {
+                } else if let title = headerTitle(shown.current) {
                     Text(title)
                         // SF Pro until type tokens are decided (Phase 2).
                         .font(.system(size: TrayMetrics.scaled(TrayMetrics.headerTitleSize, .headline, dynamicTypeSize), weight: TrayMetrics.titleWeight))
@@ -147,7 +169,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                         .frame(minHeight: TrayMetrics.closeSize, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         // The same title on the next step stays put; a new one crossfades in place.
-                        .id(TrayStepIdentity(generation: flow.generation, step: "title:" + title))
+                        .id(TrayStepIdentity(generation: shown.generation, step: "title:" + title))
                         .transition(headerTitleTransition)
                 }
             }
@@ -160,26 +182,33 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     }
 
     private var closeButton: some View {
-        let isVisible = flow.canGoBack || isDismissable
+        let shown = shown
+        let isVisible = shown.canGoBack || isDismissable
         return ZStack {
-            TrayCloseButton(accessibilityLabel: flow.canGoBack ? "Back" : "Close") {
-                flow.close { dismiss() }
+            TrayCloseButton(accessibilityLabel: shown.canGoBack ? "Back" : "Close") {
+                handOff.close(flow, cycle: cycle, reduceMotion: reduceMotion) { dismiss() }
             }
             .opacity(isVisible ? (isSending ? TrayMetrics.closeSendingOpacity : 1) : 0)
             .disabled(isSending)
             .allowsHitTesting(isVisible)
             .accessibilityHidden(!isVisible)
             // Each queued tray brings its own X, fading in with its page.
-            .id(flow.generation)
+            .id(shown.generation)
             .transition(pageTransition)
         }
         .accessibilitySortPriority(1)
     }
 
-    /// Holds taps off a tray that just took the old one's place until its resize settles, then
-    /// moves VoiceOver to it.
+    /// In a sheet, starts the hand-off to a queued tray, which waits for a running action.
+    private func handOffIfQueued() {
+        guard let cycle else { return }
+        handOff.advance(flow, cycle: cycle, reduceMotion: reduceMotion)
+    }
+
+    /// Holds taps off a tray that just took the old one's place in place until its resize settles,
+    /// then moves VoiceOver to it. A sheet's hand-off does both itself.
     private func settleAfterSwap() async {
-        guard flow.generation > 0 else { return }
+        guard cycle == nil, flow.generation > 0 else { return }
         isSettling = true
         try? await Task.sleep(for: .seconds(TrayMotion.resize.spring.settlingDuration))
         isSettling = false

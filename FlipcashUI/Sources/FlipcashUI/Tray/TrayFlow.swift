@@ -10,8 +10,8 @@ import Observation
 /// The steps of one tray flow, the trays queued after it, and the direction of the last move, which
 /// drive the back control and the step transition.
 ///
-/// A queued tray takes the current one's place in the same sheet when the current one closes, as
-/// one person's invite gives way to the next.
+/// A queued tray takes the current one's place when the current one closes, as one person's invite
+/// gives way to the next: in a `.tray(…)` sheet, the sheet slides off and comes back up with it.
 @Observable @MainActor
 public final class TrayFlow<Step: Hashable> {
 
@@ -64,7 +64,10 @@ public final class TrayFlow<Step: Hashable> {
         upcoming.append(root)
     }
 
-    /// Replaces the whole tray with a new one at `root`, crossfading in the same sheet.
+    /// Replaces the whole tray with a new one at `root`; a sheet hands off to it once the outgoing
+    /// tray's swipe send is neither running nor showing a failure, or once its X lets it go. A
+    /// tap-button action doesn't hold the hand-off. The outgoing tray leaves with a sent check
+    /// showing, and its completion, which would close the new tray, never runs.
     public func replace(with root: Step) {
         direction = .forward
         generation += 1

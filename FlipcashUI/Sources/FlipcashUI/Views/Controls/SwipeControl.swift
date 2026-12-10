@@ -78,6 +78,7 @@ public struct SwipeControl: View {
             .onChange(of: commit.phase, stopShakeOnRetry)
             .onDisappear { commit.cancel() }
             .preference(key: SwipeControlInFlightKey.self, value: commit.isInFlight)
+            .preference(key: SwipeControlHoldsTrayKey.self, value: commit.holdsTray)
             .accessibilityRepresentation {
                 Button(action: start) {
                     Text(verbatim: label)
@@ -385,6 +386,16 @@ nonisolated private enum Layout {
 /// Whether a ``SwipeControl`` below has a send under way, from its commit until its check clears;
 /// a tray reads it to hold its X and its drag-down while a payment is out.
 struct SwipeControlInFlightKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+/// Whether a ``SwipeControl`` below holds its tray: its send's action is running, or its last send
+/// failed; a tray holds a hand-off to a queued tray until a send succeeds or its X lets it go.
+struct SwipeControlHoldsTrayKey: PreferenceKey {
     static let defaultValue = false
 
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
