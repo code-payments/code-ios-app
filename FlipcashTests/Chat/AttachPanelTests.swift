@@ -215,6 +215,17 @@ struct AttachSurfaceTests {
         #expect(waiting == carded, "Without the chip's frame the surface holds the card's")
     }
 
+    @Test("The surface's glass and elevation grow in from none at +'s size to full a short way past it")
+    func growthFromPlus() {
+        let plus = CGRect(x: 16, y: 700, width: 44, height: 44)
+        let menu = CGRect(x: 16, y: 600, width: 240, height: 144)
+        let halfway = plus.insetBy(dx: 0, dy: -AttachSurfaceLayout.plusBlendDistance / 4)
+
+        #expect(AttachSurfaceLayout.growth(at: plus, from: plus) == 0, "+ itself casts no shadow")
+        #expect(AttachSurfaceLayout.growth(at: halfway, from: plus) == 0.5)
+        #expect(AttachSurfaceLayout.growth(at: menu, from: plus) == 1, "The open menu is fully lifted")
+    }
+
     @Test("In the bar the menu stands on +; over the keyboard it straddles the composer's bottom edge")
     func menuPlacement() {
         let plus = CGRect(x: 16, y: 700, width: 44, height: 44)

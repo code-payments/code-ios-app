@@ -105,7 +105,7 @@ The plugin's `docs/design-decisions.md` keeps each call and its why; these are t
 10. `Screens/Settings/SettingsRow.swift:38`.
 11. Wrapping labels take `.fixedSize(horizontal: false, vertical: true)`; a pushing `Spacer` takes a `minLength`. `Screens/Main/Home/WalletScreen.swift:632-637`.
 12. A card is `.backgroundRow`; the ring is `.rowSeparator` at 1 pt via `strokeBorder`. `Screens/Main/Home/TokenCardView.swift:98-101`; `Flipcash/Views/TutorialChecklistCard.swift:59-60`.
-13. No `.shadow(` on a card, row, tile or sheet; the one lift is `UI/Chat/BubbleBackgroundView.swift:222-240`.
+13. No `.shadow(` on a card, row, tile or sheet; the one lift is `UI/Chat/BubbleBackgroundView.swift:222-240`. A menu or popover floating over content takes `.floatingElevation(in:)` (light mode only), not its own `.shadow(`. `FlipcashUI/Modifiers/FloatingElevation.swift`; `Screens/Conversation/AttachSurface.swift`.
 14. `vSeparator` in `.rowSeparator`. `UI/Modifiers/Separator.swift:68-73`; `UI/Views/Containers/Row.swift:52`.
 15. `Capsule` for buttons; `Metrics.buttonRadius` (6), `Metrics.boxRadius` (12). `UI/Metrics.swift:23-24`; `UI/Chat/BubbleBackgroundView.swift:31-32,279-287`.
 16. SwiftUI's `RoundedRectangle(cornerRadius:)`, `UnevenRoundedRectangle` and `.rect(cornerRadius:)` default to `.continuous` (iOS SDK interface), so `style: .continuous` is optional and `style: .circular` is a finding (none today). In UIKit, `layer.cornerRadius` draws a circular corner unless `layer.cornerCurve = .continuous` sits beside it. `Screens/Main/Home/TokenCardView.swift:90-99`; `FlipcashUI/Chat/BubbleBackgroundView.swift:22`.

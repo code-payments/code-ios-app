@@ -109,6 +109,13 @@ enum AttachSurfaceLayout {
         }
     }
 
+    /// How far the surface at `rect` has grown out of `plus`: 0 at `+`'s size, 1 once it is
+    /// ``plusBlendDistance`` bigger. Sets how much of the panel's glass and elevation shows.
+    static func growth(at rect: CGRect, from plus: CGRect) -> CGFloat {
+        let growth = max(rect.width - plus.width, rect.height - plus.height)
+        return min(max(growth / plusBlendDistance, 0), 1)
+    }
+
     /// Returns the radius of the surface collapsed onto `plus`, which is a circle: half its height.
     static func collapsedCornerRadius(plus: CGRect) -> CGFloat {
         plus.height / 2
@@ -346,7 +353,8 @@ private struct AttachSurfaceFrame<Content: View>: View, Animatable {
     var body: some View {
         let rect = shape.rect
         let clip = RoundedRectangle(cornerRadius: shape.cornerRadius, style: .continuous)
-        let glass = glassAmount(at: rect)
+        let growth = AttachSurfaceLayout.growth(at: rect, from: plus)
+        let glass = blendsIntoPlus ? growth : 1
         ZStack(alignment: .topLeading) {
             clip
                 .fill(AttachSurfaceLayout.plusFill)
@@ -361,14 +369,9 @@ private struct AttachSurfaceFrame<Content: View>: View, Animatable {
         .frame(width: rect.width, height: rect.height, alignment: .topLeading)
         .clipShape(clip)
         .contentShape(clip)
+        // Outside the clip, which would cut it off. Grows in with the surface, since `+` casts
+        // none, and settles back as a landing shrinks onto its chip.
+        .floatingElevation(in: clip, amount: growth)
         .offset(x: rect.minX, y: rect.minY)
-    }
-
-    /// How much of the panel's glass shows at `rect`, against `+`'s flat fill: none at `+`'s size,
-    /// all of it once the surface is a few dozen points bigger, so the two meet without a colour jump.
-    private func glassAmount(at rect: CGRect) -> CGFloat {
-        guard blendsIntoPlus else { return 1 }
-        let growth = max(rect.width - plus.width, rect.height - plus.height)
-        return min(max(growth / AttachSurfaceLayout.plusBlendDistance, 0), 1)
     }
 }
