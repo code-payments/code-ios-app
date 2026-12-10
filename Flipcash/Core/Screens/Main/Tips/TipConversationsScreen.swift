@@ -145,6 +145,9 @@ struct TipConversationsScreen: View {
                                         // Separators divide rows from each other; the first
                                         // row's leading one just draws a line under the bar.
                                         .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                                        // Clear like the rows above it, so the list sits on the screen's background
+                                        // and not the plain list's black row fill.
+                                        .listRowBackground(Color.clear)
                                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                             if !isSelecting {
                                                 // First is outermost and takes the full swipe: Archive, the
@@ -637,6 +640,7 @@ struct TipConversationsScreen: View {
                     openChat(match.id)
                 }
                 .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                .listRowBackground(Color.clear)
             }
         }
         if !messages.isEmpty {
@@ -652,6 +656,7 @@ struct TipConversationsScreen: View {
                         openMessage(hit)
                     }
                     .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                    .listRowBackground(Color.clear)
                 }
             }
         }
