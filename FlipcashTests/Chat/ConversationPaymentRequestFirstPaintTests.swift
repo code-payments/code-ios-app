@@ -68,7 +68,8 @@ struct ConversationPaymentRequestFirstPaintTests {
     /// Opens a chat of `type` whose store already holds `stored` and `persisted`, the way a relaunch
     /// finds it, with `heldSeal` loaded beforehand the way the chat list row loads it, and `storedSeal`
     /// as the seal the chat key kept on the device opens. The open waits up to `readCap` for the stored
-    /// read; the default never runs out, so only a test that sets it races the read.
+    /// read; the default never runs out, so only a test that sets it races the read. `hydrated` reads
+    /// the stored rows in first, the way the chat list row does.
     private func open(
         stored: [GroupPaymentRequest],
         persisted: [ConversationMessage],
@@ -77,6 +78,7 @@ struct ConversationPaymentRequestFirstPaintTests {
         storedSeal: @escaping PaymentRequests.StoredSeal = { _ in nil },
         getRequest: @escaping PaymentRequests.GetRequest = { _ in throw ErrorGetPaymentRequest.unknown },
         readCap: Duration = .seconds(60),
+        hydrated: Bool = false,
         database: Database,
         openTook: ((Duration) -> Void)? = nil
     ) async throws -> ConversationLoadCoordinator {
@@ -123,6 +125,9 @@ struct ConversationPaymentRequestFirstPaintTests {
         if heldSeal != nil {
             await paymentRequests.loadSeal(for: .test(1))
         }
+        if hydrated {
+            await paymentRequests.hydrate(.test(1))
+        }
         let started = ContinuousClock.now
         let coordinator = ConversationLoadCoordinator(
             conversationID: .test(1),
@@ -164,7 +169,7 @@ struct ConversationPaymentRequestFirstPaintTests {
         #expect(cards(in: coordinator).first?.card?.title == "Dinner")
     }
 
-    @Test("A stored encrypted request's card stays loading on the first paint without the seal")
+    @Test("A stored encrypted request's card holds back its title on the first paint without the seal")
     func storedEncryptedRequest_cardLoadsWithoutSeal() async throws {
         let (database, url) = try Database.makeTemp()
         defer { Database.removeTemp(at: url) }
@@ -175,7 +180,8 @@ struct ConversationPaymentRequestFirstPaintTests {
 
         let drawn = cards(in: coordinator)
         #expect(drawn.count == 1)
-        #expect(drawn.first?.card == nil)
+        #expect(drawn.first?.card?.title == "")
+        #expect(drawn.first?.placeholderTitle != nil)
     }
 
     @Test("A stored encrypted request's card is worded on the first paint from the chat key kept on the device")
@@ -330,5 +336,257 @@ struct ConversationPaymentRequestFirstPaintTests {
             if case .requestEvent = item { return true } else { return false }
         }
         #expect(rows.count == 1)
+    }
+
+    @Test("A sealed request's rows are placed on the first paint while the seal loads, and take its title when it lands")
+    func hydratedSealedRequest_rowsDrawBeforeSeal() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let later = message(2, from: me, .text("later"), minutes: 10)
+        let closed = request(
+            status: .closed, closedAt: base.addingTimeInterval(5 * 60),
+            text: try seal(as: creator).sealRequestText(title: "Dinner", description: "")
+        )
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let seal = seal(as: me)
+        func rows() -> [ChatRequestEvent] {
+            coordinator.items.compactMap { item in
+                guard case .requestEvent(let event) = item else { return nil }
+                return event
+            }
+        }
+
+        let coordinator = try await open(
+            stored: [closed], persisted: [widget, later],
+            storedSeal: keyLandsAfterListHydrate(gate: gate, seal: seal),
+            hydrated: true, database: database
+        )
+
+        // Inserted only once the seal opens the title, the row would push the transcript.
+        #expect(rows().map(\.id) == ["req-closed-01"])
+        #expect(rows().first?.title == nil)
+        // Laid out at the sealed title's size, so the title lands without moving the rows around it.
+        #expect(rows().first?.placeholderTitle?.count == "Dinner".count)
+        // An untitled row of a split doesn't tap through to a request the viewer can't read yet.
+        #expect(rows().first?.requestID == nil)
+
+        gate.signal()
+        try await waitUntil { rows().first?.title == "Dinner" }
+        #expect(rows().map(\.id) == ["req-closed-01"])
+        #expect(rows().first?.requestID == requestID.data)
+    }
+
+    @Test("A group the chat list hasn't hydrated paints its stored card on the first frame under the production cap")
+    func unhydratedGroup_paintsStoredCardOnFirstFrame() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+
+        let coordinator = try await open(
+            stored: [request()], persisted: [widget],
+            readCap: PaymentRequests.prePaintReadCap, database: database
+        )
+
+        #expect(cards(in: coordinator).first?.card?.title == "Dinner")
+    }
+
+    @Test("A group the chat list already hydrated opens without a blocking read, even when its seal is still loading")
+    func hydratedGroup_opensWithoutBlockingRead() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let seal = seal(as: me)
+        var took = Duration.zero
+
+        // The open's stored-key lookup stalls for 2 s; a blocking read under the 60 s cap would hold
+        // the open that long.
+        let coordinator = try await open(
+            stored: [sealed], persisted: [widget],
+            storedSeal: keyLandsAfterListHydrate(gate: gate, seal: seal),
+            readCap: .seconds(60), hydrated: true, database: database,
+            openTook: { took = $0 }
+        )
+
+        #expect(took < .milliseconds(500), "open took \(took)")
+        #expect(cards(in: coordinator).first?.card?.title == "")
+        #expect(cards(in: coordinator).first?.placeholderTitle?.count == "Dinner".count)
+
+        gate.signal()
+        try await waitUntil { cards(in: coordinator).first?.card?.title == "Dinner" }
+    }
+
+    @Test("A sealed expired request's card reads Expired while its seal loads, with only the title held back")
+    func sealedExpiredRequest_showsTrueStatusBeforeSeal() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(status: .expired, text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let seal = seal(as: me)
+
+        let coordinator = try await open(
+            stored: [sealed], persisted: [widget],
+            storedSeal: keyLandsAfterListHydrate(gate: gate, seal: seal),
+            hydrated: true, database: database
+        )
+
+        // The status comes from the request's own fields, not its sealed text, so the card never
+        // guesses "left to pay" for a request that has ended.
+        let awaiting = try #require(cards(in: coordinator).first)
+        #expect(awaiting.card?.statusLine == "Expired")
+        #expect(awaiting.card?.isEnded == true)
+        #expect(awaiting.card?.progressLine == "$10 paid, $20 requested")
+        #expect(awaiting.placeholderTitle?.count == "Dinner".count)
+
+        gate.signal()
+        try await waitUntil { cards(in: coordinator).first?.card?.title == "Dinner" }
+        let filled = try #require(cards(in: coordinator).first)
+        #expect(filled.placeholderTitle == nil)
+        // Only the title changes when the seal lands.
+        #expect(filled.card?.statusLine == awaiting.card?.statusLine)
+        #expect(filled.card?.progressLine == awaiting.card?.progressLine)
+        #expect(filled.card?.fraction == awaiting.card?.fraction)
+        #expect(filled.card?.isEnded == awaiting.card?.isEnded)
+    }
+
+    @Test("An already-hydrated chat draws on first paint and skips redundant stored reads")
+    func alreadyHydratedChat_skipsRedundantRead() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let sealed = request(text: try seal(as: creator).sealRequestText(title: "Dinner", description: ""))
+        let sealLookups = OSAllocatedUnfairLock(initialState: 0)
+
+        let chat = Conversation(
+            id: .test(1),
+            members: [
+                ConversationMember(userID: creator, displayName: "Alex"),
+                ConversationMember(userID: me, displayName: "Me"),
+            ],
+            lastMessage: nil,
+            lastActivity: base,
+            type: .group,
+            title: "Group"
+        )
+        let mock = MockConversations()
+        mock.groupFeed = [chat]
+        let controller = ConversationController(
+            fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
+            contactNaming: MockDMContactNaming(),
+            database: database,
+            owner: .generate()!, selfUserID: me
+        )
+        controller.start()
+        try await waitUntil { mock.streamOpened && controller.conversation(withID: .test(1)) != nil }
+        try database.upsertConversationMessages([widget], conversationID: .test(1))
+        try database.upsertPaymentRequests([sealed])
+        let directory = KnownAuthorDirectory(read: { [:] }, fetch: { _ in throw CancellationError() }, cache: { _ in })
+        await directory.reload()
+
+        let paymentRequests = PaymentRequests(
+            getChatPage: { _, _, _ in throw ErrorGetChatPaymentRequests.unknown },
+            getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
+            openingSeal: { _ in seal(as: me) },
+            storedSeal: { _ in sealLookups.withLock { $0 += 1 }; return nil },
+            database: database
+        )
+        await paymentRequests.hydrate(.test(1))
+        await paymentRequests.loadSeal(for: .test(1))
+        let lookupsBeforeOpen = sealLookups.withLock { $0 }
+
+        let coordinator = ConversationLoadCoordinator(
+            conversationID: .test(1),
+            controller: controller,
+            session: .mock,
+            knownAuthors: directory,
+            paymentRequests: paymentRequests
+        )
+
+        #expect(cards(in: coordinator).first?.card?.title == "Dinner")
+        #expect(sealLookups.withLock { $0 } == lookupsBeforeOpen)
+    }
+
+    /// A stored-key lookup that finds no key on the list's hydrate, as when the key reaches the
+    /// device after it, and then stalls until `gate` opens, up to 2 s, before answering `seal`.
+    private func keyLandsAfterListHydrate(gate: DispatchSemaphore, seal: ChatSeal) -> PaymentRequests.StoredSeal {
+        let lookups = OSAllocatedUnfairLock(initialState: 0)
+        return { _ in
+            guard lookups.withLock({ $0 += 1; return $0 }) > 1 else { return nil }
+            _ = gate.wait(timeout: .now() + 2)
+            return seal
+        }
+    }
+
+    @Test("A sealed request in a group the list hydrated is titled on the first paint from the key kept on the device")
+    func hydratedSealedRequest_titledOnFirstPaint() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let later = message(2, from: me, .text("later"), minutes: 10)
+        let closed = request(
+            status: .closed, closedAt: base.addingTimeInterval(5 * 60),
+            text: try seal(as: creator).sealRequestText(title: "Dinner", description: "")
+        )
+        let seal = seal(as: me)
+
+        let coordinator = try await open(
+            stored: [closed], persisted: [widget, later],
+            storedSeal: { _ in seal },
+            hydrated: true, database: database
+        )
+
+        #expect(cards(in: coordinator).first?.card?.title == "Dinner")
+        let rows = coordinator.items.compactMap { item -> ChatRequestEvent? in
+            guard case .requestEvent(let event) = item else { return nil }
+            return event
+        }
+        #expect(rows.map(\.title) == ["Dinner"])
+    }
+
+    @Test("A sealed request's row placed before the seal loads stays when the seal can't open its title")
+    func unopenableSealedRequest_rowIsNotRemoved() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let later = message(2, from: me, .text("later"), minutes: 10)
+        let closed = request(
+            status: .closed, closedAt: base.addingTimeInterval(5 * 60),
+            text: try seal(as: creator).sealRequestText(title: "Dinner", description: "")
+        )
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        // A different group key, which opens no title this chat sealed.
+        let wrongSeal = ChatSeal(cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 4, count: 32), conversationID: .test(1), selfUserID: me)
+        func rows() -> [ChatRequestEvent] {
+            coordinator.items.compactMap { item in
+                guard case .requestEvent(let event) = item else { return nil }
+                return event
+            }
+        }
+        func cardIsUnsupported() -> Bool {
+            coordinator.items.contains { item in
+                guard case .message(let row) = item, case .unavailable(.updateApp) = row.content else { return false }
+                return true
+            }
+        }
+
+        let coordinator = try await open(
+            stored: [closed], persisted: [widget, later],
+            storedSeal: keyLandsAfterListHydrate(gate: gate, seal: wrongSeal),
+            hydrated: true, database: database
+        )
+        #expect(rows().map(\.id) == ["req-closed-01"])
+
+        gate.signal()
+        try await waitUntil { cardIsUnsupported() }
+        #expect(rows().map(\.id) == ["req-closed-01"])
+        #expect(rows().first?.title == nil)
+        #expect(rows().first?.requestID == nil)
     }
 }

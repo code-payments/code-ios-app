@@ -424,6 +424,8 @@ extension ChatItem {
             case .widget(.paymentRequest(let id)):
                 switch paymentRequest(message) {
                 case .loading:          content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: nil))
+                case .awaitingSeal(let card, let placeholderTitle):
+                    content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: card, placeholderTitle: placeholderTitle))
                 case .card(let card):   content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: card))
                 case .unsupported:      content = .unavailable(.updateApp)
                 }

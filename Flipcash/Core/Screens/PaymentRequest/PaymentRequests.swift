@@ -54,8 +54,7 @@ final class PaymentRequests {
     static let payersPageSize = 100
     /// How often an on-screen chat or details sheet refetches.
     static let pollInterval: Duration = .seconds(45)
-    /// The longest a chat's open waits for its stored requests before painting without them, the cap
-    /// every platform shares.
+    /// The longest an open of a chat not yet hydrated waits for its stored requests before painting without them, the cap every platform shares.
     static let prePaintReadCap: Duration = .milliseconds(250)
 
     /// How long an on-screen poll waits before its `attempt`th retry of a read that left something
@@ -93,11 +92,20 @@ final class PaymentRequests {
     @ObservationIgnored private let readCap: Duration
     @ObservationIgnored private var inFlight: Set<PaymentRequestID> = []
     @ObservationIgnored private var sealReads: Set<ConversationID> = []
+    /// Sealed splits ``timelines(in:)`` offered untitled before their chat's seal loaded, which keep
+    /// their rows if the seal then can't open them.
+    @ObservationIgnored private var placedUntitled: Set<PaymentRequestID> = []
     /// Requests whose last read failed short of a server answer, with the chat each was read for,
     /// retried on the next chat refetch.
     @ObservationIgnored private var failedReads: [PaymentRequestID: ConversationID] = [:]
     /// Chats whose last section read failed.
     @ObservationIgnored private var failedChats: Set<ConversationID> = []
+    /// Chats whose stored database rows have already been loaded into memory this session.
+    @ObservationIgnored private var hydratedChats: Set<ConversationID> = []
+    /// How many times each chat has been forgotten; a read that started under an older count is dropped.
+    @ObservationIgnored private var forgetEpochs: [ConversationID: Int] = [:]
+    /// Each chat's running stored-request read, which a second ``hydrate(_:)`` awaits instead of reading again.
+    @ObservationIgnored private var inFlightHydrations: [ConversationID: Task<Void, Never>] = [:]
 
     init(
         getChatPage: @escaping GetChatPage,
@@ -162,8 +170,10 @@ final class PaymentRequests {
     /// can open.
     func loadSeal(for conversationID: ConversationID) async {
         guard seals[conversationID] == nil, sealReads.insert(conversationID).inserted else { return }
-        defer { sealReads.remove(conversationID) }
-        guard let seal = await openingSeal(conversationID) else { return }
+        let epoch = forgetEpoch(conversationID)
+        // A forget clears the mark itself, and a later load may hold it by now.
+        defer { if forgetEpoch(conversationID) == epoch { sealReads.remove(conversationID) } }
+        guard let seal = await openingSeal(conversationID), forgetEpoch(conversationID) == epoch else { return }
         seals[conversationID] = seal
     }
 
@@ -186,7 +196,13 @@ final class PaymentRequests {
         if request.collection != nil {
             return ChatPaymentRequestContent.Card(collection: request, copy: copy, now: now).map { .card($0) } ?? .unsupported
         }
-        if case .encrypted = request.split?.text, seals[conversationID] == nil { return .loading }
+        if case .encrypted = request.split?.text, seals[conversationID] == nil {
+            // Only the title is sealed: the amounts and the deadline are the request's own fields.
+            return .awaitingSeal(
+                ChatPaymentRequestContent.Card(request: request, title: "", copy: copy, now: now),
+                placeholderTitle: PaymentRequestText.placeholderTitle(for: request) ?? PaymentRequestText.placeholderFiller
+            )
+        }
         guard let text = text(of: request) else { return .unsupported }
         return .card(ChatPaymentRequestContent.Card(request: request, title: text.displayTitle, copy: copy, now: now))
     }
@@ -216,8 +232,9 @@ final class PaymentRequests {
         request.split != nil || request.collection != nil
     }
 
-    /// `conversationID`'s stored requests a transcript row may tap through to, keyed by id: splits
-    /// whose title the viewer can read, and drawable collections, which have no title.
+    /// `conversationID`'s stored requests a transcript row can name, keyed by id: splits whose title
+    /// the viewer can read or the chat's seal hasn't opened yet, and drawable collections, which have
+    /// no title.
     func timelines(in conversationID: ConversationID) -> [PaymentRequestID: RequestTimeline] {
         var timelines: [PaymentRequestID: RequestTimeline] = [:]
         for request in requests.values where request.chatID == conversationID && isDrawable(request) && !unavailable.contains(request.id) {
@@ -225,7 +242,23 @@ final class PaymentRequests {
                 timelines[request.id] = RequestTimeline(request: request, title: nil)
                 continue
             }
-            guard let title = text(of: request)?.displayTitle else { continue }
+            guard let title = text(of: request)?.displayTitle else {
+                guard case .encrypted = request.split?.text else { continue }
+                if seals[conversationID] == nil {
+                    // Rows placed now at the sealed title's size and titled in place when the seal
+                    // lands; added only then, they'd push the transcript.
+                    placedUntitled.insert(request.id)
+                    timelines[request.id] = RequestTimeline(
+                        request: request,
+                        title: nil,
+                        placeholderTitle: PaymentRequestText.placeholderTitle(for: request)
+                    )
+                } else if placedUntitled.contains(request.id) {
+                    // A seal that can't open a drawn row's title leaves the row untitled, not gone.
+                    timelines[request.id] = RequestTimeline(request: request, title: nil)
+                }
+                continue
+            }
             timelines[request.id] = RequestTimeline(request: request, title: title)
         }
         return timelines
@@ -235,9 +268,17 @@ final class PaymentRequests {
     /// so a card for a departed chat can't redraw. The database rows go with the conversation's own delete.
     func forget(conversations departed: Set<ConversationID>) {
         guard !departed.isEmpty else { return }
-        payers.forget(requests.values.filter { $0.chatID.map(departed.contains) ?? false }.map(\.id))
+        let departedRequests = requests.values.filter { $0.chatID.map(departed.contains) ?? false }.map(\.id)
+        payers.forget(departedRequests)
+        placedUntitled.subtract(departedRequests)
         requests = requests.filter { entry in entry.value.chatID.map { !departed.contains($0) } ?? true }
         for id in departed { seals[id] = nil }
+        sealReads.subtract(departed)
+        hydratedChats.subtract(departed)
+        for id in departed {
+            forgetEpochs[id, default: 0] += 1
+            inFlightHydrations[id] = nil
+        }
         let refused = unavailableChats.filter { departed.contains($0.value) }.keys
         if !refused.isEmpty {
             unavailable.subtract(refused)
@@ -253,44 +294,113 @@ final class PaymentRequests {
         persist(incoming)
     }
 
-    /// Reads `conversationID`'s stored requests into the store, ahead of the network read.
+    /// Reads `conversationID`'s stored requests into the store ahead of the network read, with the
+    /// seal the chat key kept on this device opens when any request held or read is sealed, so a chat
+    /// the list has shown opens with its titles. Both reads run off the main thread.
     func hydrate(_ conversationID: ConversationID) async {
         guard let database else { return }
-        do {
-            let stored = try await Task.detached { try database.paymentRequests(in: conversationID) }.value
-            merge(stored)
-        } catch {
-            logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
+        let wantsSeal = seals[conversationID] == nil
+        let holdsEncrypted = requests.values.contains { $0.chatID == conversationID && $0.hasEncryptedText }
+        let isHydrated = hydratedChats.contains(conversationID)
+        if isHydrated, !wantsSeal || !holdsEncrypted { return }
+        if let running = inFlightHydrations[conversationID] {
+            await running.value
+            return
         }
+        let epoch = forgetEpoch(conversationID)
+        let read = Self.storedRead(
+            of: conversationID,
+            database: database,
+            storedSeal: storedSeal,
+            readsRequests: !isHydrated,
+            wantsSeal: wantsSeal,
+            holdsEncrypted: holdsEncrypted
+        )
+        let running = Task { [weak self] in
+            let result = await Task.detached(operation: read).value
+            guard let self, self.forgetEpoch(conversationID) == epoch else { return }
+            self.apply(result, to: conversationID, epoch: epoch)
+            self.inFlightHydrations[conversationID] = nil
+        }
+        inFlightHydrations[conversationID] = running
+        await running.value
     }
 
-    /// Reads `conversationID`'s stored requests into the store before returning, with the seal the
-    /// chat key kept on the device opens when their text is encrypted, so a transcript painted next
-    /// draws their cards and rows. A read that outlasts the open's cap lands when it finishes instead.
+    /// Reads `conversationID`'s stored requests and kept-key seal into the store, holding the caller up to the pre-paint cap only when the chat isn't hydrated yet.
     func hydrateNow(_ conversationID: ConversationID) {
         guard let database else { return }
         let wantsSeal = seals[conversationID] == nil
         let holdsEncrypted = requests.values.contains { $0.chatID == conversationID && $0.hasEncryptedText }
-        let storedSeal = storedSeal
-        let read: @Sendable () -> StoredChatRead = {
-            let stored: [GroupPaymentRequest]
-            do {
-                stored = try database.paymentRequests(in: conversationID)
-            } catch {
-                logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
-                stored = []
+        let isHydrated = hydratedChats.contains(conversationID)
+        if isHydrated, !wantsSeal || !holdsEncrypted {
+            return
+        }
+        // A hydrated chat only lacks its seal, so it never waits; an unhydrated one waits even with the
+        // list row's read in flight, since that read can't merge until the main thread is free.
+        let holdsPaint = !isHydrated && readCap > .zero
+        if !holdsPaint, inFlightHydrations[conversationID] != nil, !wantsSeal {
+            return
+        }
+        let epoch = forgetEpoch(conversationID)
+        let read = Self.storedRead(
+            of: conversationID,
+            database: database,
+            storedSeal: storedSeal,
+            readsRequests: true,
+            wantsSeal: wantsSeal,
+            holdsEncrypted: holdsEncrypted
+        )
+        guard holdsPaint else {
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                let result = read()
+                Task { @MainActor [weak self] in
+                    self?.apply(result, to: conversationID, epoch: epoch)
+                }
             }
-            let needsSeal = wantsSeal && (holdsEncrypted || stored.contains { $0.hasEncryptedText })
-            return StoredChatRead(requests: stored, seal: needsSeal ? storedSeal(conversationID) : nil)
+            return
         }
         let onTime = waitAtMost(readCap, for: read) { [weak self] late in
-            self?.apply(late, to: conversationID)
+            self?.apply(late, to: conversationID, epoch: epoch)
         }
-        if let onTime { apply(onTime, to: conversationID) }
+        if let onTime { apply(onTime, to: conversationID, epoch: epoch) }
     }
 
-    private func apply(_ read: StoredChatRead, to conversationID: ConversationID) {
+    /// A read of `conversationID`'s stored requests, unless `readsRequests` is off, and of its
+    /// kept-key seal when one is wanted and a held or stored request is sealed; runs on any thread.
+    private nonisolated static func storedRead(
+        of conversationID: ConversationID,
+        database: Database,
+        storedSeal: @escaping StoredSeal,
+        readsRequests: Bool,
+        wantsSeal: Bool,
+        holdsEncrypted: Bool
+    ) -> @Sendable () -> StoredChatRead {
+        {
+            var stored: [GroupPaymentRequest] = []
+            var succeeded = true
+            if readsRequests {
+                do {
+                    stored = try database.paymentRequests(in: conversationID)
+                } catch {
+                    logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
+                    succeeded = false
+                }
+            }
+            let needsSeal = wantsSeal && (holdsEncrypted || stored.contains { $0.hasEncryptedText })
+            return StoredChatRead(requests: stored, seal: needsSeal ? storedSeal(conversationID) : nil, succeeded: succeeded)
+        }
+    }
+
+    private func forgetEpoch(_ conversationID: ConversationID) -> Int {
+        forgetEpochs[conversationID, default: 0]
+    }
+
+    private func apply(_ read: StoredChatRead, to conversationID: ConversationID, epoch: Int) {
+        guard forgetEpoch(conversationID) == epoch else { return }
         merge(read.requests)
+        if read.succeeded {
+            hydratedChats.insert(conversationID)
+        }
         if seals[conversationID] == nil, let seal = read.seal {
             seals[conversationID] = seal
         }
@@ -536,12 +646,16 @@ private extension GroupPaymentRequest {
 private nonisolated struct StoredChatRead: Sendable {
     let requests: [GroupPaymentRequest]
     let seal: ChatSeal?
+    let succeeded: Bool
 }
 
 /// How a payment-request widget draws in the transcript.
 enum PaymentRequestCardState: Hashable, Sendable {
-    /// The request, or the chat's key, is still loading: the card's frame with placeholder lines.
+    /// The request is still loading: the card's frame with placeholder lines.
     case loading
+    /// The request is held but its chat's seal isn't, so its title is sealed: the card with its real
+    /// amounts and status, and an empty title the card draws redacted at `placeholderTitle`'s size.
+    case awaitingSeal(ChatPaymentRequestContent.Card, placeholderTitle: String)
     case card(ChatPaymentRequestContent.Card)
     /// The chat's unsupported-message bubble, for the cases the spec lists.
     case unsupported

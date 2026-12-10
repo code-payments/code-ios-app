@@ -535,9 +535,15 @@ public struct ChatPaymentRequestContent: Hashable, Sendable, Codable {
         }
     }
 
-    public init(requestID: Data, card: Card?) {
+    /// Set while the chat's seal hasn't opened the request's title: the text the title line is laid
+    /// out with and drawn redacted, in place of `card`'s title, so the card keeps its height when the
+    /// title opens. The rest of `card` is already true. `nil` once the title is known.
+    public let placeholderTitle: String?
+
+    public init(requestID: Data, card: Card?, placeholderTitle: String? = nil) {
         self.requestID = requestID
         self.card = card
+        self.placeholderTitle = placeholderTitle
     }
 }
 

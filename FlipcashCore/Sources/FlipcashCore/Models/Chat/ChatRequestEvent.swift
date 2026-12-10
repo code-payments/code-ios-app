@@ -48,6 +48,9 @@ public struct ChatRequestEvent: Hashable, Sendable, Codable {
     public let amount: String?
     /// The request's title; `nil` while the request can't be shown.
     public let title: String?
+    /// While `title` is nil because the chat's seal hasn't opened it yet, the text the title is laid
+    /// out with, drawn redacted, so the row keeps its size when the title lands.
+    public let placeholderTitle: String?
     /// The request's paid fraction as of this event; `nil` draws no ring.
     public let ringFraction: Double?
     /// The request Request details opens for; `nil` leaves the row inert.
@@ -64,6 +67,7 @@ public struct ChatRequestEvent: Hashable, Sendable, Codable {
         caption: [Span],
         amount: String? = nil,
         title: String? = nil,
+        placeholderTitle: String? = nil,
         ringFraction: Double? = nil,
         requestID: Data? = nil,
         serverID: MessageID? = nil,
@@ -74,6 +78,7 @@ public struct ChatRequestEvent: Hashable, Sendable, Codable {
         self.caption = caption
         self.amount = amount
         self.title = title
+        self.placeholderTitle = title == nil ? placeholderTitle : nil
         self.ringFraction = ringFraction
         self.requestID = requestID
         self.serverID = serverID
@@ -88,6 +93,9 @@ public struct ChatRequestEvent: Hashable, Sendable, Codable {
         case .closed:                    " "
         }
     }
+
+    /// The text the title's place is laid out with: the title, or else its placeholder.
+    public var laidOutTitle: String? { title ?? placeholderTitle }
 
     /// The whole row as one string, for VoiceOver.
     public var spokenText: String {
@@ -105,9 +113,10 @@ extension ChatRequestEvent {
     /// Whether the row takes two lines, the caption and amount over the title and ring. A row that
     /// fits `maxWidth` on one line stays on one; nothing in it is ever shortened.
     ///
-    /// `width` measures the row on one line, with the title and its ring when `includesTitle`.
+    /// `width` measures the row on one line, with the title (or its placeholder) and its ring when
+    /// `includesTitle`.
     public func wraps(maxWidth: Double, width: (_ includesTitle: Bool) -> Double) -> Bool {
-        title != nil && width(true) > maxWidth
+        laidOutTitle != nil && width(true) > maxWidth
     }
 
     /// Breaks words into lines of at most `maxWidth`, breaking only between words, and returns each

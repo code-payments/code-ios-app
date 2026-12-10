@@ -41,4 +41,46 @@ public struct PaymentRequestText: Hashable, Sendable {
             self.description = ""
         }
     }
+
+    /// What sealing adds to the text's encoded bytes: the AEAD tag.
+    static let sealOverhead = 16
+    /// The longest placeholder drawn, past which a card's two lines are full anyway.
+    static let placeholderCap = 100
+    /// The longest placeholder that fits one line of the request card's title.
+    static let oneLinePlaceholderLength = 21
+    /// The most text bytes a one-line card title can take: a full line of a two-byte script.
+    static let oneLineTextBytes = 34
+
+    /// A run of placeholder words a redacted line draws until the chat's seal opens `request`'s
+    /// title, sized from the ciphertext so the line count usually holds when the title arrives: as
+    /// long as the text's bytes while they fit one line, one line long while they could still be a
+    /// one-line title in a multi-byte script or with a description, and as long as the bytes past
+    /// that. `nil` unless the request's text is encrypted.
+    public static func placeholderTitle(for request: GroupPaymentRequest) -> String? {
+        switch request.split?.text {
+        case .encrypted(_, _, let ciphertext):
+            // The sealed text is the title's field (tag, varint length, UTF-8 bytes) and, when set,
+            // the description's, with no padding; these bytes count both.
+            let encoded = ciphertext.count - sealOverhead
+            let textBytes = encoded - (encoded - 2 < 128 ? 2 : 3)
+            let length = textBytes <= oneLineTextBytes
+                ? min(max(textBytes, 1), oneLinePlaceholderLength)
+                : min(textBytes, placeholderCap)
+            return placeholder(length: length)
+        case .plaintext, nil:
+            return nil
+        }
+    }
+
+    /// A short run of placeholder words that gives a redacted title line its shape when no sealed
+    /// text sizes it, as on a card still loading. Only ever drawn redacted, never shown or spoken.
+    public static let placeholderFiller = placeholder(length: 13)
+
+    /// `length` characters of placeholder words.
+    private static func placeholder(length: Int) -> String {
+        // Five-letter words wrap like ordinary words do.
+        var placeholder = String(String(repeating: "xxxxx ", count: length / 6 + 1).prefix(length))
+        if placeholder.hasSuffix(" ") { placeholder = placeholder.dropLast() + "x" }
+        return placeholder
+    }
 }
