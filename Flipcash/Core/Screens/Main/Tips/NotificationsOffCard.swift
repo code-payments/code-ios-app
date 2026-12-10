@@ -6,10 +6,12 @@
 import SwiftUI
 import FlipcashUI
 
-/// The "Notifications are off" card, a row in the chat list shown on its cadence (spec B4).
+/// The "Notifications are off" card, shown on its cadence as the chat list's first row, above
+/// the search field's slot (spec B4).
 ///
-/// The cadence runs in `NotificationsOffCardDriver`, on a view that stays mounted: a list row is
-/// built only while it is on screen, so its own observers would stop when it scrolls away.
+/// The cadence runs in `NotificationsOffCardDriver`, on a view that stays mounted: the card's row
+/// is removed while select mode is on, while a search shows results, and whenever the cadence
+/// hides it, so its own observers would stop with it.
 struct NotificationsOffCard: View {
 
     let model: NotificationsCardModel
@@ -79,7 +81,7 @@ struct NotificationsOffCardDriver: ViewModifier {
             }
     }
 
-    /// Bounce 0, because the rows below move with the card's row.
+    /// Bounce 0, because the search field and the rows below move with the card.
     private static let entrance: Animation = .spring(duration: 0.3, bounce: 0)
     /// About 25% quicker than the entrance, as an exit is.
     private static let exit: Animation = .spring(duration: 0.22, bounce: 0)

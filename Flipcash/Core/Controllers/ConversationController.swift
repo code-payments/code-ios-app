@@ -177,6 +177,11 @@ final class ConversationController {
         conversations(for: chatListProjection.archived)
     }
 
+    /// Listed and archived chats together, newest activity first: what the Groups list search looks through.
+    var searchableConversations: [Conversation] {
+        conversations(for: chatListProjection.searchable)
+    }
+
     /// Unread chats among ``chatListConversations``, which is what the tab badge shows.
     var unreadChatListCount: Int {
         chatListProjection.tabBadge

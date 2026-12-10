@@ -93,6 +93,9 @@ public struct ChatListProjection<ID: Hashable & Sendable>: Sendable {
     public let dmsChip: [ID]
     /// Archived and not hidden, newest ``ChatListEntry/sortTime`` first.
     public let archived: [ID]
+    /// Every chat not hidden, archived or not, newest ``ChatListEntry/sortTime`` first. What the
+    /// Groups list search looks through.
+    public let searchable: [ID]
     /// Unread chats inside `unreadChip`.
     public let unreadChipCount: Int
     /// Unread groups inside `groupsChip`.
@@ -121,6 +124,7 @@ public struct ChatListProjection<ID: Hashable & Sendable>: Sendable {
         let visible = entries.filter { !$0.isHidden }
         let main = ordered(visible.filter { !$0.isArchived })
         let archived = ordered(visible.filter(\.isArchived))
+        let searchable = ordered(visible)
         let unread = main.filter(\.isUnread)
         let groups = main.filter { $0.type == .group }
         let dms = main.filter { $0.type != .group }
@@ -131,6 +135,7 @@ public struct ChatListProjection<ID: Hashable & Sendable>: Sendable {
             groupsChip: groups.map(\.id),
             dmsChip: dms.map(\.id),
             archived: archived.map(\.id),
+            searchable: searchable.map(\.id),
             unreadChipCount: unread.count,
             groupsChipCount: groups.count(where: \.isUnread),
             dmsChipCount: dms.count(where: \.isUnread),

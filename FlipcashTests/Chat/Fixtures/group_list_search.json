@@ -1,0 +1,1567 @@
+{
+  "source": "code-ios-app#1393 at 911eb15e1",
+  "spec": "docs/specs/chat-list/2026-12-08-group-list-search.md",
+  "note": "Offsets are UTF-16 code units, half-open. See gen_group_list_search.py.",
+  "inviteLinkLabel": "Invite link",
+  "excerptLead": 24,
+  "scenes": {
+    "base": {
+      "viewer": "me",
+      "knownNames": {
+        "carol": "Carol"
+      },
+      "chats": [
+        {
+          "id": "hiking",
+          "name": "Hiking Crew",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "alice",
+              "name": "Alice",
+              "handle": "alicew"
+            }
+          ]
+        },
+        {
+          "id": "book-club",
+          "name": "Book Club",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "bob",
+              "name": "Bob",
+              "handle": null
+            }
+          ]
+        },
+        {
+          "id": "old-trip",
+          "name": "Old Trip",
+          "type": "group",
+          "listed": false,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "bob",
+              "name": "Bob",
+              "handle": null
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 3,
+          "chat": "old-trip",
+          "sender": "bob",
+          "sentAt": 3,
+          "kind": "text",
+          "text": "The trailhead photos from last year"
+        },
+        {
+          "id": 4,
+          "chat": "hiking",
+          "sender": "me",
+          "sentAt": 4,
+          "kind": "text",
+          "text": "Bring snacks for the trailhead"
+        },
+        {
+          "id": 5,
+          "chat": "book-club",
+          "sender": "carol",
+          "sentAt": 5,
+          "kind": "text",
+          "text": "Next pick is Dune"
+        },
+        {
+          "id": 6,
+          "chat": "hiking",
+          "sender": "alice",
+          "sentAt": 6,
+          "kind": "text",
+          "text": "Trailhead parking is full, meet at the lodge"
+        }
+      ]
+    },
+    "name-and-member": {
+      "viewer": "me",
+      "knownNames": {
+        "carol": "Carol"
+      },
+      "chats": [
+        {
+          "id": "hiking",
+          "name": "Alice's Crew",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "alice",
+              "name": "Alice",
+              "handle": "alicew"
+            }
+          ]
+        },
+        {
+          "id": "book-club",
+          "name": "Book Club",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "bob",
+              "name": "Bob",
+              "handle": null
+            }
+          ]
+        },
+        {
+          "id": "old-trip",
+          "name": "Old Trip",
+          "type": "group",
+          "listed": false,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "bob",
+              "name": "Bob",
+              "handle": null
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 3,
+          "chat": "old-trip",
+          "sender": "bob",
+          "sentAt": 3,
+          "kind": "text",
+          "text": "The trailhead photos from last year"
+        },
+        {
+          "id": 4,
+          "chat": "hiking",
+          "sender": "me",
+          "sentAt": 4,
+          "kind": "text",
+          "text": "Bring snacks for the trailhead"
+        },
+        {
+          "id": 5,
+          "chat": "book-club",
+          "sender": "carol",
+          "sentAt": 5,
+          "kind": "text",
+          "text": "Next pick is Dune"
+        },
+        {
+          "id": 6,
+          "chat": "hiking",
+          "sender": "alice",
+          "sentAt": 6,
+          "kind": "text",
+          "text": "Trailhead parking is full, meet at the lodge"
+        }
+      ]
+    },
+    "reordered": {
+      "viewer": "me",
+      "knownNames": {
+        "carol": "Carol"
+      },
+      "chats": [
+        {
+          "id": "book-club",
+          "name": "Book Club",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "bob",
+              "name": "Bob",
+              "handle": null
+            }
+          ]
+        },
+        {
+          "id": "hiking",
+          "name": "Hiking Crew",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "alice",
+              "name": "Alice",
+              "handle": "alicew"
+            }
+          ]
+        },
+        {
+          "id": "old-trip",
+          "name": "Old Trip",
+          "type": "group",
+          "listed": false,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "bob",
+              "name": "Bob",
+              "handle": null
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 3,
+          "chat": "old-trip",
+          "sender": "bob",
+          "sentAt": 3,
+          "kind": "text",
+          "text": "The trailhead photos from last year"
+        },
+        {
+          "id": 4,
+          "chat": "hiking",
+          "sender": "me",
+          "sentAt": 4,
+          "kind": "text",
+          "text": "Bring snacks for the trailhead"
+        },
+        {
+          "id": 5,
+          "chat": "book-club",
+          "sender": "carol",
+          "sentAt": 5,
+          "kind": "text",
+          "text": "Next pick is Dune"
+        },
+        {
+          "id": 6,
+          "chat": "hiking",
+          "sender": "alice",
+          "sentAt": 6,
+          "kind": "text",
+          "text": "Trailhead parking is full, meet at the lodge"
+        }
+      ]
+    },
+    "kinds": {
+      "viewer": "me",
+      "knownNames": {},
+      "chats": [
+        {
+          "id": "meetup",
+          "name": "Meetup",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "jeff",
+              "name": "Jeff",
+              "handle": "jeffy"
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 1,
+          "chat": "meetup",
+          "sender": "jeff",
+          "sentAt": 1,
+          "kind": "text",
+          "text": "nothing to see"
+        },
+        {
+          "id": 2,
+          "chat": "meetup",
+          "sender": "jeff",
+          "sentAt": 2,
+          "kind": "deleted",
+          "text": null
+        },
+        {
+          "id": 3,
+          "chat": "meetup",
+          "sender": "me",
+          "sentAt": 3,
+          "kind": "shareProfile",
+          "text": "jeffy"
+        },
+        {
+          "id": 4,
+          "chat": "meetup",
+          "sender": "me",
+          "sentAt": 4,
+          "kind": "media",
+          "text": "Jeff at the meetup"
+        },
+        {
+          "id": 5,
+          "chat": "meetup",
+          "sender": "me",
+          "sentAt": 5,
+          "kind": "text",
+          "text": "did jeff ever send the link?"
+        }
+      ]
+    },
+    "invite": {
+      "viewer": "me",
+      "knownNames": {},
+      "chats": [
+        {
+          "id": "meetup",
+          "name": "Meetup",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "bob",
+              "name": "Bob",
+              "handle": null
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 1,
+          "chat": "meetup",
+          "sender": "bob",
+          "sentAt": 1,
+          "kind": "text",
+          "text": "join us https://app.flipcash.com/chat/invite#s=kQ3vR8mZp2LxT7yW9bN4cD6fH1jK5sA0eG3iU8oQ2rY tonight"
+        },
+        {
+          "id": 2,
+          "chat": "meetup",
+          "sender": "bob",
+          "sentAt": 2,
+          "kind": "media",
+          "text": "https://app.flipcash.com/chat/invite#s=kQ3vR8mZp2LxT7yW9bN4cD6fH1jK5sA0eG3iU8oQ2rY"
+        }
+      ]
+    },
+    "two-senders": {
+      "viewer": "me",
+      "knownNames": {
+        "dana": "Dana",
+        "danny": "Danny"
+      },
+      "chats": [
+        {
+          "id": "crew",
+          "name": "Hiking Crew",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "alice",
+              "name": "Alice",
+              "handle": "alicew"
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 1,
+          "chat": "crew",
+          "sender": "dana",
+          "sentAt": 1,
+          "kind": "text",
+          "text": "see you there"
+        },
+        {
+          "id": 2,
+          "chat": "crew",
+          "sender": "danny",
+          "sentAt": 2,
+          "kind": "text",
+          "text": "on my way"
+        }
+      ]
+    },
+    "same-instant": {
+      "viewer": "me",
+      "knownNames": {
+        "dana": "Dana",
+        "danny": "Danny"
+      },
+      "chats": [
+        {
+          "id": "crew",
+          "name": "Hiking Crew",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "alice",
+              "name": "Alice",
+              "handle": "alicew"
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 7,
+          "chat": "crew",
+          "sender": "dana",
+          "sentAt": 5,
+          "kind": "text",
+          "text": "trailhead at nine"
+        },
+        {
+          "id": 8,
+          "chat": "crew",
+          "sender": "danny",
+          "sentAt": 5,
+          "kind": "text",
+          "text": "trailhead at ten"
+        }
+      ]
+    },
+    "authors": {
+      "viewer": "me",
+      "knownNames": {
+        "carol": "Carol",
+        "erin": "Erin K"
+      },
+      "chats": [
+        {
+          "id": "crew",
+          "name": "Hiking Crew",
+          "type": "group",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "alice",
+              "name": "Alice",
+              "handle": "alicew"
+            },
+            {
+              "id": "erin",
+              "name": "",
+              "handle": null
+            }
+          ]
+        },
+        {
+          "id": "alice-dm",
+          "name": "Alice",
+          "type": "dm",
+          "listed": true,
+          "members": [
+            {
+              "id": "me",
+              "name": "Brandon",
+              "handle": null
+            },
+            {
+              "id": "alice",
+              "name": "Alice",
+              "handle": "alicew"
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "id": 1,
+          "chat": "crew",
+          "sender": "alice",
+          "sentAt": 1,
+          "kind": "text",
+          "text": "trailhead at nine"
+        },
+        {
+          "id": 2,
+          "chat": "crew",
+          "sender": "me",
+          "sentAt": 2,
+          "kind": "text",
+          "text": "trailhead at ten"
+        },
+        {
+          "id": 3,
+          "chat": "crew",
+          "sender": "carol",
+          "sentAt": 3,
+          "kind": "text",
+          "text": "trailhead is closed"
+        },
+        {
+          "id": 4,
+          "chat": "crew",
+          "sender": "dave",
+          "sentAt": 4,
+          "kind": "text",
+          "text": "trailhead map"
+        },
+        {
+          "id": 5,
+          "chat": "crew",
+          "sender": "erin",
+          "sentAt": 5,
+          "kind": "text",
+          "text": "trailhead photos"
+        },
+        {
+          "id": 6,
+          "chat": "alice-dm",
+          "sender": "alice",
+          "sentAt": 6,
+          "kind": "text",
+          "text": "see you at the trailhead"
+        },
+        {
+          "id": 7,
+          "chat": "alice-dm",
+          "sender": "me",
+          "sentAt": 7,
+          "kind": "text",
+          "text": "leaving for the trailhead"
+        }
+      ]
+    }
+  },
+  "normalize": [
+    {
+      "name": "empty",
+      "raw": "",
+      "expect": {
+        "query": null
+      },
+      "note": "Nothing typed: no search, the list stays."
+    },
+    {
+      "name": "whitespace-only",
+      "raw": "  \n",
+      "expect": {
+        "query": null
+      },
+      "note": "Spaces and line breaks alone are no search."
+    },
+    {
+      "name": "trims-both-ends",
+      "raw": "  jeff ",
+      "expect": {
+        "query": "jeff"
+      }
+    },
+    {
+      "name": "trims-tab-and-newline",
+      "raw": "\tjeff\n",
+      "expect": {
+        "query": "jeff"
+      },
+      "note": "Added; run against the iOS function."
+    },
+    {
+      "name": "keeps-inner-spaces",
+      "raw": "  hiking  crew ",
+      "expect": {
+        "query": "hiking  crew"
+      },
+      "note": "Added. Only the ends are trimmed; the two inner spaces stay and must both match."
+    },
+    {
+      "name": "keeps-case",
+      "raw": "Jeff",
+      "expect": {
+        "query": "Jeff"
+      },
+      "note": "Added. The query keeps its case; matching ignores it."
+    },
+    {
+      "name": "trims-no-break-space",
+      "raw": "\u00a0jeff\u00a0",
+      "expect": {
+        "query": "jeff"
+      },
+      "note": "U+00A0 is White_Space."
+    },
+    {
+      "name": "trims-ideographic-and-line-separator",
+      "raw": "\u3000jeff\u2028",
+      "expect": {
+        "query": "jeff"
+      }
+    },
+    {
+      "name": "trims-vt-ff",
+      "raw": "\u000bjeff\f",
+      "expect": {
+        "query": "jeff"
+      }
+    },
+    {
+      "name": "keeps-nel",
+      "raw": "\u0085jeff\u0085",
+      "expect": {
+        "query": "\u0085jeff\u0085"
+      },
+      "note": "U+0085 is White_Space, but Kotlin's isWhitespace() says no, so neither app trims it."
+    },
+    {
+      "name": "keeps-zero-width-space",
+      "raw": "\u200bjeff\u200b",
+      "expect": {
+        "query": "\u200bjeff\u200b"
+      },
+      "note": "U+200B is not White_Space."
+    },
+    {
+      "name": "keeps-info-separators",
+      "raw": "\u001cjeff\u001f",
+      "expect": {
+        "query": "\u001cjeff\u001f"
+      },
+      "note": "Kotlin's isWhitespace() says yes to U+001C-U+001F, Unicode says no; neither app trims them."
+    }
+  ],
+  "match": [
+    {
+      "name": "any-case",
+      "text": "Jeffy Holders",
+      "query": "jEFF",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          4
+        ]
+      }
+    },
+    {
+      "name": "accent-in-text",
+      "text": "Caf\u00e9",
+      "query": "cafe",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          4
+        ]
+      },
+      "note": "Precomposed e-acute, U+00E9."
+    },
+    {
+      "name": "accent-in-chat-name",
+      "text": "Caf\u00e9 Crew",
+      "query": "cafe",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          4
+        ]
+      }
+    },
+    {
+      "name": "accent-in-query",
+      "text": "Cafe Crew",
+      "query": "caf\u00e9",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          4
+        ]
+      },
+      "note": "Added. Accents are ignored on both sides."
+    },
+    {
+      "name": "decomposed-accent",
+      "text": "Cafe\u0301 Crew",
+      "query": "cafe",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          5
+        ]
+      },
+      "note": "Added. e + U+0301: the match takes the combining mark with it, five code units, so the bold never splits the letter from its accent. A fold that strips marks before searching finds [0, 4] in the folded string and has to map that back to the original."
+    },
+    {
+      "name": "after-decomposed-accent",
+      "text": "Cafe\u0301 Crew",
+      "query": "crew",
+      "expect": {
+        "matches": true,
+        "range": [
+          6,
+          10
+        ]
+      },
+      "note": "Added. Offsets index the original text, so the mark still counts."
+    },
+    {
+      "name": "no-match",
+      "text": "Raul",
+      "query": "jeff",
+      "expect": {
+        "matches": false,
+        "range": null
+      }
+    },
+    {
+      "name": "no-text",
+      "text": null,
+      "query": "jeff",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "A field with no value never matches."
+    },
+    {
+      "name": "mid-text",
+      "text": "Bring snacks for the trailhead",
+      "query": "trailhead",
+      "expect": {
+        "matches": true,
+        "range": [
+          21,
+          30
+        ]
+      }
+    },
+    {
+      "name": "first-match-only",
+      "text": "trail to the trailhead",
+      "query": "trail",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          5
+        ]
+      },
+      "note": "Added. Only the first match is set apart."
+    },
+    {
+      "name": "after-ellipsis",
+      "text": "\u2026bring Snacks for the trail",
+      "query": "snacks",
+      "expect": {
+        "matches": true,
+        "range": [
+          7,
+          13
+        ]
+      },
+      "note": "The ellipsis is one code unit."
+    },
+    {
+      "name": "query-with-space",
+      "text": "Hiking Crew",
+      "query": "hiking crew",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          11
+        ]
+      },
+      "note": "Added. The query is one substring, spaces included."
+    },
+    {
+      "name": "across-words",
+      "text": "Hiking Crew",
+      "query": "ing c",
+      "expect": {
+        "matches": true,
+        "range": [
+          3,
+          8
+        ]
+      },
+      "note": "Added. A match can start mid-word and cross a space; this is not a word-prefix search."
+    },
+    {
+      "name": "words-out-of-order",
+      "text": "Hiking Crew",
+      "query": "crew hiking",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "Added. The words are not matched one by one."
+    },
+    {
+      "name": "member-name",
+      "text": "Alice",
+      "query": "ali",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          3
+        ]
+      }
+    },
+    {
+      "name": "member-handle",
+      "text": "@alicew",
+      "query": "alicew",
+      "expect": {
+        "matches": true,
+        "range": [
+          1,
+          7
+        ]
+      },
+      "note": "The handle is matched and shown with its @."
+    },
+    {
+      "name": "member-handle-with-at",
+      "text": "@alicew",
+      "query": "@ali",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          4
+        ]
+      },
+      "note": "Added."
+    },
+    {
+      "name": "sharp-s-not-ss",
+      "text": "Stra\u00dfe",
+      "query": "STRASSE",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "No full case folding: \u00df is not ss."
+    },
+    {
+      "name": "capital-sharp-s",
+      "text": "STRA\u1e9eE",
+      "query": "stra\u00dfe",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          6
+        ]
+      },
+      "note": "U+1E9E lowercases to \u00df."
+    },
+    {
+      "name": "final-sigma",
+      "text": "\u039f\u0394\u039f\u03a3",
+      "query": "\u03bf\u03b4\u03bf\u03c2",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "\u03a3 lowercases to \u03c3; final \u03c2 is a different letter."
+    },
+    {
+      "name": "sigma",
+      "text": "\u039f\u0394\u039f\u03a3",
+      "query": "\u03bf\u03b4\u03bf\u03c3",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          4
+        ]
+      }
+    },
+    {
+      "name": "ligature",
+      "text": "\ufb01nal",
+      "query": "fi",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "No compatibility decomposition: \ufb01 is not fi."
+    },
+    {
+      "name": "ligature-in-query",
+      "text": "final",
+      "query": "\ufb01",
+      "expect": {
+        "matches": false,
+        "range": null
+      }
+    },
+    {
+      "name": "dotted-capital-i",
+      "text": "\u0130stanbul",
+      "query": "istanbul",
+      "expect": {
+        "matches": true,
+        "range": [
+          0,
+          8
+        ]
+      },
+      "note": "\u0130 decomposes to I + U+0307; the mark is dropped."
+    },
+    {
+      "name": "emoji-in-zwj-sequence",
+      "text": "\ud83d\udc69\u200d\ud83d\udcbb coder",
+      "query": "\ud83d\udc69",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "\ud83d\udc69\u200d\ud83d\udcbb is one character; \ud83d\udc69 is only part of it."
+    },
+    {
+      "name": "emoji-whole-later",
+      "text": "\ud83d\udc69\u200d\ud83d\udcbb and \ud83d\udc69",
+      "query": "\ud83d\udc69",
+      "expect": {
+        "matches": true,
+        "range": [
+          10,
+          12
+        ]
+      },
+      "note": "The partial hit in \ud83d\udc69\u200d\ud83d\udcbb is skipped and the search goes on."
+    },
+    {
+      "name": "skin-tone",
+      "text": "\ud83d\udc4d\ud83c\udffd",
+      "query": "\ud83d\udc4d",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "The skin tone is part of the character."
+    },
+    {
+      "name": "hangul-partial",
+      "text": "\ud55c\uad6d",
+      "query": "\ud558",
+      "expect": {
+        "matches": false,
+        "range": null
+      },
+      "note": "\ud55c is one character; \ud558 does not match part of it."
+    }
+  ],
+  "chats": [
+    {
+      "name": "chat-name",
+      "scene": "base",
+      "query": "book",
+      "expect": [
+        {
+          "chat": "book-club",
+          "person": null
+        }
+      ]
+    },
+    {
+      "name": "member-name-any-case",
+      "scene": "base",
+      "query": "ALICE",
+      "expect": [
+        {
+          "chat": "hiking",
+          "person": "Alice"
+        }
+      ]
+    },
+    {
+      "name": "member-name-before-handle",
+      "scene": "base",
+      "query": "ali",
+      "expect": [
+        {
+          "chat": "hiking",
+          "person": "Alice"
+        }
+      ],
+      "note": "Both Alice and @alicew match; the name is tried first."
+    },
+    {
+      "name": "member-handle",
+      "scene": "base",
+      "query": "alicew",
+      "expect": [
+        {
+          "chat": "hiking",
+          "person": "@alicew"
+        }
+      ]
+    },
+    {
+      "name": "member-handle-with-at",
+      "scene": "base",
+      "query": "@ali",
+      "expect": [
+        {
+          "chat": "hiking",
+          "person": "@alicew"
+        }
+      ],
+      "note": "Added."
+    },
+    {
+      "name": "sender-outside-members",
+      "scene": "base",
+      "query": "carol",
+      "expect": [
+        {
+          "chat": "book-club",
+          "person": "Carol"
+        }
+      ],
+      "note": "Carol is not in Book Club's stored members; she is found because she wrote a stored message there and her name is known."
+    },
+    {
+      "name": "viewer-never-matches",
+      "scene": "base",
+      "query": "Brandon",
+      "expect": [],
+      "note": "The viewer is in every chat, so their own name finds none of them."
+    },
+    {
+      "name": "name-wins-over-member",
+      "scene": "name-and-member",
+      "query": "alice",
+      "expect": [
+        {
+          "chat": "hiking",
+          "person": null
+        }
+      ],
+      "note": "The chat's name and a member both match: the row is the plain list row."
+    },
+    {
+      "name": "list-order-kept",
+      "scene": "reordered",
+      "query": "c",
+      "expect": [
+        {
+          "chat": "book-club",
+          "person": null
+        },
+        {
+          "chat": "hiking",
+          "person": null
+        }
+      ],
+      "note": "Results keep the order of the list, not an order by match or by name."
+    },
+    {
+      "name": "no-match",
+      "scene": "base",
+      "query": "zzzq",
+      "expect": []
+    },
+    {
+      "name": "message-text-is-not-a-chat-match",
+      "scene": "base",
+      "query": "trailhead",
+      "expect": [],
+      "note": "A chat is not listed under Chats because one of its messages matched."
+    },
+    {
+      "name": "archived-name",
+      "scene": "base",
+      "query": "Old Trip",
+      "expect": [],
+      "note": "An unlisted chat is never found."
+    },
+    {
+      "name": "archived-member",
+      "scene": "base",
+      "query": "bob",
+      "expect": [
+        {
+          "chat": "book-club",
+          "person": "Bob"
+        }
+      ],
+      "note": "Bob is in a listed chat and an archived one; only the listed one shows."
+    },
+    {
+      "name": "two-matching-senders",
+      "scene": "two-senders",
+      "query": "dan",
+      "expect": [
+        {
+          "chat": "crew",
+          "person": "Danny"
+        }
+      ],
+      "note": "Dana and Danny both match. Danny's latest message is newer, so his name is shown."
+    },
+    {
+      "name": "two-senders-same-instant",
+      "scene": "same-instant",
+      "query": "dan",
+      "expect": [
+        {
+          "chat": "crew",
+          "person": "Danny"
+        }
+      ],
+      "note": "Both latest messages share a sentAt; Danny's has the higher id."
+    }
+  ],
+  "messages": [
+    {
+      "name": "newest-first",
+      "scene": "base",
+      "query": "trailhead",
+      "expect": [
+        {
+          "chat": "hiking",
+          "message": 6,
+          "text": "Trailhead parking is full, meet at the lodge"
+        },
+        {
+          "chat": "hiking",
+          "message": 4,
+          "text": "Bring snacks for the trailhead"
+        }
+      ],
+      "note": "Ordered by sentAt, newest first, whatever order the store returned. Message 3 also matches and is left out: its chat is archived. Two rows for one chat: results are per message, not per chat."
+    },
+    {
+      "name": "archived-only",
+      "scene": "base",
+      "query": "photos",
+      "expect": [],
+      "note": "The only match is in an archived chat."
+    },
+    {
+      "name": "no-match",
+      "scene": "base",
+      "query": "zzzq",
+      "expect": []
+    },
+    {
+      "name": "author-is-not-searched",
+      "scene": "base",
+      "query": "alice",
+      "expect": [],
+      "note": "Added. Messages match on their text, not on who sent them."
+    },
+    {
+      "name": "kinds",
+      "scene": "kinds",
+      "query": "JEFF",
+      "expect": [
+        {
+          "chat": "meetup",
+          "message": 5,
+          "text": "did jeff ever send the link?"
+        },
+        {
+          "chat": "meetup",
+          "message": 4,
+          "text": "Jeff at the meetup"
+        },
+        {
+          "chat": "meetup",
+          "message": 3,
+          "text": "jeffy"
+        }
+      ],
+      "note": "Text is found by its body, a photo by its caption, a shared profile by its handle without the @. A deleted message has no text."
+    },
+    {
+      "name": "invite-secret",
+      "scene": "invite",
+      "query": "kQ3vR8",
+      "expect": [],
+      "note": "The link's secret is not searchable, in a text or in a caption."
+    },
+    {
+      "name": "invite-path",
+      "scene": "invite",
+      "query": "chat/invite",
+      "expect": []
+    },
+    {
+      "name": "invite-host",
+      "scene": "invite",
+      "query": "flipcash.com",
+      "expect": []
+    },
+    {
+      "name": "invite-shows-label",
+      "scene": "invite",
+      "query": "tonight",
+      "expect": [
+        {
+          "chat": "meetup",
+          "message": 1,
+          "text": "join us Invite link tonight"
+        }
+      ],
+      "note": "The hit's text carries inviteLinkLabel in place of the link."
+    },
+    {
+      "name": "same-instant",
+      "scene": "same-instant",
+      "query": "trailhead",
+      "expect": [
+        {
+          "chat": "crew",
+          "message": 8,
+          "text": "trailhead at ten"
+        },
+        {
+          "chat": "crew",
+          "message": 7,
+          "text": "trailhead at nine"
+        }
+      ],
+      "note": "Same sentAt: the higher message id comes first."
+    }
+  ],
+  "excerpts": [
+    {
+      "name": "short-kept-whole",
+      "text": "the trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "the trailhead",
+        "range": [
+          4,
+          13
+        ]
+      }
+    },
+    {
+      "name": "long-cut-at-a-word",
+      "text": "We talked about a lot of things at dinner,\nand then someone mentioned the trailhead closure",
+      "query": "TRAILHEAD",
+      "expect": {
+        "excerpt": "\u2026someone mentioned the trailhead closure",
+        "range": [
+          23,
+          32
+        ]
+      },
+      "note": "The cut goes back 24 characters from the match, which lands inside 'then', and moves forward to the next word. The line break before 'and' reads as a space."
+    },
+    {
+      "name": "lead-of-24-kept-whole",
+      "text": "aaaa bbbb cccc dddd eee trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "aaaa bbbb cccc dddd eee trailhead",
+        "range": [
+          24,
+          33
+        ]
+      },
+      "note": "Added. Exactly 24 characters before the match: not cut."
+    },
+    {
+      "name": "lead-of-25-cut",
+      "text": "aaaa bbbb cccc dddd eeee trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "\u2026bbbb cccc dddd eeee trailhead",
+        "range": [
+          21,
+          30
+        ]
+      },
+      "note": "Added. 25 characters before the match: cut."
+    },
+    {
+      "name": "no-space-to-cut-at",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaatrailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "\u2026aaaaaaaaaaaaaaaaaaaaaaaatrailhead",
+        "range": [
+          25,
+          34
+        ]
+      },
+      "note": "Added. No space in the 24 characters before the match, so the cut falls inside the word."
+    },
+    {
+      "name": "space-just-before-match",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "\u2026trailhead",
+        "range": [
+          1,
+          10
+        ]
+      },
+      "note": "Added. The only space in the window is the one before the match, so the excerpt starts at the match."
+    },
+    {
+      "name": "lines-joined",
+      "text": "line one\ntrailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "line one trailhead",
+        "range": [
+          9,
+          18
+        ]
+      },
+      "note": "Added. A line break reads as one space."
+    },
+    {
+      "name": "blank-line-dropped",
+      "text": "first\n\nsecond trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "first second trailhead",
+        "range": [
+          13,
+          22
+        ]
+      },
+      "note": "Added. An empty line adds no second space."
+    },
+    {
+      "name": "crlf-joined",
+      "text": "first\r\nsecond trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "first second trailhead",
+        "range": [
+          13,
+          22
+        ]
+      },
+      "note": "Added."
+    },
+    {
+      "name": "second-match-not-used",
+      "text": "We met at the old trailhead, then walked to the new trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "We met at the old trailhead, then walked to the new trailhead",
+        "range": [
+          18,
+          27
+        ]
+      },
+      "note": "Added. The cut and the bold both follow the first match."
+    },
+    {
+      "name": "base-message-4",
+      "text": "Bring snacks for the trailhead",
+      "query": "snacks",
+      "expect": {
+        "excerpt": "Bring snacks for the trailhead",
+        "range": [
+          6,
+          12
+        ]
+      }
+    },
+    {
+      "name": "base-message-5",
+      "text": "Next pick is Dune",
+      "query": "dune",
+      "expect": {
+        "excerpt": "Next pick is Dune",
+        "range": [
+          13,
+          17
+        ]
+      }
+    },
+    {
+      "name": "base-message-6",
+      "text": "Trailhead parking is full, meet at the lodge",
+      "query": "lodge",
+      "expect": {
+        "excerpt": "\u2026is full, meet at the lodge",
+        "range": [
+          22,
+          27
+        ]
+      },
+      "note": "Added."
+    },
+    {
+      "name": "emoji-in-lead",
+      "text": "\ud83d\udc69\u200d\ud83d\udcbbaaaaaaaaaaaaaaaaaaaaaaatrailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "\ud83d\udc69\u200d\ud83d\udcbbaaaaaaaaaaaaaaaaaaaaaaatrailhead",
+        "range": [
+          28,
+          37
+        ]
+      },
+      "note": "24 characters before the match, the first an emoji of five code units: not cut."
+    },
+    {
+      "name": "accent-in-lead",
+      "text": "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301trailhead",
+      "query": "trailhead",
+      "expect": {
+        "excerpt": "\u2026e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301trailhead",
+        "range": [
+          49,
+          58
+        ]
+      },
+      "note": "25 characters before the match, each e + U+0301: cut to the last 24 characters, never between a letter and its accent."
+    }
+  ],
+  "authors": [
+    {
+      "name": "viewer-in-group",
+      "scene": "base",
+      "message": 4,
+      "expect": {
+        "author": "self",
+        "name": null
+      },
+      "note": "Shown as the localized word for the viewer: You in English."
+    },
+    {
+      "name": "sender-outside-members",
+      "scene": "base",
+      "message": 5,
+      "expect": {
+        "author": "name",
+        "name": "Carol"
+      }
+    },
+    {
+      "name": "member-in-group",
+      "scene": "authors",
+      "message": 1,
+      "expect": {
+        "author": "name",
+        "name": "Alice"
+      },
+      "note": "Added."
+    },
+    {
+      "name": "member-with-empty-name",
+      "scene": "authors",
+      "message": 5,
+      "expect": {
+        "author": "name",
+        "name": "Erin K"
+      },
+      "note": "Added. The stored member has an empty name, so the known name is used."
+    },
+    {
+      "name": "unknown-sender",
+      "scene": "authors",
+      "message": 4,
+      "expect": {
+        "author": "none",
+        "name": null
+      },
+      "note": "Added. No name is known: the row shows the text alone."
+    },
+    {
+      "name": "other-person-in-dm",
+      "scene": "authors",
+      "message": 6,
+      "expect": {
+        "author": "none",
+        "name": null
+      },
+      "note": "Added. A one-to-one chat names no author for the other person."
+    },
+    {
+      "name": "viewer-in-dm",
+      "scene": "authors",
+      "message": 7,
+      "expect": {
+        "author": "self",
+        "name": null
+      },
+      "note": "Added."
+    }
+  ]
+}

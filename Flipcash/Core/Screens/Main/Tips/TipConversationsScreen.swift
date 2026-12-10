@@ -25,7 +25,7 @@ struct TipConversationsScreen: View {
     /// The screen's top safe area, the status bar's and the navigation bar's.
     @State private var topSafeArea: CGFloat = 0
     @State private var notificationsCard = NotificationsCardModel()
-    /// Set by the card's cadence driver, which runs whether or not the card's row is built.
+    /// Set by the card's cadence driver, which runs whether or not the card is shown.
     @State private var showsNotificationsCard = false
     /// Select mode, owned by the tab view so it can swap the tab bar for the action capsules. Where no
     /// tab view provides one (the `.tips` sheet), the screen keeps its own.
@@ -33,6 +33,14 @@ struct TipConversationsScreen: View {
     @State private var localSelection = ChatSelection()
 
     private var selection: ChatSelection { sharedSelection ?? localSelection }
+
+    @State private var search = GroupListSearchModel()
+    @FocusState private var isSearchFocused: Bool
+
+    /// The bar and the list's top for a search, moved together inside one animation.
+    @State private var searchChrome = GroupListSearchChrome()
+    /// How far the list is scrolled under the card and field above it.
+    @State private var headerScroll = GroupListHeaderScroll()
 
     /// The projection once per body pass: rows, the Archived row and the badge agree.
     private var projection: ChatListProjection<ConversationID> {
@@ -52,6 +60,19 @@ struct TipConversationsScreen: View {
         let projection = self.projection
         let conversations = rows(projection)
         let nothingAtAll = projection.main.isEmpty && !projection.archivedRowVisible
+        let query = search.normalizedQuery
+        // Archived chats are searched with the listed ones, newest first across both; at rest they stay
+        // behind the Archived row.
+        let searchable = query == nil ? [] : conversationController.searchableConversations
+        let chatMatches = query.map {
+            GroupListSearch.chats(
+                searchable,
+                query: $0,
+                name: { conversationController.displayName(for: $0) },
+                people: searchPeople
+            )
+        } ?? []
+        let messageMatches = query == nil ? [] : GroupListSearch.messageHits(search.messageHits, in: searchable)
 
         Background(color: .backgroundMain) {
             if nothingAtAll {
@@ -73,105 +94,208 @@ struct TipConversationsScreen: View {
                     }
                 }
             } else {
-                List {
-                        // The first row, so it scrolls away with the chats.
-                        if showsNotificationsCard, !isSelecting {
-                            NotificationsOffCard(model: notificationsCard)
-                                .listRowInsets(Self.notificationsCardInsets)
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                        }
-                        if projection.archivedRowVisible {
-                            ArchivedRow(count: projection.archivedRowCount) {
-                                router.push(.archivedChats)
-                            }
-                            .listRowSeparator(.hidden, edges: .top)
-                            .listRowBackground(Color.clear)
-                        }
-                        ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
-                            TipConversationRow(
-                                conversation: conversation,
-                                selection: isSelecting ? selection.selected.contains(conversation.id) : nil
-                            ) {
-                                if isSelecting {
-                                    selection.toggle(conversation.id)
-                                } else {
-                                    router.push(.tipConversation(conversation.id))
+                ScrollViewReader { listScroll in
+                    List {
+                            // The slot leads every state of the list, so a query never moves the rows out from under the field.
+                            Section {
+                                if showsSearchField(projection) {
+                                    GroupListFieldSlot(
+                                        scroll: headerScroll,
+                                        isSearching: searchChrome.hidesBar,
+                                        drawsField: searchChrome.fieldIsOnSlot,
+                                        isSelecting: isSelecting,
+                                        onBegin: beginSearch
+                                    )
+                                        .headerRow()
+                                        .id(Self.fieldSlotID)
+                                }
+                                if showsCardRow {
+                                    GroupListCardRow(scroll: headerScroll, isSearching: searchChrome.hidesBar) {
+                                        NotificationsOffCard(model: notificationsCard)
+                                            .padding(Self.notificationsCardInsets)
+                                    }
+                                    .headerRow()
+                                    .id(Self.cardRowID)
                                 }
                             }
-                            // The tap closure is new on every pass; comparing the row's data instead
-                            // keeps a list update from redrawing rows that didn't change.
-                            .equatable()
-                            // Separators divide rows from each other; the first
-                            // row's leading one just draws a line under the bar.
-                            .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                if !isSelecting {
-                                    // First is outermost and takes the full swipe: Archive, the
-                                    // action that takes the row out of the list.
-                                    archiveAction(for: conversation)
-                                    muteAction(for: conversation)
+                            if let query {
+                                searchResults(
+                                    chats: chatMatches,
+                                    messages: messageMatches,
+                                    in: searchable,
+                                    query: query
+                                )
+                            } else {
+                                Section {
+                                    if projection.archivedRowVisible {
+                                        ArchivedRow(count: projection.archivedRowCount) {
+                                            leaveSearchFocus()
+                                            router.push(.archivedChats)
+                                        }
+                                        .listRowSeparator(.hidden, edges: .top)
+                                        .listRowBackground(Color.clear)
+                                    }
+                                    ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
+                                        TipConversationRow(
+                                            conversation: conversation,
+                                            selection: isSelecting ? selection.selected.contains(conversation.id) : nil
+                                        ) {
+                                            if isSelecting {
+                                                selection.toggle(conversation.id)
+                                            } else {
+                                                openChat(conversation.id)
+                                            }
+                                        }
+                                        // The tap closure is new on every pass; comparing the row's data instead
+                                        // keeps a list update from redrawing rows that didn't change.
+                                        .equatable()
+                                        // Separators divide rows from each other; the first
+                                        // row's leading one just draws a line under the bar.
+                                        .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                                        // Clear like the rows above it, so the list sits on the screen's background
+                                        // and not the plain list's black row fill.
+                                        .listRowBackground(Color.clear)
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                            if !isSelecting {
+                                                // First is outermost and takes the full swipe: Archive, the
+                                                // action that takes the row out of the list.
+                                                archiveAction(for: conversation)
+                                                muteAction(for: conversation)
+                                            }
+                                        }
+                                        .chatRowActions(
+                                            for: conversation,
+                                            in: .main,
+                                            isEnabled: !isSelecting,
+                                            onMute: { muteTarget = MuteTarget(ids: [conversation.id]) },
+                                            onArchive: { archive([conversation.id]) },
+                                            // The shell has no "…" menu, so a row's long press is its way in.
+                                            onSelect: { setSelecting(true, picking: conversation.id) }
+                                        )
+                                    }
                                 }
                             }
-                            .chatRowActions(
-                                for: conversation,
-                                in: .main,
-                                isEnabled: !isSelecting,
-                                onMute: { muteTarget = MuteTarget(ids: [conversation.id]) },
-                                onArchive: { archive([conversation.id]) },
-                                // The shell has no "…" menu, so a row's long press is its way in.
-                                onSelect: { setSelecting(true, picking: conversation.id) }
+                        }
+                        // No minimum, so the slot row is exactly the field's height.
+                        .environment(\.defaultMinListRowHeight, 0)
+                        // Over the list, so results replacing the rows never rebuild the field and take its keyboard.
+                        .overlay(alignment: .top) {
+                            if showsSearchField(projection) {
+                                GroupListFloatingField(
+                                    scroll: headerScroll,
+                                    isSearching: searchChrome.hidesBar,
+                                    fieldIsOnSlot: searchChrome.fieldIsOnSlot
+                                ) {
+                                    GroupListSearchField(
+                                        query: $search.query,
+                                        isFocused: $isSearchFocused,
+                                        isSearching: searchChrome.hidesBar,
+                                        onBegin: beginSearch,
+                                        onCancel: cancelSearch
+                                    )
+                                    .disabled(isSelecting)
+                                    .padding(GroupListSearchField.insets)
+                                    .background { GroupListFieldBackdrop(fadesBelow: searchChrome.hidesBar) }
+                                }
+                            }
+                        }
+                        // Capped just past the card and the field, so scrolling further down the list writes nothing.
+                        .onScrollGeometryChange(for: CGFloat.self) { [headerScroll] geometry in
+                            GroupListHeaderLayout.headerScroll(
+                                geometry.contentOffset.y + geometry.contentInsets.top,
+                                cardHeight: headerScroll.cardHeight ?? 0,
+                                fieldHeight: headerScroll.fieldHeight ?? GroupListHeaderLayout.fieldHeightEstimate
                             )
+                        } action: { _, scrolled in
+                            headerScroll.scrolled = scrolled
                         }
-                    }
-                    .animation(.easeInOut(duration: 0.2), value: isSelecting)
-                    // With no tab bar below to stand in for (the `.tips` sheet, the pre-iOS 26
-                    // pill, which hides for select mode, or a bar on a side edge), the capsules
-                    // take an inset of their own so the last row scrolls clear of them.
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if isSelecting {
-                            SelectionCapsuleSite(site: .listInset, isTabBarOnSide: isTabBarOnSide) {
-                                selectionActions(for: conversations)
-                                    .padding(.bottom, 8)
+                        // On the list's own top edge, inside the padding below, so the title starts in the bar's
+                        // band and not above the screen once the list ignores the top safe area.
+                        .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting || searchChrome.hidesHeaderItems)
+                        .reportsShellTitleShown(for: .chat)
+                        // From `searchChrome` rather than the live inset, which a bar hide changes in one pass mid-slide.
+                        .padding(.top, showsSearchButton ? 0 : (searchChrome.topInset ?? 0) - searchLift)
+                        // `List` keeps the rows in place when a row arrives above them, which would leave the card
+                        // scrolled away when it leads the list, with no field above it.
+                        .onChange(of: showsCardRow) { _, shows in
+                            if shows {
+                                guard GroupListHeaderLayout.isAtTop(headerScroll.scrolled), !searchChrome.hidesBar else { return }
+                                listScroll.scrollTo(showsSearchField(projection) ? Self.fieldSlotID : Self.cardRowID, anchor: .top)
+                            } else if searchChrome.hidesBar, headerScroll.lift != 0 {
+                                settleUnderDockedField(listScroll)
                             }
-                            .transition(capsuleTransition)
                         }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .shellTitle(title, scrollingWith: barHeight, accessibilityHidden: isSelecting)
-                    .reportsShellTitleShown(for: .chat)
-                    // With the tab bar on a side edge nothing sits along the bottom, and the blur
-                    // the search field adds there would otherwise linger after Search closes.
-                    // `tabBarPlacement` still reads `.bottomBar` there, so this goes by which
-                    // edge the bar's inset lands on.
-                    .hidesBottomScrollEdge(isTabBarOnSide)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        let insets = proxy.safeAreaInsets
-                        return max(insets.leading, insets.trailing) > insets.bottom
-                    } action: { isTabBarOnSide = $0 }
-                    // Over the faded system tab bar, in its pill's slot just below the list's
-                    // safe area: the bar keeps its inset, so the list's bottom blur stays exactly
-                    // as it is behind the tab bar.
-                    .overlay(alignment: .bottom) {
-                        if isSelecting {
-                            SelectionCapsuleSite(site: .tabBarSlot, isTabBarOnSide: isTabBarOnSide) {
-                                selectionActions(for: conversations)
-                                    .frame(height: Self.tabBarPillHeight)
-                                    .offset(y: Self.tabBarPillHeight)
+                        .onChange(of: query != nil) { _, hasQuery in
+                            guard hasQuery, searchChrome.hidesBar, showsSearchField(projection) else { return }
+                            headerScroll.cardLeftForSearch = true
+                            settleUnderDockedField(listScroll)
+                        }
+                        .ignoresSafeArea(.container, edges: showsSearchButton || searchChrome.topInset == nil ? [] : .top)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.safeAreaInsets.top
+                        } action: { inset in
+                            guard searchChrome.topInset != nil else {
+                                searchChrome.measure(inset)
+                                return
                             }
-                            .transition(capsuleTransition)
+                            withAnimation(GroupListSearchMotion.animation(opening: searchChrome.hidesBar, reduceMotion: reduceMotion)) {
+                                searchChrome.measure(inset)
+                            }
                         }
-                    }
-                    .overlay {
-                        // Over the List rather than a row in it, so it centres in the whole screen.
-                        if conversations.isEmpty {
-                            Text("All your chats are archived")
-                                .font(.appTextMedium)
-                                .foregroundStyle(Color.textSecondary)
-                                .allowsHitTesting(false)
+                        .animation(.easeInOut(duration: 0.2), value: isSelecting)
+                        // With no tab bar below to stand in for (the `.tips` sheet, the pre-iOS 26
+                        // pill, which hides for select mode, or a bar on a side edge), the capsules
+                        // take an inset of their own so the last row scrolls clear of them.
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if isSelecting {
+                                SelectionCapsuleSite(site: .listInset, isTabBarOnSide: isTabBarOnSide) {
+                                    selectionActions(for: conversations)
+                                        .padding(.bottom, 8)
+                                }
+                                .transition(capsuleTransition)
+                            }
                         }
-                    }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .scrollDismissesKeyboard(.immediately)
+                        // With the tab bar on a side edge nothing sits along the bottom, and the blur
+                        // the search field adds there would otherwise linger after Search closes.
+                        // `tabBarPlacement` still reads `.bottomBar` there, so this goes by which
+                        // edge the bar's inset lands on.
+                        .hidesBottomScrollEdge(isTabBarOnSide)
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            let insets = proxy.safeAreaInsets
+                            return max(insets.leading, insets.trailing) > insets.bottom
+                        } action: { isTabBarOnSide = $0 }
+                        // Over the faded system tab bar, in its pill's slot just below the list's
+                        // safe area: the bar keeps its inset, so the list's bottom blur stays exactly
+                        // as it is behind the tab bar.
+                        .overlay(alignment: .bottom) {
+                            if isSelecting {
+                                SelectionCapsuleSite(site: .tabBarSlot, isTabBarOnSide: isTabBarOnSide) {
+                                    selectionActions(for: conversations)
+                                        .frame(height: Self.tabBarPillHeight)
+                                        .offset(y: Self.tabBarPillHeight)
+                                }
+                                .transition(capsuleTransition)
+                            }
+                        }
+                        .overlay {
+                            // Over the List rather than a row in it, so it centres in the whole screen.
+                            // Over rather than instead of the List, too, so the field keeps its focus.
+                            if query != nil {
+                                if chatMatches.isEmpty, messageMatches.isEmpty, search.isSettled {
+                                    SearchResultsUnavailableView(searchText: search.query)
+                                        .allowsHitTesting(false)
+                                }
+                            } else if conversations.isEmpty {
+                                Text("All your chats are archived")
+                                    .font(.appTextMedium)
+                                    .foregroundStyle(Color.textSecondary)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                }
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topSafeArea = $0 }
@@ -185,12 +309,36 @@ struct TipConversationsScreen: View {
         .navigationTitle(isSelecting ? "\(selection.selected.count) Selected" : "Groups")
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: isSelecting ? nil : .title)
+        // A search takes the screen: the title and its buttons give way, and the field rises to the top.
+        .toolbar(searchChrome.hidesBar ? .hidden : .automatic, for: .navigationBar)
         // An archived or left chat drops out of the picks, so no action reaches a chat no longer listed.
         .onChange(of: conversationController.chatListProjection.main) { _, ids in
             selection.retain(Set(ids))
         }
-        // Select mode belongs to the visible list; leaving the screen leaves it.
-        .onDisappear { selection.end() }
+        // The field hides once no chat is left to search, listed or archived, so a search left open
+        // there could not be cancelled.
+        .onChange(of: GroupListSearch.offersSearch(in: conversationController.chatListProjection)) { _, offers in
+            if !offers { endSearch() }
+        }
+        // Select mode and a search belong to the visible list; leaving the screen leaves them, so Back
+        // from a result lands on the list. Ended while covered, so neither transition shows it.
+        .onDisappear {
+            selection.end()
+            endSearch()
+        }
+        // Scan and You cover the Groups tab without deselecting it, so the list never disappears.
+        .onChange(of: router.activeTabStack) { _, stack in
+            guard !showsSearchButton, !GroupListSearchChrome.keepsSearch(activeTabStack: stack) else { return }
+            endSearch()
+        }
+        // A search ends only on Cancel, a result or leaving the screen, so a scroll that drops the
+        // keyboard keeps it open. Focus also opens one that didn't start with a tap, as from VoiceOver.
+        // Messages are read on focus, so a search sees the chats as they are now.
+        .onChange(of: isSearchFocused) { _, isFocused in
+            guard isFocused else { return }
+            if !searchChrome.hidesBar { moveSearchChrome(open: true) }
+            readSearchMessages()
+        }
         .toolbar {
             if isSelecting {
                 ToolbarItem(placement: .topBarLeading) {
@@ -268,11 +416,55 @@ struct TipConversationsScreen: View {
 
     /// The shell's title, over the top of the content and scrolling with it. Select mode puts Done
     /// in its place and the count in the bar, so it hides there, keeping its place so nothing under
-    /// it moves. `shellTitle` takes it out of the accessibility tree there.
+    /// it moves. A search fades it out rather than sliding it, so the leaving bar never carries it
+    /// over the status bar. `shellTitle` takes it out of the accessibility tree in both.
     private var title: some View {
-        ShellTabTitle(tab: .chat, title: "Groups", accessibilityIdentifier: "chat-list-title", barHeight: barHeight)
-            .opacity(isSelecting ? 0 : 1)
+        ShellTabTitle(
+            tab: .chat,
+            title: "Groups",
+            accessibilityIdentifier: "chat-list-title",
+            barHeight: barHeight,
+            isHidden: searchChrome.hidesHeaderItems,
+            hidingAnimation: headerFade
+        )
+        .opacity(isSelecting ? 0 : 1)
     }
+
+    /// Whether the card's row is in the list: off for select mode, once a search has shown results,
+    /// and whenever the cadence hides it.
+    private var showsCardRow: Bool {
+        showsNotificationsCard && !isSelecting
+            && !(searchChrome.hidesBar && (search.normalizedQuery != nil || headerScroll.cardLeftForSearch))
+    }
+
+    /// Drops the search's lift and starts the list at the slot, under the docked field, once the card's
+    /// row has left the list, so no blank band holds the card's place.
+    private func settleUnderDockedField(_ listScroll: ScrollViewProxy) {
+        var settle = Transaction()
+        settle.disablesAnimations = true
+        withTransaction(settle) {
+            headerScroll.lift = 0
+            listScroll.scrollTo(Self.fieldSlotID, anchor: .top)
+        }
+    }
+
+    /// How far an open search lifts the list.
+    private var searchLift: CGFloat {
+        guard !showsSearchButton, searchChrome.hidesBar else { return 0 }
+        return headerScroll.lift
+    }
+
+    /// Whether the list has the search field: while any chat, listed or archived, is there to search.
+    /// The `.tips` sheet keeps its own search button instead.
+    private func showsSearchField(_ projection: ChatListProjection<ConversationID>) -> Bool {
+        GroupListSearch.offersSearch(in: projection) && !showsSearchButton
+    }
+
+    /// The card's row, under the field's slot.
+    private static let cardRowID = "group-list-card"
+
+    /// The field's slot row, the list's first, where results start.
+    private static let fieldSlotID = "group-list-field-slot"
 
     /// The height of the iOS 26 system tab bar's pill, measured on a 402pt-wide iPhone.
     private static let tabBarPillHeight: CGFloat = 62
@@ -301,8 +493,10 @@ struct TipConversationsScreen: View {
     }
 
     /// Enters or leaves select mode, cross-fading the tab bar and the capsules in one animation.
-    /// Entering from a row's long press picks that row in the same transaction.
+    /// Entering from a row's long press picks that row in the same transaction, and ends any search,
+    /// whose hidden bar would otherwise take select mode's Done with it.
     private func setSelecting(_ isOn: Bool, picking picked: ConversationID? = nil) {
+        if isOn { endSearch() }
         let animation: Animation = reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.4, bounce: 0.15)
         withAnimation(animation) {
             if isOn {
@@ -344,6 +538,182 @@ struct TipConversationsScreen: View {
         } outgoing: { _ in
             ShellProfileAvatar()
         }
+        .shellChromeHidden(searchChrome.hidesHeaderItems, animation: headerFade)
+    }
+
+    /// The header items' fade for the way they are heading.
+    private var headerFade: Animation? {
+        GroupListSearchMotion.headerFade(hiding: searchChrome.hidesHeaderItems)
+    }
+
+    // MARK: - Search -
+
+    /// Reads the stored messages for the search.
+    private func readSearchMessages() {
+        let database = sessionContainer.database
+        search.begin(loading: { try await database.searchableMessages() })
+    }
+
+    /// A tap on the field: the chrome starts moving, and the keyboard is asked for a turn later so it
+    /// rises alongside. Focus in the same frame holds the move until the keyboard starts, a third of
+    /// a second on a simulator.
+    private func beginSearch() {
+        guard !isSelecting else { return }
+        // Reopened before Cancel's close landed: the field never lost focus, so the focus change
+        // that reads the messages won't come.
+        if isSearchFocused { readSearchMessages() }
+        moveSearchChrome(open: true, focusOnArrival: true)
+    }
+
+    /// Cancel: the chrome starts back in the same frame the list replaces the results, and the
+    /// keyboard goes down alongside it.
+    private func cancelSearch() {
+        search.end()
+        moveSearchChrome(open: false)
+    }
+
+    /// Moves the bar and the field to or from the search's docked top. The header items fade out as
+    /// the open starts, and come back with the bar on the close.
+    private func moveSearchChrome(open: Bool, focusOnArrival: Bool = false) {
+        guard searchChrome.hidesBar != open else {
+            if open, focusOnArrival { isSearchFocused = true }
+            return
+        }
+        let thisMove = searchChrome.beginMove(opening: open)
+        let move = GroupListSearchMotion.animation(opening: open, reduceMotion: reduceMotion)
+        if open {
+            headerScroll.cardLeftForSearch = false
+            // Taken before the move and held for it, so the rows under the card meet the docked field.
+            headerScroll.lift = GroupListHeaderLayout.lift(
+                scrolled: headerScroll.scrolled,
+                cardHeight: showsCardRow ? headerScroll.cardHeight ?? 0 : 0,
+                fieldHeight: headerScroll.fieldHeight ?? GroupListHeaderLayout.fieldHeightEstimate
+            )
+            searchChrome.liftFieldOffSlot()
+            withAnimation(move) {
+                searchChrome.setHidesBar(true)
+            }
+            // The keyboard rises with the field. Asked in the tap's frame, it holds the move until
+            // it starts to slide; a turn later the move is already running.
+            if focusOnArrival {
+                Task { @MainActor in
+                    if searchChrome.isLatestMove(thisMove) { isSearchFocused = true }
+                }
+            }
+        } else {
+            headerScroll.cardLeftForSearch = false
+            withAnimation(move, completionCriteria: .removed) {
+                searchChrome.setHidesBar(false)
+            } completion: {
+                searchChrome.closeFinished(thisMove)
+                guard searchChrome.isLatestMove(thisMove) else { return }
+                isSearchFocused = false
+                // Keys typed while the field was closing go with it, or they'd hold a query with no Cancel.
+                search.end()
+            }
+            // The keyboard goes down with the close, as the open's rises with it.
+            Task { @MainActor in
+                if searchChrome.isLatestMove(thisMove) { isSearchFocused = false }
+            }
+        }
+    }
+
+    /// Closes the search: clears the query and puts the keyboard down, including a search whose
+    /// open is still moving and has not focused the field yet.
+    private func endSearch() {
+        searchChrome.cancelPendingMoves()
+        isSearchFocused = false
+        search.end()
+        moveSearchChrome(open: false)
+    }
+
+    /// The people a row can be found by, besides its name.
+    private func searchPeople(_ conversation: Conversation) -> [String] {
+        let knownAuthors = sessionContainer.knownAuthors.snapshot
+        return GroupListSearch.people(
+            in: conversation,
+            selfUserID: conversationController.selfUserID,
+            senders: search.senders[conversation.id] ?? [],
+            knownName: { knownAuthors.membersByUserID[$0]?.displayName }
+        )
+    }
+
+    private func snippet(for hit: ChatSearchMessageHit, in conversation: Conversation, query: String) -> GroupListSearch.Snippet {
+        let knownAuthors = sessionContainer.knownAuthors.snapshot
+        return GroupListSearch.snippet(
+            for: hit,
+            in: conversation,
+            query: query,
+            selfUserID: conversationController.selfUserID,
+            knownName: { knownAuthors.membersByUserID[$0]?.displayName }
+        )
+    }
+
+    /// A query's results: the chats it names, then every message it matches, newest first.
+    @ViewBuilder
+    private func searchResults(
+        chats: [GroupListSearch.ChatMatch],
+        messages: [ChatSearchMessageHit],
+        in searchable: [Conversation],
+        query: String
+    ) -> some View {
+        if !chats.isEmpty {
+            searchResultsHeader("Chats")
+            ForEach(Array(chats.enumerated()), id: \.element.id) { index, match in
+                TipConversationRow(conversation: match.conversation, searchMatch: match) {
+                    openChat(match.id)
+                }
+                .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                .listRowBackground(Color.clear)
+            }
+        }
+        if !messages.isEmpty {
+            let byID = Dictionary(searchable.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            searchResultsHeader("Messages")
+            ForEach(Array(messages.enumerated()), id: \.element.id) { index, hit in
+                if let conversation = byID[hit.conversationID] {
+                    GroupListMessageRow(
+                        hit: hit,
+                        conversation: conversation,
+                        snippet: snippet(for: hit, in: conversation, query: query)
+                    ) {
+                        openMessage(hit)
+                    }
+                    .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                    .listRowBackground(Color.clear)
+                }
+            }
+        }
+    }
+
+    private func searchResultsHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.appTextMedium)
+            .foregroundStyle(Color.textSecondary)
+            .accessibilityAddTraits(.isHeader)
+            .listRowInsets(EdgeInsets(top: 16, leading: 20, bottom: 8, trailing: 20))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+
+    /// Puts the keyboard down before a push, and stops an open still moving from focusing the field
+    /// once the pushed screen covers it. Without this, UIKit restores the field's focus on the way
+    /// back while the chat is still on top, and the keyboard comes back over the list.
+    private func leaveSearchFocus() {
+        searchChrome.cancelPendingMoves()
+        isSearchFocused = false
+    }
+
+    /// Opens a chat at its bottom, putting the keyboard down first.
+    private func openChat(_ id: ConversationID) {
+        leaveSearchFocus()
+        router.push(.tipConversation(id))
+    }
+
+    /// Opens a chat at the message a search found, putting the keyboard down first.
+    private func openMessage(_ hit: ChatSearchMessageHit) {
+        leaveSearchFocus()
+        router.push(.chatMessage(hit.conversationID, MessageLanding(messageID: hit.messageID, returnTo: nil)))
     }
 
     /// The picks, in list order, limited to rows still listed.
@@ -407,6 +777,16 @@ struct TipConversationsScreen: View {
             get: { muteTarget != nil },
             set: { if !$0 { muteTarget = nil } }
         )
+    }
+}
+
+private extension View {
+
+    /// A header row of the list (the card, the field's slot): edge to edge, no separators or fill.
+    func headerRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
 }
 
@@ -552,6 +932,9 @@ struct TipConversationRow: View {
     let conversation: Conversation
     /// Select mode: nil outside it; otherwise whether the row is picked.
     var selection: Bool? = nil
+    /// What a search matched: a person match swaps the preview for a line naming that person; a name
+    /// match draws the row as the list does. Nil outside search results.
+    var searchMatch: GroupListSearch.ChatMatch? = nil
     let onTap: () -> Void
 
     @Environment(ConversationController.self) private var conversationController
@@ -581,7 +964,7 @@ struct TipConversationRow: View {
         let joinRequests = ChatRowJoinRequests(conversationController.joinRequests(for: conversation.id))
         let hasUnreadMessages = conversationController.hasUnreadMessages(conversation)
         let unreadMessageCount = hasUnreadMessages ? conversationController.unreadCount(for: conversation) : nil
-        let subtitle = joinRequests.subtitle(preview: self.subtitle, hasUnreadMessages: hasUnreadMessages)
+        let subtitle = searchPersonLine ?? joinRequests.subtitle(preview: self.subtitle, hasUnreadMessages: hasUnreadMessages)
         // Marked unread counts only when nothing is unread: it draws the dot when no request adds a
         // number, and a real unread count still goes to VoiceOver.
         let isMarkedUnread = !hasUnreadMessages && conversationController.isMarkedUnread(conversation.id)
@@ -610,8 +993,11 @@ struct TipConversationRow: View {
             accessoryPlacement: .titleLine,
             mute: conversation.viewerState?.mute,
             selection: selection,
+            // A search line follows typing; a cross-fade there reads as lag.
+            animatesSubtitle: searchMatch == nil,
             accessibilityLabel: accessibilityLabel(
                 title: title,
+                searchPerson: searchMatch?.person,
                 joinRequests: joinRequests.line,
                 hasUnreadMessages: hasUnreadMessages || isMarkedUnread,
                 unreadMessageCount: unreadMessageCount,
@@ -651,6 +1037,16 @@ struct TipConversationRow: View {
             }
             await hydrated
         }
+    }
+
+    /// The person a search matched, with the matched words in bold, shown in place of the preview.
+    private var searchPersonLine: AttributedString? {
+        guard let searchMatch, let person = searchMatch.person else { return nil }
+        return GroupListSearchEmphasis.line(
+            person,
+            match: GroupListSearch.match(of: searchMatch.query, in: person),
+            emphasis: AppFont.appTextSmall.font(at: dynamicTypeSize)
+        )
     }
 
     private var lastRequestID: PaymentRequestID? {
@@ -736,12 +1132,13 @@ struct TipConversationRow: View {
     /// The row reads as one element, so the bell's own label is discarded — it has to be said here.
     private func accessibilityLabel(
         title: String,
+        searchPerson: String?,
         joinRequests: String?,
         hasUnreadMessages: Bool,
         unreadMessageCount: Int?,
         isMuted: Bool
     ) -> String {
-        [title, joinRequests, hasUnreadMessages ? unreadLabel(count: unreadMessageCount) : nil, isMuted ? "muted" : nil]
+        [title, searchPerson, joinRequests, hasUnreadMessages ? unreadLabel(count: unreadMessageCount) : nil, isMuted ? "muted" : nil]
             .compactMap { $0 }
             .joined(separator: ", ")
     }
@@ -757,10 +1154,13 @@ struct TipConversationRow: View {
 }
 
 extension TipConversationRow: Equatable {
-    /// Rows are equal when they draw the same chat in the same select state. `onTap` is left out:
-    /// every caller's closure acts on `conversation` alone, so an older copy does the same thing.
+    /// Rows are equal when they draw the same chat in the same select state and search match.
+    /// `onTap` is left out: every caller's closure acts on `conversation` alone, so an older copy
+    /// does the same thing.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.conversation == rhs.conversation && lhs.selection == rhs.selection
+        lhs.conversation == rhs.conversation
+            && lhs.selection == rhs.selection
+            && lhs.searchMatch == rhs.searchMatch
     }
 }
 
