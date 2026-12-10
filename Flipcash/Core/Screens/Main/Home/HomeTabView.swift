@@ -737,6 +737,7 @@ private struct ChatTab: View {
                 .shellBarSafeArea()
                 .appRouterDestinations()
         }
+        .measuresShellStatusBarInset()
     }
 }
 

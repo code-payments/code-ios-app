@@ -406,15 +406,18 @@ struct GroupMoneyShellSpecTests {
     @Test("8.1 the list's bar has no \"…\" and reads Groups in the leading slot")
     func groupsList_titleBarHasNoOverflow() async throws {
         let (window, bar) = try await hostedChatListBar(GateFlags()) {
-            Self.barElement(labelled: "Groups", in: $0) != nil
+            Self.barElement(labelled: "New group", in: $0) != nil
         }
         defer { window.isHidden = true }
         #expect(Self.barElement(labelled: "More", in: bar) == nil)
         #expect(bar.topItem?.title == "Groups")
         // The centred title gives way to the leading one.
         #expect(Self.titleLabels(in: bar).isEmpty, "centred titles: \(Self.titleLabels(in: bar))")
-        let title = try #require(Self.barElement(labelled: "Groups", in: bar)).accessibilityFrame
-        #expect(title.maxX < bar.bounds.midX, "title \(title) in bar \(bar.bounds)")
+        // The title belongs to the list, so it scrolls away, and at rest sits across the bar.
+        let title = try await Self.frame(ofHeader: "Groups", in: window)
+        let barFrame = bar.convert(bar.bounds, to: nil)
+        #expect(title.maxX < barFrame.midX, "title \(title) in bar \(barFrame)")
+        #expect(barFrame.minY...barFrame.maxY ~= title.midY, "title \(title) in bar \(barFrame)")
         // Set in the large title token, not the bar's own title size.
         #expect(title.height >= AppFont.appTitleLarge.uiFont(compatibleWith: bar.traitCollection).lineHeight - 1, "title \(title)")
         #expect(Self.barElement(labelled: "New group", in: bar) != nil)
@@ -697,8 +700,8 @@ struct GroupMoneyShellSpecTests {
         #expect(!Self.mixes(captures, between: money, and: groups), "popped at \(popped): \(Self.describeMix(captures, between: money, and: groups))")
     }
 
-    @Test("8.9 Money's title stays put while the screen scrolls under it, as Groups' does")
-    func moneyTitle_pinnedWhileScrolling() async throws {
+    @Test("8.9 Money's title scrolls up with the screen while the avatar stays, and returns at the top")
+    func moneyTitle_scrollsAwayWithContent() async throws {
         let sessionContainer = try SessionContainer.makeTest(holdings: [])
         let window = try Self.hostWindow(
             HomeTabView()
@@ -709,20 +712,20 @@ struct GroupMoneyShellSpecTests {
         defer { window.isHidden = true }
         sessionContainer.appRouter.showTab(.wallet)
         let title = try await Self.frame(ofHeader: "Money", in: window)
-        let addMoney = try await Self.frame(of: "Add Money", in: window)
+        _ = try await Self.frame(of: "Add Money", in: window)
+        let avatar = try await Self.frame(of: "You", in: window)
+        let scroll = try #require(Self.largest(Self.scrollViews(in: window)))
+        try await Self.expectTitleScrollsAway("Money", resting: title, control: "You", at: avatar, scrolling: scroll, in: window)
+    }
 
-        let scroll = try #require(
-            Self.scrollViews(in: window).max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
-        )
-        scroll.contentOffset.y += 100
-        // Once the content has moved, the title's frame is read from the same pass.
-        try await waitUntil(timeout: .seconds(30)) {
-            window.layoutIfNeeded()
-            let frame = Self.elements(in: window).first { $0.accessibilityLabel == "Add Money" }?.accessibilityFrame
-            return frame.map { abs($0.minY - (addMoney.minY - 100)) <= 0.5 } ?? false
-        }
-        let scrolledTitle = try await Self.frame(ofHeader: "Money", in: window)
-        #expect(scrolledTitle == title, "scrolled \(scrolledTitle), resting \(title)")
+    @Test("8.9 Groups' title scrolls up with the list while New group stays, and returns at the top")
+    func groupsTitle_scrollsAwayWithContent() async throws {
+        let (window, _) = try await Self.hostedShell(leftAligned: false)
+        defer { window.isHidden = true }
+        let title = try await Self.frame(ofHeader: "Groups", in: window)
+        let add = try await Self.frame(of: "New group", in: window)
+        let list = try #require(Self.largest(Self.collectionViews(in: window).filter { !$0.isHidden && $0.alpha > 0.01 }))
+        try await Self.expectTitleScrollsAway("Groups", resting: title, control: "New group", at: add, scrolling: list, in: window)
     }
 
     // MARK: - Recent activity fills Money
@@ -1747,6 +1750,53 @@ extension GroupMoneyShellSpecTests {
         elements(in: view).first { $0.accessibilityLabel == label }
     }
 
+    /// The largest of `views`, by area.
+    fileprivate static func largest<View: UIView>(_ views: [View]) -> View? {
+        views.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+    }
+
+    /// Scrolls `scroll` 100 points down, expects the header labelled `title` to move up by as
+    /// much while `control` stays at `controlFrame`, then scrolls back and expects the header at
+    /// `resting` again.
+    fileprivate static func expectTitleScrollsAway(
+        _ title: String, resting: CGRect, control: String, at controlFrame: CGRect,
+        scrolling scroll: UIScrollView, in window: UIWindow
+    ) async throws {
+        let rest = scroll.contentOffset
+        func header() -> CGRect? {
+            elements(in: window)
+                .first { $0.accessibilityLabel == title && $0.accessibilityTraits.contains(.header) }?
+                .accessibilityFrame
+        }
+        scroll.contentOffset.y += 100
+        var scrolled: CGRect?
+        do {
+            try await waitUntil(timeout: .seconds(10)) {
+                window.layoutIfNeeded()
+                scrolled = header()
+                return scrolled.map { abs($0.minY - (resting.minY - 100)) <= 0.5 } ?? false
+            }
+        } catch {
+            Issue.record("scrolled \(scrolled.map(String.init(describing:)) ?? "-"), resting \(resting)")
+            throw error
+        }
+        let held = try await frame(of: control, in: window)
+        #expect(held == controlFrame, "\(control) scrolled \(held), resting \(controlFrame)")
+
+        scroll.contentOffset = rest
+        var back: CGRect?
+        do {
+            try await waitUntil(timeout: .seconds(10)) {
+                window.layoutIfNeeded()
+                back = header()
+                return back == resting
+            }
+        } catch {
+            Issue.record("back \(back.map(String.init(describing:)) ?? "-"), resting \(resting)")
+            throw error
+        }
+    }
+
     /// The on-screen frame of the header labelled `label`: a screen's title, not the tab of the
     /// same name.
     fileprivate static func frame(ofHeader label: String, in window: UIWindow) async throws -> CGRect {
@@ -1925,27 +1975,33 @@ extension GroupMoneyShellSpecTests {
         var description: String { "titles \(titles), controls \(controls)" }
     }
 
-    /// What the bar on screen offers of the shell's titles and trailing controls. With
-    /// `includingTransparent`, the shell's views drawn fully transparent count too, so a header
-    /// left in place but hidden still shows up.
+    /// What the bar on screen offers of the shell's trailing controls, and the shell's titles drawn
+    /// across it. The title belongs to the screen's content, so it scrolls away, and is found in
+    /// the window wherever its middle falls within the bar. With `includingTransparent`, the
+    /// shell's views drawn fully transparent count too, so a header left in place but hidden still
+    /// shows up.
     fileprivate static func shellHeaderItems(in window: UIWindow, includingTransparent: Bool = true) -> ShellHeaderItems {
         window.layoutIfNeeded()
         guard let bar = navigationBar(in: window) else { return ShellHeaderItems(titles: [], controls: []) }
+        let barFrame = bar.convert(bar.bounds, to: nil)
         // The walk reaches an element both as an accessibility child and through its view, so
         // each is counted once. By identity, so a second element on the same spot still counts.
-        var seen = Set<ObjectIdentifier>()
-        // The shell draws its headers in SwiftUI. A `UILabel` is the bar's own title, from the
-        // screen's `.navigationTitle`, and counts only where drawn: on iOS 26.2
-        // `.toolbar(removing: .title)` leaves it in the bar under a fully transparent view.
-        let drawn = Set(elements(under: bar).map(ObjectIdentifier.init))
-        let found = elements(under: bar, includingTransparent: includingTransparent)
-            .filter { seen.insert(ObjectIdentifier($0)).inserted }
-            .filter { !($0 is UILabel) || drawn.contains(ObjectIdentifier($0)) }
-        let titles = found
+        func offered(under root: NSObject) -> [NSObject] {
+            var seen = Set<ObjectIdentifier>()
+            // The shell draws its headers in SwiftUI. A `UILabel` is the bar's own title, from
+            // the screen's `.navigationTitle`, and counts only where drawn: on iOS 26.2
+            // `.toolbar(removing: .title)` leaves it in the bar under a fully transparent view.
+            let drawn = Set(elements(under: root).map(ObjectIdentifier.init))
+            return elements(under: root, includingTransparent: includingTransparent)
+                .filter { seen.insert(ObjectIdentifier($0)).inserted }
+                .filter { !($0 is UILabel) || drawn.contains(ObjectIdentifier($0)) }
+        }
+        let titles = offered(under: window)
             .filter { $0.accessibilityTraits.contains(.header) }
+            .filter { barFrame.minY...barFrame.maxY ~= $0.accessibilityFrame.midY }
             .compactMap(\.accessibilityLabel)
             .filter { ["Groups", "Money"].contains($0) }
-        let controls = found.compactMap(\.accessibilityLabel).filter { ["New group", "You"].contains($0) }
+        let controls = offered(under: bar).compactMap(\.accessibilityLabel).filter { ["New group", "You"].contains($0) }
         return ShellHeaderItems(titles: titles, controls: controls)
     }
 
