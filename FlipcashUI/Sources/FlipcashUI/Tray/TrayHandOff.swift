@@ -77,8 +77,9 @@ final class TrayHandOff<Step: Hashable> {
         }
     }
 
-    /// Does what the presented tray's X does: closes it through the flow, or, when a send holds it
-    /// after the flow has moved on, lets it go to the flow's tray without closing that one. Does
+    /// Does what the presented tray's X does: closes it through the flow, letting a send's hold go
+    /// when that moves it on to the next tray, or, when a send holds it after the flow has moved
+    /// on, lets it go to the flow's tray without closing that one. Does
     /// nothing while a hand-off runs. Outside a sheet, the flow's tray is the presented one.
     func close(_ flow: TrayFlow<Step>, cycle: TraySheetCycle?, reduceMotion: Bool, dismiss: () -> Void) {
         guard let cycle else {
@@ -88,6 +89,8 @@ final class TrayHandOff<Step: Hashable> {
         guard !isCycling else { return }
         if flow.generation == presentedGeneration {
             flow.close(dismiss: dismiss)
+            // The X moved a held tray on to the next queued one, so the hold lets it go.
+            isHoldReleased = flow.generation != presentedGeneration
         } else {
             isHoldReleased = true
             advance(flow, cycle: cycle, reduceMotion: reduceMotion)

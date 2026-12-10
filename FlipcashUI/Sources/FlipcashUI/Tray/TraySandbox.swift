@@ -347,20 +347,22 @@ private struct FreeInviteTray: View {
 }
 
 /// Three people's trays, one after another: a send's check or the X slides the sheet off and back
-/// up with the next person's tray, and the last one dismisses the sheet.
+/// up with the next person's tray, and the last one dismisses the sheet. Carol's first send fails,
+/// so her tray keeps its Try Again up until a retry succeeds or her X lets it go.
 private struct InviteQueueTray: View {
 
     @State private var flow = TrayFlow(root: "bob", then: ["carol", "dave"])
+    @State private var carolAttempts = 0
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        TrayStack(flow: flow, actions: { _ in
+        TrayStack(flow: flow, actions: { name in
             [
                 TrayAction(
                     swipe: "Swipe to Invite",
                     retry: SandboxInvite.retry,
-                    action: { try await Task.sleep(for: .seconds(1)) },
+                    action: { try await send(to: name) },
                     completion: { flow.finish { dismiss() } }
                 ),
             ]
@@ -369,6 +371,13 @@ private struct InviteQueueTray: View {
                 SandboxFeeLine()
             }
         }
+    }
+
+    private func send(to name: String) async throws {
+        try await Task.sleep(for: .seconds(1))
+        guard name == "carol" else { return }
+        carolAttempts += 1
+        if carolAttempts == 1 { throw SwipeControlFailure() }
     }
 }
 

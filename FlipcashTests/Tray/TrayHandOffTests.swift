@@ -60,6 +60,41 @@ struct TrayHandOffTests {
         #expect(dismissals == 0)
     }
 
+    @Test("One X on a tray its failed send holds closes it to the next queued tray")
+    func closingFailedPresentedTrayHandsOffInOneTap() async throws {
+        let flow = TrayFlow(root: "bob", then: ["carol", "dave"])
+        let handOff = TrayHandOff(flow: flow)
+        let cycle = TraySheetCycle()
+        var dismissals = 0
+
+        handOff.isHeldBySend = true
+        handOff.close(flow, cycle: cycle, reduceMotion: false) { dismissals += 1 }
+        // TrayStack advances when the flow's generation changes.
+        handOff.advance(flow, cycle: cycle, reduceMotion: false)
+        try await Self.waitUntil { !handOff.isCycling }
+
+        #expect(handOff.frame(of: flow).current == "carol")
+        #expect(flow.upcoming == ["dave"])
+        #expect(dismissals == 0)
+    }
+
+    @Test("The X going back a step on a held tray doesn't let it go")
+    func backingUpHeldTrayKeepsHold() async {
+        let flow = TrayFlow(root: "bob", then: ["carol"])
+        let handOff = TrayHandOff(flow: flow)
+        let cycle = TraySheetCycle()
+
+        flow.push("bob-confirm")
+        handOff.isHeldBySend = true
+        handOff.close(flow, cycle: cycle, reduceMotion: false) {}
+        flow.replace(with: "dave")
+        handOff.advance(flow, cycle: cycle, reduceMotion: false)
+        await Self.yield()
+
+        #expect(handOff.frame(of: flow).current == "bob")
+        #expect(!handOff.isCycling)
+    }
+
     @Test("Outside a sheet, the X closes the tray in place")
     func closingWithoutSheetUsesFlow() {
         let flow = TrayFlow(root: "bob")
