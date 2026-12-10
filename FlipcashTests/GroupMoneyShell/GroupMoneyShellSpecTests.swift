@@ -423,6 +423,38 @@ struct GroupMoneyShellSpecTests {
         #expect(Self.barElement(labelled: "New group", in: bar) != nil)
     }
 
+    /// With nothing to list there is no list to scroll the title, so it stands over the empty
+    /// state, where it rests on the list.
+    @Test("8.44 with no chats, Groups' title sits across the bar and No Chats Yet starts under it")
+    func groupsEmpty_titleInBarOverEmptyState() async throws {
+        let mock = MockConversations()
+        let controller = ConversationController(
+            fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
+            contactNaming: MockDMContactNaming(),
+            database: try Database.makeTemp().database,
+            owner: .generate()!, selfUserID: UUID()
+        )
+        await controller.loadFeed()
+        try #require(controller.hasResolvedFeed)
+        let window = try Self.hostWindow(
+            NavigationStack { TipConversationsScreen(showsSearchButton: false) }
+                .measuresShellStatusBarInset()
+                .environment(ChatSelection())
+                .environment(controller)
+                .environment(GateFlags() as BetaFlags)
+                .injectingEnvironment(from: try SessionContainer.makeTest(holdings: []))
+                .injectingEnvironment(from: Container.mock)
+        )
+        defer { window.isHidden = true }
+        let empty = try await Self.frame(of: "No Chats Yet", in: window)
+        let title = try await Self.frame(ofHeader: "Groups", in: window)
+        let bar = try #require(Self.navigationBar(in: window))
+        let barFrame = bar.convert(bar.bounds, to: nil)
+        #expect(title.maxX < barFrame.midX, "title \(title) in bar \(barFrame)")
+        #expect(barFrame.minY...barFrame.maxY ~= title.midY, "title \(title) in bar \(barFrame)")
+        #expect(empty.minY >= barFrame.maxY, "No Chats Yet \(empty) under bar \(barFrame)")
+    }
+
     @Test("8.3 a row's long press ends with Select, which starts select mode with that row picked")
     func groupsList_rowMenuSelectPicksRow() async throws {
         let (controller, id) = try await Self.seededChatList()
