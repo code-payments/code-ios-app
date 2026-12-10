@@ -10,6 +10,10 @@ import SwiftUI
 struct ShellTabSwitch: Equatable {
     let from: HomeTab
     let to: HomeTab
+    /// How much of `from`'s title showed as the switch started, so a title scrolled away there
+    /// stays away in the fade. Read then because the tab left can report its scroll view at rest
+    /// once it is off screen.
+    var fromTitleShown: Double = 1
     let id = UUID()
 
     /// How long the headers take to fade, in seconds, matching Android's whole-screen tab fade.

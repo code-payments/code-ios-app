@@ -84,6 +84,9 @@ private struct WalletScreenContent: View {
         max(0, statusBarInset + Self.moneyBalanceTopFromStatusBar - safeArea.top)
     }
 
+    /// The content's leading and trailing margin.
+    private static let contentMargin: CGFloat = 20
+
     /// The gap the content keeps between its last row and the tab bar.
     private static let tabBarGap: CGFloat = 40
 
@@ -142,8 +145,8 @@ private struct WalletScreenContent: View {
             // mounted) or is built on arrival.
             .task(id: session.walletDeposit.releasedLanding?.mint) { await playDeposit() }
             .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
-            // Money puts its title and avatar in the bar, where Groups puts its title and
-            // Add, so switching tabs leaves them in place. A currency page draws its own
+            // Money puts its avatar in the bar, where Groups puts Add, so switching tabs leaves
+            // it in place. A currency page draws its own
             // chrome over the wallet, so the bar is hidden while one is up. Pushed
             // destinations restore their own nav bar.
             .toolbar(showsMoneyBar ? .visible : .hidden, for: .navigationBar)
@@ -242,6 +245,7 @@ private struct WalletScreenContent: View {
         } action: { _, height in
             scrollViewportHeight = max(0, height)
         }
+        .reportsShellTitleShown(for: .wallet)
     }
 
     /// The Money screen: title and avatar, the balance, the currencies held,
@@ -259,7 +263,7 @@ private struct WalletScreenContent: View {
         }
         // At least the screen's height, so Recent Activity can take the rest of it.
         .frame(minHeight: scrollViewportHeight, alignment: .top)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, Self.contentMargin)
         .opacity(deck.deckOpacity)
         .task(id: session.profile?.profilePicture?.thumbnailBlobID) {
             await sessionContainer.profileAvatars.load(userID: session.userID, picture: session.profile?.profilePicture)
@@ -270,8 +274,16 @@ private struct WalletScreenContent: View {
     private func moneySection(_ section: WalletSection) -> some View {
         switch section {
         case .title:
-            // Drawn in the navigation bar; see `moneyBarItems`.
-            EmptyView()
+            let barHeight = max(0, safeArea.top - statusBarInset)
+            ShellTabTitle(
+                tab: .wallet,
+                title: MoneyHeaderContent.title,
+                accessibilityIdentifier: "money-title",
+                barHeight: barHeight
+            )
+            .shellTitleOverlapsBar(barHeight: barHeight)
+            // From the screen's edge, as Groups' title is, rather than the content's margin.
+            .padding(.horizontal, -Self.contentMargin)
         case .balance:
             BalanceHeaderButton(balance: total)
                 .frame(height: 60)
@@ -316,9 +328,8 @@ private struct WalletScreenContent: View {
         !deck.pageIsBuilt
     }
 
-    /// The title where Groups draws its own, and the avatar in the slot Groups gives Add.
+    /// The avatar, in the slot Groups gives Add. The title is the content's first item, as on Groups.
     @ToolbarContentBuilder private var moneyBarItems: some ToolbarContent {
-        ShellTabTitle(tab: .wallet, title: MoneyHeaderContent.title, accessibilityIdentifier: "money-title")
         // The photo is the control, so no glass behind it.
         if #available(iOS 26.0, *) {
             ToolbarItem(placement: .topBarTrailing) {
