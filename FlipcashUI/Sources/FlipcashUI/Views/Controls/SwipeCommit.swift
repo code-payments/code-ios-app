@@ -38,6 +38,15 @@ final class SwipeCommit {
         }
     }
 
+    /// Whether the send's action is running; false once it returns, while the check shows and the
+    /// completion runs.
+    var isActionRunning: Bool {
+        switch phase {
+        case .loading: true
+        case .normal, .success, .failure: false
+        }
+    }
+
     @ObservationIgnored private let sleep: (TimeInterval) async throws -> Void
     @ObservationIgnored private var run: Task<Void, Never>?
 

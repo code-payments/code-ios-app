@@ -16,6 +16,11 @@ nonisolated enum TrayMotion {
     /// The card's height, and the chrome and page with it, as a step changes.
     static let resize = ChatSpring(duration: 0.35, bounce: 0)
 
+    /// The sheet sliding off and back up as it hands off to a queued tray, so the hand-off reads as
+    /// a dismiss and then a present. The system sheet's spring (mass 3, stiffness 1000, damping 500)
+    /// is overdamped; this keeps its duration, as SwiftUI's `Spring` reports it, with bounce 0.
+    static let sheetHandOff = ChatSpring(duration: 0.344, bounce: 0)
+
     /// The incoming page fading and unblurring into place.
     static let contentIn = ChatSpring(duration: 0.27, bounce: 0)
 

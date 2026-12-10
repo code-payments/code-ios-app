@@ -53,6 +53,8 @@ private struct TrayHost<Content: View>: View {
     @State private var isSending = false
     /// The tallest the card can be, once the sheet has said; a taller page scrolls inside the card.
     @State private var maximumCardHeight: CGFloat?
+    /// Slides the sheet off and back up when the card hands off to a queued tray.
+    @State private var cycle = TraySheetCycle()
 
     /// The floating sheet's bottom safe area covers nothing, so the card sits on its bottom edge;
     /// the iOS 18 sheet keeps the card's content above the home indicator.
@@ -75,6 +77,9 @@ private struct TrayHost<Content: View>: View {
                         cardHeight = height
                     }
                     .environment(\.trayIsDismissable, isDismissable)
+                    .environment(\.traySheetCycle, cycle)
+                    // A tap meant for the outgoing tray can't land on the next one.
+                    .allowsHitTesting(!cycle.isRunning)
                     .frame(height: maximumCardHeight, alignment: .bottom)
             }
             .onPreferenceChange(SwipeControlInFlightKey.self) { isSending = $0 }
@@ -83,6 +88,7 @@ private struct TrayHost<Content: View>: View {
                 TraySheetSeam(
                     cardHeight: cardHeight,
                     dimsBackground: TrayMetrics.dimsBackground,
+                    cycle: cycle,
                     onMaximumCardHeight: { maximumCardHeight = $0 }
                 )
                 .frame(width: 0, height: 0)
@@ -94,7 +100,8 @@ private struct TrayHost<Content: View>: View {
             // if the seam can't reach the sheet.
             .presentationDetents([.medium])
             .presentationDragIndicator(.hidden)
-            .interactiveDismissDisabled(!isDismissable || isSending)
+            // Reaching the bottom in a hand-off isn't a dismissal, and nothing can dismiss mid-way.
+            .interactiveDismissDisabled(!isDismissable || isSending || cycle.isRunning)
     }
 }
 

@@ -120,6 +120,157 @@ final class TraySheetDriver {
         sheet.containerView?.layoutIfNeeded()
     }
 
+    // MARK: - Hand-off
+
+    private static let slideKey = "com.flipcash.tray.handOff.slide"
+    private static let fadeKey = "com.flipcash.tray.handOff.fade"
+    private static let dimKey = "com.flipcash.tray.handOff.dim"
+    private static let clockKey = "com.flipcash.tray.handOff.clock"
+
+    /// Slides the sheet off as a dismiss does while its dim fades, runs `swap` while it is hidden,
+    /// then slides it back up as a present does; with `reduceMotion`, the sheet fades out and back in
+    /// where it is instead. Returns once the sheet reads as at rest. The sheet stays presented
+    /// throughout: only what Core Animation draws changes, so the dim keeps blocking taps behind the
+    /// sheet and a resize during the swap lands out of sight.
+    func cycle(reduceMotion: Bool, swap: () -> Void) async {
+        guard let sheet, let container = sheet.containerView, let card = sheet.presentedView,
+              card.window != nil else {
+            swap()
+            return
+        }
+        let dims = Self.dims(of: sheet, card: card, container: container)
+        let spring = TrayMotion.sheetHandOff
+        if reduceMotion {
+            await fadeCycle(card: card, dims: dims, container: container, spring: spring, swap: swap)
+            return
+        }
+        let distance = Self.clearing(container.bounds.height - card.frame.minY, with: spring)
+
+        // Cut off at the spring's duration: its settling tail would creep the card's top edge down the
+        // last few points in view, so the tray would seem to linger at the bottom of the screen.
+        await run {
+            card.layer.add(Self.endingAtDuration(Self.slide(spring, from: 0, to: distance, holds: true), spring), forKey: Self.slideKey)
+            for dim in dims {
+                let fade = Self.fade(spring, from: dim.layer.opacity, to: 0, holds: true)
+                dim.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.dimKey)
+            }
+        }
+        // A full screen down, so a taller next tray grows the sheet out of sight.
+        card.layer.add(Self.parked(at: container.bounds.height), forKey: Self.slideKey)
+        swap()
+        // The next tray lays out in one pass and the sheet takes its height in the next.
+        await run {}
+        await run {}
+        container.layoutIfNeeded()
+        let rise = container.bounds.height - card.frame.minY
+        await settle(card) {
+            card.layer.add(Self.slide(spring, from: rise, to: 0, holds: false), forKey: Self.slideKey)
+            for dim in dims {
+                dim.layer.add(Self.fade(spring, from: 0, to: dim.layer.opacity, holds: false), forKey: Self.dimKey)
+            }
+        }
+    }
+
+    /// Reduce Motion's cycle: the card and its dim fade out in place, `swap` runs while they are
+    /// clear, and both fade back in.
+    private func fadeCycle(card: UIView, dims: [UIView], container: UIView, spring: ChatSpring, swap: () -> Void) async {
+        await run {
+            card.layer.add(Self.fade(spring, from: card.layer.opacity, to: 0, holds: true), forKey: Self.fadeKey)
+            for dim in dims {
+                dim.layer.add(Self.fade(spring, from: dim.layer.opacity, to: 0, holds: true), forKey: Self.dimKey)
+            }
+        }
+        swap()
+        await run {}
+        await run {}
+        container.layoutIfNeeded()
+        await settle(card) {
+            card.layer.add(Self.fade(spring, from: 0, to: card.layer.opacity, holds: false), forKey: Self.fadeKey)
+            for dim in dims {
+                dim.layer.add(Self.fade(spring, from: 0, to: dim.layer.opacity, holds: false), forKey: Self.dimKey)
+            }
+        }
+    }
+
+    /// Starts the animations `add` makes and returns at `TrayMotion.sheetHandOff`'s duration, when
+    /// they read as at rest, leaving their settling tails to finish on their own.
+    private func settle(_ card: UIView, _ add: () -> Void) async {
+        CATransaction.begin()
+        add()
+        CATransaction.commit()
+        // Times the wait on the same clock as the animations; a zero, additive move draws nothing.
+        let clock = CABasicAnimation(keyPath: "transform.translation.x")
+        clock.fromValue = 0
+        clock.toValue = 0
+        clock.isAdditive = true
+        clock.duration = TrayMotion.sheetHandOff.duration
+        await run { card.layer.add(clock, forKey: Self.clockKey) }
+    }
+
+    /// The views that dim the screen behind the sheet: those beside it in its container, and the one
+    /// UIKit lays over the presenting view, which is the dim a person sees.
+    private static func dims(of sheet: UISheetPresentationController, card: UIView, container: UIView) -> [UIView] {
+        let own = container.subviews.filter { $0 !== card }
+        guard let presenting = sheet.presentingViewController.viewIfLoaded,
+              let behind = presenting.superview, behind !== container else { return own }
+        let dimTypes = own.map { ObjectIdentifier(type(of: $0)) }
+        return own + behind.subviews.filter { $0 !== presenting && dimTypes.contains(ObjectIdentifier(type(of: $0))) }
+    }
+
+    /// Adds the animations `add` makes and returns once they have all finished.
+    private func run(_ add: () -> Void) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { continuation.resume() }
+            add()
+            CATransaction.commit()
+        }
+    }
+
+    /// Moves a layer down by `from`…`to` on top of wherever the sheet lays it out; one that `holds`
+    /// stays at `to` until the next slide replaces it.
+    private static func slide(_ spring: ChatSpring, from: CGFloat, to: CGFloat, holds: Bool) -> CAAnimation {
+        let animation = spring.layerAnimation(keyPath: "transform.translation.y", from: from, to: to)
+        animation.isAdditive = true
+        return holding(animation, holds)
+    }
+
+    /// Holds a layer `offset` down, on top of wherever the sheet lays it out, until a slide replaces it.
+    private static func parked(at offset: CGFloat) -> CAAnimation {
+        let animation = CABasicAnimation(keyPath: "transform.translation.y")
+        animation.fromValue = offset
+        animation.toValue = offset
+        animation.isAdditive = true
+        return holding(animation, true)
+    }
+
+    private static func fade(_ spring: ChatSpring, from: Float, to: Float, holds: Bool) -> CAAnimation {
+        holding(spring.layerAnimation(keyPath: "opacity", from: from, to: to), holds)
+    }
+
+    /// How far to slide so that a slide cut off at `spring`'s duration has carried a layer at least
+    /// `offScreen` down. At its duration a spring with bounce 0 still has (1 + 2π)e^(−2π), about 1.4%,
+    /// of its travel to go.
+    private static func clearing(_ offScreen: CGFloat, with spring: ChatSpring) -> CGFloat {
+        assert(spring.bounce == 0, "The remaining travel below holds only for a critically damped spring")
+        let remaining = (1 + 2 * Double.pi) * exp(-2 * Double.pi)
+        return (offScreen + 1) / (1 - remaining)
+    }
+
+    /// Stops `animation` at `spring`'s duration, holding the value it reached there.
+    private static func endingAtDuration(_ animation: CAAnimation, _ spring: ChatSpring) -> CAAnimation {
+        animation.duration = spring.duration
+        return animation
+    }
+
+    private static func holding(_ animation: CAAnimation, _ holds: Bool) -> CAAnimation {
+        if holds {
+            animation.fillMode = .forwards
+            animation.isRemovedOnCompletion = false
+        }
+        return animation
+    }
+
     // MARK: - Detent
 
     private func takeOver(_ sheet: UISheetPresentationController) {
@@ -204,6 +355,8 @@ struct TraySheetSeam: UIViewControllerRepresentable {
 
     let cardHeight: CGFloat
     let dimsBackground: Bool
+    /// The hand-off this sheet runs for a queued tray.
+    let cycle: TraySheetCycle
     /// Told the tallest the card can be in this sheet.
     let onMaximumCardHeight: (CGFloat) -> Void
 
@@ -212,6 +365,7 @@ struct TraySheetSeam: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: TraySheetSeamController, context: Context) {
+        cycle.driver = controller.driver
         controller.driver.onMaximumCardHeight = onMaximumCardHeight
         controller.driver.attach(from: controller)
         controller.driver.update(cardHeight: cardHeight, dimsBackground: dimsBackground)

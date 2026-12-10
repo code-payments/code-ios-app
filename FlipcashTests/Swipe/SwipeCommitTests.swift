@@ -89,6 +89,24 @@ struct SwipeCommitTests {
         #expect(!commit.isInFlight)
     }
 
+    @Test("The action counts as running only until it returns, so its completion can move the tray on")
+    func actionRunningEndsBeforeCompletion() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+        var runningDuringAction = false
+        var runningDuringCompletion = true
+
+        await commit.send(
+            retries: false,
+            action: { runningDuringAction = commit.isActionRunning },
+            completion: { runningDuringCompletion = commit.isActionRunning }
+        )
+
+        #expect(runningDuringAction)
+        #expect(!runningDuringCompletion)
+        #expect(!commit.isActionRunning)
+    }
+
     @Test("With a retry, a failed send returns the thumb to rest under the retry title")
     func retryReturnsToRest() async {
         let recorder = Recorder()

@@ -346,8 +346,8 @@ private struct FreeInviteTray: View {
     }
 }
 
-/// Three people's trays in one sheet: a send's check or the X swaps in the next person's tray, and
-/// the last one dismisses the sheet.
+/// Three people's trays, one after another: a send's check or the X slides the sheet off and back
+/// up with the next person's tray, and the last one dismisses the sheet.
 private struct InviteQueueTray: View {
 
     @State private var flow = TrayFlow(root: "bob", then: ["carol", "dave"])
