@@ -127,13 +127,13 @@ final class ConversationLoadCoordinator {
         }
 
         // Read ahead of the first paint, and outside the observation scope, so stored request
-        // cards and rows draw with it instead of filling in and pushing the messages. A group the
+        // cards and rows draw with it instead of filling in and pushing the messages. A chat the
         // chat list hasn't hydrated holds the paint up to the pre-paint cap for its stored rows; one
-        // it has paints at once. A DM draws no request widget, so its open skips the read.
+        // it has paints at once. A contact DM draws no request widget, so its open skips the read.
         switch controller.conversation(withID: conversationID)?.type {
-        case .contactDm, .tipDm:
+        case .contactDm:
             break
-        case .group, nil:
+        case .tipDm, .group, nil:
             paymentRequests?.hydrateNow(conversationID)
         }
 
@@ -355,13 +355,13 @@ final class ConversationLoadCoordinator {
         if let paymentRequests {
             requestTimelines = paymentRequests.timelines(in: conversationID)
             let copy = PaymentRequestCopy(session.displayCurrency)
-            // A request belongs to a group, so a DM's request widget is unsupported without a read. A
-            // chat whose record hasn't landed yet reads it as a group would.
+            // A request belongs to a group or a tip DM, so a contact DM's request widget is unsupported
+            // without a read. A chat whose record hasn't landed yet reads it as a group would.
             let drawsRequestWidgets: Bool
             switch conversation?.type {
-            case .contactDm, .tipDm:
+            case .contactDm:
                 drawsRequestWidgets = false
-            case .group, nil:
+            case .tipDm, .group, nil:
                 drawsRequestWidgets = true
             }
             for message in window {

@@ -297,6 +297,33 @@ struct ConversationPaymentRequestFirstPaintTests {
         #expect(!reads.withLock { $0.contains(requestID) })
     }
 
+    @Test("A tip DM's stored request draws its one-payer card on the first paint")
+    func tipDmWidget_drawsCardOnFirstPaint() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let dmRequest = GroupPaymentRequest(
+            id: requestID,
+            creator: creator,
+            createdAt: base,
+            status: .open,
+            closedAt: nil,
+            version: 1,
+            kind: .dm,
+            chatID: .test(1),
+            split: nil,
+            collection: PaymentRequestCreateViewModel.collection(asking: FiatAmount(value: 1, currency: .usd)),
+            payerSummary: .init(payerCount: 1, paidCount: 0, nativeAmountDue: 0, nativeAmountPaid: 0)
+        )
+
+        let coordinator = try await open(stored: [dmRequest], persisted: [widget], type: .tipDm, database: database)
+
+        let drawn = cards(in: coordinator)
+        #expect(drawn.count == 1)
+        #expect(drawn.first?.card?.title == "$1")
+        #expect(drawn.first?.card?.progressLine == "Not paid yet")
+    }
+
     @Test("A DM open skips the stored request read, whose result it never draws")
     func dmOpen_skipsStoredRead() async throws {
         let (database, url) = try Database.makeTemp()
