@@ -150,7 +150,7 @@ struct NewPublicGroupScreen: View {
         Button(action: create) {
             createLabel
                 .font(.appTextBody)
-                .foregroundStyle(Color.textMain)
+                .foregroundStyle(createInk)
                 .frame(minWidth: Self.createPillMinWidth, minHeight: Self.createPillHeight)
                 .padding(.horizontal, 4)
                 .background(
