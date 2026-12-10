@@ -186,25 +186,85 @@ struct GroupListSearchTests {
         #expect(messageIDs([hiking, bookClub], "zzzq").isEmpty)
     }
 
-    @Test("Archived chats are not searched, by name or by message")
-    func archivedExcluded() {
-        let conversations = [hiking, bookClub, archived]
-        let projection = ChatListProjection.project(conversations.map { conversation in
+    /// The projection the screen reads, with `archivedIDs` archived and `hiddenIDs` hidden.
+    private func projection(
+        _ conversations: [Conversation],
+        archiving archivedIDs: Set<ConversationID>,
+        hiding hiddenIDs: Set<ConversationID> = []
+    ) -> ChatListProjection<ConversationID> {
+        ChatListProjection.project(conversations.map { conversation in
             ChatListEntry(
                 id: conversation.id,
                 type: conversation.type,
                 lastActivity: conversation.lastActivity,
-                isArchived: conversation.id == archivedID,
+                isArchived: archivedIDs.contains(conversation.id),
                 isMuted: false,
-                isHidden: false,
+                isHidden: hiddenIDs.contains(conversation.id),
                 unread: .count(0)
             )
         })
-        let listed = projection.main.compactMap { id in conversations.first { $0.id == id } }
+    }
 
-        #expect(messageIDs(listed, "photos").isEmpty)
-        #expect(chats(listed, "Old Trip").isEmpty)
-        #expect(chats(listed, "bob") == [bookClubID])
+    /// What the screen searches: the projection's searchable chats, in its order.
+    private func searchable(_ projection: ChatListProjection<ConversationID>, from conversations: [Conversation]) -> [Conversation] {
+        projection.searchable.compactMap { id in conversations.first { $0.id == id } }
+    }
+
+    @Test("Archived chats are searched with the listed ones, newest first across both")
+    func archivedSearchedInRecencyOrder() {
+        let conversations = [hiking, bookClub, archived]
+        let projection = projection(conversations, archiving: [hikingID, archivedID])
+
+        #expect(projection.main == [bookClubID])
+        #expect(projection.searchable == [hikingID, bookClubID, archivedID])
+    }
+
+    @Test("An archived chat is found by its name")
+    func archivedFoundByName() {
+        let conversations = [hiking, bookClub, archived]
+        let pool = searchable(projection(conversations, archiving: [archivedID]), from: conversations)
+
+        #expect(chats(pool, "Old Trip") == [archivedID])
+        #expect(chatMatches(pool, "Old Trip").map(\.person) == [nil])
+    }
+
+    @Test("An archived chat is found by a member, after a newer listed chat with the same member")
+    func archivedFoundByMember() {
+        let conversations = [hiking, bookClub, archived]
+        let pool = searchable(projection(conversations, archiving: [archivedID]), from: conversations)
+
+        #expect(chats(pool, "bob") == [bookClubID, archivedID])
+        #expect(chatMatches(pool, "bob").map(\.person) == ["Bob", "Bob"])
+    }
+
+    @Test("A message in an archived chat is found, newest first among the listed chats' messages")
+    func archivedMessageFound() {
+        let conversations = [hiking, bookClub, archived]
+        let pool = searchable(projection(conversations, archiving: [archivedID]), from: conversations)
+
+        #expect(messageIDs(pool, "photos") == [MessageID(value: 3)])
+        #expect(messageIDs(pool, "trailhead") == [MessageID(value: 6), MessageID(value: 4), MessageID(value: 3)])
+    }
+
+    @Test("With every chat archived the list still offers search; with no chat, or only hidden ones, it does not")
+    func archivedOnlyOffersSearch() {
+        let conversations = [hiking, bookClub, archived]
+        let allArchived = projection(conversations, archiving: [hikingID, bookClubID, archivedID])
+        #expect(allArchived.main.isEmpty)
+        #expect(GroupListSearch.offersSearch(in: allArchived))
+        #expect(chats(searchable(allArchived, from: conversations), "hiking") == [hikingID])
+
+        #expect(!GroupListSearch.offersSearch(in: projection([], archiving: [])))
+        #expect(!GroupListSearch.offersSearch(in: projection([archived], archiving: [archivedID], hiding: [archivedID])))
+    }
+
+    @Test("A hidden chat is not searched, archived or not")
+    func hiddenNotSearched() {
+        let conversations = [hiking, bookClub, archived]
+        let pool = searchable(projection(conversations, archiving: [archivedID], hiding: [archivedID, bookClubID]), from: conversations)
+
+        #expect(pool.map(\.id) == [hikingID])
+        #expect(messageIDs(pool, "photos").isEmpty)
     }
 
     // MARK: - Snippet

@@ -12,7 +12,7 @@ import FlipcashStore
 
 nonisolated private let logger = Logger(label: "flipcash.group-list-search")
 
-/// What a Groups list query finds among the listed chats: the chats it names, and the messages it matches.
+/// What a Groups list query finds among the listed and archived chats: the chats it names, and the messages it matches.
 nonisolated enum GroupListSearch {
 
     /// A chat a query found, and what it matched: the chat's name, or else one of its people.
@@ -27,15 +27,20 @@ nonisolated enum GroupListSearch {
         var id: ConversationID { conversation.id }
     }
 
-    /// The chats of `listed` whose `name` or `people` match `query`, in the order given. A name
+    /// Whether there is any chat to search, listed or archived.
+    static func offersSearch<ID>(in projection: ChatListProjection<ID>) -> Bool {
+        !projection.searchable.isEmpty
+    }
+
+    /// The chats of `searchable` whose `name` or `people` match `query`, in the order given. A name
     /// match wins; otherwise the first matching person is the one the row shows.
     static func chats(
-        _ listed: [Conversation],
+        _ searchable: [Conversation],
         query: String,
         name: (Conversation) -> String,
         people: (Conversation) -> [String]
     ) -> [ChatMatch] {
-        listed.compactMap { conversation in
+        searchable.compactMap { conversation in
             if matches(name(conversation), query) {
                 return ChatMatch(conversation: conversation, query: query, person: nil)
             }
@@ -117,9 +122,9 @@ nonisolated enum GroupListSearch {
         }
     }
 
-    /// The hits that sit in one of the `listed` chats, in the order given.
-    static func messageHits(_ hits: [ChatSearchMessageHit], in listed: [Conversation]) -> [ChatSearchMessageHit] {
-        let ids = Set(listed.map(\.id))
+    /// The hits that sit in one of the `searchable` chats, in the order given.
+    static func messageHits(_ hits: [ChatSearchMessageHit], in searchable: [Conversation]) -> [ChatSearchMessageHit] {
+        let ids = Set(searchable.map(\.id))
         return hits.filter { ids.contains($0.conversationID) }
     }
 

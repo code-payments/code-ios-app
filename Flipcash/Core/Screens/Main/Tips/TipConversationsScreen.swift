@@ -61,16 +61,18 @@ struct TipConversationsScreen: View {
         let conversations = rows(projection)
         let nothingAtAll = projection.main.isEmpty && !projection.archivedRowVisible
         let query = search.normalizedQuery
-        // Only the listed rows are searched: archived chats stay behind the Archived row.
+        // Archived chats are searched with the listed ones, newest first across both; at rest they stay
+        // behind the Archived row.
+        let searchable = query == nil ? [] : conversationController.searchableConversations
         let chatMatches = query.map {
             GroupListSearch.chats(
-                conversations,
+                searchable,
                 query: $0,
                 name: { conversationController.displayName(for: $0) },
                 people: searchPeople
             )
         } ?? []
-        let messageMatches = query == nil ? [] : GroupListSearch.messageHits(search.messageHits, in: conversations)
+        let messageMatches = query == nil ? [] : GroupListSearch.messageHits(search.messageHits, in: searchable)
 
         Background(color: .backgroundMain) {
             if nothingAtAll {
@@ -96,7 +98,7 @@ struct TipConversationsScreen: View {
                     List {
                             // The slot leads every state of the list, so a query never moves the rows out from under the field.
                             Section {
-                                if showsSearchField(conversations) {
+                                if showsSearchField(projection) {
                                     GroupListFieldSlot(
                                         scroll: headerScroll,
                                         isSearching: searchChrome.hidesBar,
@@ -120,7 +122,7 @@ struct TipConversationsScreen: View {
                                 searchResults(
                                     chats: chatMatches,
                                     messages: messageMatches,
-                                    in: conversations,
+                                    in: searchable,
                                     query: query
                                 )
                             } else {
@@ -178,7 +180,7 @@ struct TipConversationsScreen: View {
                         .environment(\.defaultMinListRowHeight, 0)
                         // Over the list, so results replacing the rows never rebuild the field and take its keyboard.
                         .overlay(alignment: .top) {
-                            if showsSearchField(conversations) {
+                            if showsSearchField(projection) {
                                 GroupListFloatingField(
                                     scroll: headerScroll,
                                     isSearching: searchChrome.hidesBar,
@@ -218,13 +220,13 @@ struct TipConversationsScreen: View {
                         .onChange(of: showsCardRow) { _, shows in
                             if shows {
                                 guard GroupListHeaderLayout.isAtTop(headerScroll.scrolled), !searchChrome.hidesBar else { return }
-                                listScroll.scrollTo(showsSearchField(conversations) ? Self.fieldSlotID : Self.cardRowID, anchor: .top)
+                                listScroll.scrollTo(showsSearchField(projection) ? Self.fieldSlotID : Self.cardRowID, anchor: .top)
                             } else if searchChrome.hidesBar, headerScroll.lift != 0 {
                                 settleUnderDockedField(listScroll)
                             }
                         }
                         .onChange(of: query != nil) { _, hasQuery in
-                            guard hasQuery, searchChrome.hidesBar, showsSearchField(conversations) else { return }
+                            guard hasQuery, searchChrome.hidesBar, showsSearchField(projection) else { return }
                             headerScroll.cardLeftForSearch = true
                             settleUnderDockedField(listScroll)
                         }
@@ -312,9 +314,11 @@ struct TipConversationsScreen: View {
         // An archived or left chat drops out of the picks, so no action reaches a chat no longer listed.
         .onChange(of: conversationController.chatListProjection.main) { _, ids in
             selection.retain(Set(ids))
-            // The field hides with an empty list, so a search left open there could not be cancelled
-            // and would keep the Archived row hidden.
-            if ids.isEmpty { endSearch() }
+        }
+        // The field hides once no chat is left to search, listed or archived, so a search left open
+        // there could not be cancelled.
+        .onChange(of: GroupListSearch.offersSearch(in: conversationController.chatListProjection)) { _, offers in
+            if !offers { endSearch() }
         }
         // Select mode and a search belong to the visible list; leaving the screen leaves them, so Back
         // from a result lands on the list. Ended while covered, so neither transition shows it.
@@ -450,10 +454,10 @@ struct TipConversationsScreen: View {
         return headerScroll.lift
     }
 
-    /// Whether the list has the search field. With every chat archived there is nothing to search, and
-    /// the `.tips` sheet keeps its own search button instead.
-    private func showsSearchField(_ conversations: [Conversation]) -> Bool {
-        !conversations.isEmpty && !showsSearchButton
+    /// Whether the list has the search field: while any chat, listed or archived, is there to search.
+    /// The `.tips` sheet keeps its own search button instead.
+    private func showsSearchField(_ projection: ChatListProjection<ConversationID>) -> Bool {
+        GroupListSearch.offersSearch(in: projection) && !showsSearchButton
     }
 
     /// The card's row, under the field's slot.
@@ -650,7 +654,7 @@ struct TipConversationsScreen: View {
     private func searchResults(
         chats: [GroupListSearch.ChatMatch],
         messages: [ChatSearchMessageHit],
-        in listed: [Conversation],
+        in searchable: [Conversation],
         query: String
     ) -> some View {
         if !chats.isEmpty {
@@ -664,7 +668,7 @@ struct TipConversationsScreen: View {
             }
         }
         if !messages.isEmpty {
-            let byID = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let byID = Dictionary(searchable.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             searchResultsHeader("Messages")
             ForEach(Array(messages.enumerated()), id: \.element.id) { index, hit in
                 if let conversation = byID[hit.conversationID] {
