@@ -22,6 +22,7 @@ nonisolated struct GroupQRGeometry {
     static let moduleHex = "#FFFFFF"
 
     static let tileColor = Color(red: 0x2E / 255, green: 0x2E / 255, blue: 0x30 / 255)
+    static let lightModuleColor = Color(red: 0x12 / 255, green: 0x12 / 255, blue: 0x12 / 255)
 
     /// Light modules around the symbol, inside the tile.
     static let quietZone = 4
@@ -263,10 +264,23 @@ nonisolated struct GroupQRLayer: Shape {
     }
 }
 
-/// The QR tile on screen: the dark rounded tile with its symbol, edge to edge.
+/// The QR tile on screen: rounded tile with its symbol, edge to edge.
 struct GroupQRTile: View {
 
     let geometry: GroupQRGeometry
+    var tileColor: Color = GroupQRGeometry.tileColor
+    var moduleColor: Color = .white
+
+    static func colors(for colorScheme: ColorScheme) -> (tile: Color, module: Color) {
+        switch colorScheme {
+        case .light:
+            (tile: .white, module: GroupQRGeometry.lightModuleColor)
+        case .dark:
+            (tile: GroupQRGeometry.tileColor, module: .white)
+        @unknown default:
+            (tile: GroupQRGeometry.tileColor, module: .white)
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -275,11 +289,11 @@ struct GroupQRTile: View {
                     cornerRadius: proxy.size.width * GroupQRGeometry.tileCornerFraction,
                     style: .circular
                 )
-                .fill(GroupQRGeometry.tileColor)
+                .fill(tileColor)
             }
-            GroupQRLayer(geometry: geometry, kind: .modules).fill(Color.white)
-            GroupQRLayer(geometry: geometry, kind: .finders).fill(Color.white, style: FillStyle(eoFill: true))
-            GroupQRLayer(geometry: geometry, kind: .logo).fill(Color.white, style: FillStyle(eoFill: true))
+            GroupQRLayer(geometry: geometry, kind: .modules).fill(moduleColor)
+            GroupQRLayer(geometry: geometry, kind: .finders).fill(moduleColor, style: FillStyle(eoFill: true))
+            GroupQRLayer(geometry: geometry, kind: .logo).fill(moduleColor, style: FillStyle(eoFill: true))
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)

@@ -5,6 +5,7 @@
 
 import CoreImage
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 import FlipcashCore
@@ -147,5 +148,16 @@ struct GroupCardTests {
         #expect(!ShareToChatsSheet.showsGroupCardTile(
             for: .user(userID: UUID(), username: nil, displayName: "A", directChatID: nil)
         ))
+    }
+
+    @Test("QR tile uses white ground with dark modules in light mode and dark ground with white modules in dark mode")
+    func qrTileAppearanceColors() {
+        let light = GroupQRTile.colors(for: .light)
+        #expect(light.tile == .white)
+        #expect(light.module == GroupQRGeometry.lightModuleColor)
+
+        let dark = GroupQRTile.colors(for: .dark)
+        #expect(dark.tile == GroupQRGeometry.tileColor)
+        #expect(dark.module == .white)
     }
 }
