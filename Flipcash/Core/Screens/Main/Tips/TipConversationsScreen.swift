@@ -140,6 +140,7 @@ struct TipConversationsScreen: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .shellTitle(title, scrollingWith: barHeight)
+                    .reportsShellTitleShown(for: .chat)
                     // With the tab bar on a side edge nothing sits along the bottom, and the blur
                     // the search field adds there would otherwise linger after Search closes.
                     // `tabBarPlacement` still reads `.bottomBar` there, so this goes by which

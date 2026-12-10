@@ -245,6 +245,7 @@ private struct WalletScreenContent: View {
         } action: { _, height in
             scrollViewportHeight = max(0, height)
         }
+        .reportsShellTitleShown(for: .wallet)
     }
 
     /// The Money screen: title and avatar, the balance, the currencies held,

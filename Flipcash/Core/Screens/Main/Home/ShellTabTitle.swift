@@ -35,13 +35,23 @@ struct ShellTabTitle: View {
         max(barHeight, itemRowHeight)
     }
 
+    /// How much of the title shows once its content has scrolled `scrolled` points from rest: all
+    /// of it at rest or pulled down, fading out over its row's height.
+    static func shownFraction(scrolled: CGFloat) -> Double {
+        1 - min(max(scrolled, 0) / itemRowHeight, 1)
+    }
+
+    @Environment(\.shellTabSwitch) private var tabSwitch
+
     var body: some View {
         ShellHeaderCrossfade(tab: tab, alignment: .leading) {
             Self.text(title)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(accessibilityIdentifier)
         } outgoing: { from in
+            // As much as showed in the tab left, so a title scrolled away there stays away.
             Self.text(HomeTabLayout.groupMoney.title(for: from))
+                .opacity(tabSwitch?.fromTitleShown ?? 1)
         }
         .frame(maxWidth: .infinity, minHeight: Self.itemRowHeight, maxHeight: Self.itemRowHeight, alignment: .leading)
         .padding(.leading, Self.leadingInset)
@@ -55,6 +65,22 @@ struct ShellTabTitle: View {
             .fontWeight(.bold)
             .foregroundStyle(Color.textMain)
             .fixedSize()
+    }
+}
+
+/// How much of each shell tab's title shows, from 1 at rest to 0 once its content has scrolled it
+/// away. Held by `HomeTabView`, which reads it into a ``ShellTabSwitch`` as the switch starts, and
+/// written by each tab's scroll view through ``SwiftUI/View/reportsShellTitleShown(for:)``.
+@Observable
+final class ShellTitleVisibility {
+    private var fractions: [HomeTab: Double] = [:]
+
+    func shown(for tab: HomeTab) -> Double {
+        fractions[tab] ?? 1
+    }
+
+    func set(_ fraction: Double, for tab: HomeTab) {
+        fractions[tab] = fraction
     }
 }
 
@@ -76,6 +102,12 @@ extension View {
     /// moves it with the scroll offset, so it scrolls away with the content.
     func shellTitle(_ title: some View, scrollingWith barHeight: CGFloat) -> some View {
         modifier(ShellTitleScrollingOverlay(title: title, barHeight: barHeight))
+    }
+
+    /// Writes how much of `tab`'s title this scroll view's offset leaves showing into the
+    /// environment's ``ShellTitleVisibility``.
+    func reportsShellTitleShown(for tab: HomeTab) -> some View {
+        modifier(ShellTitleShownReporter(tab: tab))
     }
 
     /// Measures this view's top safe area into ``EnvironmentValues/shellStatusBarInset`` for the
@@ -105,10 +137,24 @@ private struct ShellTitleScrollingOverlay<Title: View>: ViewModifier {
                     // The scroll edge effect softens only the content under the bar, not this
                     // overlay, so the title fades out over its own row's height instead of
                     // crossing the status bar drawn in full.
-                    .opacity(1 - min(max(scrolled, 0) / ShellTabTitle.itemRowHeight, 1))
+                    .opacity(ShellTabTitle.shownFraction(scrolled: scrolled))
                     .allowsHitTesting(false)
                     // Read before the content it sits over.
                     .accessibilitySortPriority(1)
+            }
+    }
+}
+
+private struct ShellTitleShownReporter: ViewModifier {
+    let tab: HomeTab
+    @Environment(ShellTitleVisibility.self) private var visibility: ShellTitleVisibility?
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Double.self) { geometry in
+                ShellTabTitle.shownFraction(scrolled: geometry.contentOffset.y + geometry.contentInsets.top)
+            } action: { _, shown in
+                visibility?.set(shown, for: tab)
             }
     }
 }

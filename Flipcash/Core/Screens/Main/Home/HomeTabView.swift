@@ -48,6 +48,10 @@ struct HomeTabView: View {
     /// update as `selection`, and cleared once the fade is done.
     @State private var headerSwitch: ShellTabSwitch?
 
+    /// How much of each bar tab's title its scroll offset leaves showing, read into a switch as it
+    /// starts so the fade begins from no more title than the tab left showed.
+    @State private var titleVisibility = ShellTitleVisibility()
+
     init() {
         _selection = State(initialValue: HomeTab.initial)
         _lastBarTab = State(initialValue: HomeTab.initial)
@@ -341,7 +345,11 @@ struct HomeTabView: View {
     private func select(_ tab: HomeTab) {
         if #available(iOS 26, *), layout.isOnBar(tab), tab != barSelection {
             let covered = tab.pushStack.map { !router[$0].isEmpty } ?? false
-            headerSwitch = covered ? nil : ShellTabSwitch(from: barSelection, to: tab)
+            headerSwitch = covered ? nil : ShellTabSwitch(
+                from: barSelection,
+                to: tab,
+                fromTitleShown: titleVisibility.shown(for: barSelection)
+            )
         }
         selection = tab
     }
@@ -380,6 +388,7 @@ struct HomeTabView: View {
                     tabContent(for: tab)
                         .environment(\.shellBarBottomPadding, leadingBarSafeAreaPadding)
                         .environment(\.shellTabSwitch, headerSwitch)
+                        .environment(titleVisibility)
                         // Every tab stays alive, so only the selected one draws the toast. Raised over
                         // the small bar by what its safe area lacks, so it lands where it does over the
                         // system bar.

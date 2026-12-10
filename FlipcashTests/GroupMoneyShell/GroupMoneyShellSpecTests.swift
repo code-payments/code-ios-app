@@ -728,6 +728,38 @@ struct GroupMoneyShellSpecTests {
         try await Self.expectTitleScrollsAway("Groups", resting: title, control: "New group", at: add, scrolling: list, in: window)
     }
 
+    /// A switch fades the new title in over the old one as the tab left drew it. Out of Groups
+    /// scrolled past its title there is none, so nothing of Groups' title draws where it rests.
+    /// Checked on the pixels Groups' title draws dark and Money's leaves light: drawn darker there
+    /// once Money is up, they can only be Groups' title. Light mode, as the tests run.
+    @Test("8.43 a switch out of Groups scrolled past its title fades Money's in over nothing of Groups'")
+    func barSwitch_fromScrolledGroupsDrawsNoGroupsTitle() async throws {
+        guard #available(iOS 26, *) else { return }
+        let (window, _) = try await Self.hostedShell(leftAligned: false)
+        defer { window.isHidden = true }
+        let titleRect = try await Self.frame(ofHeader: "Groups", in: window).insetBy(dx: -4, dy: -4)
+        _ = try await Self.frame(of: "New group", in: window)
+        try await Self.settle(window)
+        let groups = Self.pixels(in: titleRect, of: window)
+
+        let list = try #require(Self.largest(Self.collectionViews(in: window).filter { !$0.isHidden && $0.alpha > 0.01 }))
+        list.contentOffset.y += 100
+        try await Self.settle(window)
+        let scrolled = Self.pixels(in: titleRect, of: window)
+
+        let toMoney = try await Self.switchThroughBar(from: .groups, to: .money, in: window, capturing: titleRect)
+        let money = Self.pixels(in: titleRect, of: window)
+        let groupsOnly = groups.indices.filter { Int(groups[$0]) + 96 < Int(money[$0]) }
+        try #require(groupsOnly.count > 100, "Groups' and Money's titles share their dark pixels")
+        // Until the system swaps the tabs, captures still show Groups' list.
+        let afterSwap = toMoney.filter { Self.difference($0, scrolled) > 0.01 }
+        try #require(!afterSwap.isEmpty, "no capture after the swap")
+        let darkest = afterSwap.map { capture in
+            Double(groupsOnly.reduce(0) { $0 + max(0, Int(money[$1]) - Int(capture[$1])) }) / Double(groupsOnly.count) / 255
+        }.max() ?? 0
+        #expect(darkest < 0.1, "Groups' title drawn \(String(format: "%.2f", darkest)) dark at most where it rests")
+    }
+
     // MARK: - Recent activity fills Money
 
     @Test("8.10 with a few rows, Recent Activity runs to the bottom of Money and the page does not scroll")
