@@ -235,7 +235,9 @@ The PR sits open for the user to merge whenever — it's a precondition the next
 
 ### 9b. Run local test gates while Xcode Cloud builds
 
-Xcode Cloud is now compiling the tagged build (15–30+ min). Use that window to run the remaining local gates from step 6a on the tagged commit (checkout `release/flipcash-{NEXT}` first if step 9a switched back to `chore/bump-version-*`):
+Xcode Cloud is now compiling the tagged build (~6–12 min warm with `COMPILATION_CACHE_ENABLE_CACHING = YES`, ~15–20 min cold). Use that window to run the remaining local gates from step 6a on the tagged commit (checkout `release/flipcash-{NEXT}` first if step 9a switched back to `chore/bump-version-*`):
+
+> **Monitoring & fallback:** Watch the tag build duration in App Store Connect → Xcode Cloud. If builds creep back toward 18–25 min, check that **Clean** is unchecked on the Archive action and Xcode 26+ is selected (so Compilation Cache persists). If Xcode Cloud is backed up or down, you can ship the tagged release branch directly via `deploy.yml` with `builder: github-actions` (CAS-cached macOS archive; requires `CREDENTIALS_REPO_SSH_KEY` or `SECRETS_XCCONFIG` secret) or `fastlane deploy_local` from the checked-out tag.
 
 - **Normal release (with green `vectors.yml` + `sanitizers.yml`):** run `./Scripts/test.sh FlipcashUITests`.
 - **Hotfix (or any missing/unverified CI gate):** run `AllTargets` and/or `Sanitizers` as detailed in step 6a.
