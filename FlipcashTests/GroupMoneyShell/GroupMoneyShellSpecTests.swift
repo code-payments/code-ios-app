@@ -1864,7 +1864,7 @@ extension GroupMoneyShellSpecTests {
 
     /// Scrolls `scroll` 100 points down, expects the header labelled `title` to move up by as
     /// much while `control` stays at `controlFrame`, then scrolls back and expects the header at
-    /// `resting` again.
+    /// `resting` again, both within half a point.
     fileprivate static func expectTitleScrollsAway(
         _ title: String, resting: CGRect, control: String, at controlFrame: CGRect,
         scrolling scroll: UIScrollView, by distance: CGFloat = 100, in window: UIWindow
@@ -1896,7 +1896,12 @@ extension GroupMoneyShellSpecTests {
             try await waitUntil(timeout: .seconds(10)) {
                 window.layoutIfNeeded()
                 back = header()
-                return back == resting
+                // The resting frame can sit off the pixel grid (64.22 against 64.17 back), so
+                // compare within half a point, as the scroll-down check does.
+                return back.map {
+                    abs($0.minX - resting.minX) <= 0.5 && abs($0.minY - resting.minY) <= 0.5
+                        && abs($0.width - resting.width) <= 0.5 && abs($0.height - resting.height) <= 0.5
+                } ?? false
             }
         } catch {
             Issue.record("back \(back.map(String.init(describing:)) ?? "-"), resting \(resting)")
