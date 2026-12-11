@@ -216,20 +216,19 @@ jobs:
           echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
           echo "shard_file=$PRODUCTS/.ci-shards/shard-${{ matrix.shard }}.txt" >> "$GITHUB_OUTPUT"
 
-      - name: Pick and boot simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
+      - name: Boot slim simulator via loupe
+        id: loupe
+        uses: bmcreations/loupe/action/setup@main
+        with:
+          xcode: keep
 
       - name: Run Sanitizers shard ${{ matrix.shard }}/3
         env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
           TEST_RUNNER_TSAN_OPTIONS: "log_path=${{ runner.temp }}/tsan"
         run: |
           set -o pipefail
+          UDID="${LOUPE_TARGET#sim:}"
           only=()
           while IFS= read -r id; do
             [ -n "$id" ] && only+=(-only-testing:"$id")
@@ -243,7 +242,7 @@ jobs:
 
           set +e
           xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
             -parallel-testing-enabled NO \
             ${only[@]+"${only[@]}"} \
             ${skips[@]+"${skips[@]}"} \

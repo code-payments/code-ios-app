@@ -164,27 +164,14 @@ jobs:
           echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
 
       # The runtime and device the job pins. When the runner image drops that runtime,
-      # this fails and lists the ones it has: update the job's env and re-record.
-      - name: Pick and boot simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          RUNTIME="com.apple.CoreSimulator.SimRuntime.$(printf '%s' "$CI_SIMULATOR_RUNTIME" | tr ' .' '--')"
-          if ! xcrun simctl list runtimes | awk -v id="$RUNTIME" '$NF == id { found = 1 } END { exit !found }'; then
-            echo "::error::No $CI_SIMULATOR_RUNTIME simulator runtime on this runner. Installed:"
-            xcrun simctl list runtimes
-            exit 1
-          fi
-          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json, sys
-          devices = json.load(sys.stdin)["devices"].get(sys.argv[1], [])
-          print(next((d["udid"] for d in devices if d["name"] == sys.argv[2]), ""))' "$RUNTIME" "$CI_SIMULATOR_DEVICE")
-          if [ -z "$UDID" ]; then
-            UDID=$(xcrun simctl create "$CI_SIMULATOR_DEVICE" "$CI_SIMULATOR_DEVICE" "$RUNTIME")
-          fi
-          echo "$CI_SIMULATOR_DEVICE, $CI_SIMULATOR_RUNTIME: $UDID"
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
+      # loupe setup fails and lists the ones it has: update the job's env and re-record.
+      - name: Boot slim simulator via loupe
+        id: loupe
+        uses: bmcreations/loupe/action/setup@main
+        with:
+          xcode: keep
+          ios-device-type: ${{ env.CI_SIMULATOR_DEVICE }}
+          ios-runtime: ${{ env.CI_SIMULATOR_RUNTIME }}
 
       # Record mode "never": a mismatch writes the image this run drew to
       # SNAPSHOT_ARTIFACTS instead of overwriting the baseline.
@@ -192,12 +179,14 @@ jobs:
         id: snapshots
         timeout-minutes: 15
         env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
           TEST_RUNNER_FLIPCASH_SNAPSHOTS: "1"
           TEST_RUNNER_SNAPSHOT_TESTING_RECORD: never
           TEST_RUNNER_SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
         run: |
+          UDID="${LOUPE_TARGET#sim:}"
           xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
             -parallel-testing-enabled NO \
             -only-testing:FlipcashTests/LargeTextSnapshotTests \
             -resultBundlePath "${{ runner.temp }}/LargeTextSnapshots.xcresult"
@@ -212,11 +201,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 20
         env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
           TEST_RUNNER_FLIPCASH_AUDIT: "1"
         run: |
           set -o pipefail
+          UDID="${LOUPE_TARGET#sim:}"
           xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
             -only-testing:FlipcashUITests/LargeTextAuditSignedOutTests \
             -only-testing:FlipcashUITests/LargeTextAuditGroupMoneyTests \
             -resultBundlePath "${{ runner.temp }}/LargeTextAudit.xcresult" \
