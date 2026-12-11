@@ -88,5 +88,11 @@ boolean GoogleUtilitiesAppDelegateProxyEnabled
 string GOOGLE_APP_ID
 
 end_plist
-echo "$PLIST_CONTENT" > "${DESTINATION_FILE}"
+TMP_FILE=$(mktemp)
+trap 'rm -f "$TMP_FILE"' EXIT
+echo "$PLIST_CONTENT" > "${TMP_FILE}"
+if [ -f "${DESTINATION_FILE}" ] && cmp -s "${TMP_FILE}" "${DESTINATION_FILE}"; then
+  exit 0
+fi
+cp "${TMP_FILE}" "${DESTINATION_FILE}"
 echo "warning: Generated a new Google plist."

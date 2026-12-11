@@ -7,10 +7,11 @@ allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git push *), Bash
 
 # Deploy
 
-Two ways to ship a TestFlight build short of a versioned release:
+Three ways to ship a TestFlight build short of a versioned release:
 
-- **`fastlane deploy_local`** *(fast path, ~8–12 min total)* — archives locally on your Mac using warm DerivedData and uploads straight to App Store Connect. Best for quick internal dogfooding to `Employees` (skips Xcode Cloud's 15–30 min cold compile). Doesn't require pushing the branch first.
-- **`fastlane deploy`** *(Xcode Cloud, ~25–45 min total)* — triggers the **Deploy Flipcash** Xcode Cloud workflow for a pushed branch on `origin`. Best when you want a clean CI build, are building another branch, or don't want to tie up your Mac.
+- **`fastlane deploy_local`** *(fastest local path, ~4–7 min total)* — archives locally on your Mac using warm Compilation Cache (`CompilationCache.noindex`) and uploads straight to App Store Connect. Best for quick internal dogfooding to `Employees`. Doesn't require pushing the branch first.
+- **`fastlane deploy`** *(Xcode Cloud, ~6–12 min warm / ~15–20 min cold)* — triggers the **Deploy Flipcash** Xcode Cloud workflow for a pushed branch on `origin`. Best when you want a remote build without tying up your Mac.
+- **`Deploy to TestFlight` workflow with `builder: github-actions`** *(CAS-cached GitHub Actions macOS fallback)* — archives and uploads directly from `macos-15` using the shared `.spm` cache and content-addressed `CompilationCache.noindex` (~550 MB) + Apple cloud-managed signing. Requires either `CREDENTIALS_REPO_SSH_KEY` (zero-maintenance read-only deploy key for `code-payments/code-app-credentials`) or `SECRETS_XCCONFIG` (base64 `Configurations/secrets.local.xcconfig`) in repository secrets.
 
 **Not a release.** Both build an arbitrary branch on demand. To cut a version (tag → App Store), use `/release`.
 
@@ -124,7 +125,14 @@ Act on an already-built build without triggering a new one: `fastlane distribute
 
 **The release manifest records the build by itself.** Every real `fastlane deploy` and `fastlane deploy_local` dispatches `release-manifest.yml` (through `gh`), which waits for the build to process and commits its number to `main`, so TestFlight installs see it. If the lane prints that the dispatch failed, run the command it gives once the build processes.
 
-**From GitHub instead of locally:** the same flow is exposed as the `Deploy to TestFlight (Xcode Cloud)` workflow (`.github/workflows/deploy.yml`) — Actions tab → Run workflow → pick a branch. It runs the lane on an ubuntu runner using the repo's ASC secrets, and assigns to the `TESTFLIGHT_GROUP` secret when the group field is left blank. Its `notes` field is the "What to Test" — a single-line box, so line breaks go in as literal `\n` and the workflow expands them. Point users there when they can't or don't want to run fastlane locally.
+**From GitHub instead of locally:** the same flow is exposed as the `Deploy to TestFlight (Xcode Cloud)` workflow (`.github/workflows/deploy.yml`) — Actions tab → Run workflow → pick a branch. Its `wait` input defaults to `auto` (matching `Fastfile`'s smart-wait: returns in ~25s for auto-distributed internal groups without custom notes). It defaults to `builder: xcode-cloud` on an ubuntu runner, or `builder: github-actions` to archive directly on `macos-15` with CAS caching (plus `clean: true` if you want a 100% from-scratch archive). Its `notes` field is the "What to Test" — a single-line box, so line breaks go in as literal `\n` and the workflow expands them. Point users there when they can't or don't want to run fastlane locally.
+
+## Monitoring & Cache Health
+
+Keep an eye on these after deploys so cloud builds stay fast:
+
+- **Xcode Cloud compile time:** `Code.xcodeproj` enables `COMPILATION_CACHE_ENABLE_CACHING = YES` and `SWIFT_COMPILATION_MODE = singlefile` in Release. In App Store Connect → Xcode Cloud → Workflows (`Deploy Flipcash` and tag release), verify **Clean** is **unchecked** on the Archive action and the workflow uses **Xcode 26+** so Apple persists `CompilationCache.noindex` across builds. (Non-clean archives are safe: `xcodebuild archive` wipes `ArchiveIntermediates` every run and CAS keys every object on cryptographic input hashes.)
+- **GitHub Actions `builder: github-actions` cache:** `release-cas-v1-*` (~550 MB) is saved on `main` and expires after **7 days unused** or if the repo hits GitHub's **10 GB** cache cap (`gh api repos/code-payments/code-ios-app/actions/cache/usage`). If Xcode Cloud builds regress past ~10 min or back up, use `builder: github-actions` as the fallback (confirm `CREDENTIALS_REPO_SSH_KEY` or `SECRETS_XCCONFIG` is set in repo secrets).
 
 ## Report
 

@@ -49,17 +49,34 @@ jobs:
         with:
           ruby-version: "3.3"
 
+      - name: Cache fastlane gems
+        id: gem-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.gem-cache
+          key: fastlane-${{ runner.os }}-ruby3.3-2.227.1
+
       - name: Install fastlane
-        run: gem install fastlane -v 2.227.1
+        if: steps.gem-cache.outputs.cache-hit != 'true'
+        run: |
+          export GEM_HOME="$HOME/.gem-cache"
+          gem install --no-document fastlane -v 2.227.1
 
       - name: Update release manifest
         env:
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          FASTLANE_HIDE_CHANGELOG: "1"
+          FASTLANE_OPT_OUT_USAGE: "1"
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
           APP_IDENTIFIER: ${{ secrets.APP_IDENTIFIER }}
           WAIT: ${{ github.event_name == 'push' || inputs.wait }}
-        run: fastlane update_release_manifest wait:"$WAIT"
+        run: |
+          export GEM_HOME="$HOME/.gem-cache"
+          export GEM_PATH="$GEM_HOME"
+          export PATH="$GEM_HOME/bin:$PATH"
+          fastlane update_release_manifest wait:"$WAIT"
 
       - name: Commit & push release manifest to main
         env:

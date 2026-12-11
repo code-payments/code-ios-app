@@ -87,3 +87,17 @@ These orphans accumulate silently and can reach tens of GB across a handful of w
 - **Automatic:** wire it to a Claude Code hook (`PostToolUse` filtered to `git worktree remove`,
   plus `WorktreeRemove`) in your gitignored `.claude/settings.local.json` so it runs on every
   worktree removal. The exact hook block is in the script's header comment.
+
+## CI & Release Build Caching (Monitor)
+
+Release and CI builds rely on Xcode 26+ Content-Addressable Compilation Caching (`COMPILATION_CACHE_ENABLE_CACHING = YES` in `Code.xcodeproj/project.pbxproj` — note: **not** `COMPILATION_CACHING`, which is a no-op typo) combined with `SWIFT_COMPILATION_MODE = singlefile` (`-O`, `dwarf-with-dsym`, `EAGER_LINKING = YES`).
+
+- **Why non-clean CAS archives are safe:** `xcodebuild archive` always wipes `ArchiveIntermediates/<Scheme>/` and creates a fresh `.xcarchive` on every run, so stale resources, plists, or signatures cannot leak from prior builds. `CompilationCache.noindex` keys every compiled object on a cryptographic hash of all inputs (compiler binary, SDK headers, flags, build/marketing version, module interfaces, and source bytes) — any mismatch misses the cache and compiles fresh.
+- **GitHub Actions cache layout:**
+  - `spm-<os>-<pkg-hash>` — single shared SwiftPM checkout/artifact cache (`-clonedSourcePackagesDirPath .spm`) reused across `vectors.yml`, `sanitizers.yml`, `large-text.yml`, `package-resolved.yml`, and `deploy.yml` (`builder: github-actions`).
+  - `app-dd-v2-<os>-<env_id>-<pkg-hash>-<sha>` and `tsan-dd-v2-...` — image-pinned (`Scripts/ci-env.sh` includes Xcode build + SDK `module.modulemap` mtime to prevent cross-image Clang PCM crashes) and pruned by `Scripts/ci-prune-derived-data.sh`.
+  - `release-cas-v1-<os>-<env_id>-<pkg-hash>-<sha>` — `CompilationCache.noindex` only (~550 MB compressed), used by `deploy.yml` when `builder: github-actions` is selected.
+- **What to monitor periodically:**
+  - **GitHub Actions 10 GB cache cap & 7-day expiry:** check `gh api repos/code-payments/code-ios-app/actions/cache/usage`. Staying well under 10 GB prevents `spm-*` and `release-cas-v1-*` eviction; `release-cas-v1-*` expires if unused for 7 days (a single build re-seeds it).
+  - **Xcode Cloud Archive settings:** keep **Clean** unchecked and **Xcode 26+** selected in App Store Connect so Apple persists `CompilationCache.noindex` across builds.
+  - **`deploy.yml` `github-actions` fallback:** requires either `CREDENTIALS_REPO_SSH_KEY` (read-only deploy key for `code-payments/code-app-credentials`, zero maintenance) or `SECRETS_XCCONFIG` (base64 `Configurations/secrets.local.xcconfig`) in GitHub repository secrets. Pass `clean: true` on `workflow_dispatch` to bypass CAS for a 100% from-scratch archive.

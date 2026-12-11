@@ -241,8 +241,8 @@ platform :ios do
       next
     end
 
-    wait_for_build_run(run[:id])
-    distribute(group: group_name, notes: notes)
+    uploaded_build = wait_for_build_run(run[:id])
+    distribute(group: group_name, build: uploaded_build, notes: notes)
   end
 
   # ──────────────────────────────────────────────────────────────────
@@ -262,6 +262,9 @@ platform :ios do
     dry_run = options[:dry_run].to_s == "true"
     clean = options[:clean].to_s == "true"
     team_id = options[:team_id] || ENV["APPLE_TEAM_ID"] || "SC677X4LH6"
+    derived_data = options[:derived_data]
+    cloned_source_packages = options[:cloned_source_packages]
+    skip_package_updates = options[:skip_package_updates].to_s == "true"
 
     token = asc_token
     Spaceship::ConnectAPI.token = token
@@ -328,8 +331,15 @@ platform :ios do
         "-configuration", "Release",
         "-destination", "generic/platform=iOS",
         "-archivePath", archive_path,
+        *(derived_data ? ["-derivedDataPath", derived_data] : []),
+        *(cloned_source_packages ? ["-clonedSourcePackagesDirPath", cloned_source_packages] : []),
+        *(skip_package_updates ? ["-skipPackageUpdates"] : []),
+        *(FastlaneCore::Helper.ci? ? ["-quiet"] : []),
         "CURRENT_PROJECT_VERSION=#{build_number}",
+        "COMPILER_INDEX_STORE_ENABLE=NO",
+        "ENABLE_PREVIEWS=NO",
         "-skipMacroValidation",
+        "-skipPackagePluginValidation",
         *auth_args
       ]
 
@@ -823,28 +833,52 @@ platform :ios do
     { id: response.dig("data", "id"), number: response.dig("data", "attributes", "number") }
   end
 
-  # Blocks until the build run completes, erroring if it didn't succeed.
-  def wait_for_build_run(run_id, timeout: 45 * 60, interval: 30)
+  # Blocks until the build run completes (or its uploaded build is already VALID
+  # in App Store Connect while Xcode Cloud finishes post-actions), erroring if it
+  # didn't succeed. Returns the uploaded build number when known, else nil.
+  def wait_for_build_run(run_id, timeout: 45 * 60, interval: 15)
     waited = 0
     loop do
       # Re-mint the JWT every poll. An App Store Connect token is valid for at
       # most ~20 min — far shorter than an Xcode Cloud build — and Spaceship's
       # `Token#text` doesn't re-sign on expiry in the pinned version, so a bearer
       # captured once 401s (NOT_AUTHORIZED) partway through a long build.
-      attributes = asc_get(asc_token.text, "ciBuildRuns/#{run_id}")["data"]["attributes"]
+      bearer = asc_token.text
+      attributes = asc_get(bearer, "ciBuildRuns/#{run_id}")["data"]["attributes"]
       progress = attributes["executionProgress"]
       status = attributes["completionStatus"]
       UI.message("Xcode Cloud build: #{[progress, status].compact.join(' / ')}")
 
       if progress == "COMPLETE"
         UI.user_error!("Xcode Cloud build finished #{status}") unless status == "SUCCEEDED"
-        return
+        return processed_build_version_for_run(bearer, run_id)
+      end
+
+      # Xcode Cloud often spends 3-5 minutes in post-actions/cleanup after the
+      # IPA is already uploaded and processed by TestFlight. Return as soon as
+      # the run's build is VALID so distribute can proceed immediately.
+      if progress == "RUNNING"
+        ready_version = processed_build_version_for_run(bearer, run_id, only_valid: true)
+        if ready_version
+          UI.success("Build #{ready_version} is already processed in App Store Connect — continuing without waiting for Xcode Cloud cleanup.")
+          return ready_version
+        end
       end
 
       UI.user_error!("Timed out after #{timeout / 60} min waiting for the build to finish") if waited >= timeout
       sleep(interval)
       waited += interval
     end
+  end
+
+  def processed_build_version_for_run(bearer, run_id, only_valid: false)
+    builds = asc_get(bearer, "ciBuildRuns/#{run_id}/builds?limit=5")["data"] || []
+    match = builds.find do |b|
+      !only_valid || b.dig("attributes", "processingState") == "VALID"
+    end
+    match&.dig("attributes", "version")
+  rescue StandardError
+    nil
   end
 
   # Most recently uploaded iOS build, optionally pinned to a build number. Does
@@ -875,7 +909,7 @@ platform :ios do
 
   # Blocks until a build (optionally a specific number) has finished App Store
   # Connect processing so it can be handed to a TestFlight group.
-  def wait_for_processed_build(app, build_number, timeout: 30 * 60, interval: 30)
+  def wait_for_processed_build(app, build_number, timeout: 30 * 60, interval: 15)
     waited = 0
     loop do
       # Refresh the shared token each poll — processing can outlast a single
@@ -931,7 +965,7 @@ platform :ios do
 
   # Polls until a processed build newer than `current` exists and returns its number. Fetches
   # through `asc_app` each poll so the token is re-minted, as in `wait_for_build_run`.
-  def wait_for_newer_processed_build(current, timeout: 75 * 60, interval: 30)
+  def wait_for_newer_processed_build(current, timeout: 75 * 60, interval: 15)
     waited = 0
     loop do
       newest = newest_processed_build_number(asc_app)

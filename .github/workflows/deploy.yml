@@ -1,10 +1,12 @@
 name: Deploy to TestFlight (Xcode Cloud)
 
-# Manually trigger the "Deploy Flipcash" Xcode Cloud workflow for a branch and,
-# optionally, wait for the build and assign it to a TestFlight group.
-#
-# These lanes only call the App Store Connect API (no Xcode compile), so this
-# runs on a cheap ubuntu runner rather than macOS.
+# Manually ship a branch to TestFlight via either:
+#   - `xcode-cloud` (default): triggers the "Deploy Flipcash" Xcode Cloud
+#     workflow from a cheap ubuntu runner (no Xcode compile on GitHub).
+#   - `github-actions`: archives and uploads directly from a macOS runner using
+#     the shared `.spm` cache + content-addressed `CompilationCache.noindex`
+#     (CAS) cache and Apple cloud-managed signing. Fast fallback when Xcode
+#     Cloud is slow or backed up.
 #
 # Required repository secrets:
 #   ASC_KEY_ID       - App Store Connect API Key ID
@@ -14,12 +16,18 @@ name: Deploy to TestFlight (Xcode Cloud)
 #   TESTFLIGHT_GROUP - default TestFlight group to assign builds to
 #                      (kept in secrets so the name stays out of the repo)
 #
+# Additional secret required ONLY for `builder: github-actions` (provide one):
+#   CREDENTIALS_REPO_SSH_KEY - read-only SSH deploy key for code-payments/code-app-credentials
+#                              (zero-maintenance; runs Scripts/pull_secrets)
+#   SECRETS_XCCONFIG         - base64-encoded Configurations/secrets.local.xcconfig
+#                              (fallback if not using a deploy key)
+#
 # The lane dispatches release-manifest.yml, which records the build on main once
 # it processes, so this workflow needs actions: write and nothing else.
 #
 # The optional "notes" input overwrites the build's TestFlight "What to Test"
-# after it processes; leaving it blank keeps whatever Xcode Cloud attached from
-# the branch's committed TestFlight/WhatToTest.en-US.txt.
+# after it processes; leaving it blank keeps whatever Xcode Cloud / TestFlight
+# attaches from the branch's committed TestFlight/WhatToTest.en-US.txt.
 
 on:
   workflow_dispatch:
@@ -28,18 +36,35 @@ on:
         description: Branch to build (must be pushed to origin)
         required: true
         default: main
+      builder:
+        description: Build backend — xcode-cloud (default) or github-actions (CAS-cached macOS archive fallback)
+        required: false
+        default: xcode-cloud
+        type: choice
+        options:
+          - xcode-cloud
+          - github-actions
       group:
         description: 'TestFlight group — leave blank to use the TESTFLIGHT_GROUP secret; type "none" to trigger only'
         required: false
         default: ""
       notes:
-        description: 'TestFlight "What to Test" — blank keeps the notes Xcode Cloud takes from TestFlight/WhatToTest.en-US.txt. Use \n for line breaks.'
+        description: 'TestFlight "What to Test" — blank keeps the notes from TestFlight/WhatToTest.en-US.txt. Use \n for line breaks.'
         required: false
         default: ""
       wait:
-        description: Wait for the build to finish, set the notes, and assign it to the group
+        description: Wait mode — auto skips waiting for internal auto-distributed groups without notes; true/false forces it
         required: false
-        default: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+      clean:
+        description: Skip CompilationCache restore (github-actions builder only; forces a 100% from-scratch archive)
+        required: false
+        default: false
         type: boolean
 
 concurrency:
@@ -52,6 +77,7 @@ permissions:
 
 jobs:
   deploy:
+    if: inputs.builder != 'github-actions'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -65,11 +91,24 @@ jobs:
         with:
           ruby-version: "3.3"
 
+      - name: Cache fastlane gems
+        id: gem-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.gem-cache
+          key: fastlane-${{ runner.os }}-ruby3.3-2.227.1
+
       - name: Install fastlane
-        run: gem install fastlane -v 2.227.1
+        if: steps.gem-cache.outputs.cache-hit != 'true'
+        run: |
+          export GEM_HOME="$HOME/.gem-cache"
+          gem install --no-document fastlane -v 2.227.1
 
       - name: Trigger Deploy Flipcash
         env:
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          FASTLANE_HIDE_CHANGELOG: "1"
+          FASTLANE_OPT_OUT_USAGE: "1"
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
@@ -82,7 +121,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          args=(branch:"$BRANCH" wait:"$WAIT")
+          export GEM_HOME="$HOME/.gem-cache"
+          export GEM_PATH="$GEM_HOME"
+          export PATH="$GEM_HOME/bin:$PATH"
+          args=(branch:"$BRANCH")
+          if [ "$WAIT" != "auto" ]; then
+            args+=(wait:"$WAIT")
+          fi
           # "What to Test" is set on the finished build via the App Store Connect
           # API, so it needs the wait. A one-line dispatch input carries line
           # breaks as literal \n — expand them into a file the lane reads.
@@ -100,3 +145,157 @@ jobs:
             *) args+=(group:"$GROUP_INPUT") ;;
           esac
           fastlane deploy "${args[@]}"
+
+  # Cached Release archive + TestFlight upload fallback on GitHub Actions macOS.
+  # Caches ONLY `.spm` and content-addressed `CompilationCache.noindex` (never
+  # Build/Products, ArchiveIntermediates, or secrets.local.xcconfig).
+  deploy-gha:
+    name: Deploy via GitHub Actions (CAS-cached)
+    if: inputs.builder == 'github-actions'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout ${{ inputs.branch }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+
+      # Fail fast before compiling if production secrets aren't configured, so
+      # a TestFlight build can never ship with placeholder keys.
+      - name: Populate production secrets
+        env:
+          CREDENTIALS_REPO_SSH_KEY: ${{ secrets.CREDENTIALS_REPO_SSH_KEY }}
+          SECRETS_XCCONFIG: ${{ secrets.SECRETS_XCCONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -n "$CREDENTIALS_REPO_SSH_KEY" ]; then
+            SSH_DIR="$RUNNER_TEMP/cred-ssh"
+            mkdir -p "$SSH_DIR"
+            chmod 700 "$SSH_DIR"
+            printf '%s\n' "$CREDENTIALS_REPO_SSH_KEY" > "$SSH_DIR/id_key"
+            chmod 600 "$SSH_DIR/id_key"
+            ssh-keyscan -t ed25519,rsa github.com > "$SSH_DIR/known_hosts" 2>/dev/null
+            GIT_SSH_COMMAND="ssh -i $SSH_DIR/id_key -o UserKnownHostsFile=$SSH_DIR/known_hosts -o IdentitiesOnly=yes" \
+              ./Scripts/pull_secrets "$GITHUB_WORKSPACE" "FG_"
+            rm -rf "$SSH_DIR"
+          elif [ -n "$SECRETS_XCCONFIG" ]; then
+            printf '%s' "$SECRETS_XCCONFIG" | base64 --decode > Configurations/secrets.local.xcconfig
+          else
+            echo "::error::github-actions builder requires either CREDENTIALS_REPO_SSH_KEY (read-only deploy key for code-payments/code-app-credentials) or SECRETS_XCCONFIG (base64 Configurations/secrets.local.xcconfig)."
+            exit 1
+          fi
+          if [ ! -s Configurations/secrets.local.xcconfig ]; then
+            echo "::error::Configurations/secrets.local.xcconfig was not populated — refusing to archive with placeholder secrets."
+            exit 1
+          fi
+
+      - name: Select Xcode and compute cache env
+        id: env
+        run: ./Scripts/ci-env.sh
+
+      - name: Cache keys
+        id: key
+        run: |
+          PKG="${{ hashFiles('**/Package.swift', '**/Package.resolved') }}"
+          echo "spm=spm-${{ runner.os }}-$PKG" >> "$GITHUB_OUTPUT"
+          echo "cas=release-cas-v1-${{ runner.os }}-${{ steps.env.outputs.env_id }}-$PKG" >> "$GITHUB_OUTPUT"
+
+      - name: Restore shared SwiftPM packages
+        id: spm
+        uses: actions/cache/restore@v4
+        with:
+          path: .spm
+          key: ${{ steps.key.outputs.spm }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Restore Release CompilationCache (CAS)
+        if: inputs.clean != true
+        uses: actions/cache/restore@v4
+        with:
+          path: .derived/release/CompilationCache.noindex
+          key: ${{ steps.key.outputs.cas }}-${{ github.sha }}
+          restore-keys: |
+            ${{ steps.key.outputs.cas }}-
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - name: Cache fastlane gems
+        id: gem-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.gem-cache
+          key: fastlane-${{ runner.os }}-ruby3.3-2.227.1
+
+      - name: Install fastlane
+        if: steps.gem-cache.outputs.cache-hit != 'true'
+        run: |
+          export GEM_HOME="$HOME/.gem-cache"
+          gem install --no-document fastlane -v 2.227.1
+
+      - name: Archive and upload to TestFlight
+        env:
+          FASTLANE_SKIP_UPDATE_CHECK: "1"
+          FASTLANE_HIDE_CHANGELOG: "1"
+          FASTLANE_OPT_OUT_USAGE: "1"
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+          APP_IDENTIFIER: ${{ secrets.APP_IDENTIFIER }}
+          GROUP_SECRET: ${{ secrets.TESTFLIGHT_GROUP }}
+          GROUP_INPUT: ${{ inputs.group }}
+          NOTES_INPUT: ${{ inputs.notes }}
+          WAIT: ${{ inputs.wait }}
+          CLEAN: ${{ inputs.clean }}
+          SPM_HIT: ${{ steps.spm.outputs.cache-hit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GEM_HOME="$HOME/.gem-cache"
+          export GEM_PATH="$GEM_HOME"
+          export PATH="$GEM_HOME/bin:$PATH"
+          args=(
+            derived_data:"$GITHUB_WORKSPACE/.derived/release"
+            cloned_source_packages:"$GITHUB_WORKSPACE/.spm"
+            clean:"$CLEAN"
+          )
+          if [ "$SPM_HIT" = "true" ]; then
+            args+=(skip_package_updates:true)
+          fi
+          if [ "$WAIT" != "auto" ]; then
+            args+=(wait:"$WAIT")
+          fi
+          if [ -n "$NOTES_INPUT" ]; then
+            printf '%b\n' "$NOTES_INPUT" > "$RUNNER_TEMP/what-to-test.txt"
+            args+=(notes_file:"$RUNNER_TEMP/what-to-test.txt")
+          fi
+          group_lc=$(printf '%s' "$GROUP_INPUT" | tr '[:upper:]' '[:lower:]')
+          case "$group_lc" in
+            none) ;;
+            "") [ -n "$GROUP_SECRET" ] && args+=(group:"$GROUP_SECRET") ;;
+            *) args+=(group:"$GROUP_INPUT") ;;
+          esac
+          fastlane deploy_local "${args[@]}"
+
+      - name: Remove temporary secrets file
+        if: always()
+        run: rm -f Configurations/secrets.local.xcconfig
+
+      - name: Save shared SwiftPM packages
+        if: steps.spm.outputs.cache-hit != 'true' && inputs.branch == 'main'
+        uses: actions/cache/save@v4
+        with:
+          path: .spm
+          key: ${{ steps.key.outputs.spm }}
+
+      # Save ONLY content-addressed CompilationCache.noindex (~550 MB compressed).
+      # ArchiveIntermediates and Build/Products are never cached.
+      - name: Save Release CompilationCache (CAS)
+        if: inputs.branch == 'main'
+        uses: actions/cache/save@v4
+        with:
+          path: .derived/release/CompilationCache.noindex
+          key: ${{ steps.key.outputs.cas }}-${{ github.sha }}

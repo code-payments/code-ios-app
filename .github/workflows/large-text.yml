@@ -34,12 +34,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Skips the job when every changed file is one the app build and these tests
-  # never read: docs, agent config, other workflows, the vector packages,
-  # FlipcashCore's own tests, and scripts no build phase or step here runs. Any
-  # other file runs it, so a new path errs toward running. A job skipped by its
-  # `if:` counts as passing, which keeps this working if the check becomes
-  # required; see package-resolved.yml.
   changes:
     name: App inputs changed
     runs-on: ubuntu-latest
@@ -58,8 +52,6 @@ jobs:
           ALWAYS: '^\.github/workflows/large-text\.yml$'
         run: |
           set -euo pipefail
-          # workflow_dispatch has no base, and a base that is not reachable can't
-          # be diffed: run.
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -76,7 +68,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       CI_XCODE_VERSION: "26.3"
       CI_SIMULATOR_DEVICE: iPhone 17 Pro
@@ -84,25 +76,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select the newest installed Xcode
-        run: |
-          set -euo pipefail
-          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$XCODE" ]; then
-            sudo xcode-select -s "$XCODE"
-          fi
-          xcodebuild -version
-          VERSION=$(xcodebuild -version | sed -n 's/^Xcode //p')
-          if [ "$VERSION" != "$CI_XCODE_VERSION" ]; then
-            echo "::warning::Xcode is $VERSION, CI_XCODE_VERSION says $CI_XCODE_VERSION. Update it so Scripts/test.sh --ci-destination warns on the right version."
-          fi
+      - name: Select Xcode and compute cache env
+        id: env
+        run: ./Scripts/ci-env.sh "$CI_XCODE_VERSION"
 
-      # The same key as "Flipcash build and tests" in vectors.yml, so this job reads
-      # the DerivedData seed main saves there. It never saves one of its own: its
-      # build holds the UI-test account key.
-      - name: Cache key
+      # Reads the same shared `.spm` and image-pinned `app-dd-v2` cache that
+      # main seeds in vectors.yml. Never saves a cache or uploads build products:
+      # this build holds the UI-test account key.
+      - name: Cache keys
         id: key
-        run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+        run: |
+          PKG="${{ hashFiles('**/Package.swift', '**/Package.resolved') }}"
+          echo "spm=spm-${{ runner.os }}-$PKG" >> "$GITHUB_OUTPUT"
+          echo "dd=app-dd-v2-${{ runner.os }}-${{ steps.env.outputs.env_id }}-$PKG" >> "$GITHUB_OUTPUT"
+
+      - name: Restore shared SwiftPM packages
+        id: spm
+        uses: actions/cache/restore@v4
+        with:
+          path: .spm
+          key: ${{ steps.key.outputs.spm }}
+          restore-keys: |
+            spm-${{ runner.os }}-
 
       - name: Restore app DerivedData
         id: restore
@@ -112,37 +107,9 @@ jobs:
           key: ${{ steps.key.outputs.dd }}-${{ github.sha }}
           restore-keys: |
             ${{ steps.key.outputs.dd }}-
-            app-dd-${{ runner.os }}-
 
-      # See the step of the same name in vectors.yml.
-      - name: Drop build products restored from other packages
-        if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
-        run: find .derived/app -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
-
-      # See the step of the same name in vectors.yml.
       - name: Restore source mtimes
         run: python3 Scripts/source-mtimes.py restore .derived/app/source-mtimes.json
-
-      # The runtime and device the job pins. When the runner image drops that runtime,
-      # this fails and lists the ones it has: update the job's env and re-record.
-      - name: Pick a simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          RUNTIME="com.apple.CoreSimulator.SimRuntime.$(printf '%s' "$CI_SIMULATOR_RUNTIME" | tr ' .' '--')"
-          if ! xcrun simctl list runtimes | awk -v id="$RUNTIME" '$NF == id { found = 1 } END { exit !found }'; then
-            echo "::error::No $CI_SIMULATOR_RUNTIME simulator runtime on this runner. Installed:"
-            xcrun simctl list runtimes
-            exit 1
-          fi
-          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json, sys
-          devices = json.load(sys.stdin)["devices"].get(sys.argv[1], [])
-          print(next((d["udid"] for d in devices if d["name"] == sys.argv[2]), ""))' "$RUNTIME" "$CI_SIMULATOR_DEVICE")
-          if [ -z "$UDID" ]; then
-            UDID=$(xcrun simctl create "$CI_SIMULATOR_DEVICE" "$CI_SIMULATOR_DEVICE" "$RUNTIME")
-          fi
-          echo "$CI_SIMULATOR_DEVICE, $CI_SIMULATOR_RUNTIME: $UDID"
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
 
       # The signed-in audits log in with this key; base.xcconfig includes
       # secrets.local.xcconfig after secrets.xcconfig's placeholder. A pull request
@@ -155,22 +122,39 @@ jobs:
             printf 'FLIPCASH_UI_TEST_ACCESS_KEY = %s\n' "$ACCESS_KEY" > Configurations/secrets.local.xcconfig
           fi
 
-      # A script phase's log lists every build setting as an export line, the key
-      # included. -quiet hides those logs when the build succeeds. -testPlan and the
-      # .xctestrun: see "App build" in vectors.yml.
+      # Builds against generic/platform=iOS Simulator so simulator lookup and boot
+      # never run before or during compilation on the 3-core runner.
       - name: App build
         id: build
         run: |
           set -euo pipefail
           BUILD="$GITHUB_WORKSPACE/.derived/app/Build"
           rm -rf "$BUILD"/Products/*.xctestrun "$BUILD/Products/Variant-TSan" "$BUILD/Intermediates.noindex/Variant-TSan"
+
+          extra_flags=()
+          if [ "${{ steps.spm.outputs.cache-hit }}" = "true" ]; then
+            extra_flags+=(-skipPackageUpdates)
+          fi
+
           xcodebuild build-for-testing -scheme Flipcash -testPlan AllTargets \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "generic/platform=iOS Simulator" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/.spm" \
             -skipMacroValidation \
+            -skipPackagePluginValidation \
+            ${extra_flags[@]+"${extra_flags[@]}"} \
             -quiet \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            CLANG_ENABLE_CODE_COVERAGE=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64 \
             2>&1 | sed -l -E '/^[[:space:]]*export /d'
+
+          # Disable 3x retryOnFailure (deterministic snapshot mismatches otherwise
+          # repeat the entire suite 3x) and strip MTC/RPAC runtime overhead.
+          ./Scripts/ci-pack-products.sh sanitize "$BUILD/Products"
+
           shopt -s nullglob
           runs=("$BUILD"/Products/Flipcash_AllTargets_*.xctestrun)
           if [ "${#runs[@]}" -ne 1 ]; then
@@ -179,24 +163,30 @@ jobs:
           fi
           echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Boot the simulator
-        run: |
-          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
-          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+      # The runtime and device the job pins. When the runner image drops that runtime,
+      # loupe setup fails and lists the ones it has: update the job's env and re-record.
+      - name: Boot slim simulator via loupe
+        id: loupe
+        uses: bmcreations/loupe/action/setup@main
+        with:
+          xcode: keep
+          ios-device-type: ${{ env.CI_SIMULATOR_DEVICE }}
+          ios-runtime: ${{ env.CI_SIMULATOR_RUNTIME }}
 
-      # Record mode "never": the test plan retries a failed case, and any other mode
-      # writes a new baseline on the first try that the retry then passes against.
-      # A mismatch writes the image this run drew to SNAPSHOT_ARTIFACTS instead.
+      # Record mode "never": a mismatch writes the image this run drew to
+      # SNAPSHOT_ARTIFACTS instead of overwriting the baseline.
       - name: Large-text snapshots
         id: snapshots
         timeout-minutes: 15
         env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
           TEST_RUNNER_FLIPCASH_SNAPSHOTS: "1"
           TEST_RUNNER_SNAPSHOT_TESTING_RECORD: never
           TEST_RUNNER_SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
         run: |
+          UDID="${LOUPE_TARGET#sim:}"
           xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
             -parallel-testing-enabled NO \
             -only-testing:FlipcashTests/LargeTextSnapshotTests \
             -resultBundlePath "${{ runner.temp }}/LargeTextSnapshots.xcresult"
@@ -211,18 +201,18 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 20
         env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
           TEST_RUNNER_FLIPCASH_AUDIT: "1"
         run: |
           set -o pipefail
+          UDID="${LOUPE_TARGET#sim:}"
           xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
             -only-testing:FlipcashUITests/LargeTextAuditSignedOutTests \
             -only-testing:FlipcashUITests/LargeTextAuditGroupMoneyTests \
             -resultBundlePath "${{ runner.temp }}/LargeTextAudit.xcresult" \
             2>&1 | sed -l -E -e '/^[[:space:]]*t = /d' -e 's/login#e=[^[:space:]"]*/login#e=<redacted>/g'
 
-      # Every finding, known or not. Elements on signed-in screens are named by
-      # type and identifier only.
       - name: List audit findings
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -230,8 +220,6 @@ jobs:
           [ -d "$BUNDLE" ] || exit 0
           ./Scripts/audit-issues.sh "$BUNDLE"
 
-      # The flagged elements' screenshots and descriptions, from the signed-out
-      # screens only.
       - name: Export audit attachments
         if: failure()
         run: |

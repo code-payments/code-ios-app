@@ -5,19 +5,17 @@ name: Cross-platform vector gate
 # two apps compute keys, signatures, and on-chain amounts in parallel Swift and
 # Kotlin implementations; these vectors are what keeps the answers identical.
 #
-# Two jobs, each under one name on every event so either can be a required check:
+# Required/named checks (kept stable across events for branch protection):
 #
 #   "Vectors"                   -- the two vector packages, plus a build-only
-#                               check of the CodeScanner package. About 8 minutes.
+#                                  check of the CodeScanner package.
 #                                  Skipped when no file they build from changed.
-#   "Flipcash build and tests"  -- builds the app and runs all of FlipcashTests.
-#                                  Off pull_request it also runs the UI smoke test,
-#                                  which reports but does not gate.
-#
-# Two packages because they cannot share a deployment target: FlipcashCore's
-# transitive deps (BigDecimal, grpc/nio) pull a macOS floor that CrossPlatformVectors
-# does not want. Both run on a simulator — the ed25519 under test moved from a
-# host-buildable C package to the shared Kotlin XCFramework, which ships iOS only.
+#   "Flipcash build and tests"  -- builds Flipcash once, then runs FlipcashTests
+#                                  and FlipcashCoreTests across 3 balanced parallel
+#                                  shards (fitting inside GitHub's 5-runner macOS
+#                                  cap alongside Large text and Vectors). Skipped
+#                                  when no app/test input changed. Quarantined
+#                                  tests run non-blockingly at the end of shard 3.
 
 on:
   pull_request:
@@ -35,17 +33,24 @@ concurrency:
   group: vectors-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Cases skipped by "Flipcash tests" and run in parallel by "Quarantined app tests":
+  # - openPanel_sitsAbovePlus fails every time on Xcode 26.3 CI runners (90s waitUntil).
+  # - barSwitch_fadesTitleAndSettlesOnOne flakes intermittently on CI runners.
+  QUARANTINED: |
+    FlipcashTests/AttachPanelPlacementTests/openPanel_sitsAbovePlus()
+    FlipcashTests/GroupMoneyShellSpecTests/barSwitch_fadesTitleAndSettlesOnOne(leftAligned:)
+
 jobs:
   # ---------------------------------------------------------------- changes --
-  # Whether "Vectors" has anything new to test: the two vector packages, the
-  # local packages they depend on (FlipcashCore, FlipcashAPI), CodeScanner, any package
-  # manifest or pin, or this file. A job skipped by its `if:` counts as passing,
-  # so "Vectors" can still be a required check; see package-resolved.yml.
+  # Decides whether "Vectors" and/or "Flipcash build and tests" have anything
+  # new to build and test. Skipped jobs count as passing for required checks.
   changes:
     name: Vector inputs changed
     runs-on: ubuntu-latest
     outputs:
       vectors: ${{ steps.diff.outputs.vectors }}
+      app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,19 +60,28 @@ jobs:
         id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          PATHS: '^(CrossPlatformVectors|FlipcashCoreVectors|FlipcashCore|FlipcashAPI|CodeScanner)/|(^|/)Package\.(swift|resolved)$|^\.github/workflows/vectors\.yml$'
+          VECTOR_PATHS: '^(CrossPlatformVectors|FlipcashCoreVectors|FlipcashCore|FlipcashAPI|CodeScanner)/|(^|/)Package\.(swift|resolved)$|^\.github/workflows/vectors\.yml$'
+          APP_IGNORED: '^(\.claude|docs|\.maestro|fastlane|TestFlight|\.well-known|CrossPlatformVectors|FlipcashCoreVectors)/|\.md$|^(LICENSE|\.gitignore)$|^\.github/workflows/(deploy|large-text|package-resolved|prep-dev|release-manifest|sanitizers)\.yml$|^Scripts/(build\.sh|test\.sh|audit-issues\.sh|bump-contract\.sh|generate_curve_tables\.py|prune-orphan-deriveddata|pull_secrets|pull_secrets_if_needed)$|^Scripts/(git-hooks|lib)/'
+          APP_ALWAYS: '^\.github/workflows/vectors\.yml$|^Scripts/(source-mtimes\.py|ci-env\.sh|ci-prune-derived-data\.sh|ci-pack-products\.sh|ci-shard-tests\.py)$'
         run: |
           set -euo pipefail
           # A new branch push has an all-zero `before`, workflow_dispatch has no
-          # base, and a base that is not reachable can't be diffed: run.
+          # base, and a base that is not reachable can't be diffed: run both.
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "vectors=true" >> "$GITHUB_OUTPUT"
+            echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE "$PATHS"; then
+          files=$(git diff --name-only "$BASE" HEAD)
+          if grep -qE "$VECTOR_PATHS" <<<"$files"; then
             echo "vectors=true" >> "$GITHUB_OUTPUT"
           else
             echo "vectors=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE "$APP_ALWAYS" <<<"$files" || grep -vqE "$APP_IGNORED" <<<"$files"; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app=false" >> "$GITHUB_OUTPUT"
           fi
 
   # ---------------------------------------------------------------- vectors --
@@ -80,39 +94,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # FlipcashCore is swift-tools 6.1, which the image's default Xcode may
-      # predate. Take the newest installed rather than pinning a version that
-      # can drop out of the runner image.
-      - name: Select the newest installed Xcode
-        run: |
-          set -euo pipefail
-          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$XCODE" ]; then
-            sudo xcode-select -s "$XCODE"
-          fi
-          xcodebuild -version
+      - name: Select Xcode and compute cache env
+        id: env
+        run: ./Scripts/ci-env.sh
 
-      # Cold, FlipcashCore vectors spent 6-10 minutes compiling grpc/nio/protobuf.
-      # Both packages build into ./.derived, which holds the compiled products and
-      # the SwiftPM clones. A restore-key hit still saves under the new key, so a
-      # manifest change refreshes it. PR runs can only read caches saved on main
-      # or on their own PR ref.
+      - name: Package hash
+        id: key
+        run: echo "pkg=${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+
       - name: Restore DerivedData
         id: restore
         uses: actions/cache@v4
         with:
           path: .derived
-          key: vectors-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved', '!.derived/**') }}
+          key: vectors-dd-v2-${{ runner.os }}-${{ steps.env.outputs.env_id }}-${{ steps.key.outputs.pkg }}
           restore-keys: |
-            vectors-dd-${{ runner.os }}-
+            vectors-dd-v2-${{ runner.os }}-${{ steps.env.outputs.env_id }}-
 
-      # A restore-key hit was built against other package versions, and Xcode does
-      # not reliably rebuild from it: after SharedCore 0.20.0 -> 0.21.0, deleting the
-      # precompiled modules was not enough, because Xcode rebuilt SharedCore's .pcm
-      # from the stale SharedCore.framework copy in Build/Products ("SharedCore.h has
-      # been modified since the module file was built"). So keep only the SwiftPM
-      # clones and build the rest cold. actions/cache reports only cache-hit (true on
-      # an exact key); it has no cache-matched-key output.
       - name: Drop build products restored from other packages
         if: steps.restore.outputs.cache-hit != 'true'
         run: |
@@ -121,37 +119,18 @@ jobs:
             find "$root" -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
           done
 
-      # Simulator model names turn over with each runner image, so pick whatever
-      # iPhone is installed rather than naming one.
-      - name: Pick a simulator
+      - name: Restore source mtimes
+        run: python3 Scripts/source-mtimes.py restore .derived/source-mtimes.json
+
+      - name: Pick and start booting simulator
         id: sim
         run: |
           set -euo pipefail
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
 
-      - name: Ed25519 vectors
-        working-directory: CrossPlatformVectors
-        run: |
-          xcodebuild test -scheme CrossPlatformVectors-Package \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath "$GITHUB_WORKSPACE/.derived/ed25519" \
-            -quiet
-
-      - name: FlipcashCore vectors
-        working-directory: FlipcashCoreVectors
-        run: |
-          xcodebuild test -scheme FlipcashCoreVectors-Package \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath "$GITHUB_WORKSPACE/.derived/core" \
-            -quiet
-
-      # CodeScanner/ also holds a stale CodeScanner.xcodeproj (deployment targets
-      # below 15.0) that xcodebuild picks over Package.swift. Linking the package
-      # sources into a directory without the project makes xcodebuild test the
-      # package, whose only scheme is "CodeScanner". The package has no tests
-      # (its only two were empty Xcode templates), so this builds the scheme and
-      # its test target without running anything.
+      # CodeScanner is compile-only; run it while the simulator finishes booting.
       - name: CodeScanner build
         run: |
           set -euo pipefail
@@ -162,51 +141,94 @@ jobs:
           done
           cd "$pkg"
           xcodebuild build-for-testing -scheme CodeScanner \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "generic/platform=iOS Simulator" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/codescanner" \
-            -quiet
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            -quiet \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            CLANG_ENABLE_CODE_COVERAGE=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64
+
+      - name: Wait for simulator boot
+        run: xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+
+      - name: Ed25519 vectors
+        working-directory: CrossPlatformVectors
+        run: |
+          xcodebuild test -scheme CrossPlatformVectors-Package \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.derived/ed25519" \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            -quiet \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            CLANG_ENABLE_CODE_COVERAGE=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64
+
+      - name: FlipcashCore vectors
+        working-directory: FlipcashCoreVectors
+        run: |
+          xcodebuild test -scheme FlipcashCoreVectors-Package \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
+            -derivedDataPath "$GITHUB_WORKSPACE/.derived/core" \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            -quiet \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            CLANG_ENABLE_CODE_COVERAGE=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64
+
+      - name: Record source mtimes and prune cache
+        run: |
+          python3 Scripts/source-mtimes.py save .derived/source-mtimes.json
+          for root in .derived/*/; do
+            [ -d "$root" ] || continue
+            ./Scripts/ci-prune-derived-data.sh --keep-spm "$root"
+          done
 
   # ------------------------------------------------------------- app build --
-  app:
-    name: Flipcash build and tests
+  app-build:
+    name: Build Flipcash
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
-    # The app build and its 1664 tests took 22 of the previous 30 on a quiet
-    # run, which leaves nothing for a slow runner.
-    timeout-minutes: 60
-    # The cases "App tests" skips and "Quarantined app tests" runs, one test ID per
-    # line, each with the reason it's here:
-    # - openPanel_sitsAbovePlus fails every time on this runner: its 90 s waitUntil
-    #   never sees the open panel's pixels above the bar on Xcode 26.3 (3 of 3
-    #   tries, run 41674530406). It passes in about 2 s locally on Xcode 27.2.
-    # - barSwitch_fadesTitleAndSettlesOnOne fails some runs, with either argument,
-    #   and one failure makes the test plan's retryOnFailure rerun the whole suite.
-    #   It was the failure in 6 of the 7 runs on Nov 29-30 whose App tests took
-    #   over 15 min, all after #1309 (job 141936300322 ran 3 x 4,445 tests).
-    env:
-      QUARANTINED: |
-        FlipcashTests/AttachPanelPlacementTests/openPanel_sitsAbovePlus()
-        FlipcashTests/GroupMoneyShellSpecTests/barSwitch_fadesTitleAndSettlesOnOne(leftAligned:)
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select the newest installed Xcode
-        run: |
-          set -euo pipefail
-          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
-          if [ -n "$XCODE" ]; then
-            sudo xcode-select -s "$XCODE"
-          fi
-          xcodebuild -version
+      - name: Select Xcode and compute cache env
+        id: env
+        run: ./Scripts/ci-env.sh
 
-      # Hashed before the build: afterwards .derived/ holds the SwiftPM checkouts,
-      # whose Package.swift files would change the hash.
-      - name: Cache key
+      # Hashed before restoring/building so .spm checkouts never alter the hash.
+      - name: Cache keys
         id: key
-        run: echo "dd=app-dd-${{ runner.os }}-${{ hashFiles('**/Package.swift', '**/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+        run: |
+          PKG="${{ hashFiles('**/Package.swift', '**/Package.resolved') }}"
+          echo "pkg=$PKG" >> "$GITHUB_OUTPUT"
+          echo "spm=spm-${{ runner.os }}-$PKG" >> "$GITHUB_OUTPUT"
+          echo "dd=app-dd-v2-${{ runner.os }}-${{ steps.env.outputs.env_id }}-$PKG" >> "$GITHUB_OUTPUT"
 
-      # Restored everywhere, saved only off pull_request: a multi-GB cache per PR
-      # push would evict the main-branch seed that every PR starts from. Without it,
-      # the build reached FlipcashCore after 16.6 minutes instead of 1.3.
+      # Immutable SwiftPM checkout + binary artifact cache shared across workflows.
+      - name: Restore shared SwiftPM packages
+        id: spm
+        uses: actions/cache/restore@v4
+        with:
+          path: .spm
+          key: ${{ steps.key.outputs.spm }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      # Image-pinned incremental DerivedData cache (excludes .spm, Logs, Index).
+      # Only restores from the exact same Xcode build + SDK mtime + package hash,
+      # preventing cross-image Clang PCM crashes and silent full rebuilds.
       - name: Restore app DerivedData
         id: restore
         uses: actions/cache/restore@v4
@@ -215,67 +237,86 @@ jobs:
           key: ${{ steps.key.outputs.dd }}-${{ github.sha }}
           restore-keys: |
             ${{ steps.key.outputs.dd }}-
-            app-dd-${{ runner.os }}-
 
-      # The last restore key brings back a build made against other package
-      # versions; keep only its SwiftPM clones (see "Drop build products restored
-      # from other packages" in the vectors job). Runs on push too: main computes the
-      # new package hash on merge and takes the same fallback, and a failed build
-      # never saves a fresh seed.
-      - name: Drop build products restored from other packages
-        if: steps.restore.outputs.cache-matched-key != '' && !startsWith(steps.restore.outputs.cache-matched-key, format('{0}-', steps.key.outputs.dd))
-        run: find .derived/app -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} + -print
-
-      # Checkout gives every file a new mtime, and the build treats an input whose
-      # mtime differs from the one DerivedData recorded as changed, so the app and
-      # test targets would rebuild in full. This puts back the mtime the saved build
-      # saw on every file whose content is the same. A cache with no mtimes, or one
-      # the step above emptied, leaves every mtime as checked out.
       - name: Restore source mtimes
         run: python3 Scripts/source-mtimes.py restore .derived/app/source-mtimes.json
 
-      - name: Pick a simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-
-      # Builds both test targets (FlipcashTests and FlipcashUITests) once for the
-      # test steps below. The build runs -quiet (unquieted it prints every compile
-      # command, which on its own pushed this job past its timeout), while the test
-      # runs do not, because -quiet there reduces a failure to "Test case ... failed"
-      # with no assertion text to act on. CI never reads the index store.
-      #
-      # -testPlan AllTargets: without it the build also compiles the scheme's
-      # Sanitizers plan, a second, Thread Sanitizer copy of the whole app that no
-      # step runs. The test steps run the .xctestrun file this writes, which skips
-      # opening the project and resolving packages again in each of them. Restored
-      # DerivedData can hold older .xctestrun files and a Sanitizers build, so
-      # they're deleted first.
       - name: App build
         id: build
         run: |
           set -euo pipefail
           BUILD="$GITHUB_WORKSPACE/.derived/app/Build"
           rm -rf "$BUILD"/Products/*.xctestrun "$BUILD/Products/Variant-TSan" "$BUILD/Intermediates.noindex/Variant-TSan"
+
+          extra_flags=()
+          if [ "${{ steps.spm.outputs.cache-hit }}" = "true" ]; then
+            extra_flags+=(-skipPackageUpdates)
+          fi
+
           xcodebuild build-for-testing -scheme Flipcash -testPlan AllTargets \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "generic/platform=iOS Simulator" \
             -derivedDataPath "$GITHUB_WORKSPACE/.derived/app" \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/.spm" \
             -skipMacroValidation \
+            -skipPackagePluginValidation \
+            ${extra_flags[@]+"${extra_flags[@]}"} \
             -quiet \
-            COMPILER_INDEX_STORE_ENABLE=NO
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ENABLE_PREVIEWS=NO \
+            CLANG_ENABLE_CODE_COVERAGE=NO \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64
+
           shopt -s nullglob
           runs=("$BUILD"/Products/Flipcash_AllTargets_*.xctestrun)
           if [ "${#runs[@]}" -ne 1 ]; then
             echo "::error::Expected one Flipcash_AllTargets .xctestrun in $BUILD/Products, found ${#runs[@]}"
             exit 1
           fi
-          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
 
-      - name: Record source mtimes
+      - name: Compute balanced shards and pack test products
+        run: |
+          set -euo pipefail
+          PRODUCTS="$GITHUB_WORKSPACE/.derived/app/Build/Products"
+          BIN="$PRODUCTS/Debug-iphonesimulator/Flipcash.app/PlugIns/FlipcashTests.xctest/FlipcashTests"
+          ./Scripts/ci-shard-tests.py \
+            --binary "$BIN" \
+            --target FlipcashTests \
+            --total-shards 3 \
+            --extra-load 1=18 \
+            --output-dir "$RUNNER_TEMP/shards"
+
+          pack_args=(--shards-dir "$RUNNER_TEMP/shards")
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            pack_args+=(--include-ui-tests)
+          fi
+          ./Scripts/ci-pack-products.sh pack \
+            "$PRODUCTS" \
+            "$RUNNER_TEMP/app-products.tar.zst" \
+            ${pack_args[@]+"${pack_args[@]}"}
+
+      # compression-level: 0 streams our already zstd-compressed tarball directly
+      # without wasting CPU re-zipping it, and stays out of the 10 GB cache pool.
+      - name: Upload test products
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-products
+          path: ${{ runner.temp }}/app-products.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+      - name: Save shared SwiftPM packages
+        if: steps.spm.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: .spm
+          key: ${{ steps.key.outputs.spm }}
+
+      - name: Record source mtimes and prune DerivedData
         if: github.event_name != 'pull_request'
-        run: python3 Scripts/source-mtimes.py save .derived/app/source-mtimes.json
+        run: |
+          python3 Scripts/source-mtimes.py save .derived/app/source-mtimes.json
+          ./Scripts/ci-prune-derived-data.sh --strip-tsan --strip-xctestrun .derived/app
 
       - name: Save app DerivedData
         if: github.event_name != 'pull_request'
@@ -284,85 +325,189 @@ jobs:
           path: .derived/app
           key: ${{ steps.key.outputs.dd }}-${{ github.sha }}
 
-      # Booted after the build, not during it: on the 3-core runner, runs that
-      # booted during the build compiled every phase 1.7-2.7x slower.
-      - name: Boot the simulator
-        run: |
-          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
-          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+  # -------------------------------------------------------- parallel tests --
+  app-test:
+    name: Flipcash tests (${{ matrix.shard }}/3)
+    needs: [changes, app-build]
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
 
-      # All of FlipcashTests and FlipcashCoreTests (the FlipcashCore package's own
-      # suite, built into the same AllTargets bundle), and any failure fails the
-      # job. FlipcashTests includes the app target's own vector suites -- chat
-      # drafts, link detection, and chat media -- which assert against types only
-      # the app has, so they cannot move into either package. Their fixtures are
-      # canonical and code-android-app asserts against the same ones, so a failure
-      # there is contract drift between the platforms.
-      #
-      # Serial: in parallel, Swift Testing starts all ~3,600 cases at once in the one
-      # test host, and on the 3-core runner a case can wait over 60 s for the main
-      # actor or the cooperative pool before its first line runs. That wait counts
-      # against .timeLimit and wall-clock checks, so cases that take 20 ms alone
-      # failed at 60 s (runs 41647682095, 41651458792). Serial, the suite's test
-      # time is about 110 s and no case takes over 2.2 s.
-      - name: App tests
+      - name: Select Xcode
+        run: ./Scripts/ci-env.sh
+
+      # Download and unpack BEFORE booting the simulator: a booting iOS
+      # simulator saturates all 3 vCPUs on macos-15 and slows download+unpack
+      # by 3-4x if overlapped. Sequential download (~15s) + unpack (~5s) +
+      # uncontended boot (~85s) is ~3 minutes faster than overlapping them.
+      - name: Download test products
+        uses: actions/download-artifact@v4
+        with:
+          name: app-products
+          path: ${{ runner.temp }}
+
+      - name: Unpack products
+        id: prep
         run: |
+          set -euo pipefail
+          PRODUCTS="$RUNNER_TEMP/products"
+          ./Scripts/ci-pack-products.sh unpack "$RUNNER_TEMP/app-products.tar.zst" "$PRODUCTS"
+          rm -f "$RUNNER_TEMP/app-products.tar.zst"
+
+          shopt -s nullglob
+          runs=("$PRODUCTS"/Flipcash_AllTargets_*.xctestrun)
+          if [ "${#runs[@]}" -ne 1 ]; then
+            echo "::error::Expected one Flipcash_AllTargets .xctestrun in $PRODUCTS, found ${#runs[@]}"
+            exit 1
+          fi
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+          echo "shard_file=$PRODUCTS/.ci-shards/shard-${{ matrix.shard }}.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Boot slim simulator via loupe
+        id: loupe
+        uses: bmcreations/loupe/action/setup@main
+        with:
+          xcode: keep
+
+      - name: Run shard ${{ matrix.shard }}/3
+        env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
+        run: |
+          set -euo pipefail
+          UDID="${LOUPE_TARGET#sim:}"
+          only=()
+          while IFS= read -r id; do
+            [ -n "$id" ] && only+=(-only-testing:"$id")
+          done < "${{ steps.prep.outputs.shard_file }}"
+          if [ "${{ matrix.shard }}" = "1" ]; then
+            only+=(-only-testing:FlipcashCoreTests)
+          fi
+
           skips=()
           for test in $QUARANTINED; do skips+=(-skip-testing:"$test"); done
-          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -parallel-testing-enabled NO \
-            -only-testing:FlipcashTests \
-            -only-testing:FlipcashCoreTests \
-            "${skips[@]}" \
-            -resultBundlePath "${{ runner.temp }}/AppTests.xcresult"
 
-      # The QUARANTINED cases (job env, with the reason for each), run on their own
-      # so they still report without failing the job. Fix each and delete it from
-      # QUARANTINED to move it back into "App tests".
-      - name: Quarantined app tests
-        id: quarantine
+          xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
+            -parallel-testing-enabled NO \
+            ${only[@]+"${only[@]}"} \
+            ${skips[@]+"${skips[@]}"} \
+            -resultBundlePath "${{ runner.temp }}/AppTests-shard-${{ matrix.shard }}.xcresult"
+
+      # Run the 2 quarantined tests on shard 3's already-booted simulator (the
+      # lightest shard, since shard 1 also runs FlipcashCoreTests) rather than
+      # burning a dedicated macos-15 runner slot. Non-blocking.
+      - name: Run quarantined tests (non-blocking)
+        if: matrix.shard == 3 && !cancelled()
         continue-on-error: true
-        timeout-minutes: 10
+        env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
         run: |
+          UDID="${LOUPE_TARGET#sim:}"
           only=()
           for test in $QUARANTINED; do only+=(-only-testing:"$test"); done
-          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+          xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
             -parallel-testing-enabled NO \
-            "${only[@]}" \
+            ${only[@]+"${only[@]}"} \
             -resultBundlePath "${{ runner.temp }}/Quarantined.xcresult"
 
-      # FlipcashUITests needs UI-test account access keys that live in
-      # secrets.local.xcconfig, which CI does not have, so authenticated tests skip
-      # themselves. Only the signed-out smoke test that needs no network is run. The
-      # .maestro flows all start from the login deeplink and need the same key, so
-      # they are not run. continue-on-error until it has a record of passing on a
-      # hosted simulator; XCUITest on shared runners is slow to start and flaky. The
-      # step timeout keeps a hung launch from running out the job's clock, which
-      # continue-on-error would not forgive.
-      - name: UI smoke tests
-        id: ui
-        if: github.event_name != 'pull_request'
-        continue-on-error: true
-        timeout-minutes: 15
-        run: |
-          xcodebuild test-without-building -xctestrun "${{ steps.build.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -only-testing:FlipcashUITests/MnemonicEntrySmokeTests \
-            -resultBundlePath "${{ runner.temp }}/UISmoke.xcresult"
-
-      # Swift Testing's Issue.record messages reach the result bundle and nowhere else, so a
-      # failure otherwise has to be reconstructed from "Test case ... failed" lines.
-      # Uploaded for the UI step too, which by design leaves the job green.
-      - name: Result bundles
-        if: failure() || steps.ui.outcome == 'failure' || steps.quarantine.outcome == 'failure'
+      - name: Upload failure result bundle
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: app-xcresult
-          path: |
-            ${{ runner.temp }}/AppTests.xcresult
-            ${{ runner.temp }}/Quarantined.xcresult
-            ${{ runner.temp }}/UISmoke.xcresult
+          name: app-xcresult-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/AppTests-shard-${{ matrix.shard }}.xcresult
           if-no-files-found: ignore
           retention-days: 7
+
+  # ----------------------------------------------- non-blocking side tests --
+  app-ui-smoke:
+    name: UI smoke tests
+    needs: [changes, app-build]
+    if: needs.changes.outputs.app == 'true' && github.event_name != 'pull_request'
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Scripts
+      - name: Select Xcode
+        run: ./Scripts/ci-env.sh
+      - name: Download test products
+        uses: actions/download-artifact@v4
+        with:
+          name: app-products
+          path: ${{ runner.temp }}
+      - name: Unpack products
+        id: prep
+        run: |
+          set -euo pipefail
+          PRODUCTS="$RUNNER_TEMP/products"
+          ./Scripts/ci-pack-products.sh unpack "$RUNNER_TEMP/app-products.tar.zst" "$PRODUCTS"
+          rm -f "$RUNNER_TEMP/app-products.tar.zst"
+          shopt -s nullglob
+          runs=("$PRODUCTS"/Flipcash_AllTargets_*.xctestrun)
+          if [ "${#runs[@]}" -ne 1 ]; then
+            echo "::error::Expected one Flipcash_AllTargets .xctestrun in $PRODUCTS, found ${#runs[@]}"
+            exit 1
+          fi
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+      - name: Boot slim simulator via loupe
+        id: loupe
+        uses: bmcreations/loupe/action/setup@main
+        with:
+          xcode: keep
+      - name: Run UI smoke tests
+        env:
+          LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
+        run: |
+          UDID="${LOUPE_TARGET#sim:}"
+          xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
+            -destination "platform=iOS Simulator,id=$UDID,arch=arm64" \
+            -only-testing:FlipcashUITests/MnemonicEntrySmokeTests \
+            -resultBundlePath "${{ runner.temp }}/UISmoke.xcresult"
+      - name: Upload failure result bundle
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-xcresult-ui-smoke
+          path: ${{ runner.temp }}/UISmoke.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # -------------------------------------------------- required check gate --
+  # Preserves the exact required status check name ("Flipcash build and tests")
+  # configured in branch protection on main.
+  app:
+    name: Flipcash build and tests
+    runs-on: ubuntu-latest
+    needs: [changes, app-build, app-test]
+    if: always()
+    steps:
+      - name: Check gate status
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "::error::changes job did not succeed (${{ needs.changes.result }})"
+            exit 1
+          fi
+          if [ "${{ needs.changes.outputs.app }}" != "true" ]; then
+            echo "No app or test inputs changed — skipping."
+            exit 0
+          fi
+          if [ "${{ needs.app-build.result }}" != "success" ]; then
+            echo "::error::Build Flipcash did not succeed (${{ needs.app-build.result }})"
+            exit 1
+          fi
+          if [ "${{ needs.app-test.result }}" != "success" ]; then
+            echo "::error::One or more Flipcash test shards failed (${{ needs.app-test.result }})"
+            exit 1
+          fi
+          echo "All Flipcash build and test shards passed."
