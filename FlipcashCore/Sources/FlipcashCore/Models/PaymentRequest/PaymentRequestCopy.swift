@@ -110,19 +110,24 @@ public struct PaymentRequestCopy: Sendable {
     }
 
     /// A collection's Request details header: "$0 paid · $10.00 each", "$22.00 paid · $11.00 each" in
-    /// a group, and the amount alone, "$10.00", in a DM.
+    /// a group, and the amount alone, "$10" (cents kept when non-zero), in a DM.
     public func collectionDetailsAmounts(_ request: GroupPaymentRequest) -> String? {
         guard let each = collectionAmount(request) else { return nil }
-        if case .dm = request.kind { return each.formatted() }
+        if case .dm = request.kind { return each.formattedDroppingZeroFraction() }
         let paidNative = collectionPaidNative(request)
         let paid = viewerAmount(paidNative, currency: request.collection?.currency ?? "")
         let paidText = paidNative == 0 ? (paid?.formattedDroppingZeroFraction() ?? "") : (paid?.formatted() ?? "")
         return "\(paidText) paid · \(each.formatted()) each"
     }
 
-    /// What one payer paid into a collection, at full precision: "$10.00".
+    /// What one payer paid into a collection: full precision ("$10.00") in a group, whole amounts
+    /// truncated ("$10") in a DM to match the card and Pay button.
     public func collectionPaid(_ payer: GroupPaymentRequest.Payer, of request: GroupPaymentRequest) -> String {
-        viewerAmount(Decimal(payer.nativeAmountPaid), currency: request.collection?.currency ?? "")?.formatted() ?? ""
+        guard let amount = viewerAmount(Decimal(payer.nativeAmountPaid), currency: request.collection?.currency ?? "") else { return "" }
+        switch request.kind {
+        case .groupChat: return amount.formatted()
+        case .dm:        return amount.formattedDroppingZeroFraction()
+        }
     }
 
     private func collectionPaidNative(_ request: GroupPaymentRequest) -> Decimal {

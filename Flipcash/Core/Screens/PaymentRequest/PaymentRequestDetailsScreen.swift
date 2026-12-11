@@ -733,7 +733,11 @@ extension PaymentRequestPaySheetPresenter {
         case .share(let share):
             return copy.shareText(share, of: snapshot.request)
         case .fixed:
-            return copy.collectionAmount(snapshot.request)?.formatted() ?? ""
+            guard let amount = copy.collectionAmount(snapshot.request) else { return "" }
+            switch snapshot.request.kind {
+            case .groupChat: return amount.formatted()
+            case .dm:        return amount.formattedDroppingZeroFraction()
+            }
         }
     }
 }

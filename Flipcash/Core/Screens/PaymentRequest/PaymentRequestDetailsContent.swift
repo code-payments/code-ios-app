@@ -142,7 +142,11 @@ struct PaymentRequestDetailsContent: Hashable {
                 action: .none
             )
         }
-        emptyLine = paidPayers != nil && rows.isEmpty ? "No payments yet" : nil
+        let emptyText = switch request.kind {
+        case .groupChat: "No payments yet"
+        case .dm:        "Not paid yet"
+        }
+        emptyLine = paidPayers != nil && rows.isEmpty ? emptyText : nil
 
         payableShare = nil
         let payAmount = switch request.kind {

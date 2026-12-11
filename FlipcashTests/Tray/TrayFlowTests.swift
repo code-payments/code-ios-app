@@ -122,6 +122,17 @@ struct TrayActionTests {
 
         #expect(action.isInteractive == expected)
     }
+
+    @Test("A root tray hides its X when the bar already has a secondary action, and shows it otherwise")
+    func closeButtonStandard() {
+        let primaryOnly = [TrayAction("Send Request") {}]
+        let withCancel = [TrayAction("Cancel", role: .secondary) {}, TrayAction("Send Request") {}]
+
+        #expect(TrayStack<Int, EmptyView>.showsCloseButton(canGoBack: false, isDismissable: true, actions: primaryOnly))
+        #expect(!TrayStack<Int, EmptyView>.showsCloseButton(canGoBack: false, isDismissable: true, actions: withCancel))
+        #expect(!TrayStack<Int, EmptyView>.showsCloseButton(canGoBack: false, isDismissable: false, actions: primaryOnly))
+        #expect(TrayStack<Int, EmptyView>.showsCloseButton(canGoBack: true, isDismissable: false, actions: withCancel))
+    }
 }
 
 @MainActor

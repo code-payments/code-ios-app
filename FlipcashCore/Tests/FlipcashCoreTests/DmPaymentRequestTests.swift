@@ -133,7 +133,7 @@ struct DmPaymentRequestTests {
 
     private let copy = PaymentRequestCopy(displayCurrency: .usd, rates: [:])
 
-    private func dmRequest(status: GroupPaymentRequest.Status = .open, paidCount: Int = 0, kind: GroupPaymentRequest.Kind = .dm) -> GroupPaymentRequest {
+    private func dmRequest(status: GroupPaymentRequest.Status = .open, paidCount: Int = 0, kind: GroupPaymentRequest.Kind = .dm, amount: Double = 10) -> GroupPaymentRequest {
         GroupPaymentRequest(
             id: PaymentRequestID(data: requestID),
             creator: creator,
@@ -144,8 +144,13 @@ struct DmPaymentRequestTests {
             kind: kind,
             chatID: chat,
             split: nil,
-            collection: collection,
-            payerSummary: .init(payerCount: 1, paidCount: paidCount, nativeAmountDue: 0, nativeAmountPaid: Double(paidCount) * 10)
+            collection: GroupPaymentRequest.Collection(
+                text: nil,
+                currency: "usd",
+                endsAt: nil,
+                paymentAmount: .fixed(.init(nativeAmount: amount))
+            ),
+            payerSummary: .init(payerCount: 1, paidCount: paidCount, nativeAmountDue: 0, nativeAmountPaid: Double(paidCount) * amount)
         )
     }
 
@@ -168,14 +173,20 @@ struct DmPaymentRequestTests {
         #expect(closed.isEnded)
     }
 
-    @Test("A DM request is named \"$10\" with a \"$10.00\" details header; a group collection keeps \"each\"")
+    @Test("A DM request uses truncated whole amounts across headline, details header and paid row; a group collection keeps cents")
     func dmHeadlineAndDetailsHeader() {
         #expect(copy.collectionHeadline(dmRequest()) == "$10")
-        #expect(copy.collectionDetailsAmounts(dmRequest()) == "$10.00")
+        #expect(copy.collectionDetailsAmounts(dmRequest()) == "$10")
+        let payer = GroupPaymentRequest.Payer(userID: UserID(), nativeAmountDue: 0, nativeAmountPaid: 10, status: .paid(paidAt: now, settlement: .intent(Data())))
+        #expect(copy.collectionPaid(payer, of: dmRequest()) == "$10")
+
+        let fractional = dmRequest(amount: 10.50)
+        #expect(copy.collectionDetailsAmounts(fractional) == "$10.50")
 
         let group = dmRequest(kind: .groupChat)
         #expect(copy.collectionHeadline(group) == "$10 each")
         #expect(copy.collectionProgress(group) == "$0 paid")
         #expect(copy.collectionDetailsAmounts(group) == "$0 paid · $10.00 each")
+        #expect(copy.collectionPaid(payer, of: group) == "$10.00")
     }
 }

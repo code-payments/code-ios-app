@@ -324,6 +324,44 @@ struct ConversationPaymentRequestFirstPaintTests {
         #expect(drawn.first?.card?.progressLine == "Not paid yet")
     }
 
+    @Test("A tip DM share payment notice names the counterpart instead of Someone")
+    func tipDmSharePayment_namesCounterpart() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let widget = message(1, from: me, .widget(.paymentRequest(requestID)), minutes: 0)
+        let payment = ConversationMessage(
+            id: MessageID(value: 2),
+            senderID: creator,
+            content: .cash(ExchangedFiat(nativeAmount: .usd(1), rate: .oneToOne)),
+            paymentRequestID: requestID,
+            date: base.addingTimeInterval(60),
+            unreadSeq: 0
+        )
+        let dmRequest = GroupPaymentRequest(
+            id: requestID,
+            creator: me,
+            createdAt: base,
+            status: .open,
+            closedAt: nil,
+            version: 2,
+            kind: .dm,
+            chatID: .test(1),
+            split: nil,
+            collection: PaymentRequestCreateViewModel.collection(asking: FiatAmount(value: 1, currency: .usd)),
+            payerSummary: .init(payerCount: 1, paidCount: 1, nativeAmountDue: 0, nativeAmountPaid: 1)
+        )
+
+        let coordinator = try await open(stored: [dmRequest], persisted: [widget, payment], type: .tipDm, database: database)
+
+        let events = coordinator.items.compactMap { item -> ChatRequestEvent? in
+            guard case .requestEvent(let event) = item else { return nil }
+            return event
+        }
+        let notice = try #require(events.first)
+        #expect(notice.caption.map(\.text).joined() == "Alex paid you")
+        #expect(notice.amount == "$1")
+    }
+
     @Test("A DM open skips the stored request read, whose result it never draws")
     func dmOpen_skipsStoredRead() async throws {
         let (database, url) = try Database.makeTemp()

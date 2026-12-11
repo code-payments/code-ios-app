@@ -163,13 +163,15 @@ struct PaymentRequestDmCreateTests {
     @Test("T10: the creator gets Close and no Pay; the unpaid counterpart gets Pay $10; a paid one gets no Pay")
     func detailsPayAndClose() throws {
         let asCreator = try details(dmRequest(), viewer: me, viewerHasPaid: false)
-        #expect(asCreator.amounts == "$10.00")
+        #expect(asCreator.amounts == "$10")
+        #expect(asCreator.emptyLine == "Not paid yet")
         #expect(asCreator.requestedBy == "Requested by you")
         #expect(asCreator.payTitle == nil)
         #expect(asCreator.canClose)
 
         let unpaid = try details(dmRequest(), viewer: alice, viewerHasPaid: false)
         #expect(unpaid.requestedBy == "Requested by Me Myself")
+        #expect(unpaid.emptyLine == "Not paid yet")
         #expect(unpaid.payTitle == "Pay $10")
         #expect(!unpaid.canClose)
 
@@ -177,6 +179,7 @@ struct PaymentRequestDmCreateTests {
         #expect(paid.payTitle == nil)
 
         let group = try details(dmRequest(kind: .groupChat), viewer: alice, viewerHasPaid: false)
+        #expect(group.emptyLine == "No payments yet")
         #expect(group.payTitle == "Pay $10.00")
     }
 

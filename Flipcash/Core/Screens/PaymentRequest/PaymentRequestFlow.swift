@@ -113,6 +113,9 @@ private struct PaymentRequestCollectionFlowContent: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var viewModel: PaymentRequestCreateViewModel
+    @State private var isConfirming = false
+    @State private var sendState: ButtonState = .normal
+    @State private var pendingError: PaymentRequestCreateViewModel.DialogCopy?
     @State private var dialogItem: DialogItem?
 
     init(sessionContainer: SessionContainer, conversationID: ConversationID, audience: PaymentRequestAudience) {
@@ -127,36 +130,62 @@ private struct PaymentRequestCollectionFlowContent: View {
         NavigationStack {
             PaymentRequestAmountScreen(viewModel: viewModel) {
                 viewModel.prepareConfirm()
-                dialogItem = confirm()
+                sendState = .normal
+                isConfirming = true
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     CloseButton(action: { dismiss() })
                 }
             }
+            .tray(
+                isPresented: $isConfirming,
+                onDismiss: presentPendingError
+            ) {
+                confirmTray
+            }
             .dialog(item: $dialogItem)
         }
+        .interactiveDismissDisabled(!sendState.isNormal)
     }
 
-    private func confirm() -> DialogItem {
+    private var confirmTray: some View {
         let amount = viewModel.amount?.formattedDroppingZeroFraction() ?? ""
         let audience = viewModel.audience
-        return .info(title: audience.confirmTitle(amount: amount), subtitle: audience.confirmSubtitle) {
-            DialogAction.standard("Send Request") {
-                Task { await send() }
-            }
-            DialogAction.cancel()
-        }
+        return Tray(
+            title: audience.confirmTitle(amount: amount),
+            message: audience.confirmSubtitle,
+            actions: [
+                TrayAction("Send Request", state: sendState) {
+                    Task { await send() }
+                },
+            ]
+        )
     }
 
     private func send() async {
+        guard sendState.isNormal else { return }
+        sendState = .loading
         switch await viewModel.sendCollection() {
         case .sent:
-            dismiss()
-        case .failed(let copy):
-            dialogItem = .alert(title: copy.title, subtitle: copy.subtitle) {
-                DialogAction.okay(kind: .standard)
+            sendState = .success
+            // Keep the tray covering Amount Entry through the success hold, then dismiss the
+            // parent sheet directly so the underlying Next button never flashes back in.
+            await PaymentSuccess.release {
+                dismiss()
             }
+        case .failed(let copy):
+            sendState = .normal
+            pendingError = copy
+            isConfirming = false
+        }
+    }
+
+    private func presentPendingError() {
+        guard let copy = pendingError else { return }
+        pendingError = nil
+        dialogItem = .alert(title: copy.title, subtitle: copy.subtitle) {
+            DialogAction.okay(kind: .standard)
         }
     }
 }

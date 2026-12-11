@@ -489,7 +489,16 @@ final class ConversationLoadCoordinator {
             // draws as it does in a DM rather than under a blank name.
             author: { message in message.senderID.flatMap { authors[$0] } },
             namesAuthors: inputs.namesAuthors,
-            nameOf: { authors[$0]?.name },
+            nameOf: { userID in
+                if let name = authors[userID]?.name { return name }
+                // A DM leaves `authors` empty so bubbles don't draw names above each row,
+                // but system notices (e.g. "<Name> paid you $1") still name the counterpart.
+                guard !inputs.namesAuthors, userID != inputs.selfUserID else { return nil }
+                if let member = inputs.conversation?.members.first(where: { $0.userID == userID }) {
+                    return Self.attributionName(for: member)
+                }
+                return inputs.counterpartName.isEmpty ? nil : inputs.counterpartName
+            },
             canReact: inputs.canReact,
             canBoost: inputs.canBoost,
             // Classification is pure and host-gated, and that is all mapping does with a link: the
