@@ -514,6 +514,25 @@ final class PaymentRequests {
         }
     }
 
+    /// Reads again each OPEN DM request held for `conversationID`. A DM request has no end time, so
+    /// the OPEN page ``refreshChat(_:)`` reads doesn't list it, and nothing else brings in a payment or
+    /// close made on another device or while this one was offline. A failed read keeps the held copy;
+    /// the next poll tries again.
+    func refreshDmRequests(_ conversationID: ConversationID) async {
+        let held = requests.values
+            .filter { $0.kind == .dm && $0.chatID == conversationID && $0.status == .open }
+            .map(\.id)
+        await held.concurrentForEach { @MainActor [self] id in
+            guard self.inFlight.insert(id).inserted else { return }
+            defer { self.inFlight.remove(id) }
+            do {
+                try await self.refresh(id, in: conversationID)
+            } catch {
+                logger.warning("Failed to refetch an open DM payment request", metadata: ["error": "\(error)"])
+            }
+        }
+    }
+
     /// Reads a refused request again; its mark lifts only when the read succeeds.
     private func readRefused(_ id: PaymentRequestID) async {
         guard inFlight.insert(id).inserted else { return }

@@ -345,6 +345,18 @@ struct ConversationScreen: View {
         return conversation
     }
 
+    /// The chat whose payment requests this screen polls: a group or a tip DM. A contact DM draws no
+    /// request cards, so it polls nothing.
+    private var requestChatID: ConversationID? {
+        guard let conversationID,
+              let conversation = conversationController.conversation(withID: conversationID)
+        else { return nil }
+        switch conversation.type {
+        case .group, .tipDm: return conversationID
+        case .contactDm: return nil
+        }
+    }
+
     /// The group's roster, or empty for every DM. The transcript names its authors from this, and
     /// their pictures are fetched for it.
     private var groupMembers: [ConversationMember] {
@@ -1106,14 +1118,16 @@ struct ConversationScreen: View {
         }
         // Payment requests change with no event, so poll while the chat is on screen in the
         // foreground. A return to the foreground re-keys the task, which refetches at once.
-        .task(id: PaymentRequestPoll(conversationID: groupConversation?.id, isActive: scenePhase == .active)) {
-            guard let groupID = groupConversation?.id, scenePhase == .active else { return }
+        // A tip DM polls too, and reads its open DM requests by id since its OPEN page doesn't list them.
+        .task(id: PaymentRequestPoll(conversationID: requestChatID, isActive: scenePhase == .active)) {
+            guard let chatID = requestChatID, scenePhase == .active else { return }
             let requests = sessionContainer.paymentRequests
             var retries = 0
             while !Task.isCancelled {
-                await requests.refreshChat(groupID)
+                await requests.refreshChat(chatID)
+                await requests.refreshDmRequests(chatID)
                 // A card still loading after a failed read retries sooner than the poll.
-                if requests.isSettling(groupID) {
+                if requests.isSettling(chatID) {
                     try? await Task.sleep(for: PaymentRequests.retryDelay(attempt: retries))
                     retries += 1
                 } else {
