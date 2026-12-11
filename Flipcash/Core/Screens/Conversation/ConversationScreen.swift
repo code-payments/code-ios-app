@@ -1462,6 +1462,7 @@ struct ConversationScreen: View {
             // A chat left with the menu open comes back to its `$`, not a menu over the transcript.
             moneyMenuAnchor = nil
             barModel.hidesCashButton = false
+            visit.restoreKeyboardAfterMentionInvite = false
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil
             }
@@ -2128,7 +2129,12 @@ struct ConversationScreen: View {
         guard let conversationID, let group = groupConversation else { return }
         let offers = mentionInvites ?? MentionInviteOffers(
             services: SessionMentionInviteServices(container: sessionContainer),
-            ledger: sessionContainer.mentionInviteLedger
+            ledger: sessionContainer.mentionInviteLedger,
+            onWillPresentTray: { [keyboardHandle, visit] in
+                if !visit.restoreKeyboardAfterMentionInvite {
+                    visit.restoreKeyboardAfterMentionInvite = keyboardHandle.isUp
+                }
+            }
         )
         mentionInvites = offers
         let chat = MentionInviteChat(id: conversationID, isGroup: true, canInvite: group.canInvite)
@@ -2148,7 +2154,16 @@ struct ConversationScreen: View {
         mentionInvites?.dismissed()
         if let mint = mentionInviteDeposit {
             mentionInviteDeposit = nil
+            visit.restoreKeyboardAfterMentionInvite = false
             router.push(.currencyInfoForDeposit(mint))
+            return
+        }
+        if mentionInvites?.presented == nil {
+            let shouldRestore = visit.restoreKeyboardAfterMentionInvite
+            visit.restoreKeyboardAfterMentionInvite = false
+            if shouldRestore, UIApplication.shared.applicationState == .active {
+                keyboardHandle.raise()
+            }
         }
     }
 
@@ -2495,6 +2510,8 @@ final class ConversationVisitState {
     var coordinator: ConversationLoadCoordinator?
     var loadedConversationID: ConversationID?
     var restoredDraftID: ConversationID?
+    /// Whether the composer held the keyboard when the current run of mention-invite trays opened.
+    var restoreKeyboardAfterMentionInvite = false
 
     /// The held coordinator, or one built for `id` when none is held; never replaces or commits a held one.
     func firstCoordinator(

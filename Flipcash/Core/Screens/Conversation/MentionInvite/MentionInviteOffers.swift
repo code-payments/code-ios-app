@@ -106,6 +106,7 @@ final class MentionInviteOffers {
     @ObservationIgnored private let services: any MentionInviteServices
     @ObservationIgnored private let ledger: MentionInviteLedger
     @ObservationIgnored private let announce: (String) -> Void
+    @ObservationIgnored private let onWillPresentTray: () -> Void
     @ObservationIgnored private let successHold: Duration
     @ObservationIgnored private let dmTimeout: Duration
 
@@ -114,13 +115,15 @@ final class MentionInviteOffers {
         ledger: MentionInviteLedger,
         successHold: Duration = .milliseconds(500),
         dmTimeout: Duration = .seconds(10),
-        announce: @escaping (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+        announce: @escaping (String) -> Void = { AccessibilityNotification.Announcement($0).post() },
+        onWillPresentTray: @escaping () -> Void = {}
     ) {
         self.services = services
         self.ledger = ledger
         self.successHold = successHold
         self.dmTimeout = dmTimeout
         self.announce = announce
+        self.onWillPresentTray = onWillPresentTray
     }
 
     isolated deinit {
@@ -195,6 +198,7 @@ final class MentionInviteOffers {
         } else if waiting != nil {
             waiting?.append(offer)
         } else {
+            onWillPresentTray()
             presented = Presented(flow: TrayFlow(root: offer))
         }
     }
