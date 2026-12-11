@@ -87,11 +87,19 @@ final class MentionInviteOffers {
         static let tryAgain = "Try Again"
     }
 
-    private(set) var presented: Presented?
+    private(set) var presented: Presented? {
+        didSet { reportOpenTrays() }
+    }
 
     /// Trays queued on a sheet that was dragged away, shown in a new sheet once it's gone; nil when
     /// no sheet is leaving.
-    @ObservationIgnored private var waiting: [MentionInviteOffer]?
+    @ObservationIgnored private var waiting: [MentionInviteOffer]? {
+        didSet { reportOpenTrays() }
+    }
+    /// Passes of ``messageSent(_:in:)`` still working out who to offer.
+    @ObservationIgnored private var passes = 0 {
+        didSet { reportOpenTrays() }
+    }
     /// Counts the times the sender left the chat, so a pass that started before it shows nothing.
     @ObservationIgnored private var visit = 0
 
@@ -115,11 +123,21 @@ final class MentionInviteOffers {
         self.announce = announce
     }
 
+    isolated deinit {
+        ledger.setTraysOpen(false, for: ObjectIdentifier(self))
+    }
+
+    private func reportOpenTrays() {
+        ledger.setTraysOpen(passes > 0 || presented != nil || waiting != nil, for: ObjectIdentifier(self))
+    }
+
     // MARK: - Trigger -
 
     /// Works out who `text`, just sent in `chat`, invites, and shows a tray for each in the order typed.
     func messageSent(_ text: String, in chat: MentionInviteChat) async {
         guard chat.isGroup else { return }
+        passes += 1
+        defer { passes -= 1 }
         let visit = visit
         let mentions = MentionInvite.mentions(in: text, excluding: LinkDetector.shared.webLinks(in: text))
         for mention in mentions {

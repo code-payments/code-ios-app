@@ -92,14 +92,16 @@ final class FirstMessagePushAsk {
 
     /// What a send accepted by the server does: nothing once done or while another send's decision
     /// runs, nothing while the Access Key prompt holds push asks (so the next send asks), otherwise
-    /// the native prompt when the status is undetermined, then marks the ask done. The gate is read
-    /// again after the status lookup. Returns whether the native prompt was requested.
+    /// the native prompt when the status is undetermined, then marks the ask done. After the status
+    /// lookup it waits for `ready`, then reads the gate again. Returns whether the native prompt was
+    /// requested.
     @discardableResult
-    func messageAccepted(allowsPushAsk: () -> Bool) async -> Bool {
+    func messageAccepted(allowsPushAsk: () -> Bool, ready: () async -> Void = {}) async -> Bool {
         guard !isDone, !isInFlight, allowsPushAsk() else { return false }
         isInFlight = true
         defer { isInFlight = false }
         let status = await status()
+        await ready()
         // The backup prompt can become due during the lookup; it wins, and the next send asks.
         guard allowsPushAsk() else { return false }
         defaults.set(true, forKey: Self.doneKey)
