@@ -130,6 +130,66 @@ struct PaymentRequestDmCreateTests {
         #expect(request.kind == .dm)
     }
 
+    // MARK: - Send Request -
+
+    /// Records each create call and answers it with `failure`.
+    @MainActor
+    private final class CreateServer {
+        var keys: [Data] = []
+        var collections: [GroupPaymentRequest.Collection] = []
+        var failure: ErrorCreatePaymentRequest = .transportFailure
+    }
+
+    private func createModel(_ server: CreateServer) throws -> PaymentRequestCreateViewModel {
+        let container = try SessionContainer.makeTest(holdings: [])
+        let store = PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
+            createCollection: { key, _, _, collection in
+                server.keys.append(key)
+                server.collections.append(collection)
+                throw server.failure
+            }
+        )
+        return PaymentRequestCreateViewModel(
+            ratesController: container.ratesController,
+            conversationController: container.conversationController,
+            requests: store,
+            conversationID: .test(2),
+            audience: .counterpart(firstName: "Alice")
+        )
+    }
+
+    @Test("A retry after a failed create reuses the key; an edited amount gets a new key, so it can't return the old amount's request")
+    func idempotencyKeyFollowsAmount() async throws {
+        let server = CreateServer()
+        let model = try createModel(server)
+
+        model.enteredAmount = "10"
+        model.prepareConfirm()
+        #expect(await model.sendCollection() == .failed(PaymentRequestCreateViewModel.networkError))
+        #expect(await model.sendCollection() == .failed(PaymentRequestCreateViewModel.networkError))
+
+        model.enteredAmount = "20"
+        model.prepareConfirm()
+        #expect(await model.sendCollection() == .failed(PaymentRequestCreateViewModel.networkError))
+
+        #expect(server.keys.count == 3)
+        #expect(server.keys[0] == server.keys[1])
+        #expect(server.keys[2] != server.keys[0])
+        #expect(server.collections[2].paymentAmount == .fixed(.init(nativeAmount: 20)))
+    }
+
+    @Test("CHAT_NOT_SUPPORTED shows the generic error")
+    func chatNotSupportedShowsGenericError() async throws {
+        let server = CreateServer()
+        server.failure = .chatNotSupported
+        let model = try createModel(server)
+        model.enteredAmount = "10"
+
+        #expect(await model.sendCollection() == .failed(PaymentRequestCreateViewModel.genericError))
+    }
+
     // MARK: - T10: details -
 
     private func dmRequest(kind: GroupPaymentRequest.Kind = .dm, paidCount: Int = 0) -> GroupPaymentRequest {

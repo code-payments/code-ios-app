@@ -39,6 +39,9 @@ final class PaymentRequestCreateViewModel {
 
     /// One key per confirm: every retry of the same send reuses it, so the server creates one request.
     @ObservationIgnored private var idempotencyKey: Data?
+    /// The amount ``idempotencyKey`` was made for. An edited amount is a different request, so it gets a
+    /// new key: reusing the old one after a failed create could return the old amount's request.
+    @ObservationIgnored private var keyedAmount: FiatAmount?
     /// The request a confirm created, kept so a retry only resends the message.
     @ObservationIgnored private var created: GroupPaymentRequest?
 
@@ -47,10 +50,26 @@ final class PaymentRequestCreateViewModel {
     @ObservationIgnored private let requests: PaymentRequests
     @ObservationIgnored private let amountValidator = AmountValidator()
 
-    init(sessionContainer: SessionContainer, conversationID: ConversationID, audience: PaymentRequestAudience) {
-        self.ratesController = sessionContainer.ratesController
-        self.conversationController = sessionContainer.conversationController
-        self.requests = sessionContainer.paymentRequests
+    convenience init(sessionContainer: SessionContainer, conversationID: ConversationID, audience: PaymentRequestAudience) {
+        self.init(
+            ratesController: sessionContainer.ratesController,
+            conversationController: sessionContainer.conversationController,
+            requests: sessionContainer.paymentRequests,
+            conversationID: conversationID,
+            audience: audience
+        )
+    }
+
+    init(
+        ratesController: RatesController,
+        conversationController: ConversationController,
+        requests: PaymentRequests,
+        conversationID: ConversationID,
+        audience: PaymentRequestAudience
+    ) {
+        self.ratesController = ratesController
+        self.conversationController = conversationController
+        self.requests = requests
         self.conversationID = conversationID
         self.audience = audience
     }
@@ -67,10 +86,12 @@ final class PaymentRequestCreateViewModel {
 
     // MARK: - Send -
 
-    /// Called when the confirm sheet opens; the key it makes lives until a send succeeds.
+    /// Called when the confirm sheet opens; the key it makes lives until a send succeeds or the amount
+    /// changes.
     func prepareConfirm() {
-        if idempotencyKey == nil {
+        if idempotencyKey == nil || keyedAmount != amount {
             idempotencyKey = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })
+            keyedAmount = amount
         }
     }
 
@@ -118,6 +139,7 @@ final class PaymentRequestCreateViewModel {
     /// A finished confirm: the next one, if the flow is reused, is a new request.
     private func finish() {
         idempotencyKey = nil
+        keyedAmount = nil
         created = nil
     }
 
