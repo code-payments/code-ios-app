@@ -1,5 +1,14 @@
 What to test in this build
 
+New in this release — verify each end to end:
+• Search your groups by name, member, or message from a field at the top of the Groups list
+• The Groups and Money titles now scroll away with their content
+• Chats open and close faster
+• Your profile photo on the Money tab has a ring around it, and blue buttons stay white in light mode
+• Group QR codes open full screen and look right in light mode
+• The attach menu stands apart from the chat in light mode
+• The message box clears as soon as you send
+
 Baseline — always verify these core money flows:
 • Claim a Cash Link on an empty account, then buy a currency with the received balance
 • Add money to your balance (Phantom or Coinbase)
