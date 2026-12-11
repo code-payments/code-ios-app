@@ -417,9 +417,15 @@ final class SessionAuthenticator {
             router?.showTab(.chat)
         }
         let firstMessageAsk = FirstMessagePushAsk()
+        let mentionInvites = sessionContainer.mentionInviteLedger
         sessionContainer.conversationController.messageAccepted = { [weak accessKeyBackup, weak pushController] in
             guard let accessKeyBackup else { return }
-            let asked = await firstMessageAsk.messageAccepted { accessKeyBackup.allowsPushAsk }
+            // The send's mention-invite pass starts on the main actor before the status lookup
+            // returns, so the trays it opens are already counted when the ask waits on them.
+            let asked = await firstMessageAsk.messageAccepted(
+                allowsPushAsk: { accessKeyBackup.allowsPushAsk },
+                ready: { await mentionInvites.traysClosed() }
+            )
             if asked {
                 await pushController?.refreshAuthorizationStatus()
             }

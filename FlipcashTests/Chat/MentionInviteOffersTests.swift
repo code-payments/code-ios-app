@@ -363,6 +363,54 @@ struct MentionInviteOffersTests {
         #expect(await h.send("@bob again") == nil)
     }
 
+    @Test("A chat's trays count as open until the last one closes")
+    func traysOpenUntilLastCloses() async throws {
+        let h = Harness()
+        let first = try #require(await h.send("@bob and @carol"))
+        let wait = TraysClosedProbe(h.ledger)
+
+        h.offers.finish(first)
+        await wait.settle()
+        #expect(!wait.isClosed)
+
+        h.offers.finish(try #require(h.current))
+        await wait.closed()
+    }
+
+    @Test("A dragged sheet's trays count as open until the sheet has gone")
+    func traysOpenUntilDraggedSheetGoes() async throws {
+        let h = Harness()
+        try #require(await h.send("@bob"))
+        let wait = TraysClosedProbe(h.ledger)
+
+        h.offers.dragged()
+        await wait.settle()
+        #expect(!wait.isClosed)
+
+        h.offers.dismissed()
+        await wait.closed()
+    }
+
+    @Test("A message that offers no tray leaves no trays open")
+    func noTrayLeavesNoneOpen() async {
+        let h = Harness()
+        h.services.members[bob] = .confirmed
+        await h.send("@bob")
+        await h.ledger.traysClosed()
+    }
+
+    @Test("Trays left showing when the chat goes away stop counting as open")
+    func traysClosedWhenOffersGo() async throws {
+        let ledger = MentionInviteLedger()
+        var offers: MentionInviteOffers? = MentionInviteOffers(services: FakeServices(), ledger: ledger, successHold: .zero, dmTimeout: .zero, announce: { _ in })
+        await offers?.messageSent("@bob", in: groupChat)
+        try #require(offers?.presented != nil)
+        let wait = TraysClosedProbe(ledger)
+
+        offers = nil
+        await wait.closed()
+    }
+
     @Test("A mention resolved between a drag-down and the sheet going waits for the next sheet")
     func mentionDuringDragDown() async throws {
         let h = Harness()
@@ -669,5 +717,57 @@ struct MentionInviteLedgerTests {
         ledger.markPrompted(key)
         ledger.withdraw(key)
         #expect(ledger.reserve(key))
+    }
+
+    @Test("Waiting for trays to close returns at once when none are open")
+    func traysClosedWhenNoneOpen() async {
+        let ledger = MentionInviteLedger()
+        await ledger.traysClosed()
+    }
+
+    @Test("Waiting for trays to close lasts until every chat's trays close")
+    func traysClosedWaitsForEveryChat() async {
+        let ledger = MentionInviteLedger()
+        let owners = (Owner(), Owner())
+        let first = ObjectIdentifier(owners.0), second = ObjectIdentifier(owners.1)
+        ledger.setTraysOpen(true, for: first)
+        ledger.setTraysOpen(true, for: second)
+        let wait = TraysClosedProbe(ledger)
+
+        await wait.settle()
+        #expect(!wait.isClosed)
+        ledger.setTraysOpen(false, for: first)
+        await wait.settle()
+        #expect(!wait.isClosed)
+        ledger.setTraysOpen(false, for: second)
+        await wait.closed()
+        withExtendedLifetime(owners) {}
+    }
+
+    private final class Owner {}
+}
+
+/// Waits on ``MentionInviteLedger/traysClosed()`` in the background, so a test can check it hasn't returned.
+@MainActor
+private final class TraysClosedProbe {
+    private(set) var isClosed = false
+    private var task: Task<Void, Never>?
+
+    init(_ ledger: MentionInviteLedger) {
+        task = Task { [weak self] in
+            await ledger.traysClosed()
+            self?.isClosed = true
+        }
+    }
+
+    /// Gives the waiter turns to return if it's going to.
+    func settle() async {
+        for _ in 0..<10 { await Task.yield() }
+    }
+
+    /// Returns once the wait has.
+    func closed() async {
+        await task?.value
+        #expect(isClosed)
     }
 }
