@@ -647,6 +647,27 @@ struct MentionInvitePaidTests {
         h.services.dms[bob] = bobDM
         #expect(await h.send("@bob", in: otherChat)?.route == .existing(bobDM))
     }
+
+    @Test("onWillPresentTray fires before the first tray opens and not when enqueueing onto it")
+    func willPresentTrayFiresOnceBeforeFirstSheet() async {
+        let services = FakeServices()
+        services.dms[bob] = bobDM
+        services.dms[carol] = carolDM
+        let ledger = MentionInviteLedger()
+        var willPresentStates: [Bool] = []
+        var offers: MentionInviteOffers!
+        offers = MentionInviteOffers(
+            services: services,
+            ledger: ledger,
+            onWillPresentTray: { willPresentStates.append(offers.presented == nil) }
+        )
+
+        await offers.messageSent("hey @bob and @carol", in: groupChat)
+
+        #expect(willPresentStates == [true])
+        #expect(offers.presented?.flow.current.typedName == "bob")
+        #expect(offers.presented?.flow.upcoming.map(\.typedName) == ["carol"])
+    }
 }
 
 // MARK: - Payment result -
