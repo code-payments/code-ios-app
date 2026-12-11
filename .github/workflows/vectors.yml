@@ -15,7 +15,7 @@ name: Cross-platform vector gate
 #                                  shards (fitting inside GitHub's 5-runner macOS
 #                                  cap alongside Large text and Vectors). Skipped
 #                                  when no app/test input changed. Quarantined
-#                                  tests run non-blockingly at the end of shard 1.
+#                                  tests run non-blockingly at the end of shard 3.
 
 on:
   pull_request:
@@ -399,10 +399,11 @@ jobs:
             ${skips[@]+"${skips[@]}"} \
             -resultBundlePath "${{ runner.temp }}/AppTests-shard-${{ matrix.shard }}.xcresult"
 
-      # Run the 2 quarantined tests (~15s) on shard 1's already-booted simulator
-      # rather than burning a dedicated macos-15 runner slot. Non-blocking.
+      # Run the 2 quarantined tests on shard 3's already-booted simulator (the
+      # lightest shard, since shard 1 also runs FlipcashCoreTests) rather than
+      # burning a dedicated macos-15 runner slot. Non-blocking.
       - name: Run quarantined tests (non-blocking)
-        if: matrix.shard == 1 && !cancelled()
+        if: matrix.shard == 3 && !cancelled()
         continue-on-error: true
         run: |
           only=()
