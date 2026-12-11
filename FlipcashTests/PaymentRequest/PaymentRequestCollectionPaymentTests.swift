@@ -29,7 +29,7 @@ struct PaymentRequestCollectionPaymentTests {
         }
     }
 
-    private func collection(amount: Double, status: GroupPaymentRequest.Status = .open) -> GroupPaymentRequest {
+    private func collection(amount: Double, status: GroupPaymentRequest.Status = .open, kind: GroupPaymentRequest.Kind = .groupChat) -> GroupPaymentRequest {
         GroupPaymentRequest(
             id: requestID,
             creator: UUID(),
@@ -37,6 +37,7 @@ struct PaymentRequestCollectionPaymentTests {
             status: status,
             closedAt: nil,
             version: 1,
+            kind: kind,
             chatID: chat,
             split: nil,
             collection: .init(text: nil, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: amount))),
@@ -44,8 +45,8 @@ struct PaymentRequestCollectionPaymentTests {
         )
     }
 
-    private func store(_ server: Server, amount: Double, viewer: UserID) -> PaymentRequests {
-        let request = collection(amount: amount)
+    private func store(_ server: Server, amount: Double, viewer: UserID, kind: GroupPaymentRequest.Kind = .groupChat) -> PaymentRequests {
+        let request = collection(amount: amount, kind: kind)
         return PaymentRequests(
             getChatPage: { _, _, _ in [] },
             getRequest: { _ in
@@ -67,11 +68,12 @@ struct PaymentRequestCollectionPaymentTests {
     private func payment(
         _ server: Server,
         amount: Double,
+        kind: GroupPaymentRequest.Kind = .groupChat,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout
     ) async throws -> (PaymentRequestPayment, PaymentRequests, FakeRequestPayer, SessionContainer) {
         let container = try await SendAmountViewModelTests.makeReadyToSendContainer()
         container.ratesController.selectToken(.usdf, source: .user)
-        let requests = store(server, amount: amount, viewer: container.session.userID)
+        let requests = store(server, amount: amount, viewer: container.session.userID, kind: kind)
         try await requests.refreshDetails(requestID)
         let payer = FakeRequestPayer()
         let payment = PaymentRequestPayment(
@@ -100,6 +102,21 @@ struct PaymentRequestCollectionPaymentTests {
         #expect(sent.intentID == (try PublicKey(intentID)))
         #expect(sent.paymentRequestID == requestID)
         #expect(sent.chatID == chat)
+    }
+
+    @Test("T11: a DM request pays as a requested payment under the DM's chat id and the request's id")
+    func submit_dmRequest_paysUnderDmChat() async throws {
+        let server = Server(intentResult: .success(intentID))
+        let (payment, _, payer, _) = try await payment(server, amount: 1, kind: .dm)
+
+        #expect(await payment.prepare() == .ready)
+        #expect(await payment.submit() == .success)
+
+        let sent = try #require(payer.payments.first)
+        #expect(payer.payments.count == 1)
+        #expect(sent.chatID == chat)
+        #expect(sent.paymentRequestID == requestID)
+        #expect(sent.intentID == (try PublicKey(intentID)))
     }
 
     @Test("NOT_OPEN shows Request Closed and opens no sheet")

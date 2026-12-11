@@ -34,7 +34,8 @@ final class EncryptedChatClient: Sendable {
         self.keyring = keyring
     }
 
-    private func remember(_ conversation: Conversation) {
+    /// Holds `conversation` as the server's current copy; tests seed a chat this way instead of a `GetChat`.
+    func remember(_ conversation: Conversation) {
         conversations.withLock { $0[conversation.id] = conversation }
     }
 
