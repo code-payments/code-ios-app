@@ -176,6 +176,10 @@ def main():
         help="Reserve weight on a 1-based shard (format: SHARD=SECONDS, e.g. 1=18 for FlipcashCoreTests)",
     )
     parser.add_argument("--output", help="Write newline-delimited Target/Suite IDs to this file")
+    parser.add_argument(
+        "--output-dir",
+        help="Write all shards (shard-1.txt .. shard-N.txt) into this directory in a single pass",
+    )
     parser.add_argument("--verify", action="store_true", help="Verify complete, disjoint partition")
     args = parser.parse_args()
 
@@ -203,6 +207,20 @@ def main():
         if missing:
             sys.exit(f"error: missing suites from partition: {sorted(missing)[:5]}")
         print(f"Verified complete disjoint partition: {len(seen)} suites, {sum(counts)} records across {args.total_shards} shards.")
+        return
+
+    if args.output_dir:
+        os.makedirs(args.output_dir, exist_ok=True)
+        for idx, bucket in enumerate(buckets):
+            identifiers = [f"{args.target}/{name}" for name in bucket]
+            out_path = os.path.join(args.output_dir, f"shard-{idx + 1}.txt")
+            with open(out_path, "w") as f:
+                f.write("\n".join(identifiers) + "\n")
+            print(
+                f"Shard {idx + 1}/{args.total_shards}: {len(identifiers):3d} suites, "
+                f"{counts[idx]:4d} records, est_weight={loads[idx]:5.1f}s -> {out_path}",
+                file=sys.stderr,
+            )
         return
 
     if args.shard is None or not (1 <= args.shard <= args.total_shards):

@@ -15,7 +15,7 @@
 #   failure from tripling shard wall-clock time.
 #
 # Usage:
-#   Scripts/ci-pack-products.sh pack <products-dir> <output-tar-zst> [--include-ui-tests]
+#   Scripts/ci-pack-products.sh pack <products-dir> <output-tar-zst> [--include-ui-tests] [--shards-dir <dir>]
 #   Scripts/ci-pack-products.sh unpack <input-tar-zst> <products-dir> [--keep-retries] [--keep-checkers]
 #   Scripts/ci-pack-products.sh sanitize <products-dir> [--keep-retries] [--keep-checkers]
 
@@ -103,20 +103,43 @@ case "$cmd" in
         out_archive="${2:?missing output-tar-zst}"
         shift 2
         include_ui=0
+        shards_dir=""
         while [[ $# -gt 0 ]]; do
             case "$1" in
                 --include-ui-tests) include_ui=1; shift ;;
+                --shards-dir) shards_dir="${2:?missing shards-dir}"; shift 2 ;;
                 *) echo "error: unknown flag $1" >&2; exit 2 ;;
             esac
         done
 
         mkdir -p "$(dirname "$out_archive")"
         items=()
+        staged_shards=0
+        cleanup_shards() {
+            if [[ "$staged_shards" -eq 1 ]]; then
+                rm -rf "$products_dir/.ci-shards"
+            fi
+        }
+        trap cleanup_shards EXIT
+
+        if [[ -n "$shards_dir" ]]; then
+            if [[ ! -d "$shards_dir" ]]; then
+                echo "error: shards directory not found: $shards_dir" >&2
+                exit 1
+            fi
+            rm -rf "$products_dir/.ci-shards"
+            cp -R "$shards_dir" "$products_dir/.ci-shards"
+            staged_shards=1
+            items+=(".ci-shards")
+        fi
+
         shopt -s nullglob
+        xctestrun_count=0
         for f in "$products_dir"/*.xctestrun; do
             items+=("$(basename "$f")")
+            xctestrun_count=$((xctestrun_count + 1))
         done
-        if [[ "${#items[@]}" -eq 0 ]]; then
+        if [[ "$xctestrun_count" -eq 0 ]]; then
             echo "error: no .xctestrun files found in $products_dir" >&2
             exit 1
         fi

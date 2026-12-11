@@ -11,10 +11,11 @@ name: Cross-platform vector gate
 #                                  check of the CodeScanner package.
 #                                  Skipped when no file they build from changed.
 #   "Flipcash build and tests"  -- builds Flipcash once, then runs FlipcashTests
-#                                  and FlipcashCoreTests across 4 balanced parallel
-#                                  shards. Skipped when no app/test input changed.
-#                                  Quarantined and UI smoke tests run in parallel
-#                                  without blocking or extending the critical path.
+#                                  and FlipcashCoreTests across 3 balanced parallel
+#                                  shards (fitting inside GitHub's 5-runner macOS
+#                                  cap alongside Large text and Vectors). Skipped
+#                                  when no app/test input changed. Quarantined
+#                                  tests run non-blockingly at the end of shard 1.
 
 on:
   pull_request:
@@ -23,6 +24,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
   workflow_dispatch:
 
 # Only PR runs are superseded by a newer push. A push to main that cancelled its
@@ -273,14 +275,24 @@ jobs:
             exit 1
           fi
 
-      - name: Pack test products
+      - name: Compute balanced shards and pack test products
         run: |
-          pack_args=()
+          set -euo pipefail
+          PRODUCTS="$GITHUB_WORKSPACE/.derived/app/Build/Products"
+          BIN="$PRODUCTS/Debug-iphonesimulator/Flipcash.app/PlugIns/FlipcashTests.xctest/FlipcashTests"
+          ./Scripts/ci-shard-tests.py \
+            --binary "$BIN" \
+            --target FlipcashTests \
+            --total-shards 3 \
+            --extra-load 1=18 \
+            --output-dir "$RUNNER_TEMP/shards"
+
+          pack_args=(--shards-dir "$RUNNER_TEMP/shards")
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             pack_args+=(--include-ui-tests)
           fi
           ./Scripts/ci-pack-products.sh pack \
-            "$GITHUB_WORKSPACE/.derived/app/Build/Products" \
+            "$PRODUCTS" \
             "$RUNNER_TEMP/app-products.tar.zst" \
             ${pack_args[@]+"${pack_args[@]}"}
 
@@ -316,7 +328,7 @@ jobs:
 
   # -------------------------------------------------------- parallel tests --
   app-test:
-    name: Flipcash tests (${{ matrix.shard }}/4)
+    name: Flipcash tests (${{ matrix.shard }}/3)
     needs: [changes, app-build]
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
@@ -324,30 +336,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
         run: ./Scripts/ci-env.sh
 
-      # Kick off async simulator boot BEFORE downloading/unpacking test products
-      # so download + zstd extract + binary sharding overlap completely with boot.
-      - name: Pick and start booting simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
-
+      # Download and unpack BEFORE booting the simulator: a booting iOS
+      # simulator saturates all 3 vCPUs on macos-15 and slows download+unpack
+      # by 3-4x if overlapped. Sequential download (~15s) + unpack (~5s) +
+      # uncontended boot (~85s) is ~3 minutes faster than overlapping them.
       - name: Download test products
         uses: actions/download-artifact@v4
         with:
           name: app-products
           path: ${{ runner.temp }}
 
-      - name: Unpack products and compute shard
+      - name: Unpack products
         id: prep
         run: |
           set -euo pipefail
@@ -362,26 +368,24 @@ jobs:
             exit 1
           fi
           echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+          echo "shard_file=$PRODUCTS/.ci-shards/shard-${{ matrix.shard }}.txt" >> "$GITHUB_OUTPUT"
 
-          BIN="$PRODUCTS/Debug-iphonesimulator/Flipcash.app/PlugIns/FlipcashTests.xctest/FlipcashTests"
-          ./Scripts/ci-shard-tests.py \
-            --binary "$BIN" \
-            --target FlipcashTests \
-            --shard "${{ matrix.shard }}" \
-            --total-shards 4 \
-            --extra-load 1=18 \
-            --output "$RUNNER_TEMP/shard.txt"
+      - name: Pick and boot simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
 
-      - name: Wait for simulator boot
-        run: xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
-
-      - name: Run shard ${{ matrix.shard }}/4
+      - name: Run shard ${{ matrix.shard }}/3
         run: |
           set -euo pipefail
           only=()
           while IFS= read -r id; do
             [ -n "$id" ] && only+=(-only-testing:"$id")
-          done < "$RUNNER_TEMP/shard.txt"
+          done < "${{ steps.prep.outputs.shard_file }}"
           if [ "${{ matrix.shard }}" = "1" ]; then
             only+=(-only-testing:FlipcashCoreTests)
           fi
@@ -396,6 +400,20 @@ jobs:
             ${skips[@]+"${skips[@]}"} \
             -resultBundlePath "${{ runner.temp }}/AppTests-shard-${{ matrix.shard }}.xcresult"
 
+      # Run the 2 quarantined tests (~15s) on shard 1's already-booted simulator
+      # rather than burning a dedicated macos-15 runner slot. Non-blocking.
+      - name: Run quarantined tests (non-blocking)
+        if: matrix.shard == 1 && !cancelled()
+        continue-on-error: true
+        run: |
+          only=()
+          for test in $QUARANTINED; do only+=(-only-testing:"$test"); done
+          xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
+            -parallel-testing-enabled NO \
+            ${only[@]+"${only[@]}"} \
+            -resultBundlePath "${{ runner.temp }}/Quarantined.xcresult"
+
       - name: Upload failure result bundle
         if: failure()
         uses: actions/upload-artifact@v4
@@ -406,65 +424,6 @@ jobs:
           retention-days: 7
 
   # ----------------------------------------------- non-blocking side tests --
-  app-quarantined:
-    name: Quarantined app tests
-    needs: [changes, app-build]
-    if: needs.changes.outputs.app == 'true'
-    runs-on: macos-15
-    continue-on-error: true
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: Scripts
-      - name: Select Xcode
-        run: ./Scripts/ci-env.sh
-      - name: Pick and start booting simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
-      - name: Download test products
-        uses: actions/download-artifact@v4
-        with:
-          name: app-products
-          path: ${{ runner.temp }}
-      - name: Unpack products
-        id: prep
-        run: |
-          set -euo pipefail
-          PRODUCTS="$RUNNER_TEMP/products"
-          ./Scripts/ci-pack-products.sh unpack "$RUNNER_TEMP/app-products.tar.zst" "$PRODUCTS"
-          rm -f "$RUNNER_TEMP/app-products.tar.zst"
-          shopt -s nullglob
-          runs=("$PRODUCTS"/Flipcash_AllTargets_*.xctestrun)
-          if [ "${#runs[@]}" -ne 1 ]; then
-            echo "::error::Expected one Flipcash_AllTargets .xctestrun in $PRODUCTS, found ${#runs[@]}"
-            exit 1
-          fi
-          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
-      - name: Wait for simulator boot
-        run: xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
-      - name: Run quarantined tests
-        run: |
-          only=()
-          for test in $QUARANTINED; do only+=(-only-testing:"$test"); done
-          xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
-            -parallel-testing-enabled NO \
-            ${only[@]+"${only[@]}"} \
-            -resultBundlePath "${{ runner.temp }}/Quarantined.xcresult"
-      - name: Upload failure result bundle
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-xcresult-quarantined
-          path: ${{ runner.temp }}/Quarantined.xcresult
-          if-no-files-found: ignore
-          retention-days: 7
-
   app-ui-smoke:
     name: UI smoke tests
     needs: [changes, app-build]
@@ -478,13 +437,6 @@ jobs:
           sparse-checkout: Scripts
       - name: Select Xcode
         run: ./Scripts/ci-env.sh
-      - name: Pick and start booting simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
       - name: Download test products
         uses: actions/download-artifact@v4
         with:
@@ -504,8 +456,14 @@ jobs:
             exit 1
           fi
           echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
-      - name: Wait for simulator boot
-        run: xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+      - name: Pick and boot simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
       - name: Run UI smoke tests
         run: |
           xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \

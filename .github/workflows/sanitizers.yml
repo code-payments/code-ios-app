@@ -6,7 +6,7 @@ name: Thread Sanitizer
 # compile + run at release time.
 #
 # Builds Variant-TSan once with shared `.spm` + image-pinned `.derived/tsan`,
-# then fans out across 4 balanced parallel test shards.
+# then fans out across 3 balanced parallel test shards.
 
 on:
   push:
@@ -129,11 +129,25 @@ jobs:
             exit 1
           fi
 
-      - name: Pack TSan test products
+      - name: Compute balanced shards and pack TSan test products
         run: |
+          set -euo pipefail
+          PRODUCTS="$GITHUB_WORKSPACE/.derived/tsan/Build/Products"
+          BIN="$PRODUCTS/Variant-TSan/Debug-iphonesimulator/Flipcash.app/PlugIns/FlipcashTests.xctest/FlipcashTests"
+          if [ ! -f "$BIN" ]; then
+            BIN="$PRODUCTS/Debug-iphonesimulator/Flipcash.app/PlugIns/FlipcashTests.xctest/FlipcashTests"
+          fi
+          ./Scripts/ci-shard-tests.py \
+            --binary "$BIN" \
+            --target FlipcashTests \
+            --total-shards 3 \
+            --extra-load 1=21 \
+            --output-dir "$RUNNER_TEMP/shards"
+
           ./Scripts/ci-pack-products.sh pack \
-            "$GITHUB_WORKSPACE/.derived/tsan/Build/Products" \
-            "$RUNNER_TEMP/tsan-products.tar.zst"
+            "$PRODUCTS" \
+            "$RUNNER_TEMP/tsan-products.tar.zst" \
+            --shards-dir "$RUNNER_TEMP/shards"
 
       - name: Upload TSan test products
         uses: actions/upload-artifact@v4
@@ -144,27 +158,27 @@ jobs:
           retention-days: 1
 
       - name: Save shared SwiftPM packages
-        if: steps.spm.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        if: steps.spm.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         uses: actions/cache/save@v4
         with:
           path: .spm
           key: ${{ steps.key.outputs.spm }}
 
       - name: Record source mtimes and prune TSan DerivedData
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request'
         run: |
           python3 Scripts/source-mtimes.py save .derived/tsan/source-mtimes.json
           ./Scripts/ci-prune-derived-data.sh --strip-xctestrun .derived/tsan
 
       - name: Save TSan DerivedData
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request'
         uses: actions/cache/save@v4
         with:
           path: .derived/tsan
           key: ${{ steps.key.outputs.dd }}-${{ github.sha }}
 
   tsan-test:
-    name: Sanitizers TSan (${{ matrix.shard }}/4)
+    name: Sanitizers TSan (${{ matrix.shard }}/3)
     needs: [changes, tsan-build]
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
@@ -172,20 +186,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
       - name: Select Xcode
         run: ./Scripts/ci-env.sh
-
-      - name: Pick and start booting simulator
-        id: sim
-        run: |
-          set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
-          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
 
       - name: Download TSan test products
         uses: actions/download-artifact@v4
@@ -193,7 +199,7 @@ jobs:
           name: tsan-products
           path: ${{ runner.temp }}
 
-      - name: Unpack products and compute shard
+      - name: Unpack products
         id: prep
         run: |
           set -euo pipefail
@@ -208,23 +214,18 @@ jobs:
             exit 1
           fi
           echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+          echo "shard_file=$PRODUCTS/.ci-shards/shard-${{ matrix.shard }}.txt" >> "$GITHUB_OUTPUT"
 
-          BIN="$PRODUCTS/Variant-TSan/Debug-iphonesimulator/Flipcash.app/PlugIns/FlipcashTests.xctest/FlipcashTests"
-          if [ ! -f "$BIN" ]; then
-            BIN="$PRODUCTS/Debug-iphonesimulator/Flipcash.app/PlugIns/FlipcashTests.xctest/FlipcashTests"
-          fi
-          ./Scripts/ci-shard-tests.py \
-            --binary "$BIN" \
-            --target FlipcashTests \
-            --shard "${{ matrix.shard }}" \
-            --total-shards 4 \
-            --extra-load 1=21 \
-            --output "$RUNNER_TEMP/shard.txt"
+      - name: Pick and boot simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x['name'].startswith('iPhone')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
 
-      - name: Wait for simulator boot
-        run: xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
-
-      - name: Run Sanitizers shard ${{ matrix.shard }}/4
+      - name: Run Sanitizers shard ${{ matrix.shard }}/3
         env:
           TEST_RUNNER_TSAN_OPTIONS: "log_path=${{ runner.temp }}/tsan"
         run: |
@@ -232,7 +233,7 @@ jobs:
           only=()
           while IFS= read -r id; do
             [ -n "$id" ] && only+=(-only-testing:"$id")
-          done < "$RUNNER_TEMP/shard.txt"
+          done < "${{ steps.prep.outputs.shard_file }}"
           if [ "${{ matrix.shard }}" = "1" ]; then
             only+=(-only-testing:FlipcashCoreTests)
           fi
@@ -262,7 +263,7 @@ jobs:
           failed=$(grep -c ' failed on ' "${{ runner.temp }}/sanitizers-shard-${{ matrix.shard }}.log" || true)
           swift_issues=$(grep -c 'recorded an issue' "${{ runner.temp }}/sanitizers-shard-${{ matrix.shard }}.log" || true)
 
-          echo "TSan shard ${{ matrix.shard }}/4 summary: exit=$rc races_log=$races_log races_files=$races_files failed=$failed swift_testing_issues=$swift_issues"
+          echo "TSan shard ${{ matrix.shard }}/3 summary: exit=$rc races_log=$races_log races_files=$races_files failed=$failed swift_testing_issues=$swift_issues"
           if [ "$rc" -ne 0 ] || [ "$races_log" -gt 0 ] || [ "$races_files" -gt 0 ]; then
             exit 1
           fi
