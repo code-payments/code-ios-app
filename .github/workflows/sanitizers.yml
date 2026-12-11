@@ -114,7 +114,7 @@ jobs:
             -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/.spm" \
             -skipMacroValidation \
             -skipPackagePluginValidation \
-            "${extra_flags[@]}" \
+            ${extra_flags[@]+"${extra_flags[@]}"} \
             -quiet \
             COMPILER_INDEX_STORE_ENABLE=NO \
             ENABLE_PREVIEWS=NO \
@@ -244,8 +244,8 @@ jobs:
           xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
             -parallel-testing-enabled NO \
-            "${only[@]}" \
-            "${skips[@]}" \
+            ${only[@]+"${only[@]}"} \
+            ${skips[@]+"${skips[@]}"} \
             -resultBundlePath "${{ runner.temp }}/Sanitizers-shard-${{ matrix.shard }}.xcresult" \
             2>&1 | tee "${{ runner.temp }}/sanitizers-shard-${{ matrix.shard }}.log"
           rc=${PIPESTATUS[0]}
@@ -255,7 +255,7 @@ jobs:
           shopt -s nullglob
           tsan_files=("${{ runner.temp }}"/tsan.*)
           races_files=0
-          for f in "${tsan_files[@]}"; do
+          for f in ${tsan_files[@]+"${tsan_files[@]}"}; do
             c=$(grep -c 'WARNING: ThreadSanitizer: data race' "$f" || true)
             races_files=$((races_files + c))
           done

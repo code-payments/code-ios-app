@@ -142,7 +142,7 @@ jobs:
             -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/.spm" \
             -skipMacroValidation \
             -skipPackagePluginValidation \
-            "${extra_flags[@]}" \
+            ${extra_flags[@]+"${extra_flags[@]}"} \
             -quiet \
             COMPILER_INDEX_STORE_ENABLE=NO \
             ENABLE_PREVIEWS=NO \

@@ -258,7 +258,7 @@ jobs:
             -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/.spm" \
             -skipMacroValidation \
             -skipPackagePluginValidation \
-            "${extra_flags[@]}" \
+            ${extra_flags[@]+"${extra_flags[@]}"} \
             -quiet \
             COMPILER_INDEX_STORE_ENABLE=NO \
             ENABLE_PREVIEWS=NO \
@@ -282,7 +282,7 @@ jobs:
           ./Scripts/ci-pack-products.sh pack \
             "$GITHUB_WORKSPACE/.derived/app/Build/Products" \
             "$RUNNER_TEMP/app-products.tar.zst" \
-            "${pack_args[@]}"
+            ${pack_args[@]+"${pack_args[@]}"}
 
       # compression-level: 0 streams our already zstd-compressed tarball directly
       # without wasting CPU re-zipping it, and stays out of the 10 GB cache pool.
@@ -392,8 +392,8 @@ jobs:
           xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
             -parallel-testing-enabled NO \
-            "${only[@]}" \
-            "${skips[@]}" \
+            ${only[@]+"${only[@]}"} \
+            ${skips[@]+"${skips[@]}"} \
             -resultBundlePath "${{ runner.temp }}/AppTests-shard-${{ matrix.shard }}.xcresult"
 
       - name: Upload failure result bundle
@@ -454,7 +454,7 @@ jobs:
           xcodebuild test-without-building -xctestrun "${{ steps.prep.outputs.xctestrun }}" \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=arm64" \
             -parallel-testing-enabled NO \
-            "${only[@]}" \
+            ${only[@]+"${only[@]}"} \
             -resultBundlePath "${{ runner.temp }}/Quarantined.xcresult"
       - name: Upload failure result bundle
         if: failure()
