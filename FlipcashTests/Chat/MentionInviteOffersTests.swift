@@ -150,15 +150,20 @@ private struct Harness {
         var lines: [String] = []
     }
 
-    init() {
+    init(
+        presentation: MentionInviteOffers.Presentation = .tray,
+        onWillPresentTray: @escaping () -> Void = {}
+    ) {
         let recorder = Announcements()
         self.recorder = recorder
         offers = MentionInviteOffers(
             services: services,
             ledger: ledger,
+            presentation: presentation,
             successHold: .zero,
             dmTimeout: .zero,
-            announce: { recorder.lines.append($0) }
+            announce: { recorder.lines.append($0) },
+            onWillPresentTray: onWillPresentTray
         )
     }
 
@@ -790,5 +795,138 @@ private final class TraysClosedProbe {
     func closed() async {
         await task?.value
         #expect(isClosed)
+    }
+}
+
+// MARK: - Strip presentation -
+
+@MainActor
+@Suite("Mention invite strip")
+struct MentionInviteStripOffersTests {
+
+    @Test("Strip mode docks offers without opening a modal tray or firing onWillPresentTray")
+    func docksWithoutOpeningTray() async throws {
+        var willPresentCount = 0
+        let h = Harness(presentation: .strip, onWillPresentTray: { willPresentCount += 1 })
+        h.services.dms[bob] = bobDM
+
+        await h.offers.messageSent("hey @bob", in: groupChat)
+
+        let offer = try #require(h.offers.activeOffer)
+        #expect(offer.typedName == "bob")
+        #expect(h.offers.presented == nil)
+        #expect(willPresentCount == 0)
+    }
+
+    @Test("Strip mode sends free invite inline and advances to the next queued mention")
+    func sendFreeAdvancesStripQueue() async throws {
+        let h = Harness(presentation: .strip)
+        h.services.dms[bob] = bobDM
+        h.services.dms[carol] = carolDM
+
+        await h.offers.messageSent("@bob @carol", in: groupChat)
+
+        let first = try #require(h.offers.activeOffer)
+        #expect(first.typedName == "bob")
+        #expect(h.offers.presented == nil)
+
+        await h.offers.sendFree(first)
+
+        #expect(h.services.posts.map(\.to) == [bobDM])
+        let second = try #require(h.offers.activeOffer)
+        #expect(second.typedName == "carol")
+        #expect(h.offers.presented == nil)
+
+        h.offers.finish(second)
+        #expect(h.offers.activeOffer == nil)
+
+        // Both were shown, so neither is re-offered in the same group.
+        await h.offers.messageSent("@bob @carol", in: groupChat)
+        #expect(h.offers.activeOffer == nil)
+    }
+
+    @Test("Strip mode opens modal tray only on openTray and advances strip on finish or drag")
+    func paidOpenTrayAndAdvance() async throws {
+        var willPresentCount = 0
+        let h = Harness(presentation: .strip, onWillPresentTray: { willPresentCount += 1 })
+        h.services.dms[carol] = carolDM
+
+        await h.offers.messageSent("@bob @carol", in: groupChat)
+
+        let first = try #require(h.offers.activeOffer)
+        #expect(first.route == .paidStart)
+        #expect(h.offers.presented == nil)
+        #expect(willPresentCount == 0)
+
+        h.offers.openTray(for: first)
+        #expect(willPresentCount == 1)
+        #expect(h.offers.presented?.flow.current === first)
+
+        // Dragging away the paid sheet closes it and returns the next person to the strip.
+        h.offers.dragged()
+        #expect(h.offers.presented == nil)
+        #expect(h.offers.activeOffer?.typedName == "carol")
+
+        h.offers.dismissed()
+        #expect(h.offers.presented == nil)
+        #expect(h.offers.activeOffer?.typedName == "carol")
+    }
+
+    @Test("Strip mode paid finish closes sheet and advances activeOffer")
+    func paidFinishAdvancesStrip() async throws {
+        let h = Harness(presentation: .strip)
+        h.services.dmOpenedByPayment[bob] = bobDM
+        h.services.dms[carol] = carolDM
+
+        await h.offers.messageSent("@bob @carol", in: groupChat)
+        let first = try #require(h.offers.activeOffer)
+
+        h.offers.openTray(for: first)
+        try await h.offers.sendPaid(first)
+        h.offers.finish(first)
+
+        #expect(h.offers.presented == nil)
+        #expect(h.offers.activeOffer?.typedName == "carol")
+    }
+
+    @Test("Strip mode leave withdraws unshown queued offers so a later mention offers them again")
+    func leaveWithdrawsQueuedStripOffers() async throws {
+        let h = Harness(presentation: .strip)
+        h.services.dms[carol] = carolDM
+
+        await h.offers.messageSent("@bob @carol", in: groupChat)
+        let first = try #require(h.offers.activeOffer)
+        h.offers.openTray(for: first)
+        h.offers.leave()
+
+        #expect(h.offers.activeOffer == nil)
+        #expect(h.offers.presented == nil)
+
+        // Carol never saw a strip, so mentioning her again offers her; Bob already did.
+        await h.offers.messageSent("@bob @carol", in: groupChat)
+        #expect(h.offers.activeOffer?.typedName == "carol")
+    }
+
+    @Test("Passive docked strip does not block traysClosed, while open paid sheet does")
+    func traysClosedRespectsPaidModalOnly() async throws {
+        let h = Harness(presentation: .strip)
+        await h.offers.messageSent("@bob", in: groupChat)
+        let offer = try #require(h.offers.activeOffer)
+
+        // Docked strip alone does not hold traysClosed().
+        await h.ledger.traysClosed()
+
+        // Opening the paid sheet holds traysClosed() until dismissed.
+        h.offers.openTray(for: offer)
+        let wait = TraysClosedProbe(h.ledger)
+        await wait.settle()
+        #expect(!wait.isClosed)
+
+        h.offers.dragged()
+        await wait.settle()
+        #expect(!wait.isClosed)
+
+        h.offers.dismissed()
+        await wait.closed()
     }
 }

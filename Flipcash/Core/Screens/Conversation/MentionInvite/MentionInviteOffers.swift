@@ -77,7 +77,14 @@ final class MentionInviteOffers {
         let flow: TrayFlow<MentionInviteOffer>
     }
 
-    /// Copy the trays read aloud and show.
+    /// How offers surface: docked in the composer strip (opening the modal tray only when a paid
+    /// offer is tapped), or directly as a modal tray sheet.
+    enum Presentation {
+        case strip
+        case tray
+    }
+
+    /// Copy the trays and strip read aloud and show.
     enum Copy {
         static let sending = "Sending invite."
         static let sent = "Invite sent."
@@ -85,11 +92,22 @@ final class MentionInviteOffers {
         static let paymentSent = "Payment sent. Check the chat for the invite."
         static let failure = "Couldn\u{2019}t send invite. Try again."
         static let tryAgain = "Try Again"
+        static let sendInvite = "Send Invite"
+        static let viewInvite = "View Invite"
+        static let notInGroup = "Not in this group yet"
     }
 
+    /// The person currently offered in the composer-docked strip (when `presentation == .strip`).
+    private(set) var activeOffer: MentionInviteOffer?
+
+    /// The modal tray sheet, either opened directly (`.tray`) or when the user taps `View Invite`
+    /// on a paid offer in the strip (`.strip`).
     private(set) var presented: Presented? {
         didSet { reportOpenTrays() }
     }
+
+    /// Offers waiting behind ``activeOffer`` in strip mode, in message order.
+    @ObservationIgnored private var stripQueue: [MentionInviteOffer] = []
 
     /// Trays queued on a sheet that was dragged away, shown in a new sheet once it's gone; nil when
     /// no sheet is leaving.
@@ -105,6 +123,7 @@ final class MentionInviteOffers {
 
     @ObservationIgnored private let services: any MentionInviteServices
     @ObservationIgnored private let ledger: MentionInviteLedger
+    @ObservationIgnored private let presentation: Presentation
     @ObservationIgnored private let announce: (String) -> Void
     @ObservationIgnored private let onWillPresentTray: () -> Void
     @ObservationIgnored private let successHold: Duration
@@ -113,6 +132,7 @@ final class MentionInviteOffers {
     init(
         services: any MentionInviteServices,
         ledger: MentionInviteLedger,
+        presentation: Presentation = .tray,
         successHold: Duration = .milliseconds(500),
         dmTimeout: Duration = .seconds(10),
         announce: @escaping (String) -> Void = { AccessibilityNotification.Announcement($0).post() },
@@ -120,6 +140,7 @@ final class MentionInviteOffers {
     ) {
         self.services = services
         self.ledger = ledger
+        self.presentation = presentation
         self.successHold = successHold
         self.dmTimeout = dmTimeout
         self.announce = announce
@@ -193,50 +214,93 @@ final class MentionInviteOffers {
     }
 
     private func show(_ offer: MentionInviteOffer) {
-        if let presented {
-            presented.flow.enqueue(offer)
-        } else if waiting != nil {
-            waiting?.append(offer)
-        } else {
-            onWillPresentTray()
-            presented = Presented(flow: TrayFlow(root: offer))
+        switch presentation {
+        case .strip:
+            if activeOffer == nil {
+                activeOffer = offer
+            } else {
+                stripQueue.append(offer)
+            }
+        case .tray:
+            if let presented {
+                presented.flow.enqueue(offer)
+            } else if waiting != nil {
+                waiting?.append(offer)
+            } else {
+                onWillPresentTray()
+                presented = Presented(flow: TrayFlow(root: offer))
+            }
         }
+    }
+
+    /// Opens the modal tray sheet for `offer` (used when the sender taps `View Invite` on a paid
+    /// offer in the composer strip).
+    func openTray(for offer: MentionInviteOffer) {
+        guard presentation == .strip, activeOffer === offer, presented == nil, waiting == nil else { return }
+        onWillPresentTray()
+        presented = Presented(flow: TrayFlow(root: offer))
     }
 
     // MARK: - Closing -
 
-    /// Closes the current tray: the next one takes its place, or the sheet goes.
+    /// Closes the current offer: the next one takes its place, or the strip/sheet goes.
     func finish(_ offer: MentionInviteOffer) {
-        guard let flow = presented?.flow, flow.current === offer else { return }
-        flow.finish { presented = nil }
+        switch presentation {
+        case .strip:
+            if let flow = presented?.flow, flow.current === offer {
+                flow.finish { presented = nil }
+            }
+            if activeOffer === offer {
+                advanceStrip()
+            }
+        case .tray:
+            guard let flow = presented?.flow, flow.current === offer else { return }
+            flow.finish { presented = nil }
+        }
     }
 
-    /// Closes the current tray when the sheet is dragged away; the trays queued behind it wait for
-    /// ``dismissed()``.
+    /// Closes the current tray when the sheet is dragged away; in `.tray` mode queued trays wait
+    /// for ``dismissed()``, and in `.strip` mode the strip advances to the next queued person.
     func dragged() {
         guard let flow = presented?.flow else { return }
-        waiting = flow.upcoming
-        presented = nil
+        switch presentation {
+        case .strip:
+            waiting = []
+            presented = nil
+            if activeOffer === flow.current {
+                advanceStrip()
+            }
+        case .tray:
+            waiting = flow.upcoming
+            presented = nil
+        }
     }
 
-    /// Drops the sheet and the trays queued on it when the sender leaves for `Add More Cash`; the
-    /// people still queued saw no tray, so a later mention offers them again.
+    /// Drops the sheet and any unshown queued offers when the sender leaves for `Add More Cash`;
+    /// the people still queued saw no offer, so a later mention offers them again.
     func leave() {
-        let queued = (presented?.flow.upcoming ?? []) + (waiting ?? [])
+        let queued = (presented?.flow.upcoming ?? []) + (waiting ?? []) + stripQueue
         for offer in queued {
             ledger.withdraw(offer.key)
         }
+        stripQueue = []
+        activeOffer = nil
         waiting = nil
         presented = nil
         visit += 1
     }
 
-    /// Shows the trays left waiting by a drag-down in a new sheet, once the old one is gone.
+    /// Finishes sheet dismissal: in `.tray` mode opens queued trays left by a drag-down; in
+    /// `.strip` mode clears the sheet-closing marker.
     func dismissed() {
         guard let queued = waiting else { return }
         waiting = nil
-        guard presented == nil, let next = queued.first else { return }
+        guard presentation == .tray, presented == nil, let next = queued.first else { return }
         presented = Presented(flow: TrayFlow(root: next, then: Array(queued.dropFirst())))
+    }
+
+    private func advanceStrip() {
+        activeOffer = stripQueue.isEmpty ? nil : stripQueue.removeFirst()
     }
 
     // MARK: - Free tray -
