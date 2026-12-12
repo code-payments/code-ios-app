@@ -73,9 +73,8 @@ private struct BillOverlayContent: View {
                     dismissAction: putInWallet
                 )
             }
-            // The whole presentation stays dark over the bill: the sheet's material and glass
-            // resolve from the presentation's appearance, which an environment pin can't reach.
-            .preferredColorScheme(.dark)
+            // Follow the system appearance so the received-cash sheet matches light mode (like
+            // DepositReceiptHost) and does not flip the window's status bar mid-presentation.
             .interactiveDismissDisabled()
         }
     }
@@ -119,7 +118,7 @@ private struct BillOverlayContent: View {
     private var billSurface: some View {
         ZStack {
             if showsScrim {
-                Color.black.opacity(0.6)
+                Color.scrim
                     .ignoresSafeArea()
                     .transition(scrimTransition)
             }
@@ -128,19 +127,19 @@ private struct BillOverlayContent: View {
 
             if session.billState.bill != nil {
                 billActions()
+                    .environment(\.colorScheme, .dark)
                     .zIndex(1)
                     .transition(.opacity)
             }
 
             if session.isShowingBillDesigner {
                 BillDesignerOverlay(colors: $billDesignerColors)
+                    .environment(\.colorScheme, .dark)
                     .zIndex(2)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .ignoresSafeArea()
-        // The bill, its scrim and the actions on it stay dark in either appearance, over a page or the camera.
-        .environment(\.colorScheme, .dark)
         .animation(.easeInOut(duration: 0.15), value: session.billState.bill == nil)
         // Governs the scrim's fade-out on dismiss, and its ramp-in everywhere
         // except an outgoing give, which snaps in via `.identity` (see

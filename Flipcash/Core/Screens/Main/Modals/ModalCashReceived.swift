@@ -68,8 +68,6 @@ public struct ModalCashReceived: View {
         .padding(.bottom, bottomPadding)
         .foregroundStyle(.textMain)
         .font(.appTextMedium)
-        // Drawn over the camera and the cash bill, which stay dark.
-        .environment(\.colorScheme, .dark)
     }
 
     /// 20 under the button, less whatever the sheet already holds back for the home

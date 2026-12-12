@@ -17,10 +17,11 @@ extension FlipClient {
         }
     }
 
-    /// Creates a collection in the group chat `chatID`. Reuse `idempotencyKey` across retries.
-    public func createPaymentRequest(owner: KeyPair, idempotencyKey: Data, chatID: ConversationID, collection: GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest {
+    /// Creates a collection in the chat `chatID`, a group chat or a DM as `kind` says. Reuse
+    /// `idempotencyKey` across retries.
+    public func createPaymentRequest(owner: KeyPair, idempotencyKey: Data, kind: GroupPaymentRequest.Kind, chatID: ConversationID, collection: GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest {
         try await withCheckedThrowingContinuation { c in
-            paymentRequestService.createPaymentRequest(owner: owner, idempotencyKey: idempotencyKey, chatID: chatID, collection: collection) { c.resume(with: $0) }
+            paymentRequestService.createPaymentRequest(owner: owner, idempotencyKey: idempotencyKey, kind: kind, chatID: chatID, collection: collection) { c.resume(with: $0) }
         }
     }
 

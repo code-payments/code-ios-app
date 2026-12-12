@@ -86,8 +86,25 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
     public var body: some View {
         let shown = shown
+        let currentActions = actions(shown.current)
+        let currentIcon = icon(shown.current)
+        let currentHeaderTitle = headerTitle(shown.current)
+        let closeVisible = Self.showsCloseButton(
+            canGoBack: shown.canGoBack,
+            isDismissable: isDismissable,
+            actions: currentActions
+        )
+        let showsHeader = currentIcon != nil || currentHeaderTitle != nil || closeVisible
         return VStack(alignment: .leading, spacing: 0) {
-            header
+            if showsHeader {
+                header(
+                    shown: shown,
+                    icon: currentIcon,
+                    headerTitle: currentHeaderTitle,
+                    closeVisible: closeVisible,
+                    actions: currentActions
+                )
+            }
 
             // A page taller than the screen allows, as at accessibility sizes, scrolls between the
             // header and the actions.
@@ -96,14 +113,14 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                 ScrollView { pageRegion }
                     .scrollBounceBehavior(.basedOnSize)
             }
-            .padding(.top, TrayMetrics.iconToTitle)
+            .padding(.top, showsHeader ? TrayMetrics.iconToTitle : 0)
             // VoiceOver reads the title first, then the actions, then the X.
             .accessibilitySortPriority(3)
 
             // A tray whose content is its own set of choices has no bar.
-            if !actions(shown.current).isEmpty {
+            if !currentActions.isEmpty {
                 TrayActionBar(
-                    actions: actions(shown.current),
+                    actions: currentActions,
                     movesForward: shown.direction == .forward,
                     stepIdentity: TrayStepIdentity(generation: shown.generation, step: shown.current)
                 )
@@ -149,16 +166,35 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
     // MARK: - Header
 
-    private var header: some View {
+    /// Whether the top-right close/back control shows for a step: always on pushed steps, and on
+    /// the root step only when the tray is dismissable and does not already offer a secondary
+    /// button (such as Cancel or Don't Share) in its action bar.
+    public static func showsCloseButton(
+        canGoBack: Bool,
+        isDismissable: Bool,
+        actions: [TrayAction]
+    ) -> Bool {
+        if canGoBack { return true }
+        guard isDismissable else { return false }
+        return !actions.contains { $0.role == .secondary }
+    }
+
+    private func header(
+        shown: TrayFlowFrame<Step>,
+        icon currentIcon: TrayIcon?,
+        headerTitle currentHeaderTitle: String?,
+        closeVisible: Bool,
+        actions currentActions: [TrayAction]
+    ) -> some View {
         HStack(alignment: .top, spacing: 0) {
             ZStack(alignment: .topLeading) {
-                if let icon = icon(shown.current) {
+                if let icon = currentIcon {
                     TrayIconView(icon: icon, color: style.iconColor)
                         // The same icon on the next step stays put; only a change swaps it.
                         // A queued tray's icon crossfades in with it.
                         .id(TrayStepIdentity(generation: shown.generation, step: iconVaries ? icon.identity ?? AnyHashable(shown.current) : AnyHashable(0)))
                         .transition(pageTransition)
-                } else if let title = headerTitle(shown.current) {
+                } else if let title = currentHeaderTitle {
                     Text(title)
                         // SF Pro until type tokens are decided (Phase 2).
                         .font(.system(size: TrayMetrics.scaled(TrayMetrics.headerTitleSize, .headline, dynamicTypeSize), weight: TrayMetrics.titleWeight))
@@ -177,19 +213,22 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
             // the header, as the pages do, instead of standing at its own ends of the resize.
             .geometryGroup()
             Spacer(minLength: 0)
-            closeButton
+            closeButton(shown: shown, isVisible: closeVisible, actions: currentActions)
         }
     }
 
-    private var closeButton: some View {
-        let shown = shown
-        let isVisible = shown.canGoBack || isDismissable
+    private func closeButton(
+        shown: TrayFlowFrame<Step>,
+        isVisible: Bool,
+        actions currentActions: [TrayAction]
+    ) -> some View {
+        let isBusy = isSending || currentActions.contains { !$0.state.isNormal }
         return ZStack {
             TrayCloseButton(accessibilityLabel: shown.canGoBack ? "Back" : "Close") {
                 handOff.close(flow, cycle: cycle, reduceMotion: reduceMotion) { dismiss() }
             }
-            .opacity(isVisible ? (isSending ? TrayMetrics.closeSendingOpacity : 1) : 0)
-            .disabled(isSending)
+            .opacity(isVisible ? (isBusy ? TrayMetrics.closeSendingOpacity : 1) : 0)
+            .disabled(isBusy)
             .allowsHitTesting(isVisible)
             .accessibilityHidden(!isVisible)
             // Each queued tray brings its own X, fading in with its page.

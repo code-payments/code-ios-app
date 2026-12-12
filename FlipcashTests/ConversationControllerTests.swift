@@ -2221,7 +2221,133 @@ struct ConversationControllerTests {
         #expect(controller.lastMessagePreview(for: requestConversation(from: UUID(), members: []), requestTitle: { _ in "Dinner" }) { _ in nil } == nil)
     }
 
-    private func requestConversation(from sender: UUID, members: [ConversationMember]) -> Conversation {
+    @Test("a tip DM previews both requested and paid states for sender and receiver")
+    func dmRequestPreviewCoversRequestedAndPaid() {
+        let me = UUID()
+        let them = UUID()
+        let controller = makeController(MockConversations(), selfUserID: me)
+        let members = [member(me, named: "Me"), member(them, named: "Alice Smith")]
+        let requestID = PaymentRequestID(data: Data(repeating: 7, count: 32))
+
+        let outgoingRequest = requestConversation(from: me, members: members, type: .tipDm)
+        let incomingRequest = requestConversation(from: them, members: members, type: .tipDm)
+        #expect(controller.lastMessagePreview(for: outgoingRequest, requestSubject: { _ in "$10" }) { _ in nil } == "You sent request for $10")
+        #expect(controller.lastMessagePreview(for: incomingRequest, requestSubject: { _ in "$10" }) { _ in nil } == "Alice sent request for $10")
+
+        let ten = ExchangedFiat(nativeAmount: .usd(10), rate: .oneToOne)
+        let outgoingPaid = Conversation(
+            id: ConversationID.test(1),
+            members: members,
+            lastMessage: ConversationMessage(
+                id: MessageID(value: 2),
+                senderID: me,
+                content: .cash(ten),
+                cashReceiverID: them,
+                paymentRequestID: requestID,
+                date: Date(timeIntervalSince1970: 2),
+                unreadSeq: 2
+            ),
+            lastActivity: Date(timeIntervalSince1970: 2),
+            type: .tipDm
+        )
+        let incomingPaid = Conversation(
+            id: ConversationID.test(1),
+            members: members,
+            lastMessage: ConversationMessage(
+                id: MessageID(value: 3),
+                senderID: them,
+                content: .cash(ten),
+                cashReceiverID: me,
+                paymentRequestID: requestID,
+                date: Date(timeIntervalSince1970: 3),
+                unreadSeq: 3
+            ),
+            lastActivity: Date(timeIntervalSince1970: 3),
+            type: .tipDm
+        )
+        #expect(controller.lastMessagePreview(for: outgoingPaid) { _ in nil } == "You paid $10")
+        #expect(controller.lastMessagePreview(for: incomingPaid) { _ in nil } == "Alice Smith paid you $10")
+    }
+
+    @Test("a request widget from another chat or a different creator previews as nothing")
+    func requestPreviewRejectsWrongChatAndWrongSender() async {
+        let me = UUID()
+        let alice = UUID()
+        let mallory = UUID()
+        let controller = makeController(MockConversations(), selfUserID: me)
+        let members = [member(me, named: "Me"), member(alice, named: "Alice Smith"), member(mallory, named: "Mallory")]
+        let requestID = PaymentRequestID(data: Data(repeating: 7, count: 32))
+
+        func heldStore(chatID: ConversationID, creator: UserID) async -> PaymentRequests {
+            let request = GroupPaymentRequest(
+                id: requestID,
+                creator: creator,
+                createdAt: Date(timeIntervalSince1970: 1),
+                status: .open,
+                closedAt: nil,
+                version: 1,
+                kind: .dm,
+                chatID: chatID,
+                split: nil,
+                collection: .init(text: nil, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: 10))),
+                payerSummary: .init(payerCount: 1, paidCount: 0, nativeAmountDue: 10, nativeAmountPaid: 0)
+            )
+            let store = PaymentRequests(
+                getChatPage: { _, _, _ in [] },
+                getRequest: { _ in (request, nil, nil) },
+                getPaymentIntentID: { _ in Data(repeating: 1, count: 32) },
+                getPaidPayers: { _, _ in ([], 1) }
+            )
+            try? await store.refreshDetails(requestID)
+            return store
+        }
+
+        let copy = PaymentRequestCopy(displayCurrency: .usd, rates: [:])
+        let dm = requestConversation(from: alice, members: members, type: .tipDm)
+
+        let matchingStore = await heldStore(chatID: dm.id, creator: alice)
+        #expect(
+            controller.lastMessagePreview(
+                for: dm,
+                requestSubject: { matchingStore.collectionSubject(of: $0, in: dm.id, copy: copy) },
+                isValidRequest: { matchingStore.isWidgetValid($0, in: dm.id, sentBy: $1) }
+            ) { _ in nil } == "Alice sent request for $10"
+        )
+
+        let wrongChatStore = await heldStore(chatID: .test(99), creator: alice)
+        #expect(
+            controller.lastMessagePreview(
+                for: dm,
+                requestSubject: { wrongChatStore.collectionSubject(of: $0, in: dm.id, copy: copy) },
+                isValidRequest: { wrongChatStore.isWidgetValid($0, in: dm.id, sentBy: $1) }
+            ) { _ in nil } == nil
+        )
+
+        let wrongCreatorStore = await heldStore(chatID: dm.id, creator: mallory)
+        #expect(
+            controller.lastMessagePreview(
+                for: dm,
+                requestSubject: { wrongCreatorStore.collectionSubject(of: $0, in: dm.id, copy: copy) },
+                isValidRequest: { wrongCreatorStore.isWidgetValid($0, in: dm.id, sentBy: $1) }
+            ) { _ in nil } == nil
+        )
+
+        let emptyStore = PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in throw ErrorGetPaymentRequest.notFound },
+            getPaymentIntentID: { _ in Data(repeating: 1, count: 32) },
+            getPaidPayers: { _, _ in ([], 1) }
+        )
+        #expect(
+            controller.lastMessagePreview(
+                for: dm,
+                requestSubject: { emptyStore.collectionSubject(of: $0, in: dm.id, copy: copy) },
+                isValidRequest: { emptyStore.isWidgetValid($0, in: dm.id, sentBy: $1) }
+            ) { _ in nil } == nil
+        )
+    }
+
+    private func requestConversation(from sender: UUID, members: [ConversationMember], type: ConversationType = .group) -> Conversation {
         Conversation(
             id: ConversationID.test(1),
             members: members,
@@ -2233,7 +2359,7 @@ struct ConversationControllerTests {
                 unreadSeq: 1
             ),
             lastActivity: Date(timeIntervalSince1970: 1),
-            type: .group
+            type: type
         )
     }
 

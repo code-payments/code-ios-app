@@ -26,9 +26,18 @@ public struct PaymentRequestID: Hashable, Sendable {
     }
 }
 
-/// A request for members of a group chat to pay: shares of a bill (a ``Split``), or a fixed amount
-/// from any number of members (a ``Collection``). See `paymentrequest.v1.PaymentRequestMetadata`.
+/// A request for members of a chat to pay: shares of a bill (a ``Split``), or a fixed amount from
+/// any number of members (a ``Collection``). A request lives in a group chat or in a 1:1 DM, where it
+/// is always a collection with one payer. See `paymentrequest.v1.PaymentRequestMetadata`.
 public struct GroupPaymentRequest: Hashable, Sendable {
+
+    /// Which kind of chat the request was made in: the `kind` arm of `PaymentRequestMetadata`.
+    public enum Kind: Hashable, Sendable {
+        /// A group chat (`GroupChatPaymentRequest`).
+        case groupChat
+        /// A 1:1 DM (`DmPaymentRequest`), asking the other member to pay.
+        case dm
+    }
 
     public enum Status: Hashable, Sendable {
         case open
@@ -189,6 +198,8 @@ public struct GroupPaymentRequest: Hashable, Sendable {
     public let closedAt: Date?
     /// Advances by one on every change; a live update applies only on top of the version before it.
     public let version: UInt64
+    /// Which kind of chat the request was made in; ``chatID`` is that chat.
+    public let kind: Kind
     public let chatID: ConversationID?
     /// Set when the request is a split; `nil` for a collection or a kind this build doesn't know.
     public let split: Split?
@@ -205,6 +216,7 @@ public struct GroupPaymentRequest: Hashable, Sendable {
         status: Status,
         closedAt: Date?,
         version: UInt64,
+        kind: Kind = .groupChat,
         chatID: ConversationID?,
         split: Split?,
         collection: Collection? = nil,
@@ -216,6 +228,7 @@ public struct GroupPaymentRequest: Hashable, Sendable {
         self.status = status
         self.closedAt = closedAt
         self.version = version
+        self.kind = kind
         self.chatID = chatID
         self.split = split
         self.collection = collection
@@ -244,19 +257,28 @@ extension GroupPaymentRequest {
     init?(_ proto: Flipcash_Paymentrequest_V1_PaymentRequestMetadata) {
         guard proto.hasPaymentRequestID else { return nil }
 
+        let kind: Kind
         var chatID: ConversationID?
         var split: Split?
         var collection: Collection?
         switch proto.kind {
         case .groupChat(let group):
+            kind = .groupChat
             chatID = group.hasChatID ? ConversationID(group.chatID) : nil
             switch group.type {
             case .split(let value):      split = Split(value)
             case .collection(let value): collection = Collection(value)
             case nil:                    break
             }
+        case .dm(let dm):
+            kind = .dm
+            chatID = dm.hasChatID ? ConversationID(dm.chatID) : nil
+            switch dm.type {
+            case .collection(let value): collection = Collection(value)
+            case nil:                    break
+            }
         case nil:
-            break
+            kind = .groupChat
         }
 
         self.init(
@@ -266,6 +288,7 @@ extension GroupPaymentRequest {
             status: Status(proto.status),
             closedAt: proto.hasClosedAt ? proto.closedAt.date : nil,
             version: proto.version,
+            kind: kind,
             chatID: chatID,
             split: split,
             collection: collection,

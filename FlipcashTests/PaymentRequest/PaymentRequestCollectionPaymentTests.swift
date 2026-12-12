@@ -29,7 +29,7 @@ struct PaymentRequestCollectionPaymentTests {
         }
     }
 
-    private func collection(amount: Double, status: GroupPaymentRequest.Status = .open) -> GroupPaymentRequest {
+    private func collection(amount: Double, status: GroupPaymentRequest.Status = .open, kind: GroupPaymentRequest.Kind = .groupChat) -> GroupPaymentRequest {
         GroupPaymentRequest(
             id: requestID,
             creator: UUID(),
@@ -37,6 +37,7 @@ struct PaymentRequestCollectionPaymentTests {
             status: status,
             closedAt: nil,
             version: 1,
+            kind: kind,
             chatID: chat,
             split: nil,
             collection: .init(text: nil, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: amount))),
@@ -44,8 +45,8 @@ struct PaymentRequestCollectionPaymentTests {
         )
     }
 
-    private func store(_ server: Server, amount: Double, viewer: UserID) -> PaymentRequests {
-        let request = collection(amount: amount)
+    private func store(_ server: Server, amount: Double, viewer: UserID, kind: GroupPaymentRequest.Kind = .groupChat) -> PaymentRequests {
+        let request = collection(amount: amount, kind: kind)
         return PaymentRequests(
             getChatPage: { _, _, _ in [] },
             getRequest: { _ in
@@ -67,11 +68,12 @@ struct PaymentRequestCollectionPaymentTests {
     private func payment(
         _ server: Server,
         amount: Double,
+        kind: GroupPaymentRequest.Kind = .groupChat,
         submissionTimeout: Duration = PaymentRequestPayment.submissionTimeout
     ) async throws -> (PaymentRequestPayment, PaymentRequests, FakeRequestPayer, SessionContainer) {
         let container = try await SendAmountViewModelTests.makeReadyToSendContainer()
         container.ratesController.selectToken(.usdf, source: .user)
-        let requests = store(server, amount: amount, viewer: container.session.userID)
+        let requests = store(server, amount: amount, viewer: container.session.userID, kind: kind)
         try await requests.refreshDetails(requestID)
         let payer = FakeRequestPayer()
         let payment = PaymentRequestPayment(
@@ -100,6 +102,76 @@ struct PaymentRequestCollectionPaymentTests {
         #expect(sent.intentID == (try PublicKey(intentID)))
         #expect(sent.paymentRequestID == requestID)
         #expect(sent.chatID == chat)
+    }
+
+    @Test("T11: a DM request pays as a requested payment under the DM's chat id and the request's id")
+    func submit_dmRequest_paysUnderDmChat() async throws {
+        let server = Server(intentResult: .success(intentID))
+        let (payment, _, payer, _) = try await payment(server, amount: 1, kind: .dm)
+
+        #expect(await payment.prepare() == .ready)
+        #expect(await payment.submit() == .success)
+
+        let sent = try #require(payer.payments.first)
+        #expect(payer.payments.count == 1)
+        #expect(sent.chatID == chat)
+        #expect(sent.paymentRequestID == requestID)
+        #expect(sent.intentID == (try PublicKey(intentID)))
+    }
+
+    @Test("A DM request whose payer summary already reports a payment hides Pay even when caller standing is stale and no payer page is held")
+    func dmPaidSummaryHidesPayWithoutPayerPage() async throws {
+        let container = try await SendAmountViewModelTests.makeReadyToSendContainer()
+        let base = collection(amount: 1, kind: .dm)
+        let requests = PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in (base, nil, nil) },
+            getPaymentIntentID: { _ in self.intentID },
+            getPaidPayers: { _, _ in throw ErrorGetPaymentRequest.unknown }
+        )
+        requests.ingest([base])
+        requests.payers.record(caller: nil, for: requestID)
+
+        let payer = FakeRequestPayer()
+        let payment = PaymentRequestPayment(
+            requestID: requestID,
+            sessionContainer: container,
+            requests: requests,
+            payer: payer,
+            resolver: payer
+        )
+
+        // Advance the held DM request's summary to paidCount = 1 while caller standing stays
+        // unpaid and no payer page has ever been loaded.
+        let paidSummary = GroupPaymentRequest(
+            id: base.id,
+            creator: base.creator,
+            createdAt: base.createdAt,
+            status: .open,
+            closedAt: nil,
+            version: base.version + 1,
+            kind: .dm,
+            chatID: base.chatID,
+            split: nil,
+            collection: base.collection,
+            payerSummary: .init(payerCount: 1, paidCount: 1, nativeAmountDue: 0, nativeAmountPaid: 1)
+        )
+        requests.ingest([paidSummary])
+
+        #expect(requests.payers.paidPayers(of: requestID) == nil)
+        #expect(requests.payers.hasPaid(requestID, viewer: container.session.userID) == false)
+        #expect(payment.payable == nil)
+
+        let details = PaymentRequestDetailsContent.reading(
+            paidSummary,
+            in: requests,
+            viewer: container.session.userID,
+            hasPaymentIntent: true,
+            copy: PaymentRequestCopy(displayCurrency: .usd, rates: [:]),
+            now: .now,
+            name: { _ in "Alice" }
+        )
+        #expect(details?.payTitle == nil)
     }
 
     @Test("NOT_OPEN shows Request Closed and opens no sheet")

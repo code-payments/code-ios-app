@@ -25,6 +25,9 @@ struct PaymentRequestDetailsScreen: View {
     /// Whether the screen is pushed onto an existing navigation stack, which then supplies the back
     /// button in place of the close button.
     var isPushed = false
+    /// Puts Pay Another Way's draft into the composer of the chat beneath, for a DM request, whose
+    /// chat is the DM with the requester: the chat's id and the draft.
+    var draftInChat: ((ConversationID, String) -> Void)? = nil
 
     @State private var dialogItem: DialogItem?
     /// A confirm queued behind an options sheet, shown once that sheet is gone.
@@ -309,9 +312,11 @@ struct PaymentRequestDetailsScreen: View {
 
     private func member(_ userID: UserID) -> ConversationMember? {
         guard let request = sessionContainer.paymentRequests.request(requestID), let chatID = request.chatID else { return nil }
-        return sessionContainer.groupRosters
+        let rosterMember = sessionContainer.groupRosters
             .members(for: chatID, creator: request.creator)
             .first { $0.userID == userID }
+        // A DM has no group roster; its two members come with the conversation.
+        return rosterMember ?? conversationController.conversation(withID: chatID)?.members.first { $0.userID == userID }
     }
 
     // MARK: - Actions -
@@ -367,6 +372,13 @@ struct PaymentRequestDetailsScreen: View {
         case .deposit(let deposit):
             requestDeposit = deposit
         case .payAnotherWay(let dm):
+            if let request = sessionContainer.paymentRequests.request(requestID),
+               let chatID = PayAnotherWay.draftChat(for: request) {
+                // A DM request: the viewer is already in the DM, so nothing is pushed or started.
+                draftInChat?(chatID, dm.draft)
+                dismiss()
+                return
+            }
             router.push(PayAnotherWay.destination(
                 for: dm,
                 existingDM: conversationController.tipDMID(withUserID: dm.recipient),
@@ -721,7 +733,11 @@ extension PaymentRequestPaySheetPresenter {
         case .share(let share):
             return copy.shareText(share, of: snapshot.request)
         case .fixed:
-            return copy.collectionAmount(snapshot.request)?.formatted() ?? ""
+            guard let amount = copy.collectionAmount(snapshot.request) else { return "" }
+            switch snapshot.request.kind {
+            case .groupChat: return amount.formatted()
+            case .dm:        return amount.formattedDroppingZeroFraction()
+            }
         }
     }
 }

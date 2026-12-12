@@ -50,10 +50,18 @@ extension GroupPaymentRequest {
             if let closedAt { $0.closedAt = .init(date: closedAt) }
             $0.version = version
             if let chatID {
-                $0.groupChat = .with {
-                    $0.chatID = chatID.proto
-                    if let split { $0.split = split.storedProto }
-                    if let collection { $0.collection = collection.storedProto }
+                switch kind {
+                case .groupChat:
+                    $0.groupChat = .with {
+                        $0.chatID = chatID.proto
+                        if let split { $0.split = split.storedProto }
+                        if let collection { $0.collection = collection.storedProto }
+                    }
+                case .dm:
+                    $0.dm = .with {
+                        $0.chatID = chatID.proto
+                        if let collection { $0.collection = collection.storedProto }
+                    }
                 }
             }
             if let payerSummary { $0.payerSummary = payerSummary.storedProto }

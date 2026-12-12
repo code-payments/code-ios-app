@@ -120,6 +120,19 @@ class Session {
     /// open chat hand the keyboard back.
     @ObservationIgnored var onCashBillDismissed: (() -> Void)?
 
+    /// Test seam replacing `client.transfer` in `submitDirect` so tests can inspect the exact
+    /// transfer parameters (including `intentIDIsSensitive`) at the `Session` boundary.
+    @ObservationIgnored var submitTransferOverride: ((
+        _ exchangedFiat: ExchangedFiat,
+        _ verifiedState: VerifiedState,
+        _ owner: AccountCluster,
+        _ destination: PublicKey,
+        _ destinationOwner: PublicKey?,
+        _ chatMetadata: ChatPaymentMetadata?,
+        _ rendezvous: PublicKey,
+        _ intentIDIsSensitive: Bool
+    ) async throws -> Void)?
+
     /// Whether a `ScanCashOperation` is currently in flight. Used by
     /// `ScanViewModel` to prevent new codes from being registered while
     /// a grab is being processed, avoiding orphaned entries in the
@@ -1330,16 +1343,32 @@ class Session {
             "hasChatMetadata": "\(chat != nil)",
         ])
 
+        let intentIDIsSensitive = !tracesRendezvous
+
         do {
-            try await client.transfer(
-                exchangedFiat: amount,
-                verifiedState: verifiedState,
-                owner: owner.use(mint: mint, timeAuthority: vmAuthority),
-                destination: recipientVault,
-                destinationOwner: recipientOwner,
-                chatMetadata: chat,
-                rendezvous: rendezvous
-            )
+            if let submitTransferOverride {
+                try await submitTransferOverride(
+                    amount,
+                    verifiedState,
+                    owner.use(mint: mint, timeAuthority: vmAuthority),
+                    recipientVault,
+                    recipientOwner,
+                    chat,
+                    rendezvous,
+                    intentIDIsSensitive
+                )
+            } else {
+                try await client.transfer(
+                    exchangedFiat: amount,
+                    verifiedState: verifiedState,
+                    owner: owner.use(mint: mint, timeAuthority: vmAuthority),
+                    destination: recipientVault,
+                    destinationOwner: recipientOwner,
+                    chatMetadata: chat,
+                    rendezvous: rendezvous,
+                    intentIDIsSensitive: intentIDIsSensitive
+                )
+            }
 
             updatePostTransaction()
 

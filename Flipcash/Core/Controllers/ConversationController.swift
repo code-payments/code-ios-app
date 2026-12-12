@@ -2723,6 +2723,7 @@ final class ConversationController {
         viewerAmount: (ExchangedFiat) -> FiatAmount = { $0.nativeAmount },
         requestTitle: (PaymentRequestID) -> String? = { _ in nil },
         requestSubject: (PaymentRequestID) -> String? = { _ in nil },
+        isValidRequest: (PaymentRequestID, UserID?) -> Bool = { _, _ in true },
         currencyName: (PublicKey) -> String?
     ) -> String? {
         if isCounterpartTyping(in: conversation.id) {
@@ -2736,6 +2737,7 @@ final class ConversationController {
             viewerAmount: viewerAmount,
             requestTitle: requestTitle,
             requestSubject: requestSubject,
+            isValidRequest: isValidRequest,
             currencyName: currencyName
         )
     }
@@ -2749,6 +2751,7 @@ final class ConversationController {
         viewerAmount: (ExchangedFiat) -> FiatAmount = { $0.nativeAmount },
         requestTitle: (PaymentRequestID) -> String? = { _ in nil },
         requestSubject: (PaymentRequestID) -> String? = { _ in nil },
+        isValidRequest: (PaymentRequestID, UserID?) -> Bool = { _, _ in true },
         attributed: Bool = true,
         currencyName: (PublicKey) -> String?
     ) -> String? {
@@ -2769,9 +2772,13 @@ final class ConversationController {
             return "\(senderName): \(text)"
 
         case .cash(let amount) where message.isSharePayment:
-            // A share of a request: who paid whom, with the request's title when it can be read.
+            // A share of a request: who paid whom, with the request's title when it can be read
+            // and belongs to this chat and creator.
             let paid = viewerAmount(amount).formattedDroppingZeroFraction()
-            let subject = message.paymentRequestID.flatMap(requestTitle).map { " for \($0)" } ?? ""
+            let subject = message.paymentRequestID.flatMap { id -> String? in
+                guard let receiver = message.cashReceiverID, isValidRequest(id, receiver) else { return nil }
+                return requestTitle(id)
+            }.map { " for \($0)" } ?? ""
             if isFromSelf { return "You paid \(paid)\(subject)" }
             let payer = message.senderID.flatMap { noticeUserName(for: $0, in: conversation, knownAuthors: knownAuthors) } ?? "Someone"
             // No receiver means no creator to check the request against, so no title either.
@@ -2828,11 +2835,21 @@ final class ConversationController {
             return "Shared a profile"
 
         case .widget(.paymentRequest(let id)):
+            // A forged or mismatched widget (another chat's request or a different creator)
+            // previews as nothing, matching how the transcript rejects it as unsupported.
+            guard isValidRequest(id, message.senderID) else { return nil }
             // A title that hasn't loaded or won't open drops the "for …" rather than blanking the line.
             let subject = (requestTitle(id) ?? requestSubject(id)).map { " for \($0)" } ?? ""
             if isFromSelf { return "You sent request\(subject)" }
-            guard let senderName else { return nil }
-            let firstName = senderName.split(separator: " ").first.map(String.init) ?? senderName
+            // `senderName` is nil in a DM because the row title already names the counterpart; resolve
+            // the requester here so an incoming DM request previews like a group's instead of blanking.
+            let requester = senderName ?? (
+                conversation.type == .group
+                    ? nil
+                    : message.senderID.flatMap { noticeUserName(for: $0, in: conversation, knownAuthors: knownAuthors) }
+            )
+            guard let requester else { return nil }
+            let firstName = requester.split(separator: " ").first.map(String.init) ?? requester
             return "\(firstName) sent request\(subject)"
 
         case .widget(.unrecognized):

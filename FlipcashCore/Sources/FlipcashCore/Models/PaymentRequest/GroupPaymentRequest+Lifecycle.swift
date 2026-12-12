@@ -165,6 +165,7 @@ extension GroupPaymentRequest {
             status: status,
             closedAt: closedAt,
             version: version,
+            kind: kind,
             chatID: chatID,
             split: split.map { Split(text: $0.text, currency: $0.currency, endsAt: $0.endsAt, shares: shares ?? $0.shares) },
             collection: collection,

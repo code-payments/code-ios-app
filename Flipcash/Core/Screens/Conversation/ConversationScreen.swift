@@ -116,6 +116,11 @@ struct ConversationScreen: View {
     @State private var pinnedList = PinnedMessagesPresentation()
     /// Whether a private group's Money sheet (Send or Request) is open.
     @State private var isShowingMoneyActions = false
+    /// Whether this tip DM's seal has been verified as buildable before offering Request Money.
+    @State private var dmSealReady = false
+    /// In-flight DM seal check triggered by "$"; cancelled on disappear so leaving the chat can
+    /// never present the previous conversation's Send or Request flow.
+    @State private var dmSealCheckTask: Task<Void, Never>?
     /// The Money sheet's choice, run once that sheet has gone so the next one can present.
     @State private var pendingMoneyAction: MoneyAction?
     /// Whether the Request Money flow is open.
@@ -254,6 +259,21 @@ struct ConversationScreen: View {
         return target.phoneE164
     }
 
+    /// Whether this DM passes the tip-DM and encryption-policy checks for Request/Send, before
+    /// verifying that a seal can be built for it.
+    private var dmRequestEligible: Bool {
+        guard let conversationID else { return false }
+        return PaymentRequestAudience.dm(in: conversationController.conversation(withID: conversationID), title: title, canSeal: true) != nil
+    }
+
+    /// Who Request Money asks in this DM, when "$" opens the Request/Send sheet here; nil in a group,
+    /// a contact DM, or a tip DM that can't carry a request or has no seal, where "$" does what it
+    /// did before.
+    private var dmRequestAudience: PaymentRequestAudience? {
+        guard let conversationID else { return nil }
+        return PaymentRequestAudience.dm(in: conversationController.conversation(withID: conversationID), title: title, canSeal: dmSealReady)
+    }
+
     private var title: String {
         if let conversationID {
             return conversationController.displayName(forConversationID: conversationID)
@@ -336,6 +356,18 @@ struct ConversationScreen: View {
               conversation.type == .group
         else { return nil }
         return conversation
+    }
+
+    /// The chat whose payment requests this screen polls: a group or a tip DM. A contact DM draws no
+    /// request cards, so it polls nothing.
+    private var requestChatID: ConversationID? {
+        guard let conversationID,
+              let conversation = conversationController.conversation(withID: conversationID)
+        else { return nil }
+        switch conversation.type {
+        case .group, .tipDm: return conversationID
+        case .contactDm: return nil
+        }
     }
 
     /// The group's roster, or empty for every DM. The transcript names its authors from this, and
@@ -750,19 +782,24 @@ struct ConversationScreen: View {
             paymentRequestDetails = PaymentRequestSelection(id: openRequest)
         }
         .fullScreenCover(item: $paymentRequestDetails) { selection in
-            PaymentRequestDetailsScreen(requestID: selection.id)
+            PaymentRequestDetailsScreen(requestID: selection.id, draftInChat: { chatID, text in
+                // Only into this chat, and only into an empty composer, as a stored draft would be.
+                guard chatID == conversationID else { return }
+                composer.restore(ChatDraft(text: text))
+            })
                 // The cover's own hold: the screen's presenter may disappear underneath it.
                 .holdsAccessKeyBackupPrompt()
         }
         .sheet(isPresented: $isShowingMoneyActions, onDismiss: runPendingMoneyAction) {
             MoneyActionsSheet(
+                audience: dmRequestAudience ?? .group,
                 sendMoney: { pendingMoneyAction = .send },
                 requestMoney: { pendingMoneyAction = .request }
             )
         }
         .fullScreenCover(isPresented: $isShowingRequestMoney) {
             if let conversationID {
-                PaymentRequestFlow(conversationID: conversationID)
+                PaymentRequestFlow(conversationID: conversationID, audience: dmRequestAudience ?? .group)
                     .holdsAccessKeyBackupPrompt()
             }
         }
@@ -1094,14 +1131,16 @@ struct ConversationScreen: View {
         }
         // Payment requests change with no event, so poll while the chat is on screen in the
         // foreground. A return to the foreground re-keys the task, which refetches at once.
-        .task(id: PaymentRequestPoll(conversationID: groupConversation?.id, isActive: scenePhase == .active)) {
-            guard let groupID = groupConversation?.id, scenePhase == .active else { return }
+        // A tip DM polls too, and reads its open DM requests by id since its OPEN page doesn't list them.
+        .task(id: PaymentRequestPoll(conversationID: requestChatID, isActive: scenePhase == .active)) {
+            guard let chatID = requestChatID, scenePhase == .active else { return }
             let requests = sessionContainer.paymentRequests
             var retries = 0
             while !Task.isCancelled {
-                await requests.refreshChat(groupID)
+                await requests.refreshChat(chatID)
+                await requests.refreshDmRequests(chatID)
                 // A card still loading after a failed read retries sooner than the poll.
-                if requests.isSettling(groupID) {
+                if requests.isSettling(chatID) {
                     try? await Task.sleep(for: PaymentRequests.retryDelay(attempt: retries))
                     retries += 1
                 } else {
@@ -1333,6 +1372,8 @@ struct ConversationScreen: View {
             }
         }
         .onDisappear {
+            dmSealCheckTask?.cancel()
+            dmSealCheckTask = nil
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil
             }
@@ -1857,6 +1898,36 @@ struct ConversationScreen: View {
         case .privateGroup:
             // Requesting needs no balance, so the give-cash gate waits for the Send choice.
             afterKeyboardLowered { isShowingMoneyActions = true }
+        case .tip where dmRequestEligible:
+            // Verify a DM seal can be built before offering Request; if the peer's key cannot be
+            // resolved, fall back to today's tip send rather than creating an unsendable request.
+            guard let conversationID else {
+                presentSendAmount(sendTarget)
+                return
+            }
+            guard dmSealCheckTask == nil else { return }
+            let targetConversationID = conversationID
+            dmSealCheckTask = Task {
+                defer { dmSealCheckTask = nil }
+                let hasSeal = await conversationController.openingSeal(for: targetConversationID) != nil
+                guard !Task.isCancelled,
+                      self.conversationID == targetConversationID,
+                      conversationController.visibleConversationID == targetConversationID
+                else { return }
+                dmSealReady = hasSeal
+                guard dmRequestAudience != nil else {
+                    presentSendAmount(sendTarget)
+                    return
+                }
+                if isKeyboardUp {
+                    await KeyboardHideWaiter().wait { KeyboardSuppressor.lower() }
+                }
+                guard !Task.isCancelled,
+                      self.conversationID == targetConversationID,
+                      conversationController.visibleConversationID == targetConversationID
+                else { return }
+                isShowingMoneyActions = true
+            }
         case .contact, .tip, .group:
             presentSendAmount(sendTarget)
         }
