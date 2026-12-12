@@ -122,7 +122,6 @@ jobs:
         run: |
           set -euo pipefail
           export GEM_HOME="$HOME/.gem-cache"
-          export GEM_PATH="$GEM_HOME"
           export PATH="$GEM_HOME/bin:$PATH"
           args=(branch:"$BRANCH")
           if [ "$WAIT" != "auto" ]; then
@@ -255,7 +254,6 @@ jobs:
         run: |
           set -euo pipefail
           export GEM_HOME="$HOME/.gem-cache"
-          export GEM_PATH="$GEM_HOME"
           export PATH="$GEM_HOME/bin:$PATH"
           args=(
             derived_data:"$GITHUB_WORKSPACE/.derived/release"

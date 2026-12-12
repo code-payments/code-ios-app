@@ -49,12 +49,15 @@ private struct TrayHost<Content: View>: View {
     @ViewBuilder let content: Content
 
     @State private var cardHeight: CGFloat = 0
-    /// Whether a swipe in the card has a send out, which holds the sheet against a drag down.
-    @State private var isSending = false
+    /// Whether a swipe or button action in the card is in flight, which holds the sheet against a drag down.
+    @State private var isSwipeSending = false
+    @State private var isActionBusy = false
     /// The tallest the card can be, once the sheet has said; a taller page scrolls inside the card.
     @State private var maximumCardHeight: CGFloat?
     /// Slides the sheet off and back up when the card hands off to a queued tray.
     @State private var cycle = TraySheetCycle()
+
+    private var isSending: Bool { isSwipeSending || isActionBusy }
 
     /// The floating sheet's bottom safe area covers nothing, so the card sits on its bottom edge;
     /// the iOS 18 sheet keeps the card's content above the home indicator.
@@ -82,7 +85,8 @@ private struct TrayHost<Content: View>: View {
                     .allowsHitTesting(!cycle.isRunning)
                     .frame(height: maximumCardHeight, alignment: .bottom)
             }
-            .onPreferenceChange(SwipeControlInFlightKey.self) { isSending = $0 }
+            .onPreferenceChange(SwipeControlInFlightKey.self) { isSwipeSending = $0 }
+            .onPreferenceChange(TrayActionInFlightKey.self) { isActionBusy = $0 }
             .ignoresSafeArea(.container, edges: Self.floatingEdges)
             .background {
                 TraySheetSeam(
@@ -102,6 +106,15 @@ private struct TrayHost<Content: View>: View {
             .presentationDragIndicator(.hidden)
             // Reaching the bottom in a hand-off isn't a dismissal, and nothing can dismiss mid-way.
             .interactiveDismissDisabled(!isDismissable || isSending || cycle.isRunning)
+    }
+}
+
+/// Whether any button in ``TrayActionBar`` is showing progress or success, holding the sheet
+/// against drag-to-dismiss while the action settles.
+struct TrayActionInFlightKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
     }
 }
 

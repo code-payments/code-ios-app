@@ -684,6 +684,41 @@ struct SessionSendVerifiedStateTests {
             )
         }
     }
+
+    @Test("send marks server-issued request intent IDs as sensitive when forwarding to client.transfer")
+    @MainActor
+    func send_marksServerIssuedIntentIDAsSensitive() async throws {
+        let container = try await SendAmountViewModelTests.makeReadyToSendContainer()
+        let session = container.session
+        var captured: [(rendezvous: PublicKey, sensitive: Bool)] = []
+        session.submitTransferOverride = { _, _, _, _, _, _, rendezvous, sensitive in
+            captured.append((rendezvous, sensitive))
+        }
+
+        let verified = VerifiedState.fresh(bonded: false)
+        let recipient = PublicKey.generate()!
+        let requestIntentID = PublicKey.generate()!
+
+        try await session.payRequestShare(
+            amount: Self.amount,
+            verifiedState: verified,
+            to: recipient,
+            chatID: .test(1),
+            paymentRequestID: PaymentRequestID(data: Data(repeating: 9, count: 32)),
+            intentID: requestIntentID
+        )
+        try await session.send(
+            amount: Self.amount,
+            verifiedState: verified,
+            to: recipient,
+            chat: nil
+        )
+
+        #expect(captured.count == 2)
+        #expect(captured[0].rendezvous == requestIntentID)
+        #expect(captured[0].sensitive == true)
+        #expect(captured[1].sensitive == false)
+    }
 }
 
 // MARK: -

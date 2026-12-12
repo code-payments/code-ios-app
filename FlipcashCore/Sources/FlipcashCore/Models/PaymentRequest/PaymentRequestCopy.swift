@@ -92,18 +92,42 @@ public struct PaymentRequestCopy: Sendable {
         "\(short(collectionPaidNative(request), currency: request.collection?.currency ?? "")) paid"
     }
 
-    /// A collection's Request details header: "$0 paid · $10.00 each", "$22.00 paid · $11.00 each".
+    /// What names a collection on its card and on the chat list's "sent request for" line: "$10 each"
+    /// in a group, "$10" in a DM, which has one payer.
+    public func collectionHeadline(_ request: GroupPaymentRequest) -> String? {
+        switch request.kind {
+        case .groupChat: collectionEach(request)
+        case .dm:        collectionAmount(request)?.formattedDroppingZeroFraction()
+        }
+    }
+
+    /// A collection card's progress line: "$30 paid" in a group; "Not paid yet", then "Paid", in a DM.
+    public func collectionProgress(_ request: GroupPaymentRequest) -> String {
+        switch request.kind {
+        case .groupChat: collectionPaid(request)
+        case .dm:        (request.payerSummary?.paidCount ?? 0) > 0 ? "Paid" : "Not paid yet"
+        }
+    }
+
+    /// A collection's Request details header: "$0 paid · $10.00 each", "$22.00 paid · $11.00 each" in
+    /// a group, and the amount alone, "$10" (cents kept when non-zero), in a DM.
     public func collectionDetailsAmounts(_ request: GroupPaymentRequest) -> String? {
         guard let each = collectionAmount(request) else { return nil }
+        if case .dm = request.kind { return each.formattedDroppingZeroFraction() }
         let paidNative = collectionPaidNative(request)
         let paid = viewerAmount(paidNative, currency: request.collection?.currency ?? "")
         let paidText = paidNative == 0 ? (paid?.formattedDroppingZeroFraction() ?? "") : (paid?.formatted() ?? "")
         return "\(paidText) paid · \(each.formatted()) each"
     }
 
-    /// What one payer paid into a collection, at full precision: "$10.00".
+    /// What one payer paid into a collection: full precision ("$10.00") in a group, whole amounts
+    /// truncated ("$10") in a DM to match the card and Pay button.
     public func collectionPaid(_ payer: GroupPaymentRequest.Payer, of request: GroupPaymentRequest) -> String {
-        viewerAmount(Decimal(payer.nativeAmountPaid), currency: request.collection?.currency ?? "")?.formatted() ?? ""
+        guard let amount = viewerAmount(Decimal(payer.nativeAmountPaid), currency: request.collection?.currency ?? "") else { return "" }
+        switch request.kind {
+        case .groupChat: return amount.formatted()
+        case .dm:        return amount.formattedDroppingZeroFraction()
+        }
     }
 
     private func collectionPaidNative(_ request: GroupPaymentRequest) -> Decimal {

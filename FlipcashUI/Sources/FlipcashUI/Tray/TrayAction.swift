@@ -137,6 +137,7 @@ struct TrayActionBar: View {
                         .transition(.opacity)
                 }
             }
+            .preference(key: TrayActionInFlightKey.self, value: actions.contains { !$0.state.isNormal })
         }
     }
 

@@ -1069,10 +1069,17 @@ struct TipConversationRow: View {
             knownAuthors: knownAuthors,
             viewerAmount: session.displayCurrency.amount,
             requestTitle: { id in
-                sessionContainer.paymentRequests.request(id).flatMap(sessionContainer.paymentRequests.text)?.title
+                sessionContainer.paymentRequests.previewTitle(of: id, in: conversation.id)
             },
             requestSubject: { id in
-                sessionContainer.paymentRequests.collectionSubject(of: id, copy: PaymentRequestCopy(session.displayCurrency))
+                sessionContainer.paymentRequests.collectionSubject(
+                    of: id,
+                    in: conversation.id,
+                    copy: PaymentRequestCopy(session.displayCurrency)
+                )
+            },
+            isValidRequest: { id, creator in
+                sessionContainer.paymentRequests.isWidgetValid(id, in: conversation.id, sentBy: creator)
             },
             currencyName: { session.balance(for: $0)?.name }
         ) {

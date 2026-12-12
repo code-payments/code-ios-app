@@ -112,4 +112,20 @@ struct ChatPaymentMetadataTests {
         #expect(payment.messageID.value == 42)
         #expect(!metadata.isTip)
     }
+
+    @Test("T11: a request payment carries the chat id and the request id as RequestedPayment, never DM or tip metadata")
+    func requestedPaymentSerialization() throws {
+        let requestID = PaymentRequestID(data: Data(repeating: 0x0C, count: 32))
+        let metadata = ChatPaymentMetadata.requestedPayment(chatID: chatID, paymentRequestID: requestID)
+
+        let decoded = try Flipcash_Intent_V1_AppMetadata(serializedBytes: metadata.serializedAppMetadata())
+
+        guard case .requestedPayment(let payment) = decoded.chat.type else {
+            Issue.record("Expected requestedPayment, got \(String(describing: decoded.chat.type))")
+            return
+        }
+        #expect(decoded.chat.chatID.value == chatID.data)
+        #expect(payment.paymentRequestID.value == requestID.data)
+        #expect(!metadata.isTip)
+    }
 }

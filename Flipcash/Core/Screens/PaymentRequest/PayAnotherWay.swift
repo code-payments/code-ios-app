@@ -30,6 +30,16 @@ enum PayAnotherWay {
         return PendingDM(recipient: recipient, recipientName: recipientName, rosterProof: rosterProof, draft: draft(amount: amount))
     }
 
+    /// The chat Pay Another Way drafts into for `request` without opening another: the request's own
+    /// chat when it is a DM, which is already the DM with the requester. `nil` for a group request,
+    /// whose draft goes to a DM with the requester through ``destination(for:existingDM:drafts:)``.
+    static func draftChat(for request: GroupPaymentRequest) -> ConversationID? {
+        switch request.kind {
+        case .dm:        request.chatID
+        case .groupChat: nil
+        }
+    }
+
     /// The name Pay Another Way uses for the requester: as the chat names `member`, or the app's
     /// generic fallback while the roster hasn't loaded them. The DM needs the creator's ID and the
     /// request's chat, not a name, so a missing name doesn't take the option away.

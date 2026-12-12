@@ -34,7 +34,8 @@ final class EncryptedChatClient: Sendable {
         self.keyring = keyring
     }
 
-    private func remember(_ conversation: Conversation) {
+    /// Holds `conversation` as the server's current copy; tests seed a chat this way instead of a `GetChat`.
+    func remember(_ conversation: Conversation) {
         conversations.withLock { $0[conversation.id] = conversation }
     }
 
@@ -192,7 +193,8 @@ extension EncryptedChatClient: ConversationMessaging {
         }
     }
 
-    /// Requests exist only in private groups, which always encrypt, so a chat without a seal fails.
+    /// Requests exist only in private groups and encrypting tip DMs, and the widget is only ever
+    /// sent sealed, so a chat without a seal fails rather than sending it plain.
     func sendPaymentRequestMessage(owner: KeyPair, conversationID: ConversationID, paymentRequestID id: PaymentRequestID, clientMessageID: UUID) async throws -> ConversationMessage {
         try await refetchingOnRefusal(conversationID) {
             guard let seal = try await sealForSending(conversationID, owner: owner) else {

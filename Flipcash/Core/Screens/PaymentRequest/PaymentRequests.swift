@@ -35,7 +35,7 @@ final class PaymentRequests {
     /// network call; nil when none opens that way.
     typealias StoredSeal = @Sendable (ConversationID) -> ChatSeal?
     typealias Create = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Split) async throws -> GroupPaymentRequest
-    typealias CreateCollection = @MainActor @Sendable (_ idempotencyKey: Data, ConversationID, GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest
+    typealias CreateCollection = @MainActor @Sendable (_ idempotencyKey: Data, GroupPaymentRequest.Kind, ConversationID, GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest
     typealias GetPaymentIntentID = @MainActor @Sendable (PaymentRequestID) async throws -> Data
     typealias GetPaidPayers = @MainActor @Sendable (PaymentRequestID, _ pageSize: Int) async throws -> (payers: [GroupPaymentRequest.Payer], version: UInt64)
     typealias Close = @MainActor @Sendable (PaymentRequestID) async throws -> GroupPaymentRequest
@@ -113,7 +113,7 @@ final class PaymentRequests {
         openingSeal: @escaping OpeningSeal = { _ in nil },
         storedSeal: @escaping StoredSeal = { _ in nil },
         create: @escaping Create = { _, _, _ in throw Unconfigured() },
-        createCollection: @escaping CreateCollection = { _, _, _ in throw Unconfigured() },
+        createCollection: @escaping CreateCollection = { _, _, _, _ in throw Unconfigured() },
         getPaymentIntentID: @escaping GetPaymentIntentID = { _ in throw Unconfigured() },
         getPaidPayers: @escaping GetPaidPayers = { _, _ in throw Unconfigured() },
         close: @escaping Close = { _ in throw Unconfigured() },
@@ -149,9 +149,10 @@ final class PaymentRequests {
         return created
     }
 
-    /// Creates a collection; retrying with the same `idempotencyKey` returns the same request.
-    func create(idempotencyKey: Data, in conversationID: ConversationID, collection: GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest {
-        let created = try await createCollectionRequest(idempotencyKey, conversationID, collection)
+    /// Creates a collection in `conversationID`, a group chat or a DM as `kind` says; retrying with
+    /// the same `idempotencyKey` returns the same request.
+    func create(idempotencyKey: Data, kind: GroupPaymentRequest.Kind, in conversationID: ConversationID, collection: GroupPaymentRequest.Collection) async throws -> GroupPaymentRequest {
+        let created = try await createCollectionRequest(idempotencyKey, kind, conversationID, collection)
         ingest([created])
         return created
     }
@@ -219,11 +220,47 @@ final class PaymentRequests {
         return known.effectiveStatus(at: now) == .open ? .open : .ended
     }
 
-    /// A collection's "<amount> each", which names it on the chat list's "sent request for" line;
-    /// `nil` for a split.
-    func collectionSubject(of id: PaymentRequestID, copy: PaymentRequestCopy) -> String? {
-        guard let request = requests[id], request.collection != nil, isDrawable(request) else { return nil }
-        return copy.collectionEach(request)
+    /// Whether a payment-request widget for `id` in `conversationID` sent by `sender` can preview as
+    /// a request. Unloaded, unavailable, undrawable, or mismatched requests are rejected until the
+    /// request is held and ownership is verified, matching Android.
+    func isWidgetValid(_ id: PaymentRequestID, in conversationID: ConversationID, sentBy sender: UserID?) -> Bool {
+        guard !unavailable.contains(id), let request = requests[id] else { return false }
+        return request.belongs(to: conversationID, sentBy: sender) && isDrawable(request)
+    }
+
+    /// The readable title of `id` when it belongs to `conversationID` (and `sender`, if given).
+    func previewTitle(
+        of id: PaymentRequestID,
+        in conversationID: ConversationID,
+        sentBy sender: UserID? = nil
+    ) -> String? {
+        guard !unavailable.contains(id), let request = requests[id], isDrawable(request) else { return nil }
+        let owned = sender != nil
+            ? request.belongs(to: conversationID, sentBy: sender)
+            : request.chatID == conversationID
+        guard owned else { return nil }
+        return text(of: request)?.title
+    }
+
+    /// A collection's "<amount> each", or a DM's "<amount>", which names it on the chat list's
+    /// "sent request for" line; `nil` for a split, or when `conversationID` is passed and the
+    /// request does not belong to it (or to `sender` when given).
+    func collectionSubject(
+        of id: PaymentRequestID,
+        in conversationID: ConversationID? = nil,
+        sentBy sender: UserID? = nil,
+        copy: PaymentRequestCopy
+    ) -> String? {
+        guard !unavailable.contains(id), let request = requests[id], request.collection != nil, isDrawable(request) else {
+            return nil
+        }
+        if let conversationID {
+            let owned = sender != nil
+                ? request.belongs(to: conversationID, sentBy: sender)
+                : request.chatID == conversationID
+            guard owned else { return nil }
+        }
+        return copy.collectionHeadline(request)
     }
 
     /// Whether this build draws `request`: a split or a collection. Anything else draws as
@@ -510,6 +547,25 @@ final class PaymentRequests {
         }
         await refused.concurrentForEach { @MainActor [self] id in
             await self.readRefused(id)
+        }
+    }
+
+    /// Reads again each OPEN DM request held for `conversationID`. A DM request has no end time, so
+    /// the OPEN page ``refreshChat(_:)`` reads doesn't list it, and nothing else brings in a payment or
+    /// close made on another device or while this one was offline. A failed read keeps the held copy;
+    /// the next poll tries again.
+    func refreshDmRequests(_ conversationID: ConversationID) async {
+        let held = requests.values
+            .filter { $0.kind == .dm && $0.chatID == conversationID && $0.status == .open }
+            .map(\.id)
+        await held.concurrentForEach { @MainActor [self] id in
+            guard self.inFlight.insert(id).inserted else { return }
+            defer { self.inFlight.remove(id) }
+            do {
+                try await self.refresh(id, in: conversationID)
+            } catch {
+                logger.warning("Failed to refetch an open DM payment request", metadata: ["error": "\(error)"])
+            }
         }
     }
 

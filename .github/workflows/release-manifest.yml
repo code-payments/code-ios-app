@@ -74,7 +74,6 @@ jobs:
           WAIT: ${{ github.event_name == 'push' || inputs.wait }}
         run: |
           export GEM_HOME="$HOME/.gem-cache"
-          export GEM_PATH="$GEM_HOME"
           export PATH="$GEM_HOME/bin:$PATH"
           fastlane update_release_manifest wait:"$WAIT"
 

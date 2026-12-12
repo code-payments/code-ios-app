@@ -97,8 +97,9 @@ struct PaymentRequestDetailsContent: Hashable {
         }
     }
 
-    /// A collection put into words: no title, "<total paid> paid · <amount> each", "Closed" once
-    /// closed, a row for each paid payer newest first, and "Pay <amount>" while the viewer may pay.
+    /// A collection put into words: no title, "<total paid> paid · <amount> each" ("<amount>" in a
+    /// DM), "Closed" once closed, a row for each paid payer newest first, and "Pay <amount>" while the
+    /// viewer may pay ("Pay $10.00" in a group, "Pay $10" in a DM).
     /// `paidPayers` is `nil` until a page is read, and `viewerHasPaid` until a read of the request
     /// answers; Pay shows only once that read says the viewer hasn't paid. `nil` when the amount kind
     /// isn't one this build knows.
@@ -141,10 +142,18 @@ struct PaymentRequestDetailsContent: Hashable {
                 action: .none
             )
         }
-        emptyLine = paidPayers != nil && rows.isEmpty ? "No payments yet" : nil
+        let emptyText = switch request.kind {
+        case .groupChat: "No payments yet"
+        case .dm:        "Not paid yet"
+        }
+        emptyLine = paidPayers != nil && rows.isEmpty ? emptyText : nil
 
         payableShare = nil
-        payTitle = isOpen && !isCreator && viewerHasPaid == false ? "Pay \(each.formatted())" : nil
+        let payAmount = switch request.kind {
+        case .groupChat: each.formatted()
+        case .dm:        each.formattedDroppingZeroFraction()
+        }
+        payTitle = isOpen && !isCreator && viewerHasPaid == false && !request.isDmPaid ? "Pay \(payAmount)" : nil
     }
 }
 
@@ -154,6 +163,13 @@ extension GroupPaymentRequest {
     /// from another chat, or one the sender did not create, renders as unsupported.
     func belongs(to conversationID: ConversationID, sentBy sender: UserID?) -> Bool {
         chatID == conversationID && creator != nil && creator == sender
+    }
+
+    /// Whether this DM request's payer summary already reports a payment. A DM request has one
+    /// payer and stays `OPEN` until closed, so `paidCount >= 1` means it is already paid even when
+    /// the caller record or payer page has not caught up yet.
+    var isDmPaid: Bool {
+        kind == .dm && (payerSummary?.paidCount ?? 0) >= 1
     }
 }
 

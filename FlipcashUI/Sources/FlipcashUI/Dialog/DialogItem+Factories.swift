@@ -34,10 +34,10 @@ extension DialogItem {
         )
     }
 
-    /// Grey banner informational dialog.
+    /// Grey banner informational dialog. A nil `subtitle` draws none.
     public static func info(
         title: String,
-        subtitle: String,
+        subtitle: String?,
         dismissable: Bool = true,
         @ActionBuilder actions: () -> [DialogAction] = { [.okay(kind: .standard)] }
     ) -> DialogItem {

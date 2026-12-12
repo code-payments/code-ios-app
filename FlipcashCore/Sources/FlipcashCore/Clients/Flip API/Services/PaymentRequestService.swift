@@ -46,25 +46,45 @@ final class PaymentRequestService: Sendable {
     /// Creates a split in a group chat. `idempotencyKey` is reused across retries; a retry returns
     /// the original request. `.textModerated` carries the category the server flagged.
     func createPaymentRequest(owner: KeyPair, idempotencyKey: Data, chatID: ConversationID, split: GroupPaymentRequest.Split, completion: @Sendable @escaping (Result<GroupPaymentRequest, ErrorCreatePaymentRequest>) -> Void) {
-        createPaymentRequest(owner: owner, idempotencyKey: idempotencyKey, completion: completion) {
+        let kind = Flipcash_Paymentrequest_V1_CreatePaymentRequestRequest.OneOf_Kind.groupChat(.with {
             $0.chatID = chatID.proto
             $0.split = split.proto
+        })
+        createPaymentRequest(owner: owner, idempotencyKey: idempotencyKey, kind: kind, completion: completion)
+    }
+
+    /// Creates a collection in the chat `chatID`, a group chat or a DM as `kind` says.
+    /// `idempotencyKey` is reused across retries; a retry returns the original request.
+    func createPaymentRequest(owner: KeyPair, idempotencyKey: Data, kind: GroupPaymentRequest.Kind, chatID: ConversationID, collection: GroupPaymentRequest.Collection, completion: @Sendable @escaping (Result<GroupPaymentRequest, ErrorCreatePaymentRequest>) -> Void) {
+        createPaymentRequest(
+            owner: owner,
+            idempotencyKey: idempotencyKey,
+            kind: Self.collectionKind(kind, chatID: chatID, collection: collection),
+            completion: completion
+        )
+    }
+
+    /// The `kind` arm of `CreatePaymentRequest` for a collection in `chatID`: `group_chat` for a group,
+    /// `dm` for a DM. Only one arm is ever set.
+    static func collectionKind(_ kind: GroupPaymentRequest.Kind, chatID: ConversationID, collection: GroupPaymentRequest.Collection) -> Flipcash_Paymentrequest_V1_CreatePaymentRequestRequest.OneOf_Kind {
+        switch kind {
+        case .groupChat:
+            .groupChat(.with {
+                $0.chatID = chatID.proto
+                $0.collection = collection.proto
+            })
+        case .dm:
+            .dm(.with {
+                $0.chatID = chatID.proto
+                $0.collection = collection.proto
+            })
         }
     }
 
-    /// Creates a collection in a group chat. `idempotencyKey` is reused across retries; a retry
-    /// returns the original request.
-    func createPaymentRequest(owner: KeyPair, idempotencyKey: Data, chatID: ConversationID, collection: GroupPaymentRequest.Collection, completion: @Sendable @escaping (Result<GroupPaymentRequest, ErrorCreatePaymentRequest>) -> Void) {
-        createPaymentRequest(owner: owner, idempotencyKey: idempotencyKey, completion: completion) {
-            $0.chatID = chatID.proto
-            $0.collection = collection.proto
-        }
-    }
-
-    private func createPaymentRequest(owner: KeyPair, idempotencyKey: Data, completion: @Sendable @escaping (Result<GroupPaymentRequest, ErrorCreatePaymentRequest>) -> Void, groupChat: (inout Flipcash_Paymentrequest_V1_GroupChatPaymentRequest) -> Void) {
+    private func createPaymentRequest(owner: KeyPair, idempotencyKey: Data, kind: Flipcash_Paymentrequest_V1_CreatePaymentRequestRequest.OneOf_Kind, completion: @Sendable @escaping (Result<GroupPaymentRequest, ErrorCreatePaymentRequest>) -> Void) {
         let request = Flipcash_Paymentrequest_V1_CreatePaymentRequestRequest.with {
             $0.idempotencyKey = .with { $0.value = idempotencyKey }
-            $0.groupChat = .with(groupChat)
+            $0.kind = kind
             $0.auth = owner.authFor(message: $0)
         }
 

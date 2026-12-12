@@ -198,7 +198,7 @@ final class PaymentRequestPayment {
     var payable: Payable? {
         guard let request else { return nil }
         guard let collection = request.collection else { return share.map(Payable.share) }
-        guard requests.payers.hasPaid(requestID, viewer: session.userID) != true else { return nil }
+        guard !request.isDmPaid, requests.payers.hasPaid(requestID, viewer: session.userID) != true else { return nil }
         switch collection.paymentAmount {
         case .fixed(let fixed):
             return .fixed(nativeAmount: fixed.nativeAmount)

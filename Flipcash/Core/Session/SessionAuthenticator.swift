@@ -1250,8 +1250,8 @@ final class SessionContainer {
             create: { [flipClient, owner = session.ownerKeyPair] key, conversationID, split in
                 try await flipClient.createPaymentRequest(owner: owner, idempotencyKey: key, chatID: conversationID, split: split)
             },
-            createCollection: { [flipClient, owner = session.ownerKeyPair] key, conversationID, collection in
-                try await flipClient.createPaymentRequest(owner: owner, idempotencyKey: key, chatID: conversationID, collection: collection)
+            createCollection: { [flipClient, owner = session.ownerKeyPair] key, kind, conversationID, collection in
+                try await flipClient.createPaymentRequest(owner: owner, idempotencyKey: key, kind: kind, chatID: conversationID, collection: collection)
             },
             getPaymentIntentID: { [flipClient, owner = session.ownerKeyPair] id in
                 try await flipClient.getPaymentIntentID(owner: owner, id: id)
