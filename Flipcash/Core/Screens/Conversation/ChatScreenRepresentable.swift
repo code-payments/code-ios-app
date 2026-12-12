@@ -130,6 +130,8 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     let isJoiningChat: Bool
     /// The group's mention picker, or `nil` in a DM.
     let mentions: MentionPickerModel?
+    /// Non-member mention invites docked above the composer, or `nil` in a DM.
+    var mentionInvites: MentionInviteOffers? = nil
     /// Avatar bytes for the group's members, keyed by user id. Empty in a DM, and empty for a group
     /// until the pictures download — the rows fall back to a BlurHash, then a monogram.
     let authorAvatars: [UserID: Data]
@@ -440,6 +442,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
             barModelID: ObjectIdentifier(barModel),
             composerID: ObjectIdentifier(composer),
             mentionsID: mentions.map(ObjectIdentifier.init),
+            mentionInvitesID: mentionInvites.map(ObjectIdentifier.init),
             controllerID: ObjectIdentifier(conversationController),
             toastsID: ObjectIdentifier(toasts)
         )
@@ -493,6 +496,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
                 onGateJoin: { [weak coordinator] in coordinator?.barCallbacks.onGateJoin() },
                 isJoiningChat: isJoiningChat,
                 mentions: mentions,
+                mentionInvites: mentionInvites,
                 acceptsMedia: acceptsMedia,
                 onAttachOpen: { [weak coordinator, acceptsMedia] in
                     coordinator?.openAttach(acceptsMedia: acceptsMedia)
@@ -539,6 +543,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         let barModelID: ObjectIdentifier
         let composerID: ObjectIdentifier
         let mentionsID: ObjectIdentifier?
+        let mentionInvitesID: ObjectIdentifier?
         let controllerID: ObjectIdentifier
         let toastsID: ObjectIdentifier
     }

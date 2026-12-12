@@ -608,6 +608,7 @@ struct ConversationScreen: View {
             onGateJoin: joinChat,
             isJoiningChat: isJoiningChat,
             mentions: mentions,
+            mentionInvites: mentionInvites,
             authorAvatars: authorAvatars,
             acceptsMedia: acceptsMedia,
             onCameraCapture: stageCapturedPhoto,
@@ -2130,6 +2131,7 @@ struct ConversationScreen: View {
         let offers = mentionInvites ?? MentionInviteOffers(
             services: SessionMentionInviteServices(container: sessionContainer),
             ledger: sessionContainer.mentionInviteLedger,
+            presentation: .strip,
             onWillPresentTray: { [keyboardHandle, visit] in
                 if !visit.restoreKeyboardAfterMentionInvite {
                     visit.restoreKeyboardAfterMentionInvite = keyboardHandle.isUp
@@ -2141,8 +2143,8 @@ struct ConversationScreen: View {
         Task { await offers.messageSent(text, in: chat) }
     }
 
-    /// The sheet the invite trays share; it goes when the last tray closes or it's dragged away, and
-    /// a drag-down brings the next person's tray back in a new sheet.
+    /// The modal sheet opened when the sender taps `View Invite` on a paid offer in the strip;
+    /// dismissing it advances to the next queued person back in the strip and restores the keyboard.
     private var mentionInviteTray: Binding<MentionInviteOffers.Presented?> {
         Binding(
             get: { mentionInvites?.presented },
