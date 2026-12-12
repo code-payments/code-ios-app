@@ -116,6 +116,9 @@ struct ConversationScreen: View {
     @State private var pinnedList = PinnedMessagesPresentation()
     /// Whether a private group's Money sheet (Send or Request) is open.
     @State private var isShowingMoneyActions = false
+    /// Whether this tip DM's seal has been verified as buildable before offering Request Money.
+    @State private var dmSealReady = false
+    @State private var isCheckingDmSeal = false
     /// The Money sheet's choice, run once that sheet has gone so the next one can present.
     @State private var pendingMoneyAction: MoneyAction?
     /// Whether the Request Money flow is open.
@@ -254,11 +257,19 @@ struct ConversationScreen: View {
         return target.phoneE164
     }
 
+    /// Whether this DM passes the tip-DM and encryption-policy checks for Request/Send, before
+    /// verifying that a seal can be built for it.
+    private var dmRequestEligible: Bool {
+        guard let conversationID else { return false }
+        return PaymentRequestAudience.dm(in: conversationController.conversation(withID: conversationID), title: title, canSeal: true) != nil
+    }
+
     /// Who Request Money asks in this DM, when "$" opens the Request/Send sheet here; nil in a group,
-    /// a contact DM, or a tip DM that can't carry a request, where "$" does what it did before.
+    /// a contact DM, or a tip DM that can't carry a request or has no seal, where "$" does what it
+    /// did before.
     private var dmRequestAudience: PaymentRequestAudience? {
         guard let conversationID else { return nil }
-        return PaymentRequestAudience.dm(in: conversationController.conversation(withID: conversationID), title: title)
+        return PaymentRequestAudience.dm(in: conversationController.conversation(withID: conversationID), title: title, canSeal: dmSealReady)
     }
 
     private var title: String {
@@ -1883,9 +1894,25 @@ struct ConversationScreen: View {
         case .privateGroup:
             // Requesting needs no balance, so the give-cash gate waits for the Send choice.
             afterKeyboardLowered { isShowingMoneyActions = true }
-        case .tip where dmRequestAudience != nil:
-            // The same sheet in a tip DM that can carry a request; Send still runs the tip send.
-            afterKeyboardLowered { isShowingMoneyActions = true }
+        case .tip where dmRequestEligible:
+            // Verify a DM seal can be built before offering Request; if the peer's key cannot be
+            // resolved, fall back to today's tip send rather than creating an unsendable request.
+            guard let conversationID else {
+                presentSendAmount(sendTarget)
+                return
+            }
+            guard !isCheckingDmSeal else { return }
+            isCheckingDmSeal = true
+            Task {
+                defer { isCheckingDmSeal = false }
+                let hasSeal = await conversationController.openingSeal(for: conversationID) != nil
+                dmSealReady = hasSeal
+                guard dmRequestAudience != nil else {
+                    presentSendAmount(sendTarget)
+                    return
+                }
+                afterKeyboardLowered { isShowingMoneyActions = true }
+            }
         case .contact, .tip, .group:
             presentSendAmount(sendTarget)
         }

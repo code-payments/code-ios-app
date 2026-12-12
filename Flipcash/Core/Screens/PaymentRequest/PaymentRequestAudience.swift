@@ -17,14 +17,15 @@ enum PaymentRequestAudience: Hashable {
 
     /// The audience "$" asks in a DM, or nil when "$" should go straight to send. A DM gets the
     /// Request/Send sheet only when it is a tip DM the server knows (`conversation` is loaded, so the
-    /// app holds its chat id) and the app encrypts it, since the request widget is only ever sent
-    /// sealed. A contact DM keeps today's contact send. `title` is the name the chat is shown under;
-    /// with no name for the counterpart that is `Conversation.fallbackCounterpartName`, whose first
-    /// word is used.
-    static func dm(in conversation: Conversation?, title: String) -> PaymentRequestAudience? {
+    /// app holds its chat id), the app encrypts it, and a DM seal can be built (`canSeal`), since
+    /// the request widget is only ever sent sealed. A contact DM keeps today's contact send.
+    /// `title` is the name the chat is shown under; with no name for the counterpart that is
+    /// `Conversation.fallbackCounterpartName`, whose first word is used.
+    static func dm(in conversation: Conversation?, title: String, canSeal: Bool = true) -> PaymentRequestAudience? {
         guard let conversation,
               conversation.type == .tipDm,
-              E2eePolicy.shouldEncrypt(conversation) else { return nil }
+              E2eePolicy.shouldEncrypt(conversation),
+              canSeal else { return nil }
         return .counterpart(firstName: firstName(of: title))
     }
 

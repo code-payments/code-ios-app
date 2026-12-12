@@ -57,6 +57,7 @@ struct PaymentRequestDmCreateTests {
         let flipcash = try #require(E2eePolicy.flipcashUserID)
 
         #expect(PaymentRequestAudience.dm(in: conversation(type: .tipDm, useE2Ee: false), title: "Alice") == nil)
+        #expect(PaymentRequestAudience.dm(in: conversation(type: .tipDm), title: "Alice", canSeal: false) == nil)
         #expect(PaymentRequestAudience.dm(in: nil, title: "Alice") == nil)
         #expect(PaymentRequestAudience.dm(in: conversation(type: .tipDm, counterpart: flipcash), title: "Flipcash") == nil)
         #expect(PaymentRequestAudience.dm(in: conversation(type: .contactDm), title: "Alice") == nil)

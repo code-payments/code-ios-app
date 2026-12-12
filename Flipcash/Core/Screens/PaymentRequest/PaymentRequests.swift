@@ -220,10 +220,47 @@ final class PaymentRequests {
         return known.effectiveStatus(at: now) == .open ? .open : .ended
     }
 
+    /// Whether a payment-request widget for `id` in `conversationID` sent by `sender` can preview as
+    /// a request. Unknown ids still preview without a subject while they load; a held request whose
+    /// chat or creator disagrees, or one marked unavailable or undrawable, is rejected.
+    func isWidgetValid(_ id: PaymentRequestID, in conversationID: ConversationID, sentBy sender: UserID?) -> Bool {
+        if unavailable.contains(id) { return false }
+        guard let request = requests[id] else { return true }
+        return request.belongs(to: conversationID, sentBy: sender) && isDrawable(request)
+    }
+
+    /// The readable title of `id` when it belongs to `conversationID` (and `sender`, if given).
+    func previewTitle(
+        of id: PaymentRequestID,
+        in conversationID: ConversationID,
+        sentBy sender: UserID? = nil
+    ) -> String? {
+        guard !unavailable.contains(id), let request = requests[id], isDrawable(request) else { return nil }
+        let owned = sender != nil
+            ? request.belongs(to: conversationID, sentBy: sender)
+            : request.chatID == conversationID
+        guard owned else { return nil }
+        return text(of: request)?.title
+    }
+
     /// A collection's "<amount> each", or a DM's "<amount>", which names it on the chat list's
-    /// "sent request for" line; `nil` for a split.
-    func collectionSubject(of id: PaymentRequestID, copy: PaymentRequestCopy) -> String? {
-        guard let request = requests[id], request.collection != nil, isDrawable(request) else { return nil }
+    /// "sent request for" line; `nil` for a split, or when `conversationID` is passed and the
+    /// request does not belong to it (or to `sender` when given).
+    func collectionSubject(
+        of id: PaymentRequestID,
+        in conversationID: ConversationID? = nil,
+        sentBy sender: UserID? = nil,
+        copy: PaymentRequestCopy
+    ) -> String? {
+        guard !unavailable.contains(id), let request = requests[id], request.collection != nil, isDrawable(request) else {
+            return nil
+        }
+        if let conversationID {
+            let owned = sender != nil
+                ? request.belongs(to: conversationID, sentBy: sender)
+                : request.chatID == conversationID
+            guard owned else { return nil }
+        }
         return copy.collectionHeadline(request)
     }
 
