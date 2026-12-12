@@ -1919,7 +1919,14 @@ struct ConversationScreen: View {
                     presentSendAmount(sendTarget)
                     return
                 }
-                afterKeyboardLowered { isShowingMoneyActions = true }
+                if isKeyboardUp {
+                    await KeyboardHideWaiter().wait { KeyboardSuppressor.lower() }
+                }
+                guard !Task.isCancelled,
+                      self.conversationID == targetConversationID,
+                      conversationController.visibleConversationID == targetConversationID
+                else { return }
+                isShowingMoneyActions = true
             }
         case .contact, .tip, .group:
             presentSendAmount(sendTarget)
