@@ -1143,14 +1143,14 @@
       "note": "A chat is not listed under Chats because one of its messages matched."
     },
     {
-      "name": "archived-name",
+      "name": "unlisted-name",
       "scene": "base",
       "query": "Old Trip",
       "expect": [],
-      "note": "An unlisted chat is never found."
+      "note": "A chat that is not searched (listed: false, a hidden chat) is never found."
     },
     {
-      "name": "archived-member",
+      "name": "unlisted-member",
       "scene": "base",
       "query": "bob",
       "expect": [
@@ -1159,7 +1159,7 @@
           "person": "Bob"
         }
       ],
-      "note": "Bob is in a listed chat and an archived one; only the listed one shows."
+      "note": "Bob is in a listed chat and an unlisted one; only the listed one shows."
     },
     {
       "name": "two-matching-senders",
@@ -1203,14 +1203,14 @@
           "text": "Bring snacks for the trailhead"
         }
       ],
-      "note": "Ordered by sentAt, newest first, whatever order the store returned. Message 3 also matches and is left out: its chat is archived. Two rows for one chat: results are per message, not per chat."
+      "note": "Ordered by sentAt, newest first, whatever order the store returned. Message 3 also matches and is left out: its chat is unlisted. Two rows for one chat: results are per message, not per chat."
     },
     {
-      "name": "archived-only",
+      "name": "unlisted-only",
       "scene": "base",
       "query": "photos",
       "expect": [],
-      "note": "The only match is in an archived chat."
+      "note": "The only match is in an unlisted chat."
     },
     {
       "name": "no-match",
