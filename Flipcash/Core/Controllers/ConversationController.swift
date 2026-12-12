@@ -2831,8 +2831,15 @@ final class ConversationController {
             // A title that hasn't loaded or won't open drops the "for …" rather than blanking the line.
             let subject = (requestTitle(id) ?? requestSubject(id)).map { " for \($0)" } ?? ""
             if isFromSelf { return "You sent request\(subject)" }
-            guard let senderName else { return nil }
-            let firstName = senderName.split(separator: " ").first.map(String.init) ?? senderName
+            // `senderName` is nil in a DM because the row title already names the counterpart; resolve
+            // the requester here so an incoming DM request previews like a group's instead of blanking.
+            let requester = senderName ?? (
+                conversation.type == .group
+                    ? nil
+                    : message.senderID.flatMap { noticeUserName(for: $0, in: conversation, knownAuthors: knownAuthors) }
+            )
+            guard let requester else { return nil }
+            let firstName = requester.split(separator: " ").first.map(String.init) ?? requester
             return "\(firstName) sent request\(subject)"
 
         case .widget(.unrecognized):

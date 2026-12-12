@@ -2221,7 +2221,55 @@ struct ConversationControllerTests {
         #expect(controller.lastMessagePreview(for: requestConversation(from: UUID(), members: []), requestTitle: { _ in "Dinner" }) { _ in nil } == nil)
     }
 
-    private func requestConversation(from sender: UUID, members: [ConversationMember]) -> Conversation {
+    @Test("a tip DM previews both requested and paid states for sender and receiver")
+    func dmRequestPreviewCoversRequestedAndPaid() {
+        let me = UUID()
+        let them = UUID()
+        let controller = makeController(MockConversations(), selfUserID: me)
+        let members = [member(me, named: "Me"), member(them, named: "Alice Smith")]
+        let requestID = PaymentRequestID(data: Data(repeating: 7, count: 32))
+
+        let outgoingRequest = requestConversation(from: me, members: members, type: .tipDm)
+        let incomingRequest = requestConversation(from: them, members: members, type: .tipDm)
+        #expect(controller.lastMessagePreview(for: outgoingRequest, requestSubject: { _ in "$10" }) { _ in nil } == "You sent request for $10")
+        #expect(controller.lastMessagePreview(for: incomingRequest, requestSubject: { _ in "$10" }) { _ in nil } == "Alice sent request for $10")
+
+        let ten = ExchangedFiat(nativeAmount: .usd(10), rate: .oneToOne)
+        let outgoingPaid = Conversation(
+            id: ConversationID.test(1),
+            members: members,
+            lastMessage: ConversationMessage(
+                id: MessageID(value: 2),
+                senderID: me,
+                content: .cash(ten),
+                cashReceiverID: them,
+                paymentRequestID: requestID,
+                date: Date(timeIntervalSince1970: 2),
+                unreadSeq: 2
+            ),
+            lastActivity: Date(timeIntervalSince1970: 2),
+            type: .tipDm
+        )
+        let incomingPaid = Conversation(
+            id: ConversationID.test(1),
+            members: members,
+            lastMessage: ConversationMessage(
+                id: MessageID(value: 3),
+                senderID: them,
+                content: .cash(ten),
+                cashReceiverID: me,
+                paymentRequestID: requestID,
+                date: Date(timeIntervalSince1970: 3),
+                unreadSeq: 3
+            ),
+            lastActivity: Date(timeIntervalSince1970: 3),
+            type: .tipDm
+        )
+        #expect(controller.lastMessagePreview(for: outgoingPaid) { _ in nil } == "You paid $10")
+        #expect(controller.lastMessagePreview(for: incomingPaid) { _ in nil } == "Alice Smith paid you $10")
+    }
+
+    private func requestConversation(from sender: UUID, members: [ConversationMember], type: ConversationType = .group) -> Conversation {
         Conversation(
             id: ConversationID.test(1),
             members: members,
@@ -2233,7 +2281,7 @@ struct ConversationControllerTests {
                 unreadSeq: 1
             ),
             lastActivity: Date(timeIntervalSince1970: 1),
-            type: .group
+            type: type
         )
     }
 
