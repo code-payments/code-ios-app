@@ -118,7 +118,9 @@ struct ConversationScreen: View {
     @State private var isShowingMoneyActions = false
     /// Whether this tip DM's seal has been verified as buildable before offering Request Money.
     @State private var dmSealReady = false
-    @State private var isCheckingDmSeal = false
+    /// In-flight DM seal check triggered by "$"; cancelled on disappear so leaving the chat can
+    /// never present the previous conversation's Send or Request flow.
+    @State private var dmSealCheckTask: Task<Void, Never>?
     /// The Money sheet's choice, run once that sheet has gone so the next one can present.
     @State private var pendingMoneyAction: MoneyAction?
     /// Whether the Request Money flow is open.
@@ -1370,6 +1372,8 @@ struct ConversationScreen: View {
             }
         }
         .onDisappear {
+            dmSealCheckTask?.cancel()
+            dmSealCheckTask = nil
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil
             }
@@ -1901,11 +1905,15 @@ struct ConversationScreen: View {
                 presentSendAmount(sendTarget)
                 return
             }
-            guard !isCheckingDmSeal else { return }
-            isCheckingDmSeal = true
-            Task {
-                defer { isCheckingDmSeal = false }
-                let hasSeal = await conversationController.openingSeal(for: conversationID) != nil
+            guard dmSealCheckTask == nil else { return }
+            let targetConversationID = conversationID
+            dmSealCheckTask = Task {
+                defer { dmSealCheckTask = nil }
+                let hasSeal = await conversationController.openingSeal(for: targetConversationID) != nil
+                guard !Task.isCancelled,
+                      self.conversationID == targetConversationID,
+                      conversationController.visibleConversationID == targetConversationID
+                else { return }
                 dmSealReady = hasSeal
                 guard dmRequestAudience != nil else {
                     presentSendAmount(sendTarget)

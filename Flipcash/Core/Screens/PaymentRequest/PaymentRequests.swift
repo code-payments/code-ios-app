@@ -221,11 +221,10 @@ final class PaymentRequests {
     }
 
     /// Whether a payment-request widget for `id` in `conversationID` sent by `sender` can preview as
-    /// a request. Unknown ids still preview without a subject while they load; a held request whose
-    /// chat or creator disagrees, or one marked unavailable or undrawable, is rejected.
+    /// a request. Unloaded, unavailable, undrawable, or mismatched requests are rejected until the
+    /// request is held and ownership is verified, matching Android.
     func isWidgetValid(_ id: PaymentRequestID, in conversationID: ConversationID, sentBy sender: UserID?) -> Bool {
-        if unavailable.contains(id) { return false }
-        guard let request = requests[id] else { return true }
+        guard !unavailable.contains(id), let request = requests[id] else { return false }
         return request.belongs(to: conversationID, sentBy: sender) && isDrawable(request)
     }
 

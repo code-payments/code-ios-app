@@ -2331,6 +2331,20 @@ struct ConversationControllerTests {
                 isValidRequest: { wrongCreatorStore.isWidgetValid($0, in: dm.id, sentBy: $1) }
             ) { _ in nil } == nil
         )
+
+        let emptyStore = PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in throw ErrorGetPaymentRequest.notFound },
+            getPaymentIntentID: { _ in Data(repeating: 1, count: 32) },
+            getPaidPayers: { _, _ in ([], 1) }
+        )
+        #expect(
+            controller.lastMessagePreview(
+                for: dm,
+                requestSubject: { emptyStore.collectionSubject(of: $0, in: dm.id, copy: copy) },
+                isValidRequest: { emptyStore.isWidgetValid($0, in: dm.id, sentBy: $1) }
+            ) { _ in nil } == nil
+        )
     }
 
     private func requestConversation(from sender: UUID, members: [ConversationMember], type: ConversationType = .group) -> Conversation {

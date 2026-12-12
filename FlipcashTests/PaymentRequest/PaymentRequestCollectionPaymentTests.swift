@@ -119,6 +119,61 @@ struct PaymentRequestCollectionPaymentTests {
         #expect(sent.intentID == (try PublicKey(intentID)))
     }
 
+    @Test("A DM request whose payer summary already reports a payment hides Pay even when caller standing is stale and no payer page is held")
+    func dmPaidSummaryHidesPayWithoutPayerPage() async throws {
+        let container = try await SendAmountViewModelTests.makeReadyToSendContainer()
+        let base = collection(amount: 1, kind: .dm)
+        let requests = PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in (base, nil, nil) },
+            getPaymentIntentID: { _ in self.intentID },
+            getPaidPayers: { _, _ in throw ErrorGetPaymentRequest.unknown }
+        )
+        requests.ingest([base])
+        requests.payers.record(caller: nil, for: requestID)
+
+        let payer = FakeRequestPayer()
+        let payment = PaymentRequestPayment(
+            requestID: requestID,
+            sessionContainer: container,
+            requests: requests,
+            payer: payer,
+            resolver: payer
+        )
+
+        // Advance the held DM request's summary to paidCount = 1 while caller standing stays
+        // unpaid and no payer page has ever been loaded.
+        let paidSummary = GroupPaymentRequest(
+            id: base.id,
+            creator: base.creator,
+            createdAt: base.createdAt,
+            status: .open,
+            closedAt: nil,
+            version: base.version + 1,
+            kind: .dm,
+            chatID: base.chatID,
+            split: nil,
+            collection: base.collection,
+            payerSummary: .init(payerCount: 1, paidCount: 1, nativeAmountDue: 0, nativeAmountPaid: 1)
+        )
+        requests.ingest([paidSummary])
+
+        #expect(requests.payers.paidPayers(of: requestID) == nil)
+        #expect(requests.payers.hasPaid(requestID, viewer: container.session.userID) == false)
+        #expect(payment.payable == nil)
+
+        let details = PaymentRequestDetailsContent.reading(
+            paidSummary,
+            in: requests,
+            viewer: container.session.userID,
+            hasPaymentIntent: true,
+            copy: PaymentRequestCopy(displayCurrency: .usd, rates: [:]),
+            now: .now,
+            name: { _ in "Alice" }
+        )
+        #expect(details?.payTitle == nil)
+    }
+
     @Test("NOT_OPEN shows Request Closed and opens no sheet")
     func prepare_notOpen_showsRequestClosed() async throws {
         let server = Server(intentResult: .failure(.notOpen))
