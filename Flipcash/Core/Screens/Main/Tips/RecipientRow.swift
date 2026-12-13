@@ -108,10 +108,38 @@ struct RecipientRowScaffold<Trailing: View>: View {
 @MainActor @Observable
 final class RecipientRowPress {
     var isPressed = false
-    /// `isPressed` drops on release, so the tap sets this to hold the fill until the row leaves.
-    var isOpening = false
+    /// `isPressed` drops on release, so the tap sets this to hold the fill into the push.
+    private(set) var isOpening = false
 
+    /// How long a tap holds the fill, about a push's length. The hold ends on this timer, so it
+    /// doesn't rely on the row's `onAppear` or `onDisappear` to clear it.
+    static let openingHold: Duration = .milliseconds(300)
+
+    @ObservationIgnored private let clock: any Clock<Duration>
+    /// The pending end of the current hold, so a test can wait for it.
+    @ObservationIgnored private(set) var openingExpiry: Task<Void, Never>?
+
+    /// Times the hold on `clock`.
+    init(clock: any Clock<Duration> = ContinuousClock()) {
+        self.clock = clock
+    }
+
+    /// Holds the fill for ``openingHold``, restarting the hold if one is already running.
+    func open() {
+        openingExpiry?.cancel()
+        isOpening = true
+        openingExpiry = Task { [weak self, clock] in
+            try? await clock.sleep(for: Self.openingHold)
+            // A cancelled hold was replaced or cleared, and must not end the hold after it.
+            guard !Task.isCancelled, let self else { return }
+            self.isOpening = false
+        }
+    }
+
+    /// Drops the press and any hold.
     func clear() {
+        openingExpiry?.cancel()
+        openingExpiry = nil
         isPressed = false
         isOpening = false
     }
@@ -124,7 +152,7 @@ struct RecipientRowPressHandler {
     let isEnabled: Bool
 
     func callAsFunction() {
-        press.isOpening = true
+        press.open()
     }
 }
 
@@ -156,7 +184,10 @@ struct RecipientRowPressHighlight: ViewModifier {
         let handler = RecipientRowPressHandler(press: press, isEnabled: isEnabled)
         content
             .environment(\.recipientRowPressHandler, handler)
-            .gesture(RecipientRowTouchDown { [press] in press.isPressed = $0 })
+            .gesture(RecipientRowTouchDown { [press] isPressed in
+                // Lift and reset both report a release.
+                if press.isPressed != isPressed { press.isPressed = isPressed }
+            })
             .listRowBackground(RecipientRowBackground(isSelected: false, press: handler))
             .onAppear { press.clear() }
             .onDisappear { press.clear() }
@@ -224,11 +255,13 @@ final class RecipientRowTouchDownRecognizer: UIGestureRecognizer {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
+        onPress(false)
         state = .failed
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
+        onPress(false)
         state = .failed
     }
 
