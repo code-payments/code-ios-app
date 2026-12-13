@@ -1387,6 +1387,7 @@ struct ConversationScreen: View {
         .onDisappear {
             dmSealCheckTask?.cancel()
             dmSealCheckTask = nil
+            mentionInvites?.leave()
             visit.restoreKeyboardAfterMentionInvite = false
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil
