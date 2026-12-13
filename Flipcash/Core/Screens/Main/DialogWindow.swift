@@ -15,7 +15,10 @@ final class DialogWindow {
 
     private var window: PassthroughWindow?
 
-    init(sessionAuthenticator: SessionAuthenticator, windowScene: UIWindowScene) {
+    /// The window the dialog draws in, held for as long as this object lives.
+    var hostWindow: UIWindow? { window }
+
+    init(sessionAuthenticator: SessionAuthenticator, windowScene: UIWindowScene, appearance: AppearanceController = .shared) {
         let window = PassthroughWindow(windowScene: windowScene)
         self.window = window
 
@@ -25,7 +28,7 @@ final class DialogWindow {
         host.view.backgroundColor = .clear
 
         window.windowLevel = .alert
-        AppearanceController.shared.apply(to: window)
+        appearance.apply(to: window)
         window.rootViewController = host
         window.isHidden = false
     }

@@ -11,7 +11,8 @@ import UIKit
 /// The Settings > Appearance choice: how it is stored, read back, applied to windows, and kept
 /// across relaunch and logout.
 ///
-/// Each test owns its `UserDefaults` suite and windows, so none reaches the host app's scene.
+/// Each test owns its `UserDefaults` suite and windows. Only the dialog-window test borrows the host
+/// app's scene, and it hides the window it adds.
 @MainActor
 @Suite("Appearance controller")
 final class AppearanceControllerTests {
@@ -153,5 +154,26 @@ final class AppearanceControllerTests {
         controller.apply(to: window)
 
         #expect(window.traitCollection.userInterfaceStyle == .dark)
+    }
+
+    // MARK: - Wiring -
+
+    @Test("The dialog window takes the stored choice when it is created")
+    func dialogWindowAppliesStoredChoice() throws {
+        let defaults = makeDefaults()
+        defaults.set("dark", forKey: key)
+        let controller = AppearanceController(defaults: defaults, windows: { [] })
+        let scene = try #require(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+
+        let dialog = DialogWindow(
+            sessionAuthenticator: SessionAuthenticator(container: .mock),
+            windowScene: scene,
+            appearance: controller
+        )
+        defer { dialog.hostWindow?.isHidden = true }
+
+        #expect(dialog.hostWindow?.overrideUserInterfaceStyle == .dark)
     }
 }
