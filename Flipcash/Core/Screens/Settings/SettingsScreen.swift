@@ -104,15 +104,22 @@ struct SettingsScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsSectionHeader("Privacy")
 
-            SettingsRow(icon: .circleBanSign, title: "Blocked", insets: insets) {
+            let blocked = SettingsRow(icon: .circleBanSign, title: "Blocked", insets: insets) {
                 router.push(.blockedUsers)
             }
-
-            SettingsRow(icon: .globe, title: "Trusted Websites", insets: insets) {
-                router.push(.trustedWebsites)
+            Group {
+                if ExternalLinkOpener.confirmationEnabled { blocked } else { blocked.lastInSection() }
             }
-            .lastInSection()
-            .accessibilityIdentifier("settings-trusted-websites-row")
+            .accessibilityIdentifier("settings-blocked-row")
+
+            // Trusted Websites only exempts hosts from the external-link warning, so it hides with it.
+            if ExternalLinkOpener.confirmationEnabled {
+                SettingsRow(icon: .globe, title: "Trusted Websites", insets: insets) {
+                    router.push(.trustedWebsites)
+                }
+                .lastInSection()
+                .accessibilityIdentifier("settings-trusted-websites-row")
+            }
         }
     }
 

@@ -162,6 +162,66 @@ import FlipcashUI
     }
 }
 
+@MainActor
+@Suite struct ExternalLinkOpenerTests {
+
+    private let defaults = UserDefaults(suiteName: "trusted-websites-\(UUID())")!
+    private let url = URL(string: "https://example.com/path")!
+
+    @Test func confirmationIsOff() {
+        #expect(!ExternalLinkOpener.confirmationEnabled)
+    }
+
+    @Test func defaultOpenerOpensUntrustedLinkWithoutWarning() {
+        let session = Session.mock
+        var opened: [URL] = []
+        let opener = ExternalLinkOpener(session: session, trustedWebsites: TrustedWebsites(defaults: defaults)) {
+            opened.append($0)
+        }
+
+        opener.open(url)
+
+        #expect(opened == [url])
+        #expect(session.dialogItem == nil)
+    }
+
+    @Test func confirmingOpenerWarnsBeforeUntrustedLink() throws {
+        let session = Session.mock
+        var opened: [URL] = []
+        let opener = ExternalLinkOpener(
+            session: session,
+            trustedWebsites: TrustedWebsites(defaults: defaults),
+            confirms: true
+        ) { opened.append($0) }
+
+        opener.open(url)
+
+        #expect(opened.isEmpty)
+        let item = try #require(session.dialogItem)
+        #expect(item.title == "You're Leaving Flipcash")
+        #expect(item.subtitle == "This will open example.com. Never share your Access Key with a website")
+        item.actions[0].perform(isChecked: false)
+        #expect(opened == [url])
+    }
+
+    @Test func confirmingOpenerOpensFirstPartyLinkDirectly() throws {
+        let session = Session.mock
+        var opened: [URL] = []
+        let opener = ExternalLinkOpener(
+            session: session,
+            trustedWebsites: TrustedWebsites(defaults: defaults),
+            confirms: true
+        ) { opened.append($0) }
+        let host = try #require(Route.flipcashHosts.sorted().first)
+        let firstParty = try #require(URL(string: "https://\(host)/somehandle"))
+
+        opener.open(firstParty)
+
+        #expect(opened == [firstParty])
+        #expect(session.dialogItem == nil)
+    }
+}
+
 @Suite struct SocialProfileURLTests {
 
     @Test func handleBecomesThePath() {

@@ -1190,9 +1190,10 @@ struct GroupMoneyShellSpecTests {
         // What the You screen's gear does.
         router.push(.settings)
 
-        // Trusted Websites closes Privacy; Notifications sits inside Advanced.
+        // Blocked closes Privacy while external-link confirmation is off; Notifications sits
+        // inside Advanced.
         let order = [
-            "settings-trusted-websites-row",
+            "settings-blocked-row",
             "settings-create-currency-row",
             "settings-currency-leaderboard-row",
             "settings-notifications-row",
@@ -1203,6 +1204,7 @@ struct GroupMoneyShellSpecTests {
             tops.append(row.accessibilityFrame.minY)
         }
         #expect(tops == tops.sorted(), "\(Array(zip(order, tops)))")
+        #expect(Self.element(identified: "settings-trusted-websites-row", in: window) == nil)
     }
 
     @Test("8.38 with Currencies in Settings off, Settings has no Currencies rows")
