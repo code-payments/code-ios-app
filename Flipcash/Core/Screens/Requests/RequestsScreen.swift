@@ -77,11 +77,11 @@ struct RequestsScreen: View {
 
 private extension View {
 
-    /// The chat rows' insets and clear background. Set here because the List reads them only off
-    /// its direct children, not from inside a row's own wrappers.
+    /// The chat rows' insets and press fill. Set here because the List reads them only off its
+    /// direct children, not from inside a row's own wrappers.
     func requestRowChrome() -> some View {
         listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
-            .listRowBackground(Color.clear)
+            .rowPressHighlight()
     }
 
     /// A plain List insets section headers 16pt; this brings them to the rows' 20pt.

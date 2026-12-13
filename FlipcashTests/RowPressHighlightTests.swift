@@ -1,42 +1,42 @@
 //
-//  RecipientRowPressHighlightTests.swift
+//  RowPressHighlightTests.swift
 //  FlipcashTests
 //
 
 import SwiftUI
 import Testing
 import UIKit
-@testable import Flipcash
+@testable import FlipcashUI
 
 @MainActor
-@Suite("Recipient row press highlight")
-struct RecipientRowPressHighlightTests {
+@Suite("Row press highlight")
+struct RowPressHighlightTests {
 
-    @Test("A recipient row outside a highlighting list row keeps the plain button")
+    @Test("A row outside a highlighted row keeps the plain button")
     func environment_default_noPressHandler() {
-        #expect(EnvironmentValues().recipientRowPressHandler == nil)
+        #expect(EnvironmentValues().rowPressHandler == nil)
     }
 
     @Test("Pressing a row draws the fill, and lifting the finger without a tap clears it")
     func showsFill_pressed() {
-        #expect(RecipientRowPressHighlight.showsFill(isPressed: true, isOpening: false, isEnabled: true))
-        #expect(!RecipientRowPressHighlight.showsFill(isPressed: false, isOpening: false, isEnabled: true))
+        #expect(RowPressHighlight.showsFill(isPressed: true, isOpening: false, isEnabled: true))
+        #expect(!RowPressHighlight.showsFill(isPressed: false, isOpening: false, isEnabled: true))
     }
 
     @Test("A row opening its chat keeps the fill after the finger lifts")
     func showsFill_opening() {
-        #expect(RecipientRowPressHighlight.showsFill(isPressed: false, isOpening: true, isEnabled: true))
+        #expect(RowPressHighlight.showsFill(isPressed: false, isOpening: true, isEnabled: true))
     }
 
     @Test("Select mode never draws the press fill")
     func showsFill_selecting() {
-        #expect(!RecipientRowPressHighlight.showsFill(isPressed: true, isOpening: false, isEnabled: false))
-        #expect(!RecipientRowPressHighlight.showsFill(isPressed: false, isOpening: true, isEnabled: false))
+        #expect(!RowPressHighlight.showsFill(isPressed: true, isOpening: false, isEnabled: false))
+        #expect(!RowPressHighlight.showsFill(isPressed: false, isOpening: true, isEnabled: false))
     }
 
     @Test("Only a scroll, a swipe, or a context-menu hold ends the press before the finger lifts")
     func touchDown_preventedOnlyByPanAndLongPress() {
-        let recognizer = RecipientRowTouchDownRecognizer { _ in }
+        let recognizer = RowTouchDownRecognizer { _ in }
 
         #expect(recognizer.canBePrevented(by: UIPanGestureRecognizer()))
         #expect(recognizer.canBePrevented(by: UILongPressGestureRecognizer()))
@@ -46,7 +46,7 @@ struct RecipientRowPressHighlightTests {
 
     @Test("The touch-down recognizer never takes touches from the row or the list")
     func touchDown_passesTouchesThrough() {
-        let recognizer = RecipientRowTouchDownRecognizer { _ in }
+        let recognizer = RowTouchDownRecognizer { _ in }
 
         #expect(!recognizer.cancelsTouchesInView)
         #expect(!recognizer.delaysTouchesBegan)
@@ -55,8 +55,8 @@ struct RecipientRowPressHighlightTests {
 
     @Test("Tapping a row keeps its fill on while the chat opens")
     func handler_setsOpening() {
-        let press = RecipientRowPress(clock: GateClock())
-        let handler = RecipientRowPressHandler(press: press, isEnabled: true)
+        let press = RowPress(clock: GateClock())
+        let handler = RowPressHandler(press: press, isEnabled: true)
         defer { press.clear() }
 
         handler()
@@ -66,17 +66,17 @@ struct RecipientRowPressHighlightTests {
 
     @Test("The fill comes on at once and fades out when it lets go")
     func fillAnimation_instantInEaseOut() {
-        #expect(RecipientRowPressHighlight.fillAnimation(showsFill: true, fades: true) == nil)
+        #expect(RowPressHighlight.fillAnimation(showsFill: true, fades: true) == nil)
         #expect(
-            RecipientRowPressHighlight.fillAnimation(showsFill: false, fades: true)
-                == .easeOut(duration: RecipientRowPressHighlight.fadeOut / .seconds(1))
+            RowPressHighlight.fillAnimation(showsFill: false, fades: true)
+                == .easeOut(duration: RowPressHighlight.fadeOut / .seconds(1))
         )
-        #expect(RecipientRowPressHighlight.fadeOut > .zero)
+        #expect(RowPressHighlight.fadeOut > .zero)
     }
 
     @Test("A cleared row drops its fill at once instead of fading")
     func fillAnimation_clearCuts() {
-        #expect(RecipientRowPressHighlight.fillAnimation(showsFill: false, fades: false) == nil)
+        #expect(RowPressHighlight.fillAnimation(showsFill: false, fades: false) == nil)
     }
 
     @Test("The hold and fade durations add up to less than a push")
@@ -84,12 +84,12 @@ struct RecipientRowPressHighlightTests {
         // A push from the chat list covers the row in about 250ms on the simulator. The hold counts
         // from the tap, but the push's own work holds the main thread, so the fade's first frame can
         // still land later than these durations add up to.
-        #expect(RecipientRowPress.openingHold + RecipientRowPressHighlight.fadeOut <= .milliseconds(250))
+        #expect(RowPress.openingHold + RowPressHighlight.fadeOut <= .milliseconds(250))
     }
 
     @Test("A clear stops the next release fading, and the next touch or tap fades again")
     func press_fadesAfterClearOnlyOnceTouchedAgain() {
-        let press = RecipientRowPress(clock: GateClock())
+        let press = RowPress(clock: GateClock())
         defer { press.clear() }
         #expect(press.fades)
 
@@ -107,7 +107,7 @@ struct RecipientRowPressHighlightTests {
     @Test("An open that ends on its timer fades out")
     func open_expiryFades() async {
         let clock = GateClock()
-        let press = RecipientRowPress(clock: clock)
+        let press = RowPress(clock: clock)
 
         press.open()
         clock.releaseNext()
@@ -119,7 +119,7 @@ struct RecipientRowPressHighlightTests {
 
     @Test("Leaving the row clears both the press and the open")
     func press_clear() {
-        let press = RecipientRowPress(clock: GateClock())
+        let press = RowPress(clock: GateClock())
         press.isPressed = true
         press.open()
 
@@ -132,7 +132,7 @@ struct RecipientRowPressHighlightTests {
     @Test("The open ends on its own when the row never reports leaving or coming back")
     func open_expiresWithoutLifecycle() async {
         let clock = GateClock()
-        let press = RecipientRowPress(clock: clock)
+        let press = RowPress(clock: clock)
 
         press.open()
         #expect(press.isOpening)
@@ -145,7 +145,7 @@ struct RecipientRowPressHighlightTests {
     @Test("Tapping again restarts the hold, and the first tap's expiry can't end it")
     func open_retapKeepsNewHold() async {
         let clock = GateClock()
-        let press = RecipientRowPress(clock: clock)
+        let press = RowPress(clock: clock)
 
         press.open()
         let first = press.openingExpiry
@@ -164,7 +164,7 @@ struct RecipientRowPressHighlightTests {
     @Test("A tap after a clear keeps its hold when the cleared tap's expiry comes due")
     func open_afterClearKeepsNewHold() async {
         let clock = GateClock()
-        let press = RecipientRowPress(clock: clock)
+        let press = RowPress(clock: clock)
 
         press.open()
         let cleared = press.openingExpiry
@@ -185,21 +185,21 @@ struct RecipientRowPressHighlightTests {
     func open_lateStartEndsOnTapDeadline() async {
         let clock = DeadlineClock()
         let tap = clock.now
-        let press = RecipientRowPress(clock: clock)
+        let press = RowPress(clock: clock)
 
         press.open()
         // The push holds the main thread past the whole hold before the hold's task first runs.
         clock.advance(by: .milliseconds(200))
         await press.openingExpiry?.value
 
-        #expect(clock.deadlines == [tap.advanced(by: RecipientRowPress.openingHold)])
+        #expect(clock.deadlines == [tap.advanced(by: RowPress.openingHold)])
         #expect(!press.isOpening)
     }
 
     @Test("Resetting the recognizer releases the press")
     func touchDown_resetReleases() {
         var presses: [Bool] = []
-        let recognizer = RecipientRowTouchDownRecognizer { presses.append($0) }
+        let recognizer = RowTouchDownRecognizer { presses.append($0) }
 
         recognizer.reset()
 
@@ -209,7 +209,7 @@ struct RecipientRowPressHighlightTests {
     @Test("Lifting the finger releases the press without waiting for the recognizer to reset")
     func touchDown_endedReleases() {
         var presses: [Bool] = []
-        let recognizer = RecipientRowTouchDownRecognizer { presses.append($0) }
+        let recognizer = RowTouchDownRecognizer { presses.append($0) }
 
         recognizer.touchesEnded([], with: UIEvent())
 
@@ -219,11 +219,53 @@ struct RecipientRowPressHighlightTests {
     @Test("A cancelled touch releases the press without waiting for the recognizer to reset")
     func touchDown_cancelledReleases() {
         var presses: [Bool] = []
-        let recognizer = RecipientRowTouchDownRecognizer { presses.append($0) }
+        let recognizer = RowTouchDownRecognizer { presses.append($0) }
 
         recognizer.touchesCancelled([], with: UIEvent())
 
         #expect(presses == [false])
+    }
+
+    @Test("A disabled row never draws the press fill, pressed or opening")
+    func showsFill_disabled() {
+        #expect(!RowPressHighlight.showsFill(isPressed: true, isOpening: false, isEnabled: false))
+        #expect(!RowPressHighlight.showsFill(isPressed: false, isOpening: true, isEnabled: false))
+        #expect(!RowPressHighlight.showsFill(isPressed: true, isOpening: true, isEnabled: false))
+    }
+
+    @Test("Only a whole-row highlight watches the row's touches; a manual one leaves it to its source")
+    func installsRowRecognizer_onlyForRowSource() {
+        #expect(RowPressHighlight.installsRowRecognizer(.row))
+        #expect(!RowPressHighlight.installsRowRecognizer(.manual))
+    }
+
+    @Test("Tapping a disabled row starts its hold but draws no fill")
+    func handler_disabledShowsNoFill() {
+        let press = RowPress(clock: GateClock())
+        let handler = RowPressHandler(press: press, isEnabled: false)
+        defer { press.clear() }
+
+        handler()
+
+        #expect(press.isOpening)
+        #expect(!RowPressHighlight.showsFill(
+            isPressed: press.isPressed,
+            isOpening: press.isOpening,
+            isEnabled: handler.isEnabled
+        ))
+    }
+
+    @Test("Clearing an opening row cuts its fill instead of fading it")
+    func press_clearWhileOpeningCuts() {
+        let press = RowPress(clock: GateClock())
+        press.open()
+        #expect(press.fades)
+
+        press.clear()
+
+        #expect(!press.isOpening)
+        #expect(!press.fades)
+        #expect(RowPressHighlight.fillAnimation(showsFill: false, fades: press.fades) == nil)
     }
 }
 

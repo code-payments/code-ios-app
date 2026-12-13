@@ -27,7 +27,7 @@ struct AccountInfoScreen: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows, id: \.self) { row in
-                        Button {
+                        RowPressButton {
                             copy(row)
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
@@ -45,10 +45,12 @@ struct AccountInfoScreen: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier(row.accessibilityID)
+                        .rowPressHighlight(.inline(bleed: 20))
                     }
                 }
+                // Inside the scroll view, which clips, so a row's fill can reach the screen's edges.
+                .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 20)
         }
         .navigationTitle("Account Info")
         .toolbarTitleDisplayMode(.inline)

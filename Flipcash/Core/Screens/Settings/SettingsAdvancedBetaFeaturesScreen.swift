@@ -154,7 +154,7 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
     // MARK: - Subviews -
 
     private func unlinkRow(title: String, isDisabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        RowPressButton(action: action) {
             HStack {
                 Text(title)
                     .font(.appTextMedium)
@@ -169,6 +169,7 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
+        .rowPressHighlight(.inline(), isEnabled: !isDisabled)
     }
 
     // MARK: - Actions -

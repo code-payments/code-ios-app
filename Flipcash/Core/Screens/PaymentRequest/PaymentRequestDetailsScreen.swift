@@ -244,7 +244,7 @@ struct PaymentRequestDetailsScreen: View {
     private func shareRow(_ row: PaymentRequestDetailsContent.Row) -> some View {
         switch row.action {
         case .markPaid:
-            Button {
+            RowPressButton {
                 presentMarkPaidOptions(row)
             } label: {
                 shareRowContent(row)
@@ -252,6 +252,7 @@ struct PaymentRequestDetailsScreen: View {
             .buttonStyle(.plain)
             .disabled(isUpdating)
             .accessibilityElement(children: .combine)
+            .rowPressHighlight(.inline(bleed: 20), isEnabled: !isUpdating)
         case .none:
             shareRowContent(row)
                 .accessibilityElement(children: .combine)

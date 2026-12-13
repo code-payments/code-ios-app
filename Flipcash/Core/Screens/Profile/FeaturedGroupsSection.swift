@@ -58,7 +58,7 @@ struct FeaturedGroupsSection: View {
 
                 VStack(spacing: 16) {
                     ForEach(groups) { group in
-                        Button { onTap(group.id) } label: {
+                        RowPressButton { onTap(group.id) } label: {
                             FeaturedGroupRow(group: group) { EmptyView() }
                                 .contentShape(Rectangle())
                         }
@@ -67,6 +67,7 @@ struct FeaturedGroupsSection: View {
                         .accessibilityLabel(Text(group.featuredRowAccessibilityLabel))
                         .accessibilityAddTraits(.isButton)
                         .accessibilityIdentifier("profile-featured-group")
+                        .rowPressHighlight(.inline(bleed: ProfileHeaderMetrics.inset))
                     }
                 }
             }

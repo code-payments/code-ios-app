@@ -32,7 +32,7 @@ struct CurrencyPickerSheet: View {
                 // bottom without a hard clip line.
                 List {
                     ForEach(options) { balance in
-                        Button {
+                        RowPressButton {
                             onSelect(balance.stored.mint)
                         } label: {
                             row(for: balance)
@@ -47,8 +47,8 @@ struct CurrencyPickerSheet: View {
                                 : "currency-picker-row"
                         )
                         .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                        .rowPressHighlight()
                     }
                 }
                 .listStyle(.plain)

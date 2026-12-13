@@ -82,11 +82,12 @@ struct RestrictedUsersScreen: View {
                                 openProfile: { openProfile(user) },
                                 undo: { Task { await undo(user, in: model) } }
                             )
+                            // Lift and Unban sit in the row, so only the profile button lights it.
+                            .rowPressHighlight(source: .manual)
                             .task(id: user.userID) {
                                 await sessionContainer.profileAvatars.load(userID: user.userID, picture: user.profilePicture)
                             }
                             .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20))
-                            .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         }
                         .listStyle(.plain)
@@ -131,7 +132,7 @@ private struct RestrictedUserRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: openProfile) {
+            RowPressButton(action: openProfile) {
                 HStack(spacing: 12) {
                     ContactAvatarView(
                         id: user.userID?.uuidString ?? user.displayName,
@@ -153,6 +154,7 @@ private struct RestrictedUserRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .rowPressSource()
 
             Button(action: undo) {
                 // The label keeps its width while the spinner shows.

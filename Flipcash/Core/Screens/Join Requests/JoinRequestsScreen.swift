@@ -82,6 +82,8 @@ struct JoinRequestsScreen: View {
                         deny: { Task { await deny(member) } },
                         approve: { Task { await approve(member) } }
                     )
+                    // Deny and Approve sit in the row, so only the profile button lights it.
+                    .rowPressHighlight(source: .manual)
                     .task(id: member.userID) {
                         await sessionContainer.profileAvatars.load(
                             userID: member.userID,
@@ -91,7 +93,6 @@ struct JoinRequestsScreen: View {
                 }
             }
             .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20))
-            .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
         }
         .listStyle(.plain)
@@ -175,7 +176,7 @@ private struct JoinRequestRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: openProfile) {
+            RowPressButton(action: openProfile) {
                 HStack(spacing: 12) {
                     ContactAvatarView(
                         id: member.userID?.uuidString ?? "",
@@ -199,6 +200,7 @@ private struct JoinRequestRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .rowPressSource()
 
             Button("Deny", action: deny)
                 .buttonStyle(JoinRequestCapsuleStyle(kind: .secondary))
