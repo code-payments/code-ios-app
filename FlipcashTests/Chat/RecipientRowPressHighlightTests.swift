@@ -57,10 +57,61 @@ struct RecipientRowPressHighlightTests {
     func handler_setsOpening() {
         let press = RecipientRowPress(clock: GateClock())
         let handler = RecipientRowPressHandler(press: press, isEnabled: true)
+        defer { press.clear() }
 
         handler()
 
         #expect(press.isOpening)
+    }
+
+    @Test("The fill comes on at once and fades out when it lets go")
+    func fillAnimation_instantInEaseOut() {
+        #expect(RecipientRowPressHighlight.fillAnimation(showsFill: true, fades: true) == nil)
+        #expect(
+            RecipientRowPressHighlight.fillAnimation(showsFill: false, fades: true)
+                == .easeOut(duration: RecipientRowPressHighlight.fadeOut / .seconds(1))
+        )
+        #expect(RecipientRowPressHighlight.fadeOut > .zero)
+    }
+
+    @Test("A cleared row drops its fill at once instead of fading")
+    func fillAnimation_clearCuts() {
+        #expect(RecipientRowPressHighlight.fillAnimation(showsFill: false, fades: false) == nil)
+    }
+
+    @Test("The hold and the fade together end within a push")
+    func holdAndFade_fitPush() {
+        #expect(RecipientRowPress.openingHold + RecipientRowPressHighlight.fadeOut <= .milliseconds(350))
+    }
+
+    @Test("A clear stops the next release fading, and the next touch or tap fades again")
+    func press_fadesAfterClearOnlyOnceTouchedAgain() {
+        let press = RecipientRowPress(clock: GateClock())
+        defer { press.clear() }
+        #expect(press.fades)
+
+        press.clear()
+        #expect(!press.fades)
+
+        press.isPressed = true
+        #expect(press.fades)
+
+        press.clear()
+        press.open()
+        #expect(press.fades)
+    }
+
+    @Test("An open that ends on its timer fades out")
+    func open_expiryFades() async {
+        let clock = GateClock()
+        let press = RecipientRowPress(clock: clock)
+
+        press.open()
+        clock.releaseNext()
+        await press.openingExpiry?.value
+
+        #expect(!press.isOpening)
+        #expect(press.fades)
     }
 
     @Test("Leaving the row clears both the press and the open")

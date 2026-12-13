@@ -107,13 +107,19 @@ struct RecipientRowScaffold<Trailing: View>: View {
 /// which cancels the touch and drops the tap.
 @MainActor @Observable
 final class RecipientRowPress {
-    var isPressed = false
+    var isPressed = false {
+        didSet { if isPressed { fades = true } }
+    }
     /// `isPressed` drops on release, so the tap sets this to hold the fill into the push.
     private(set) var isOpening = false
+    /// Whether the fill fades when it lets go. ``clear()`` turns it off, so a row leaving the screen
+    /// or entering select mode drops its fill at once; the next touch or tap turns it back on.
+    private(set) var fades = true
 
-    /// How long a tap holds the fill, about a push's length. The hold ends on this timer, so it
+    /// How long a tap holds the fill before it fades. The hold and the fade together end within a
+    /// push, so the fill is gone before the user can come back. The hold ends on this timer, so it
     /// doesn't rely on the row's `onAppear` or `onDisappear` to clear it.
-    static let openingHold: Duration = .milliseconds(300)
+    static let openingHold: Duration = .milliseconds(160)
 
     @ObservationIgnored private let clock: any Clock<Duration>
     /// The pending end of the current hold, so a test can wait for it.
@@ -127,6 +133,7 @@ final class RecipientRowPress {
     /// Holds the fill for ``openingHold``, restarting the hold if one is already running.
     func open() {
         openingExpiry?.cancel()
+        fades = true
         isOpening = true
         openingExpiry = Task { [weak self, clock] in
             try? await clock.sleep(for: Self.openingHold)
@@ -136,10 +143,11 @@ final class RecipientRowPress {
         }
     }
 
-    /// Drops the press and any hold.
+    /// Drops the press and any hold at once, without a fade.
     func clear() {
         openingExpiry?.cancel()
         openingExpiry = nil
+        fades = false
         isPressed = false
         isOpening = false
     }
@@ -179,6 +187,16 @@ struct RecipientRowPressHighlight: ViewModifier {
         isEnabled && (isPressed || isOpening)
     }
 
+    /// How long the fill takes to fade once it lets go.
+    static let fadeOut: Duration = .milliseconds(180)
+
+    /// How the fill moves to `showsFill`: at once when it comes on, so a touch lands even mid-fade,
+    /// and with an ease-out when it goes, unless `fades` is off. An opacity change, so it stays
+    /// under Reduce Motion.
+    static func fillAnimation(showsFill: Bool, fades: Bool) -> Animation? {
+        showsFill || !fades ? nil : .easeOut(duration: fadeOut / .seconds(1))
+    }
+
     // Reads no press state, so a press doesn't redraw the row.
     func body(content: Content) -> some View {
         let handler = RecipientRowPressHandler(press: press, isEnabled: isEnabled)
@@ -198,6 +216,10 @@ struct RecipientRowPressHighlight: ViewModifier {
 /// A conversation row's list background: the row fill while picked in select mode, else the press
 /// fill when the row has one, else clear. The row's chrome sets it as well as the press modifier,
 /// because which of the two `listRowBackground`s a `List` keeps depends on the call site.
+///
+/// The press fill stays mounted and only its opacity changes, so it can fade out and a new touch
+/// can bring it back at once mid-fade. The animation sits on the fill alone, so picking a row in
+/// select mode still swaps its background without one.
 private struct RecipientRowBackground: View {
     let isSelected: Bool
     let press: RecipientRowPressHandler?
@@ -205,12 +227,18 @@ private struct RecipientRowBackground: View {
     var body: some View {
         if isSelected {
             Color.backgroundRow
-        } else if let press, RecipientRowPressHighlight.showsFill(
-            isPressed: press.press.isPressed,
-            isOpening: press.press.isOpening,
-            isEnabled: press.isEnabled
-        ) {
+        } else if let press {
+            let showsFill = RecipientRowPressHighlight.showsFill(
+                isPressed: press.press.isPressed,
+                isOpening: press.press.isOpening,
+                isEnabled: press.isEnabled
+            )
             RecipientRowPressHighlight.fill
+                .opacity(showsFill ? 1 : 0)
+                .animation(
+                    RecipientRowPressHighlight.fillAnimation(showsFill: showsFill, fades: press.press.fades),
+                    value: showsFill
+                )
         } else {
             Color.clear
         }
