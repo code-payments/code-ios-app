@@ -133,7 +133,7 @@ struct TipConversationsScreen: View {
                                             router.push(.archivedChats)
                                         }
                                         .listRowSeparator(.hidden, edges: .top)
-                                        .listRowBackground(Color.clear)
+                                        .recipientRowPressHighlight()
                                     }
                                     ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
                                         TipConversationRow(

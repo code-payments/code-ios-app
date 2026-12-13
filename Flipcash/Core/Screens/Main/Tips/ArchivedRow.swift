@@ -14,8 +14,14 @@ struct ArchivedRow: View {
     let count: Int
     let onTap: () -> Void
 
+    /// Set by ``View/recipientRowPressHighlight(isEnabled:)`` on the list row around this one.
+    @Environment(\.recipientRowPressHandler) private var pressHandler
+
     var body: some View {
-        Button(action: onTap) {
+        Button {
+            pressHandler?()
+            onTap()
+        } label: {
             HStack(spacing: RecipientRowMetrics.avatarGap) {
                 // Secondary throughout: a way into a folder, quieter than the chats below it.
                 // The glyph's slot is a chat avatar's width, so "Archived" starts where chat titles do.
