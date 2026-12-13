@@ -116,27 +116,35 @@ final class RecipientRowPress {
     /// or entering select mode drops its fill at once; the next touch or tap turns it back on.
     private(set) var fades = true
 
-    /// How long a tap holds the fill before it fades. The hold and the fade together end within a
-    /// push, so the fill is gone before the user can come back. The hold ends on this timer, so it
-    /// doesn't rely on the row's `onAppear` or `onDisappear` to clear it.
+    /// How long a tap holds the fill before it fades, counted from the tap. The hold and the fade
+    /// together end within a push, so the fill is gone before the user can come back. The hold ends
+    /// on this timer, so it doesn't rely on the row's `onAppear` or `onDisappear` to clear it.
     static let openingHold: Duration = .milliseconds(60)
 
-    @ObservationIgnored private let clock: any Clock<Duration>
+    /// Starts a timer on the hold's clock: the returned sleep ends the given time after this call,
+    /// however late it starts.
+    @ObservationIgnored private let startTimer: @Sendable (Duration) -> @Sendable () async throws -> Void
     /// The pending end of the current hold, so a test can wait for it.
     @ObservationIgnored private(set) var openingExpiry: Task<Void, Never>?
 
     /// Times the hold on `clock`.
-    init(clock: any Clock<Duration> = ContinuousClock()) {
-        self.clock = clock
+    init<C: Clock<Duration>>(clock: C = ContinuousClock()) {
+        startTimer = { duration in
+            let deadline = clock.now.advanced(by: duration)
+            return { try await clock.sleep(until: deadline, tolerance: nil) }
+        }
     }
 
-    /// Holds the fill for ``openingHold``, restarting the hold if one is already running.
+    /// Holds the fill for ``openingHold`` from now, restarting the hold if one is already running.
     func open() {
         openingExpiry?.cancel()
         fades = true
         isOpening = true
-        openingExpiry = Task { [weak self, clock] in
-            try? await clock.sleep(for: Self.openingHold)
+        // The deadline is set here because the task first runs only after the push's own work on
+        // the main thread, which can outlast the whole hold.
+        let holdEnds = startTimer(Self.openingHold)
+        openingExpiry = Task { [weak self] in
+            try? await holdEnds()
             // A cancelled hold was replaced or cleared, and must not end the hold after it.
             guard !Task.isCancelled, let self else { return }
             self.isOpening = false

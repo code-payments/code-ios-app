@@ -81,9 +81,9 @@ struct RecipientRowPressHighlightTests {
 
     @Test("The hold and fade durations add up to less than a push")
     func holdAndFade_fitPush() {
-        // A push from the chat list covers the row in about 250ms on the simulator. This bounds the
-        // intended timing only: the push's own work holds the main thread, so the hold's timer and
-        // the fade's first frame can land later than these durations add up to.
+        // A push from the chat list covers the row in about 250ms on the simulator. The hold counts
+        // from the tap, but the push's own work holds the main thread, so the fade's first frame can
+        // still land later than these durations add up to.
         #expect(RecipientRowPress.openingHold + RecipientRowPressHighlight.fadeOut <= .milliseconds(250))
     }
 
@@ -181,6 +181,21 @@ struct RecipientRowPressHighlightTests {
         #expect(!press.isOpening)
     }
 
+    @Test("A hold whose timer starts late, behind the push's work, still ends a hold after the tap")
+    func open_lateStartEndsOnTapDeadline() async {
+        let clock = DeadlineClock()
+        let tap = clock.now
+        let press = RecipientRowPress(clock: clock)
+
+        press.open()
+        // The push holds the main thread past the whole hold before the hold's task first runs.
+        clock.advance(by: .milliseconds(200))
+        await press.openingExpiry?.value
+
+        #expect(clock.deadlines == [tap.advanced(by: RecipientRowPress.openingHold)])
+        #expect(!press.isOpening)
+    }
+
     @Test("Resetting the recognizer releases the press")
     func touchDown_resetReleases() {
         var presses: [Bool] = []
@@ -209,6 +224,32 @@ struct RecipientRowPressHighlightTests {
         recognizer.touchesCancelled([], with: UIEvent())
 
         #expect(presses == [false])
+    }
+}
+
+/// A clock whose time moves only when the test advances it. A sleep records the deadline it was
+/// asked for and returns at once.
+private final class DeadlineClock: Clock, @unchecked Sendable {
+
+    typealias Instant = ContinuousClock.Instant
+
+    private let lock = NSLock()
+    private var current = ContinuousClock.now
+    private var requested: [Instant] = []
+
+    var now: Instant { lock.withLock { current } }
+
+    var minimumResolution: Duration { .zero }
+
+    /// The deadlines sleeps asked for, oldest first.
+    var deadlines: [Instant] { lock.withLock { requested } }
+
+    func advance(by duration: Duration) {
+        lock.withLock { current = current.advanced(by: duration) }
+    }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        lock.withLock { requested.append(deadline) }
     }
 }
 
