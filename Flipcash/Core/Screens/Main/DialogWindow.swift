@@ -25,6 +25,7 @@ final class DialogWindow {
         host.view.backgroundColor = .clear
 
         window.windowLevel = .alert
+        AppearanceController.shared.apply(to: window)
         window.rootViewController = host
         window.isHidden = false
     }

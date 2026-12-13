@@ -43,6 +43,8 @@ enum DefaultsKey: String {
     case pushBarDismissedAt = "com.flipcash.push.barDismissedAt"
 
     case accessKeyRefusedPhotosTap = "com.flipcash.accessKey.refusedPhotosTap"
+
+    case appearanceTheme = "com.flipcash.appearanceTheme"
 }
 
 private let defaultsEncoder = JSONEncoder()

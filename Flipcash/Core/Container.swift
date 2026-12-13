@@ -24,6 +24,7 @@ class Container {
     let toasts: ToastController
     let networkPath: NetworkPathMonitor
     let updateAvailability: UpdateAvailability
+    let appearance: AppearanceController
 
     @ObservationIgnored lazy var sessionAuthenticator = SessionAuthenticator(container: self)
     @ObservationIgnored lazy var deepLinkController   = DeepLinkController(sessionAuthenticator: sessionAuthenticator)
@@ -48,6 +49,7 @@ class Container {
         self.toasts                 = ToastController()
         self.networkPath            = NetworkPathMonitor()
         self.updateAvailability     = UpdateAvailability()
+        self.appearance             = AppearanceController.shared
         
         _ = sessionAuthenticator
     }
@@ -65,6 +67,7 @@ class Container {
             .environment(toasts)
             .environment(networkPath)
             .environment(updateAvailability)
+            .environment(appearance)
     }
     
     static func configureFirebase() {
