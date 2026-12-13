@@ -59,7 +59,8 @@ struct RecipientRowScaffold<Trailing: View>: View {
             .recipientRowChrome(
                 accessibilityLabel: accessibilityLabel,
                 isSelecting: isSelecting,
-                isSelected: selection == true
+                isSelected: selection == true,
+                background: pressHandler.showsFill ? RecipientRowPressHighlight.fill : .clear
             )
             .accessibilityAddTraits(selection == true ? .isSelected : [])
         } else {
@@ -111,6 +112,9 @@ enum RecipientRowPressEvent: Equatable {
 
 /// Receives a conversation row's ``RecipientRowPressEvent``s.
 struct RecipientRowPressHandler {
+    /// Whether the list row is drawing its press fill. The row's chrome sets the same background,
+    /// because which of the two `listRowBackground`s a `List` keeps depends on the call site.
+    let showsFill: Bool
     let handle: (RecipientRowPressEvent) -> Void
 
     func callAsFunction(_ event: RecipientRowPressEvent) {
@@ -157,18 +161,15 @@ struct RecipientRowPressHighlight: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let showsFill = Self.showsFill(isPressed: isPressed, isOpening: isOpening, isEnabled: isEnabled)
         content
-            .environment(\.recipientRowPressHandler, RecipientRowPressHandler { event in
+            .environment(\.recipientRowPressHandler, RecipientRowPressHandler(showsFill: showsFill) { event in
                 switch event {
                 case .pressed(let pressed): isPressed = pressed
                 case .opened:               isOpening = true
                 }
             })
-            .listRowBackground(
-                Self.showsFill(isPressed: isPressed, isOpening: isOpening, isEnabled: isEnabled)
-                    ? Self.fill
-                    : Color.clear
-            )
+            .listRowBackground(showsFill ? Self.fill : Color.clear)
             .onAppear { clear() }
             .onDisappear { clear() }
             .onChange(of: isEnabled) { clear() }
@@ -329,7 +330,8 @@ private extension View {
     func recipientRowChrome(
         accessibilityLabel: String,
         isSelecting: Bool = false,
-        isSelected: Bool = false
+        isSelected: Bool = false,
+        background: Color = .clear
     ) -> some View {
         self
             .buttonStyle(.plain)
@@ -341,7 +343,7 @@ private extension View {
                     + (isSelecting ? RecipientRowMetrics.selectSlot : 0)
             }
             // A picked row in select mode takes the row fill; otherwise rows sit on the screen.
-            .listRowBackground(isSelected ? Color.backgroundRow : Color.clear)
+            .listRowBackground(isSelected ? Color.backgroundRow : background)
             .listRowSeparatorTint(.rowSeparator)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(accessibilityLabel))
