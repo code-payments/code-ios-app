@@ -143,7 +143,7 @@ final class RecipientRowPress {
         }
     }
 
-    /// Drops the press and any hold at once, without a fade.
+    /// Drops the press and any hold without starting a fade. A fade already running plays out.
     func clear() {
         openingExpiry?.cancel()
         openingExpiry = nil
@@ -233,7 +233,11 @@ private struct RecipientRowBackground: View {
                 isOpening: press.press.isOpening,
                 isEnabled: press.isEnabled
             )
-            RecipientRowPressHighlight.fill
+            // The view's opacity, not `Color.opacity`: animations add up, so a touch mid-fade would
+            // stack what's left of the fade on the fill's alpha and draw it darker than the fill.
+            // A view's opacity stops at 1.
+            Rectangle()
+                .fill(RecipientRowPressHighlight.fill)
                 .opacity(showsFill ? 1 : 0)
                 .animation(
                     RecipientRowPressHighlight.fillAnimation(showsFill: showsFill, fades: press.press.fades),
