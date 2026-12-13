@@ -238,7 +238,10 @@ final class MentionInviteOffers {
     }
 
     private func show(_ offer: MentionInviteOffer) {
-        if offer.route == .paidStart, ledger.isPaidBlocked(offer.key.user) { return }
+        if offer.route == .paidStart, ledger.isPaidBlocked(offer.key.user) {
+            ledger.withdraw(offer.key)
+            return
+        }
         switch presentation {
         case .strip:
             if activeOffer == nil {
@@ -328,6 +331,7 @@ final class MentionInviteOffers {
         while !stripQueue.isEmpty {
             let next = stripQueue.removeFirst()
             if next.route == .paidStart, ledger.isPaidBlocked(next.key.user) {
+                ledger.withdraw(next.key)
                 continue
             }
             activeOffer = next

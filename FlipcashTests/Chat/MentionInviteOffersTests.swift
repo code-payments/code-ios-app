@@ -1027,4 +1027,28 @@ struct MentionInviteStripOffersTests {
         h.offers.finish(try #require(h.offers.activeOffer))
         #expect(h.offers.activeOffer?.typedName == "carol")
     }
+
+    @Test("A queued paid offer skipped during a temporary paid block is withdrawn and can be offered later")
+    func skippedPaidOfferWithdrawsLedgerKey() async throws {
+        let h = Harness(presentation: .strip)
+        h.services.dms[bob] = bobDM
+
+        // @bob is shown first; @carol is queued as a paid offer behind @bob.
+        await h.offers.messageSent("@bob @carol", in: groupChat)
+        let bobOffer = try #require(h.offers.activeOffer)
+        #expect(bobOffer.typedName == "bob")
+
+        // Another group temporarily holds a paid block for @carol (e.g. payment in flight).
+        h.ledger.blockPaid(carol)
+
+        // Closing @bob advances past @carol, skipping her while blocked.
+        h.offers.finish(bobOffer)
+        #expect(h.offers.activeOffer == nil)
+
+        // The other group's payment is declined and lifts the block; @carol never saw an offer here,
+        // so mentioning her again in this group must still offer her.
+        h.ledger.unblockPaid(carol)
+        await h.offers.messageSent("@carol", in: groupChat)
+        #expect(h.offers.activeOffer?.typedName == "carol")
+    }
 }
