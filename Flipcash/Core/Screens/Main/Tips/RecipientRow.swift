@@ -43,16 +43,46 @@ struct RecipientRowScaffold<Trailing: View>: View {
     let onTap: () -> Void
     @ViewBuilder let trailing: Trailing
 
+    /// Set by ``View/recipientRowPressHighlight(isEnabled:)`` on the list row around this one.
+    @Environment(\.recipientRowPressHandler) private var pressHandler
+
     var body: some View {
         let isSelecting = selection != nil
-        Button(action: onTap) {
-            // Always laid out, never inserted: an inserted circle with a move transition slid on its
-            // own while the content beside it jumped.
-            RecipientRowSelectReveal(progress: isSelecting ? 1 : 0) {
-                RecipientRowSelectCircle(isSelected: selection == true)
-                    .opacity(isSelecting ? 1 : 0)
-                    .accessibilityHidden(!isSelecting)
-                RecipientRowBody(
+        if let pressHandler {
+            Button {
+                if !isSelecting { pressHandler(.opened) }
+                onTap()
+            } label: {
+                content(isSelecting: isSelecting)
+            }
+            .buttonStyle(RecipientRowPressReporting(handler: pressHandler))
+            .recipientRowChrome(
+                accessibilityLabel: accessibilityLabel,
+                isSelecting: isSelecting,
+                isSelected: selection == true
+            )
+            .accessibilityAddTraits(selection == true ? .isSelected : [])
+        } else {
+            Button(action: onTap) {
+                content(isSelecting: isSelecting)
+            }
+            .recipientRowChrome(
+                accessibilityLabel: accessibilityLabel,
+                isSelecting: isSelecting,
+                isSelected: selection == true
+            )
+            .accessibilityAddTraits(selection == true ? .isSelected : [])
+        }
+    }
+
+    private func content(isSelecting: Bool) -> some View {
+        // Always laid out, never inserted: an inserted circle with a move transition slid on its
+        // own while the content beside it jumped.
+        RecipientRowSelectReveal(progress: isSelecting ? 1 : 0) {
+            RecipientRowSelectCircle(isSelected: selection == true)
+                .opacity(isSelecting ? 1 : 0)
+                .accessibilityHidden(!isSelecting)
+            RecipientRowBody(
                 avatarID: avatarID,
                 title: title,
                 subtitle: subtitle,
@@ -62,19 +92,99 @@ struct RecipientRowScaffold<Trailing: View>: View {
                 mute: mute,
                 animatesSubtitle: animatesSubtitle,
                 subtitleLineLimit: subtitleLineLimit
-                ) {
-                    trailing
-                }
+            ) {
+                trailing
             }
-            // Inside the row: a List cell doesn't reliably pick up an animation set on the List.
-            .animation(.smooth(duration: 0.3), value: isSelecting)
         }
-        .recipientRowChrome(
-            accessibilityLabel: accessibilityLabel,
-            isSelecting: isSelecting,
-            isSelected: selection == true
-        )
-        .accessibilityAddTraits(selection == true ? .isSelected : [])
+        // Inside the row: a List cell doesn't reliably pick up an animation set on the List.
+        .animation(.smooth(duration: 0.3), value: isSelecting)
+    }
+}
+
+/// What a conversation row tells the list row around it about a tap.
+enum RecipientRowPressEvent: Equatable {
+    /// The finger went down on the row, or came off it.
+    case pressed(Bool)
+    /// The tap landed and the row's action ran.
+    case opened
+}
+
+/// Receives a conversation row's ``RecipientRowPressEvent``s.
+struct RecipientRowPressHandler {
+    let handle: (RecipientRowPressEvent) -> Void
+
+    func callAsFunction(_ event: RecipientRowPressEvent) {
+        handle(event)
+    }
+}
+
+extension EnvironmentValues {
+    /// Nil unless a list row asked to highlight presses, so other rows keep the plain button.
+    @Entry var recipientRowPressHandler: RecipientRowPressHandler? = nil
+}
+
+/// The plain button look, reporting each change of `isPressed` to the list row.
+private struct RecipientRowPressReporting: ButtonStyle {
+
+    let handler: RecipientRowPressHandler
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, isPressed in
+                handler(.pressed(isPressed))
+            }
+    }
+}
+
+/// Fills a list row edge to edge while its conversation row is pressed, and keeps the fill into
+/// the push the tap starts. Set on the row's own background, so it covers the whole cell behind
+/// the content without changing the row's insets.
+struct RecipientRowPressHighlight: ViewModifier {
+
+    /// Off in select mode, where a tap picks the row instead of opening it.
+    let isEnabled: Bool
+
+    @State private var isPressed = false
+    /// `isPressed` drops on release, so the tap sets this to hold the fill until the row leaves.
+    @State private var isOpening = false
+
+    /// A darker grey than ``Color/fillSubtle`` in light mode, where `fillSubtle` reads as white.
+    static let fill = Color(light: .fillSelected, dark: .fillSubtle)
+
+    /// Whether the fill draws.
+    static func showsFill(isPressed: Bool, isOpening: Bool, isEnabled: Bool) -> Bool {
+        isEnabled && (isPressed || isOpening)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.recipientRowPressHandler, RecipientRowPressHandler { event in
+                switch event {
+                case .pressed(let pressed): isPressed = pressed
+                case .opened:               isOpening = true
+                }
+            })
+            .listRowBackground(
+                Self.showsFill(isPressed: isPressed, isOpening: isOpening, isEnabled: isEnabled)
+                    ? Self.fill
+                    : Color.clear
+            )
+            .onAppear { clear() }
+            .onDisappear { clear() }
+            .onChange(of: isEnabled) { clear() }
+    }
+
+    private func clear() {
+        isPressed = false
+        isOpening = false
+    }
+}
+
+extension View {
+    /// A conversation list row's background: clear, filled while the row is pressed or opening.
+    /// Put it on the row in the `List` in place of `.listRowBackground(Color.clear)`.
+    func recipientRowPressHighlight(isEnabled: Bool = true) -> some View {
+        modifier(RecipientRowPressHighlight(isEnabled: isEnabled))
     }
 }
 
