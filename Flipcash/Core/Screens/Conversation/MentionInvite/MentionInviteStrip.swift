@@ -101,15 +101,16 @@ struct MentionInviteStrip: View {
     private var compactRow: some View {
         HStack(alignment: .center, spacing: 8) {
             textColumn(fixedWidth: true)
+                .padding(.vertical, 4)
             Spacer(minLength: 4)
-            HStack(alignment: .center, spacing: 4) {
+            HStack(alignment: .center, spacing: 2) {
                 primaryButton(compact: true)
-                closeButton
+                closeButton(height: 44)
             }
         }
         .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 8)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
     }
 
     private var expandedStack: some View {
@@ -117,8 +118,8 @@ struct MentionInviteStrip: View {
             HStack(alignment: .center, spacing: 8) {
                 textColumn(fixedWidth: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                closeButton
-                    .padding(.trailing, -8)
+                closeButton(height: 34)
+                    .padding(.trailing, -9)
             }
             primaryButton(compact: false)
         }
@@ -144,8 +145,9 @@ struct MentionInviteStrip: View {
         .accessibilityLabel("@\(offer.typedName), \(subtitle)")
     }
 
+    @ViewBuilder
     private func primaryButton(compact: Bool) -> some View {
-        Button(action: performPrimary) {
+        let button = Button(action: performPrimary) {
             ZStack {
                 // Keeps the wider title's width locked across loading, success, and retry states.
                 Text(baseTitle)
@@ -162,22 +164,29 @@ struct MentionInviteStrip: View {
                     .id(activeTitle)
             }
         }
-        .buttonStyle(.filledCompact)
-        .fixedSize(horizontal: compact, vertical: false)
         .disabled(isPaid ? offers.presented != nil : offer.phase != .ready)
         .modifier(StripShake(phase: shakePhase, distance: 6, count: 3))
         .accessibilityLabel(activeTitle)
         .accessibilityIdentifier("mention-invite-strip-action")
+
+        if compact {
+            button
+                .buttonStyle(StripCapsuleButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
+        } else {
+            button
+                .buttonStyle(.filledCompact)
+        }
     }
 
-    private var closeButton: some View {
+    private func closeButton(height: CGFloat) -> some View {
         Button {
             offers.finish(offer)
         } label: {
             Image.icon(.crossMedium)
-                .iconSize(18)
+                .iconSize(16)
                 .foregroundStyle(Color.textSecondary)
-                .frame(width: 34, height: 34)
+                .frame(width: 34, height: height)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -202,6 +211,27 @@ struct MentionInviteStrip: View {
         withTransaction(transaction) {
             shakePhase += 1
         }
+    }
+}
+
+/// Compact inline capsule matching ``JoinRequestCapsuleStyle`` proportions (32pt pill in a ~52pt
+/// glass strip) while preserving a 44pt vertical tap target and `.filledCompact`'s subtle disabled
+/// fill for ``ButtonStateLabel``'s spinner and checkmark.
+private struct StripCapsuleButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.appTextSmall)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 14)
+            .foregroundStyle(isEnabled ? Color.textAction : Color.textMain.opacity(0.2))
+            .frame(height: 32)
+            .background(Capsule().fill(isEnabled ? Color.action : Color.action.opacity(0.1)))
+            .padding(.vertical, 6)
+            .contentShape(.rect)
+            .buttonPress(isPressed: configuration.isPressed)
     }
 }
 
