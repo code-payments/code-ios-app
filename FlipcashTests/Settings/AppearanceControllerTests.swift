@@ -9,7 +9,8 @@ import UIKit
 @testable import Flipcash
 
 /// The Settings > Appearance choice: how it is stored, read back, applied to windows, and kept
-/// across relaunch and logout.
+/// across relaunch. Logout is covered end to end by `AppearanceSmokeTests`, since a real logout here
+/// would wipe the host app's session.
 ///
 /// Each test owns its `UserDefaults` suite and windows. Only the dialog-window test borrows the host
 /// app's scene, and it hides the window it adds.
@@ -88,7 +89,7 @@ final class AppearanceControllerTests {
         #expect(defaults.string(forKey: key) == "sepia")
     }
 
-    // MARK: - T4: relaunch and logout -
+    // MARK: - T4: relaunch -
 
     @Test("The choice survives a relaunch")
     func survivesRelaunch() {
@@ -98,29 +99,6 @@ final class AppearanceControllerTests {
         let relaunched = AppearanceController(defaults: defaults, windows: { [] })
 
         #expect(relaunched.theme == .dark)
-    }
-
-    @Test("Logging out keeps the choice")
-    func survivesLogout() {
-        // Logout clears what it clears from the standard defaults, so the choice must sit there.
-        let standard = UserDefaults.standard
-        let prior = standard.object(forKey: key)
-        defer { standard.set(prior, forKey: key) }
-        standard.set("dark", forKey: key)
-
-        let authenticator = SessionAuthenticator(container: .mock)
-        authenticator.systemTraces = SystemTraces(
-            removeDeliveredNotifications: {},
-            deleteDonatedInteractions: {}
-        )
-        let priorEmail = CoinbaseOrderEmail.unverifiedEmail
-        defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
-
-        authenticator.logout()
-        AccountManager().resetForLogout()
-
-        #expect(standard.string(forKey: key) == "dark")
-        #expect(AppearanceController(defaults: standard, windows: { [] }).theme == .dark)
     }
 
     // MARK: - T5: immediate persistence -
