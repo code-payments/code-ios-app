@@ -79,9 +79,12 @@ struct RecipientRowPressHighlightTests {
         #expect(RecipientRowPressHighlight.fillAnimation(showsFill: false, fades: false) == nil)
     }
 
-    @Test("The hold and the fade together end within a push")
+    @Test("The hold and fade durations add up to less than a push")
     func holdAndFade_fitPush() {
-        #expect(RecipientRowPress.openingHold + RecipientRowPressHighlight.fadeOut <= .milliseconds(350))
+        // A push from the chat list covers the row in about 250ms on the simulator. This bounds the
+        // intended timing only: the push's own work holds the main thread, so the hold's timer and
+        // the fade's first frame can land later than these durations add up to.
+        #expect(RecipientRowPress.openingHold + RecipientRowPressHighlight.fadeOut <= .milliseconds(250))
     }
 
     @Test("A clear stops the next release fading, and the next touch or tap fades again")

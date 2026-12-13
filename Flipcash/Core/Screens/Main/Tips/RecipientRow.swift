@@ -119,7 +119,7 @@ final class RecipientRowPress {
     /// How long a tap holds the fill before it fades. The hold and the fade together end within a
     /// push, so the fill is gone before the user can come back. The hold ends on this timer, so it
     /// doesn't rely on the row's `onAppear` or `onDisappear` to clear it.
-    static let openingHold: Duration = .milliseconds(160)
+    static let openingHold: Duration = .milliseconds(60)
 
     @ObservationIgnored private let clock: any Clock<Duration>
     /// The pending end of the current hold, so a test can wait for it.
