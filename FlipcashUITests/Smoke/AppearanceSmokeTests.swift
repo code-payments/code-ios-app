@@ -6,7 +6,7 @@
 import XCTest
 
 /// Drives Settings › Appearance: the segments, a live change with the tray open, each override, a
-/// relaunch, and System going back to whatever the OS draws.
+/// relaunch, a logout and login, and System going back to whatever the OS draws.
 ///
 /// Whether the app drew light or dark is read from the screen's mean luminance, since a trait
 /// isn't visible to XCUITest. The OS appearance isn't set here: on a slim-booted simulator a live
@@ -24,7 +24,7 @@ final class AppearanceSmokeTests: BaseUITestCase {
         executionTimeAllowance = 600
     }
 
-    func testAppearance_overridesHoldAndSystemFollowsTheOS() {
+    func testAppearance_overridesHoldAndSystemFollowsTheOS() throws {
         let settings = SettingsUIScreen(app: app)
 
         assertMainScreenReached()
@@ -55,9 +55,22 @@ final class AppearanceSmokeTests: BaseUITestCase {
         XCTAssertTrue(settings.appearanceRow.waitForExistence(timeout: 10))
         assertDrawn(.dark, "Settings after a relaunch with Dark stored (OS draws \(osDrawn))")
 
+        // Log out and back in: the choice belongs to the device, not the session.
+        scrollUpToAndTap(app.buttons["Log Out"], in: settings.scrollView)
+        let dialog = app.otherElements["Are You Sure You Want To Log Out?"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 30), "Expected the logout confirmation")
+        assertDrawn(.dark, "The logout dialog with Dark stored (OS draws \(osDrawn))")
+        dialog.buttons["Log Out"].tap()
+        XCTAssertTrue(app.buttons["Log In"].waitForExistence(timeout: 30), "Expected the intro screen after logout")
+        try loginTestAccount()
+        assertMainScreenReached(timeout: 60)
+        settings.open(from: self)
+        XCTAssertTrue(settings.appearanceRow.waitForExistence(timeout: 10))
+        assertDrawn(.dark, "Settings after logging back in with Dark stored (OS draws \(osDrawn))")
+
         scrollUpToAndTap(settings.appearanceRow, in: settings.scrollView)
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
-        XCTAssertEqual(selectedSegments(picker), ["Dark"], "Dark didn't survive the relaunch")
+        XCTAssertEqual(selectedSegments(picker), ["Dark"], "Dark didn't survive the relaunch and logout")
 
         select("Light", in: picker)
         assertDrawn(.light, "Light (OS draws \(osDrawn))")
