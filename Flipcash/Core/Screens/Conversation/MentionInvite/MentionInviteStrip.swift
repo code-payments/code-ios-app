@@ -24,6 +24,7 @@ struct MentionInviteStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var shakePhase: Double = 0
+    @State private var errorHapticTrigger = 0
 
     /// The margin around the strip's glass card, matching ``ComposerReplyStrip`` and the composer
     /// row below it so every bar surface shares one edge.
@@ -81,12 +82,16 @@ struct MentionInviteStrip: View {
         .task(id: offer.key) {
             await offer.payment?.prewarm()
         }
-        .sensoryFeedback(.error, trigger: offer.failure) { _, failure in failure != nil }
+        .sensoryFeedback(.error, trigger: errorHapticTrigger)
         .task(id: offer.failure) {
             guard !isPaid, offer.failure != nil else {
                 stopShake()
                 return
             }
+            // Play announcement, haptic, and shake once per failure even if the strip yields and remounts.
+            guard !offer.hasPlayedFailure else { return }
+            offer.hasPlayedFailure = true
+            errorHapticTrigger += 1
             AccessibilityNotification.Announcement(MentionInviteOffers.Copy.failure).post()
             if !reduceMotion {
                 withAnimation(.linear(duration: 0.4)) {
@@ -103,13 +108,12 @@ struct MentionInviteStrip: View {
             textColumn(fixedWidth: true)
                 .padding(.vertical, 4)
             Spacer(minLength: 4)
-            HStack(alignment: .center, spacing: 2) {
+            HStack(alignment: .center, spacing: 0) {
                 primaryButton(compact: true)
-                closeButton(height: 44)
+                closeButton
             }
         }
         .padding(.leading, 14)
-        .padding(.trailing, 4)
         .padding(.vertical, 4)
     }
 
@@ -118,8 +122,9 @@ struct MentionInviteStrip: View {
             HStack(alignment: .center, spacing: 8) {
                 textColumn(fixedWidth: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                closeButton(height: 34)
-                    .padding(.trailing, -9)
+                closeButton
+                    .padding(.trailing, -14)
+                    .padding(.vertical, -5)
             }
             primaryButton(compact: false)
         }
@@ -179,14 +184,14 @@ struct MentionInviteStrip: View {
         }
     }
 
-    private func closeButton(height: CGFloat) -> some View {
+    private var closeButton: some View {
         Button {
             offers.finish(offer)
         } label: {
             Image.icon(.crossMedium)
                 .iconSize(16)
                 .foregroundStyle(Color.textSecondary)
-                .frame(width: 34, height: height)
+                .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

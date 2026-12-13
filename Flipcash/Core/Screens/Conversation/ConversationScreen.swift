@@ -1463,6 +1463,7 @@ struct ConversationScreen: View {
             // A chat left with the menu open comes back to its `$`, not a menu over the transcript.
             moneyMenuAnchor = nil
             barModel.hidesCashButton = false
+            mentionInvites?.leave()
             visit.restoreKeyboardAfterMentionInvite = false
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil

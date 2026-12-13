@@ -7,11 +7,11 @@ import SwiftUI
 import FlipcashCore
 import FlipcashUI
 
-/// One person's invite tray: who it offers the link to, how it reaches their DM, and where its send is.
+/// One person's invite offer: who it offers the link to, how it reaches their DM, and where its send is.
 @Observable
 final class MentionInviteOffer: Hashable {
 
-    /// Where the tray's send is.
+    /// Where the offer's send is.
     enum Phase: Equatable {
         case ready
         case sending
@@ -32,9 +32,12 @@ final class MentionInviteOffer: Hashable {
     let payment: (any MentionInvitePaying)?
 
     var phase: Phase = .ready
-    /// The free tray's last failure; a new one each time, so its shake replays.
+    /// The free offer's last failure; a new one each time, so its shake replays.
     var failure: TrayAction.Failure?
 
+    /// Whether the docked strip has already played the announcement, haptic, and shake for `failure`.
+    /// Stored on the offer so yielding and remounting the strip does not replay them.
+    @ObservationIgnored var hasPlayedFailure = false
     @ObservationIgnored var link: URL?
     @ObservationIgnored var dmID: ConversationID?
     /// Set once the payment landed, so a retry never pays again.
@@ -67,7 +70,9 @@ struct MentionInviteChat: Equatable {
     let canInvite: Bool
 }
 
-/// Offers the sender a DM invite for each non-member their group messages @mention, one tray at a time.
+/// Offers the sender a DM invite for each non-member their group messages @mention, one person at a
+/// time (either docked in the composer strip with a modal tray for paid starts, or directly as a
+/// modal tray sheet).
 @Observable
 final class MentionInviteOffers {
 
@@ -118,6 +123,8 @@ final class MentionInviteOffers {
     @ObservationIgnored private var passes = 0 {
         didSet { reportOpenTrays() }
     }
+    /// The newest queued ``messageSent(_:in:)`` pass, so rapid sends enqueue in message order.
+    @ObservationIgnored private var lastPass: (id: UUID, task: Task<Void, Never>)?
     /// Counts the times the sender left the chat, so a pass that started before it shows nothing.
     @ObservationIgnored private var visit = 0
 
@@ -148,6 +155,10 @@ final class MentionInviteOffers {
     }
 
     isolated deinit {
+        let queued = (presented?.flow.upcoming ?? []) + (waiting ?? []) + stripQueue
+        for offer in queued {
+            ledger.withdraw(offer.key)
+        }
         ledger.setTraysOpen(false, for: ObjectIdentifier(self))
     }
 
@@ -157,21 +168,34 @@ final class MentionInviteOffers {
 
     // MARK: - Trigger -
 
-    /// Works out who `text`, just sent in `chat`, invites, and shows a tray for each in the order typed.
+    /// Works out who `text`, just sent in `chat`, invites, and shows an offer for each in the order
+    /// messages and mentions were typed.
     func messageSent(_ text: String, in chat: MentionInviteChat) async {
         guard chat.isGroup else { return }
-        passes += 1
-        defer { passes -= 1 }
+        let previous = lastPass?.task
+        let passID = UUID()
         let visit = visit
-        let mentions = MentionInvite.mentions(in: text, excluding: LinkDetector.shared.webLinks(in: text))
-        for mention in mentions {
-            guard let offer = await offer(for: mention, in: chat) else { continue }
-            if visit == self.visit {
-                show(offer)
-            } else {
-                ledger.withdraw(offer.key)
+        passes += 1
+        let task = Task { @MainActor in
+            await previous?.value
+            defer {
+                passes -= 1
+                if lastPass?.id == passID { lastPass = nil }
+            }
+            guard visit == self.visit else { return }
+            let mentions = MentionInvite.mentions(in: text, excluding: LinkDetector.shared.webLinks(in: text))
+            for mention in mentions {
+                guard visit == self.visit else { break }
+                guard let offer = await offer(for: mention, in: chat) else { continue }
+                if visit == self.visit {
+                    show(offer)
+                } else {
+                    ledger.withdraw(offer.key)
+                }
             }
         }
+        lastPass = (passID, task)
+        await task.value
     }
 
     /// The tray to show for `mention`, or nil when it offers nothing.
@@ -214,6 +238,7 @@ final class MentionInviteOffers {
     }
 
     private func show(_ offer: MentionInviteOffer) {
+        if offer.route == .paidStart, ledger.isPaidBlocked(offer.key.user) { return }
         switch presentation {
         case .strip:
             if activeOffer == nil {
@@ -300,7 +325,15 @@ final class MentionInviteOffers {
     }
 
     private func advanceStrip() {
-        activeOffer = stripQueue.isEmpty ? nil : stripQueue.removeFirst()
+        while !stripQueue.isEmpty {
+            let next = stripQueue.removeFirst()
+            if next.route == .paidStart, ledger.isPaidBlocked(next.key.user) {
+                continue
+            }
+            activeOffer = next
+            return
+        }
+        activeOffer = nil
     }
 
     // MARK: - Free tray -
@@ -342,6 +375,7 @@ final class MentionInviteOffers {
 
     private func fail(_ offer: MentionInviteOffer) {
         offer.phase = .ready
+        offer.hasPlayedFailure = false
         offer.failure = TrayAction.Failure(title: Copy.tryAgain, announcement: Copy.failure)
     }
 
@@ -384,15 +418,20 @@ final class MentionInviteOffers {
         announce(Copy.sent)
     }
 
-    /// Pays once. The block on later paid trays goes up before the payment leaves and comes down
-    /// only when nothing could have been charged.
+    /// Pays once. Acquires the ledger's paid block atomically before the payment leaves so a second
+    /// pre-resolved offer for the same recipient in another group can never charge twice; releases
+    /// the block only when nothing could have been charged.
     private func pay(_ offer: MentionInviteOffer) async throws {
         guard let payment = offer.payment else {
             offer.phase = .ready
             throw CancellationError()
         }
         let user = offer.key.user
-        ledger.blockPaid(user)
+        guard ledger.blockPaid(user) else {
+            offer.phase = .paymentUnknown
+            announce(Copy.unknown)
+            throw CancellationError()
+        }
         switch await payment.pay() {
         case .paid:
             offer.paid = true

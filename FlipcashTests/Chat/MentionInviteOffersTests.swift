@@ -75,6 +75,8 @@ private final class FakeServices: MentionInviteServices {
     var payments: [UserID: FakePayment] = [:]
     /// Runs as each name is looked up, to act in the middle of a pass.
     var onLookup: ((String) -> Void)?
+    /// Optional async hook per username lookup to control resolution order in concurrency tests.
+    var onAsyncLookup: ((String) async -> Void)?
 
     static func person(_ id: UserID, _ name: String, isOwn: Bool = false) -> MentionInvitePerson {
         MentionInvitePerson(userID: id, displayName: name, username: Username(name), profile: .empty, isOwn: isOwn)
@@ -82,6 +84,7 @@ private final class FakeServices: MentionInviteServices {
 
     func person(_ username: Username) async -> MentionInvitePerson? {
         onLookup?(username.value)
+        await onAsyncLookup?(username.value)
         return people[username.value]
     }
 
@@ -928,5 +931,100 @@ struct MentionInviteStripOffersTests {
 
         h.offers.dismissed()
         await wait.closed()
+    }
+
+    @Test("Two pre-resolved paid offers in different groups sharing one ledger cannot double-charge")
+    func preResolvedPaidOffersCannotDoubleCharge() async throws {
+        let ledger = MentionInviteLedger()
+        let servicesA = FakeServices()
+        let servicesB = FakeServices()
+        let offersA = MentionInviteOffers(services: servicesA, ledger: ledger, presentation: .strip, successHold: .zero, dmTimeout: .zero, announce: { _ in })
+        let offersB = MentionInviteOffers(services: servicesB, ledger: ledger, presentation: .strip, successHold: .zero, dmTimeout: .zero, announce: { _ in })
+
+        // Both groups resolve a paid offer for @bob before either attempts payment.
+        await offersA.messageSent("@bob", in: groupChat)
+        await offersB.messageSent("@bob", in: otherChat)
+
+        let offerA = try #require(offersA.activeOffer)
+        let offerB = try #require(offersB.activeOffer)
+
+        // Group A's payment gets no answer -> bob is paid-blocked across all groups.
+        servicesA.payments[bob]?.results = [.noAnswer]
+        await #expect(throws: CancellationError.self) {
+            try await offersA.sendPaid(offerA)
+        }
+        #expect(offerA.phase == .paymentUnknown)
+        #expect(servicesA.payments[bob]?.payCalls == 1)
+
+        // Group B's already-resolved offer must refuse to submit a second payment.
+        await #expect(throws: CancellationError.self) {
+            try await offersB.sendPaid(offerB)
+        }
+        #expect(offerB.phase == .paymentUnknown)
+        #expect(servicesB.payments[bob]?.payCalls == 0)
+    }
+
+    @Test("Navigating away during lookup or with a queued strip withdraws unseen offers only")
+    func leaveAndDeinitWithdrawUnseenStripOffers() async throws {
+        let ledger = MentionInviteLedger()
+        let services = FakeServices()
+        services.dms[bob] = bobDM
+        services.dms[carol] = carolDM
+
+        // Part 1: deinit with a queued strip withdraws unseen @carol while keeping shown @bob prompted.
+        do {
+            let offers = MentionInviteOffers(services: services, ledger: ledger, presentation: .strip, successHold: .zero, dmTimeout: .zero, announce: { _ in })
+            await offers.messageSent("@bob @carol", in: groupChat)
+            #expect(offers.activeOffer?.typedName == "bob")
+        }
+
+        let reopened = MentionInviteOffers(services: services, ledger: ledger, presentation: .strip, successHold: .zero, dmTimeout: .zero, announce: { _ in })
+        await reopened.messageSent("@bob @carol", in: groupChat)
+        #expect(reopened.activeOffer?.typedName == "carol")
+
+        // Part 2: leave() during an in-flight lookup withdraws that mention without consuming it.
+        let dave = UserID()
+        services.people["dave"] = FakeServices.person(dave, "dave")
+        services.dms[dave] = ConversationID.test(12)
+        services.onLookup = { name in
+            if name == "dave" { reopened.leave() }
+        }
+        await reopened.messageSent("@dave", in: groupChat)
+        #expect(reopened.activeOffer == nil)
+
+        services.onLookup = nil
+        await reopened.messageSent("@dave", in: groupChat)
+        #expect(reopened.activeOffer?.typedName == "dave")
+    }
+
+    @Test("Rapid overlapping sends preserve message order even when the second lookup is faster")
+    func rapidSendsPreserveMessageOrder() async throws {
+        let h = Harness(presentation: .strip)
+        h.services.dms[bob] = bobDM
+        h.services.dms[carol] = carolDM
+
+        var resumeBob: CheckedContinuation<Void, Never>?
+        h.services.onAsyncLookup = { name in
+            if name == "bob" {
+                await withCheckedContinuation { resumeBob = $0 }
+            }
+        }
+
+        let first = Task { await h.offers.messageSent("@bob", in: groupChat) }
+        // Yield until @bob's lookup is suspended inside messageSent.
+        while resumeBob == nil { await Task.yield() }
+
+        let second = Task { await h.offers.messageSent("@carol", in: groupChat) }
+        // Give the second pass turns to run; it must wait behind the first pass.
+        for _ in 0..<5 { await Task.yield() }
+        #expect(h.offers.activeOffer == nil)
+
+        resumeBob?.resume()
+        await first.value
+        await second.value
+
+        #expect(h.offers.activeOffer?.typedName == "bob")
+        h.offers.finish(try #require(h.offers.activeOffer))
+        #expect(h.offers.activeOffer?.typedName == "carol")
     }
 }

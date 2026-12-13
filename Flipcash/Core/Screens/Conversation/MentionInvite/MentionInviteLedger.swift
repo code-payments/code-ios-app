@@ -59,9 +59,11 @@ final class MentionInviteLedger {
         paidBlocked.contains(user)
     }
 
-    /// Blocks paid trays for `user`; called before a payment goes out.
-    func blockPaid(_ user: UserID) {
-        paidBlocked.insert(user)
+    /// Atomically blocks paid trays for `user` before a payment goes out; returns `false` when
+    /// another paid offer already holds the block so a second payment cannot start.
+    @discardableResult
+    func blockPaid(_ user: UserID) -> Bool {
+        paidBlocked.insert(user).inserted
     }
 
     /// Lifts the block after a payment that provably charged nothing.
