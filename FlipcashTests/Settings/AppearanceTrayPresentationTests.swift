@@ -34,19 +34,36 @@ struct AppearanceTrayPresentationTests {
         #expect(abs(appearance.sheetFrame.width - regular.sheetFrame.width) < 0.5)
     }
 
-    @Test("The Appearance tray draws at the design's size: a 130pt card, a 34pt picker, 24pt below it", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
+    @Test("The Appearance tray draws the design's 34pt picker, 24pt above the card's bottom", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
     func appearanceTrayDrawsAtDesignSize() async throws {
         let measured = try await TrayPresentationHost.measure(.appearance)
-        let card = try #require(measured.cardHeight)
         let picker = try #require(measured.picker)
         let drawnPicker = try #require(measured.pickerInWindow)
         // The floating sheet draws everything in it scaled down; the design measures what is drawn.
-        let scale = measured.sheetFrame.height / measured.sheetHeight
-        #expect(abs(card * scale - 130) <= 1, "Card draws \(card * scale)pt tall")
         #expect(abs(drawnPicker.height - 34) <= 1, "Picker draws \(drawnPicker.height)pt tall")
         #expect(abs(measured.sheetFrame.maxY - drawnPicker.maxY - 24) <= 1, "Picker draws \(measured.sheetFrame.maxY - drawnPicker.maxY)pt above the card's bottom")
         // The control itself grows; SwiftUI's segmented Picker stays at 32pt and pads around it.
         #expect(picker.height > 33, "Picker is \(picker.height)pt tall")
+    }
+
+    @Test("The Appearance card rises from the screen's bottom edge, on the first open and on a reopen", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
+    func cardEntersFromScreenEdge() async throws {
+        let host = TrayPresentationHost(.appearance)
+        defer { host.tearDown() }
+        for open in 1...2 {
+            let frames = try await host.presentSampling()
+            try #require(frames.count >= 10, "Open \(open): sampled \(frames.count) frames")
+            let first = frames[0]
+            let rest = try #require(frames.last)
+            try #require(first.minY > rest.minY + rest.height / 2, "Open \(open): the first sampled frame is already at rest")
+            // A card sized inside the slide rides the bottom of the `.medium` sheet the slide began
+            // with, so it starts hundreds of points down and rises three times as far.
+            let belowScreen = first.minY - host.window.bounds.maxY
+            #expect(belowScreen <= 40, "Open \(open): card starts \(belowScreen)pt below the screen")
+            let drops = zip(frames, frames.dropFirst()).filter { $1.minY > $0.minY + 0.5 }
+            #expect(drops.isEmpty, "Open \(open): card moves down on \(drops.count) frames")
+            try await host.dismiss()
+        }
     }
 
     @Test("A short card fits its sheet", .enabled(if: AppearanceTrayPresentationTests.sheetFloats), arguments: [100.0, 120.0, 127.0, 131.0])
@@ -143,6 +160,29 @@ final class TrayPresentationHost {
         try await Task.sleep(for: .seconds(1.5))
     }
 
+    /// Presents the tray and returns the card's frame as drawn, in window space, on every display
+    /// frame of the presentation and its settle.
+    func presentSampling() async throws -> [CGRect] {
+        let sampler = TrayCardSampler(window: window)
+        sampler.start()
+        defer { sampler.stop() }
+        try await present()
+        return sampler.frames
+    }
+
+    func dismiss() async throws {
+        state.isPresented = false
+        let deadline = Date().addingTimeInterval(5)
+        while window.rootViewController?.presentedViewController != nil {
+            guard Date() < deadline else {
+                Issue.record("The tray never dismissed")
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
     func measurement() throws -> Measurement {
         let presented = try #require(window.rootViewController?.presentedViewController)
         let sheet = try #require(presented.viewIfLoaded)
@@ -173,6 +213,68 @@ final class TrayPresentationHost {
     }
 }
 
+/// Reads the card's drawn frame from the presentation layers on every display frame.
+@MainActor
+private final class TrayCardSampler: NSObject {
+
+    private let window: UIWindow
+    private var link: CADisplayLink?
+    private weak var card: UIView?
+    private(set) var frames: [CGRect] = []
+
+    init(window: UIWindow) {
+        self.window = window
+    }
+
+    func start() {
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func tick() {
+        guard let root = window.rootViewController?.presentedViewController?.viewIfLoaded, root.window != nil else {
+            card = nil
+            return
+        }
+        if card?.window == nil {
+            card = Self.find(TrayCardMarkerView.self, in: root)
+        }
+        guard let card else { return }
+        let layer = card.layer.presentation() ?? card.layer
+        let windowLayer = window.layer.presentation() ?? window.layer
+        frames.append(layer.convert(layer.bounds, to: windowLayer))
+    }
+
+    private static func find<T: UIView>(_ type: T.Type, in root: UIView) -> T? {
+        var stack: [UIView] = [root]
+        while let view = stack.popLast() {
+            if let match = view as? T { return match }
+            stack.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+}
+
+/// A plain view behind the card, so a test can read where the card is drawn.
+private struct TrayCardMarker: UIViewRepresentable {
+    func makeUIView(context: Context) -> TrayCardMarkerView {
+        let view = TrayCardMarkerView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: TrayCardMarkerView, context: Context) {}
+}
+
+private final class TrayCardMarkerView: UIView {}
+
 @MainActor @Observable
 final class TrayPresentationHostState {
     var content: TrayPresentationHost.Content
@@ -202,6 +304,7 @@ private struct TrayPresentationHostRoot: View {
                         Color.red.frame(height: height)
                     }
                 }
+                .background { TrayCardMarker() }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { state.cardHeight = $0 }
             }
     }

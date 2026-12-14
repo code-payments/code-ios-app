@@ -64,8 +64,7 @@ final class TraySheetDriver {
 
         guard let sheet, cardHeight > 0 else { return }
         if !owns(sheet) || restyled {
-            takeOver(sheet)
-            sheet.invalidateDetents()
+            claim(sheet)
         }
         // Should SwiftUI configure the sheet again later in this pass and put its own detent back,
         // the check after the pass takes it over again.
@@ -80,8 +79,22 @@ final class TraySheetDriver {
     func reclaimIfNeeded() {
         guard let sheet, cardHeight > 0, !owns(sheet) else { return }
         if shownHeight == 0 { shownHeight = cardHeight }
-        takeOver(sheet)
-        sheet.invalidateDetents()
+        claim(sheet)
+    }
+
+    /// Puts the detent in with animations off, so the detent change doesn't run as its own animation
+    /// on top of the presentation's slide.
+    ///
+    /// When `attach` claims the sheet, the presentation has already laid it out for SwiftUI's
+    /// `.medium` detent. Content that SwiftUI re-lays out in this pass, such as the Appearance card,
+    /// then rides the sheet's top edge in. Content that SwiftUI moves only inside the slide's
+    /// animation still starts below the screen.
+    private func claim(_ sheet: UISheetPresentationController) {
+        UIView.performWithoutAnimation {
+            takeOver(sheet)
+            sheet.invalidateDetents()
+            sheet.containerView?.layoutIfNeeded()
+        }
     }
 
     // MARK: - Resizing
