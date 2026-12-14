@@ -15,6 +15,12 @@ import UIKit
 @Suite("Appearance tray presentation", .serialized)
 struct AppearanceTrayPresentationTests {
 
+    /// The sheet-height checks assume iOS 26's floating sheet, which keeps no bottom safe area of
+    /// its own; iOS 18's sheet adds the home indicator's inset below the card.
+    nonisolated static var sheetFloats: Bool {
+        if #available(iOS 26, *) { true } else { false }
+    }
+
     @Test("The Appearance tray's header sits inside its sheet, at a regular tray's margins")
     func appearanceTrayFitsItsSheet() async throws {
         let appearance = try await TrayPresentationHost.measure(.appearance)
@@ -28,20 +34,21 @@ struct AppearanceTrayPresentationTests {
         #expect(abs(appearance.sheetFrame.width - regular.sheetFrame.width) < 0.5)
     }
 
-    @Test("A short card fits its sheet", arguments: [100.0, 120.0, 127.0, 131.0])
+    @Test("A short card fits its sheet", .enabled(if: AppearanceTrayPresentationTests.sheetFloats), arguments: [100.0, 120.0, 127.0, 131.0])
     func shortCardFits(height: Double) async throws {
         let measured = try await TrayPresentationHost.measure(.block(height))
         #expect(measured.sheetHeight >= height - 0.5)
     }
 
-    @Test("A taller card's sheet is the card's height", arguments: [135.0, 200.0, 320.0])
+    @Test("A taller card's sheet is the card's height", .enabled(if: AppearanceTrayPresentationTests.sheetFloats), arguments: [135.0, 200.0, 320.0])
     func tallCardSheetMatchesCard(height: Double) async throws {
         let measured = try await TrayPresentationHost.measure(.block(height))
         #expect(abs(measured.sheetHeight - height) < 0.5)
     }
 
-    @Test("A card resized in the open sheet still fits it", arguments: [(200.0, 320.0), (127.0, 320.0), (320.0, 127.0), (320.0, 200.0), (200.0, 127.0)])
-    func resizedCardFits(from: Double, to: Double) async throws {
+    @Test("A card resized in the open sheet gets the sheet it would get presented at that height", .enabled(if: AppearanceTrayPresentationTests.sheetFloats), arguments: [(200.0, 320.0), (127.0, 320.0), (320.0, 127.0), (320.0, 200.0), (200.0, 127.0)])
+    func resizedCardMatchesPresentedSheet(from: Double, to: Double) async throws {
+        let presented = try await TrayPresentationHost.measure(.block(to))
         let host = TrayPresentationHost(.block(from))
         defer { host.tearDown() }
         try await host.present()
@@ -50,9 +57,8 @@ struct AppearanceTrayPresentationTests {
         try await Task.sleep(for: .seconds(2))
         let measured = try host.measurement()
         #expect(measured.sheetHeight >= to - 0.5, "Sheet \(measured.sheetHeight)pt tall clips a \(to)pt card")
-        if to >= 135 {
-            #expect(abs(measured.sheetHeight - to) < 0.5)
-        }
+        // A sheet that never shrank would still fit the card, so match the presented sheet too.
+        #expect(abs(measured.sheetHeight - presented.sheetHeight) < 0.5, "Resized to \(measured.sheetHeight)pt; presented at \(to)pt it is \(presented.sheetHeight)pt")
     }
 }
 
@@ -67,7 +73,7 @@ final class TrayPresentationHost {
     }
 
     struct Measurement {
-        /// The sheet's height in its own, unscaled space.
+        /// The sheet's height in its own, unscaled space, any bottom safe area it keeps included.
         let sheetHeight: CGFloat
         /// The sheet as drawn, in window space.
         let sheetFrame: CGRect
