@@ -44,6 +44,9 @@ struct SettingsUIScreen {
         app.descendants(matching: .any).matching(identifier: "appearance-theme-picker").firstMatch
     }
 
+    /// The Appearance tray's Save button.
+    var appearanceSave: XCUIElement { app.buttons["Save"] }
+
     /// The Privacy row that opens the Blocked list.
     var blockedRow: XCUIElement { app.buttons["Blocked"] }
 

@@ -9,12 +9,14 @@ import FlipcashUI
 
 /// The Appearance tray from Settings: System, Light and Dark as a native segmented control.
 ///
-/// The title sits in the header, level with the X. A pick applies at once and the tray stays open,
-/// so the user sees the result behind it and can pick again; the X closes it.
+/// The title sits in the header, level with the X. A pick previews at once across the app and the
+/// tray stays open, so the user sees the result behind it and can pick again. Save stores the pick
+/// and closes the tray; closing it any other way, or tearing it down, goes back to the stored choice.
 struct AppearanceTray: View {
 
     @Environment(AppearanceController.self) private var appearance
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.dismiss) private var dismiss
 
     @State private var flow = TrayFlow(root: Step.only)
 
@@ -26,7 +28,7 @@ struct AppearanceTray: View {
             flow: flow,
             icon: { _ in nil },
             headerTitle: { _ in titleInHeader ? Self.title : nil },
-            actions: { _ in [] }
+            actions: { _ in [save] }
         ) { _ in
             if titleInHeader {
                 TrayPage { picker }
@@ -34,12 +36,23 @@ struct AppearanceTray: View {
                 TrayPage(title: Self.title) { picker }
             }
         }
+        // Runs after a Save too, when there is no draft left to drop.
+        .onDisappear { appearance.discard() }
+    }
+
+    /// Enabled only while the pick differs from the stored choice, so a second tap finds nothing to
+    /// store.
+    private var save: TrayAction {
+        TrayAction("Save", isEnabled: appearance.draft != nil) {
+            appearance.save()
+            dismiss()
+        }
     }
 
     private static let title = "Appearance"
 
     /// The floating sheet draws the card at 96% of its size, so these lay out the design's 34pt
-    /// control, 24pt bottom inset and 130pt card at their drawn size.
+    /// control at its drawn size.
     private enum Layout {
         static let pickerHeight: CGFloat = 34.5
         static let pickerTop: CGFloat = 3
@@ -59,8 +72,8 @@ struct AppearanceTray: View {
 
     private var selection: Binding<AppearanceTheme> {
         Binding(
-            get: { appearance.theme },
-            set: { appearance.select($0) }
+            get: { appearance.shown },
+            set: { appearance.preview($0) }
         )
     }
 }

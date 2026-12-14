@@ -34,16 +34,91 @@ struct AppearanceTrayPresentationTests {
         #expect(abs(appearance.sheetFrame.width - regular.sheetFrame.width) < 0.5)
     }
 
-    @Test("The Appearance tray draws the design's 34pt picker, 24pt above the card's bottom", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
+    @Test("The Appearance tray draws the design's 34pt picker with Save under it, inside the sheet", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
     func appearanceTrayDrawsAtDesignSize() async throws {
-        let measured = try await TrayPresentationHost.measure(.appearance)
+        let host = TrayPresentationHost(.appearance)
+        defer { host.tearDown() }
+        try await host.present()
+        let measured = try host.measurement()
         let picker = try #require(measured.picker)
         let drawnPicker = try #require(measured.pickerInWindow)
         // The floating sheet draws everything in it scaled down; the design measures what is drawn.
         #expect(abs(drawnPicker.height - 34) <= 1, "Picker draws \(drawnPicker.height)pt tall")
-        #expect(abs(measured.sheetFrame.maxY - drawnPicker.maxY - 24) <= 1, "Picker draws \(measured.sheetFrame.maxY - drawnPicker.maxY)pt above the card's bottom")
         // The control itself grows; SwiftUI's segmented Picker stays at 32pt and pads around it.
         #expect(picker.height > 33, "Picker is \(picker.height)pt tall")
+        // The card's height comes from its content, so this checks order and fit, not a height.
+        let save = try #require(await host.waitForElement(labeled: "Save"), "No Save button, \(UIAccessibility.hostedTestsState)")
+        let saveFrame = save.accessibilityFrame
+        #expect(saveFrame.minY >= drawnPicker.maxY, "Save at \(saveFrame.minY) overlaps the picker ending at \(drawnPicker.maxY)")
+        #expect(saveFrame.maxY <= measured.sheetFrame.maxY + 0.5, "Save ends at \(saveFrame.maxY), below the sheet's \(measured.sheetFrame.maxY)")
+        #expect(abs(saveFrame.width - drawnPicker.width) <= 1, "Save is \(saveFrame.width)pt wide beside a \(drawnPicker.width)pt picker")
+    }
+
+    // MARK: - Save and discard -
+
+    @Test("A pick previews with the tray open; Save stores it, closes the tray, and the reopened tray shows it")
+    func saveStoresAndCloses() async throws {
+        let host = TrayPresentationHost(.appearance)
+        defer { host.tearDown() }
+        try await host.present()
+
+        try host.pick(.dark)
+        #expect(host.window.overrideUserInterfaceStyle == .dark)
+        #expect(host.storedTheme == nil, "A preview stored \(host.storedTheme ?? "")")
+        #expect(host.isPresented, "A pick closed the tray")
+
+        try await host.tapSave()
+        try await host.waitForDismissal()
+        #expect(host.storedTheme == "dark")
+        #expect(host.window.overrideUserInterfaceStyle == .dark)
+
+        try await host.present()
+        #expect(try host.picker().selectedSegmentIndex == AppearanceTheme.allCases.firstIndex(of: .dark))
+    }
+
+    @Test("Save is enabled only while the pick differs from the stored choice")
+    func saveEnabledOnlyWhenChanged() async throws {
+        let host = TrayPresentationHost(.appearance)
+        defer { host.tearDown() }
+        try await host.present()
+        #expect(try await !host.isSaveEnabled(), "Save is enabled on open")
+
+        try host.pick(.light)
+        try await host.settle()
+        #expect(try await host.isSaveEnabled(), "Save is disabled after a new pick")
+
+        try host.pick(.system)
+        try await host.settle()
+        #expect(try await !host.isSaveEnabled(), "Save is enabled after picking the stored choice again")
+    }
+
+    enum Close: String, CaseIterable { case closeButton, binding, teardown }
+
+    @Test("Closing the tray without Save draws the stored choice again and stores nothing", arguments: Close.allCases)
+    func closeWithoutSaveDiscards(close: Close) async throws {
+        let host = TrayPresentationHost(.appearance, stored: "dark")
+        defer { host.tearDown() }
+        try await host.present()
+        #expect(host.window.overrideUserInterfaceStyle == .dark)
+
+        // System over a stored Dark: the window follows the OS while the tray is open.
+        try host.pick(.system)
+        #expect(host.window.overrideUserInterfaceStyle == .unspecified)
+
+        switch close {
+        case .closeButton:
+            let button = try #require(await host.waitForElement(labeled: "Close"), "No close button, \(UIAccessibility.hostedTestsState)")
+            #expect(button.accessibilityActivate())
+            try await host.waitForDismissal()
+        case .binding:
+            try await host.dismiss()
+        case .teardown:
+            host.window.rootViewController?.dismiss(animated: false)
+            try await host.waitForDismissal()
+        }
+
+        #expect(host.window.overrideUserInterfaceStyle == .dark)
+        #expect(host.storedTheme == "dark")
     }
 
     @Test("The Appearance card rises from the screen's bottom edge, on the first open and on a reopen", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
@@ -119,9 +194,13 @@ final class TrayPresentationHost {
 
     let window: UIWindow
     let state: TrayPresentationHostState
+    let appearance: AppearanceController
+    private let defaults: UserDefaults
     private let defaultsSuite = "TrayPresentationHost.\(UUID().uuidString)"
 
-    init(_ content: Content) {
+    /// Hosts `content` over a store holding `stored` as the Appearance choice.
+    init(_ content: Content, stored: String? = nil) {
+        UIAccessibility.enableForHostedTests()
         let size = CGSize(width: 402, height: 874)
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
             window = UIWindow(windowScene: scene)
@@ -130,7 +209,11 @@ final class TrayPresentationHost {
             window = UIWindow(frame: CGRect(origin: .zero, size: size))
         }
         let window = window
-        let controller = AppearanceController(defaults: UserDefaults(suiteName: defaultsSuite)!, windows: { [window] })
+        defaults = UserDefaults(suiteName: defaultsSuite)!
+        defaults.set(stored, forKey: DefaultsKey.appearanceTheme.rawValue)
+        let controller = AppearanceController(defaults: defaults, windows: { [window] })
+        appearance = controller
+        controller.apply(to: window)
         state = TrayPresentationHostState(content: content)
         window.windowLevel = .alert + 1
         window.rootViewController = UIHostingController(rootView: TrayPresentationHostRoot(state: state, controller: controller))
@@ -172,6 +255,11 @@ final class TrayPresentationHost {
 
     func dismiss() async throws {
         state.isPresented = false
+        try await waitForDismissal()
+    }
+
+    /// Waits until the tray is gone, however it was closed.
+    func waitForDismissal() async throws {
         let deadline = Date().addingTimeInterval(5)
         while window.rootViewController?.presentedViewController != nil {
             guard Date() < deadline else {
@@ -181,6 +269,68 @@ final class TrayPresentationHost {
             try await Task.sleep(for: .milliseconds(16))
         }
         try await Task.sleep(for: .milliseconds(300))
+    }
+
+    /// Whether the tray is on screen.
+    var isPresented: Bool { window.rootViewController?.presentedViewController != nil }
+
+    /// The Appearance value in the store, nil for System.
+    var storedTheme: String? { defaults.string(forKey: DefaultsKey.appearanceTheme.rawValue) }
+
+    /// The tray's segmented control.
+    func picker() throws -> UISegmentedControl {
+        let sheet = try #require(window.rootViewController?.presentedViewController?.viewIfLoaded)
+        return try #require(find(UISegmentedControl.self, in: sheet), "No picker in the tray")
+    }
+
+    /// Picks `theme` the way a tap on its segment does.
+    func pick(_ theme: AppearanceTheme) throws {
+        let control = try picker()
+        control.selectedSegmentIndex = try #require(AppearanceTheme.allCases.firstIndex(of: theme))
+        control.sendActions(for: .valueChanged)
+    }
+
+    func tapSave() async throws {
+        let save = try #require(await waitForElement(labeled: "Save"), "No Save button, \(UIAccessibility.hostedTestsState)")
+        #expect(save.accessibilityActivate(), "Save didn't activate")
+    }
+
+    func isSaveEnabled() async throws -> Bool {
+        let save = try #require(await waitForElement(labeled: "Save"), "No Save button, \(UIAccessibility.hostedTestsState)")
+        return !save.accessibilityTraits.contains(.notEnabled)
+    }
+
+    /// The tray's element with `label`, once the accessibility runtime has built it.
+    func waitForElement(labeled label: String) async throws -> NSObject? {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            window.layoutIfNeeded()
+            if let found = element(labeled: label) { return found }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
+    }
+
+    /// Lets SwiftUI apply a state change.
+    func settle() async throws {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+
+    /// The tray's accessibility element with `label`, read from SwiftUI's accessibility tree.
+    func element(labeled label: String) -> NSObject? {
+        guard let sheet = window.rootViewController?.presentedViewController?.viewIfLoaded else { return nil }
+        var stack: [NSObject] = [sheet]
+        while let node = stack.popLast() {
+            if node.isAccessibilityElement, node.accessibilityLabel == label { return node }
+            if let view = node as? UIView { stack.append(contentsOf: view.subviews) }
+            let count = node.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for index in 0..<count {
+                    if let child = node.accessibilityElement(at: index) as? NSObject { stack.append(child) }
+                }
+            }
+        }
+        return nil
     }
 
     func measurement() throws -> Measurement {

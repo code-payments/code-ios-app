@@ -5,8 +5,9 @@
 
 import XCTest
 
-/// Drives Settings › Appearance: the segments, a live change with the tray open, each override, a
-/// relaunch, a logout and login, and System going back to whatever the OS draws.
+/// Drives Settings › Appearance: the segments, a preview with the tray open, Save, a close that
+/// drops the preview, each override, a relaunch, a logout and login, and System going back to
+/// whatever the OS draws.
 ///
 /// Whether the app drew light or dark is read from the screen's mean luminance, since a trait
 /// isn't visible to XCUITest. The OS appearance isn't set here: on a slim-booted simulator a live
@@ -38,13 +39,34 @@ final class AppearanceSmokeTests: BaseUITestCase {
         XCTAssertEqual(segmentLabels(picker), ["System", "Light", "Dark"])
         XCTAssertEqual(selectedSegments(picker).count, 1)
 
+        // Start from a stored System, whatever a prior failed run left.
         select("System", in: picker)
+        if settings.appearanceSave.isEnabled {
+            saveAndReopen(settings)
+        }
+        XCTAssertFalse(settings.appearanceSave.isEnabled, "Save is enabled with the stored choice picked")
         let osDrawn = currentlyDrawn()
 
-        // Dark recolours at once, with the tray still open.
+        // Light previews at once with the tray open; closing it without Save goes back.
+        let opposite = osDrawn == .dark ? "Light" : "Dark"
+        select(opposite, in: picker)
+        XCTAssertTrue(picker.exists, "Choosing a segment closed the tray")
+        assertDrawn(osDrawn == .dark ? .light : .dark, "\(opposite) preview (OS draws \(osDrawn))")
+        XCTAssertTrue(settings.appearanceSave.isEnabled, "Save is disabled after a new pick")
+        waitAndTap(app.buttons["Close"])
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10), "The X didn't close the tray")
+        assertDrawn(osDrawn, "After closing the \(opposite) preview")
+
+        // Dark recolours at once, with the tray still open, and Save keeps it.
+        scrollUpToAndTap(settings.appearanceRow, in: settings.scrollView)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertEqual(selectedSegments(picker), ["System"], "The closed preview was stored")
         select("Dark", in: picker)
         XCTAssertTrue(picker.exists, "Choosing a segment closed the tray")
         assertDrawn(.dark, "Dark (OS draws \(osDrawn))")
+        waitAndTap(settings.appearanceSave)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10), "Save didn't close the tray")
+        assertDrawn(.dark, "Dark saved (OS draws \(osDrawn))")
 
         // A relaunch that keeps the session: without `--ui-testing`, which would log out.
         app.terminate()
@@ -77,11 +99,21 @@ final class AppearanceSmokeTests: BaseUITestCase {
 
         select("System", in: picker)
         assertDrawn(osDrawn, "System again")
+        waitAndTap(settings.appearanceSave)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10), "Save didn't close the tray")
+        assertDrawn(osDrawn, "System saved")
     }
 
     // MARK: - Helpers -
 
     private enum Drawn { case light, dark }
+
+    private func saveAndReopen(_ settings: SettingsUIScreen) {
+        waitAndTap(settings.appearanceSave)
+        XCTAssertTrue(settings.appearancePicker.waitForNonExistence(timeout: 10), "Save didn't close the tray")
+        scrollUpToAndTap(settings.appearanceRow, in: settings.scrollView)
+        XCTAssertTrue(settings.appearancePicker.waitForExistence(timeout: 10))
+    }
 
     private func currentlyDrawn() -> Drawn {
         Thread.sleep(forTimeInterval: 1)
