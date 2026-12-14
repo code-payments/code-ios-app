@@ -45,6 +45,9 @@ final class TraySheetDriver {
     /// Told the tallest the card can be whenever the sheet's limit changes.
     var onMaximumCardHeight: ((CGFloat) -> Void)?
     private var maximumCardHeight: CGFloat = 0
+    /// Told how far below the sheet's top edge the card rests whenever that changes.
+    var onCardRestingInset: ((CGFloat) -> Void)?
+    private var cardRestingInset: CGFloat = 0
 
     /// Finds the sheet presenting `controller` and takes its detents over once the card has a
     /// height.
@@ -326,6 +329,9 @@ final class TraySheetDriver {
         let height = shownHeight > 0 ? shownHeight : cardHeight
         guard height > 0 else { return nil }
         let leftOut = height <= tallestShortSheet ? 0 : systemBottomInset
+        // The sheet adds its bottom safe area to the detent, which the card covers, so whatever of
+        // it the detent keeps sits above the card.
+        reportCardRestingInset(systemBottomInset - leftOut)
         return min(height - leftOut, context.maximumDetentValue)
     }
 
@@ -353,6 +359,14 @@ final class TraySheetDriver {
         guard height > 0, height != maximumCardHeight else { return }
         maximumCardHeight = height
         DispatchQueue.main.async { [weak self] in self?.onMaximumCardHeight?(height) }
+    }
+
+    /// Passes on how far below the sheet's top edge the card rests, after the layout pass that
+    /// resolved it.
+    private func reportCardRestingInset(_ inset: CGFloat) {
+        guard inset != cardRestingInset else { return }
+        cardRestingInset = inset
+        DispatchQueue.main.async { [weak self] in self?.onCardRestingInset?(inset) }
     }
 
     /// Cancels the floating sheet's bottom safe area, which nothing covers, so the card's bottom
@@ -404,6 +418,10 @@ struct TraySheetSeam: UIViewControllerRepresentable {
     let cycle: TraySheetCycle
     /// Told the tallest the card can be in this sheet.
     let onMaximumCardHeight: (CGFloat) -> Void
+    /// Told how far below the sheet's top edge the card rests.
+    let onCardRestingInset: (CGFloat) -> Void
+    /// Told when the sheet has finished sliding in.
+    let onPresented: () -> Void
 
     func makeUIViewController(context: Context) -> TraySheetSeamController {
         TraySheetSeamController()
@@ -412,6 +430,8 @@ struct TraySheetSeam: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: TraySheetSeamController, context: Context) {
         cycle.driver = controller.driver
         controller.driver.onMaximumCardHeight = onMaximumCardHeight
+        controller.driver.onCardRestingInset = onCardRestingInset
+        controller.onPresented = onPresented
         controller.driver.attach(from: controller)
         controller.driver.update(cardHeight: cardHeight, dimsBackground: dimsBackground)
     }
@@ -421,6 +441,8 @@ struct TraySheetSeam: UIViewControllerRepresentable {
 final class TraySheetSeamController: UIViewController {
 
     let driver = TraySheetDriver()
+    /// Told when the sheet has finished sliding in.
+    var onPresented: (() -> Void)?
 
     override func loadView() {
         view = UIView()
@@ -442,5 +464,6 @@ final class TraySheetSeamController: UIViewController {
         // SwiftUI can configure the sheet once more as the presentation lands.
         driver.reclaimIfNeeded()
         driver.fitShortSheet()
+        onPresented?()
     }
 }

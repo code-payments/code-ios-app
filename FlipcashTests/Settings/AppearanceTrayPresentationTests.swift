@@ -121,24 +121,42 @@ struct AppearanceTrayPresentationTests {
         #expect(host.storedTheme == "dark")
     }
 
-    @Test("The Appearance card rises from the screen's bottom edge, on the first open and on a reopen", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
-    func cardEntersFromScreenEdge() async throws {
-        let host = TrayPresentationHost(.appearance)
+    @Test("The Appearance card rides its sheet's top edge in, on the first open and on a reopen", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
+    func cardEntersWithItsSheet() async throws {
+        try await expectCardRidesItsSheet(.appearance)
+    }
+
+    @Test("A fixed-height card rides its sheet's top edge in", .enabled(if: AppearanceTrayPresentationTests.sheetFloats), arguments: [127.0, 200.0, 320.0])
+    func blockCardEntersWithItsSheet(height: Double) async throws {
+        try await expectCardRidesItsSheet(.block(height))
+    }
+
+    /// Opens `content` twice, sampling each slide, and expects the card to keep a fixed distance
+    /// from its sheet's top edge as the sheet rises from the bottom of the screen.
+    private func expectCardRidesItsSheet(_ content: TrayPresentationHost.Content) async throws {
+        let host = TrayPresentationHost(content)
         defer { host.tearDown() }
+        let screenBottom = host.window.bounds.maxY
+        var sawSlide = false
         for open in 1...2 {
-            let frames = try await host.presentSampling()
-            try #require(frames.count >= 10, "Open \(open): sampled \(frames.count) frames")
-            let first = frames[0]
-            let rest = try #require(frames.last)
-            try #require(first.minY > rest.minY + rest.height / 2, "Open \(open): the first sampled frame is already at rest")
-            // A card sized inside the slide rides the bottom of the `.medium` sheet the slide began
-            // with, so it starts hundreds of points down and rises three times as far.
-            let belowScreen = first.minY - host.window.bounds.maxY
-            #expect(belowScreen <= 40, "Open \(open): card starts \(belowScreen)pt below the screen")
-            let drops = zip(frames, frames.dropFirst()).filter { $1.minY > $0.minY + 0.5 }
+            let samples = try await host.presentSampling()
+            try #require(samples.count >= 10, "Open \(open): sampled \(samples.count) frames")
+            let rest = try #require(samples.last)
+            sawSlide = sawSlide || samples.contains { $0.sheet.minY > rest.sheet.minY + rest.sheet.height / 2 }
+            // The presentation sizes the sheet for `.medium` before the card is measured, then
+            // shrinks it to the card as it slides; a card hung from the bottom of that sheet trails
+            // its top edge, an empty band that closes as the sheet lands.
+            let gaps = samples.map { $0.card.minY - $0.sheet.minY }
+            let spread = (gaps.max() ?? 0) - (gaps.min() ?? 0)
+            #expect(spread <= 1, "Open \(open): card-to-sheet gap runs \(gaps.min() ?? 0)–\(gaps.max() ?? 0)pt")
+            let lowestSheet = samples.map(\.sheet.minY).max() ?? 0
+            #expect(lowestSheet - screenBottom <= 40, "Open \(open): sheet starts \(lowestSheet - screenBottom)pt below the screen")
+            let drops = zip(samples, samples.dropFirst()).filter { $1.card.minY > $0.card.minY + 0.5 }
             #expect(drops.isEmpty, "Open \(open): card moves down on \(drops.count) frames")
             try await host.dismiss()
         }
+        // A cold simulator can stall the main thread through a whole slide; one open must show it.
+        try #require(sawSlide, "No open sampled the sheet in motion")
     }
 
     @Test("A short card fits its sheet", .enabled(if: AppearanceTrayPresentationTests.sheetFloats), arguments: [100.0, 120.0, 127.0, 131.0])
@@ -243,14 +261,14 @@ final class TrayPresentationHost {
         try await Task.sleep(for: .seconds(1.5))
     }
 
-    /// Presents the tray and returns the card's frame as drawn, in window space, on every display
-    /// frame of the presentation and its settle.
-    func presentSampling() async throws -> [CGRect] {
+    /// Presents the tray and returns the card's and its sheet's frames as drawn, in window space,
+    /// on every display frame from before the presentation through its settle.
+    func presentSampling() async throws -> [TrayFrameSample] {
         let sampler = TrayCardSampler(window: window)
         sampler.start()
         defer { sampler.stop() }
         try await present()
-        return sampler.frames
+        return sampler.samples
     }
 
     func dismiss() async throws {
@@ -363,14 +381,21 @@ final class TrayPresentationHost {
     }
 }
 
-/// Reads the card's drawn frame from the presentation layers on every display frame.
+/// Where the card and its sheet are drawn on one display frame.
+struct TrayFrameSample {
+    let card: CGRect
+    let sheet: CGRect
+}
+
+/// Reads the card's and its sheet's drawn frames from the presentation layers on every display
+/// frame.
 @MainActor
 private final class TrayCardSampler: NSObject {
 
     private let window: UIWindow
     private var link: CADisplayLink?
     private weak var card: UIView?
-    private(set) var frames: [CGRect] = []
+    private(set) var samples: [TrayFrameSample] = []
 
     init(window: UIWindow) {
         self.window = window
@@ -389,7 +414,9 @@ private final class TrayCardSampler: NSObject {
     }
 
     @objc private func tick() {
-        guard let root = window.rootViewController?.presentedViewController?.viewIfLoaded, root.window != nil else {
+        guard let tray = window.rootViewController?.presentedViewController,
+              let root = tray.viewIfLoaded, root.window != nil,
+              let sheet = tray.sheetPresentationController?.presentedView else {
             card = nil
             return
         }
@@ -397,9 +424,13 @@ private final class TrayCardSampler: NSObject {
             card = Self.find(TrayCardMarkerView.self, in: root)
         }
         guard let card else { return }
-        let layer = card.layer.presentation() ?? card.layer
+        samples.append(TrayFrameSample(card: drawnFrame(of: card), sheet: drawnFrame(of: sheet)))
+    }
+
+    private func drawnFrame(of view: UIView) -> CGRect {
+        let layer = view.layer.presentation() ?? view.layer
         let windowLayer = window.layer.presentation() ?? window.layer
-        frames.append(layer.convert(layer.bounds, to: windowLayer))
+        return layer.convert(layer.bounds, to: windowLayer)
     }
 
     private static func find<T: UIView>(_ type: T.Type, in root: UIView) -> T? {
