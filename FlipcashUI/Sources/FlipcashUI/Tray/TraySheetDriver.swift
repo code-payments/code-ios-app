@@ -32,6 +32,11 @@ final class TraySheetDriver {
     /// The bottom safe area the system gives the floating sheet's content, read once before the
     /// driver cancels it, since it reads high while the cancellation lands.
     private var systemBottomInset: CGFloat = 0
+    /// The tallest height whose sheet laid out shorter than the card; it and any shorter height
+    /// keep the bottom safe area in the detent (see ``fitShortSheet()``).
+    private var tallestShortSheet: CGFloat = 0
+    /// The tallest the detent can be, as the sheet last said.
+    private var maximumDetentValue: CGFloat = .infinity
 
     /// The height the detent shows: the card's, or the taller height a shrinking card is leaving.
     private var shownHeight: CGFloat = 0
@@ -68,6 +73,7 @@ final class TraySheetDriver {
         if cardHeight != previousHeight {
             resize(to: cardHeight, from: previousHeight)
         }
+        fitShortSheet()
     }
 
     /// Takes the sheet's detents back if something else replaced them.
@@ -118,6 +124,7 @@ final class TraySheetDriver {
         shownHeight = height
         sheet.invalidateDetents()
         sheet.containerView?.layoutIfNeeded()
+        fitShortSheet()
     }
 
     // MARK: - Hand-off
@@ -301,10 +308,31 @@ final class TraySheetDriver {
     /// A detent leaves out the sheet's bottom safe area, which the card covers on iOS 26; on
     /// iOS 18 the card's content stays above the home indicator, so the detent is the card's height.
     private func detentHeight(in context: UISheetPresentationControllerDetentResolutionContext) -> CGFloat? {
+        maximumDetentValue = context.maximumDetentValue
         reportMaximumCardHeight(context.maximumDetentValue + systemBottomInset)
         let height = shownHeight > 0 ? shownHeight : cardHeight
         guard height > 0 else { return nil }
-        return min(height - systemBottomInset, context.maximumDetentValue)
+        let leftOut = height <= tallestShortSheet ? 0 : systemBottomInset
+        return min(height - leftOut, context.maximumDetentValue)
+    }
+
+    /// Gives a short card its full height in the detent once its sheet lays out shorter than it.
+    ///
+    /// A floating sheet with a short detent lifts clear of the home indicator and takes a compact
+    /// style with wider margins, and it then adds no bottom safe area to its detent, so a card that
+    /// leaves that area out of the detent hangs past the sheet's top and is clipped. The detent
+    /// that holds the whole card puts the sheet back in its regular style, a little taller than
+    /// the card, with the card on its bottom edge. Only this height and shorter ones change, so the
+    /// sheet can't flip between the two styles.
+    func fitShortSheet() {
+        guard let sheet, systemBottomInset > 0, shownHeight > tallestShortSheet,
+              shownHeight - systemBottomInset < maximumDetentValue,
+              let view = sheet.presentedViewController.viewIfLoaded, view.window != nil else { return }
+        sheet.containerView?.layoutIfNeeded()
+        guard view.bounds.height < shownHeight - 0.5 else { return }
+        tallestShortSheet = shownHeight
+        sheet.invalidateDetents()
+        sheet.containerView?.layoutIfNeeded()
     }
 
     /// Passes on the tallest card the detent can show, after the layout pass that resolved it.
@@ -400,5 +428,6 @@ final class TraySheetSeamController: UIViewController {
         super.viewDidAppear(animated)
         // SwiftUI can configure the sheet once more as the presentation lands.
         driver.reclaimIfNeeded()
+        driver.fitShortSheet()
     }
 }
