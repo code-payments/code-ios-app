@@ -14,7 +14,7 @@ import UIKit
 @Suite("Appearance theme segments", .serialized)
 struct AppearanceThemeSegmentsTests {
 
-    @Test("The picked segment's title is semibold in the main text colour and the others regular in the secondary one, in light and dark")
+    @Test("The picked segment's title is semibold and the others regular, all in the main text colour in light and dark")
     func pickedSegmentStandsOut() async throws {
         let host = TrayPresentationHost(.appearance)
         defer { host.tearDown() }
@@ -34,7 +34,8 @@ struct AppearanceThemeSegmentsTests {
         for style in [UIUserInterfaceStyle.light, .dark] {
             let traits = UITraitCollection(userInterfaceStyle: style)
             #expect(pickedColor.resolvedColor(with: traits) == UIColor(Color.textMain).resolvedColor(with: traits), "\(style.rawValue)")
-            #expect(othersColor.resolvedColor(with: traits) == UIColor(Color.textSecondary).resolvedColor(with: traits), "\(style.rawValue)")
+            // A dimmer colour for the other titles fell below 4.5:1 on the glass.
+            #expect(othersColor.resolvedColor(with: traits) == UIColor(Color.textMain).resolvedColor(with: traits), "\(style.rawValue)")
         }
 
         // The styles belong to the segment's state, so they follow a new pick.

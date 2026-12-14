@@ -88,14 +88,15 @@ private struct ThemeSegments: UIViewRepresentable {
     func makeUIView(context: Context) -> UISegmentedControl {
         let control = UISegmentedControl(items: AppearanceTheme.allCases.map(\.title))
         control.accessibilityIdentifier = "appearance-theme-picker"
-        // The glass thumb alone marks the pick faintly, so the picked title is heavier and the
-        // others recede; 13pt is the control's own title size.
+        // The glass thumb alone marks the pick faintly, so the picked title is heavier. Every title
+        // keeps the main text colour, since a dimmer one fell below 4.5:1 on the glass. 13pt is the
+        // control's own title size, fixed because the 34pt control doesn't grow.
         control.setTitleTextAttributes([
-            .font: UIFont.systemFont(ofSize: 13, weight: .regular),
-            .foregroundColor: UIColor(Color.textSecondary),
+            .font: UIFont.default(fixedSize: 13, weight: .regular),
+            .foregroundColor: UIColor(Color.textMain),
         ], for: .normal)
         control.setTitleTextAttributes([
-            .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+            .font: UIFont.default(fixedSize: 13, weight: .semibold),
             .foregroundColor: UIColor(Color.textMain),
         ], for: .selected)
         control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
