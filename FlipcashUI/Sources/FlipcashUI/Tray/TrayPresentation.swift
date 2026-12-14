@@ -52,8 +52,6 @@ private struct TrayHost<Content: View>: View {
     @State private var cardHeight: CGFloat = 0
     /// Whether the sheet has finished sliding in; until then the card hangs from the sheet's top.
     @State private var isPresented = false
-    /// How far below the sheet's top edge the card rests once the sheet lands.
-    @State private var cardRestingInset: CGFloat = 0
     /// Whether a swipe or button action in the card is in flight, which holds the sheet against a drag down.
     @State private var isSwipeSending = false
     @State private var isActionBusy = false
@@ -81,7 +79,7 @@ private struct TrayHost<Content: View>: View {
         // height, then animates it down to the seam's detent as it slides in. A card hung from the
         // bottom of that shrinking sheet trails its top edge by the difference, so until the sheet
         // lands it hangs from the top, as far down as it will rest: the sheet's height less the
-        // card's, which the seam reports.
+        // card's, which the seam makes the top safe area.
         Color.clear
             .overlay(alignment: cardAlignment) {
                 content
@@ -96,7 +94,6 @@ private struct TrayHost<Content: View>: View {
                     .environment(\.traySheetCycle, cycle)
                     // A tap meant for the outgoing tray can't land on the next one.
                     .allowsHitTesting(!cycle.isRunning)
-                    .padding(.top, isPresented ? 0 : cardRestingInset)
                     .frame(height: maximumCardHeight, alignment: cardAlignment)
             }
             .onPreferenceChange(SwipeControlInFlightKey.self) { isSwipeSending = $0 }
@@ -108,7 +105,6 @@ private struct TrayHost<Content: View>: View {
                     dimsBackground: TrayMetrics.dimsBackground,
                     cycle: cycle,
                     onMaximumCardHeight: { maximumCardHeight = $0 },
-                    onCardRestingInset: { cardRestingInset = $0 },
                     onPresented: { isPresented = true }
                 )
                 .frame(width: 0, height: 0)
