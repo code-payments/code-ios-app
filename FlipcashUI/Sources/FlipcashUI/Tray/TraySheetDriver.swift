@@ -32,6 +32,11 @@ final class TraySheetDriver {
     /// The bottom safe area the system gives the floating sheet's content, read once before the
     /// driver cancels it, since it reads high while the cancellation lands.
     private var systemBottomInset: CGFloat = 0
+    /// The tallest height whose sheet laid out shorter than the card; it and any shorter height
+    /// keep the bottom safe area in the detent (see ``fitShortSheet()``).
+    private var tallestShortSheet: CGFloat = 0
+    /// The tallest the detent can be, as the sheet last said.
+    private var maximumDetentValue: CGFloat = .infinity
 
     /// The height the detent shows: the card's, or the taller height a shrinking card is leaving.
     private var shownHeight: CGFloat = 0
@@ -59,8 +64,7 @@ final class TraySheetDriver {
 
         guard let sheet, cardHeight > 0 else { return }
         if !owns(sheet) || restyled {
-            takeOver(sheet)
-            sheet.invalidateDetents()
+            claim(sheet)
         }
         // Should SwiftUI configure the sheet again later in this pass and put its own detent back,
         // the check after the pass takes it over again.
@@ -68,14 +72,35 @@ final class TraySheetDriver {
         if cardHeight != previousHeight {
             resize(to: cardHeight, from: previousHeight)
         }
+        fitShortSheet()
     }
 
     /// Takes the sheet's detents back if something else replaced them.
     func reclaimIfNeeded() {
         guard let sheet, cardHeight > 0, !owns(sheet) else { return }
         if shownHeight == 0 { shownHeight = cardHeight }
-        takeOver(sheet)
-        sheet.invalidateDetents()
+        claim(sheet)
+    }
+
+    /// Puts the detent in with animations off, so the detent change doesn't run as its own animation
+    /// on top of the presentation's slide.
+    ///
+    /// When `attach` claims the sheet, the presentation has already laid it out for SwiftUI's
+    /// `.medium` detent. Content that SwiftUI re-lays out in this pass, such as the Appearance card,
+    /// then rides the sheet's top edge in. Content that SwiftUI moves only inside the slide's
+    /// animation still starts below the screen.
+    private func claim(_ sheet: UISheetPresentationController) {
+        UIView.performWithoutAnimation {
+            takeOver(sheet)
+            sheet.invalidateDetents()
+            sheet.containerView?.layoutIfNeeded()
+        }
+        // The sheet first lays out at the claimed detent inside the transition's alongside
+        // animation, which runs this block after that layout and before the first frame commits.
+        // A short sheet is found there, so its card starts at the inset it rests at.
+        sheet.presentedViewController.transitionCoordinator?.animate(alongsideTransition: { [weak self] _ in
+            self?.fitShortSheet()
+        })
     }
 
     // MARK: - Resizing
@@ -116,8 +141,10 @@ final class TraySheetDriver {
     private func show(_ height: CGFloat) {
         guard let sheet, height != shownHeight else { return }
         shownHeight = height
+        moveBottomInset(sheet)
         sheet.invalidateDetents()
         sheet.containerView?.layoutIfNeeded()
+        fitShortSheet()
     }
 
     // MARK: - Hand-off
@@ -291,7 +318,7 @@ final class TraySheetDriver {
         sheet.selectedDetentIdentifier = Self.detentIdentifier
         sheet.largestUndimmedDetentIdentifier = dimsBackground ? nil : Self.detentIdentifier
         sheet.prefersGrabberVisible = false
-        cancelBottomInset(sheet)
+        moveBottomInset(sheet)
     }
 
     private func owns(_ sheet: UISheetPresentationController) -> Bool {
@@ -301,10 +328,41 @@ final class TraySheetDriver {
     /// A detent leaves out the sheet's bottom safe area, which the card covers on iOS 26; on
     /// iOS 18 the card's content stays above the home indicator, so the detent is the card's height.
     private func detentHeight(in context: UISheetPresentationControllerDetentResolutionContext) -> CGFloat? {
+        maximumDetentValue = context.maximumDetentValue
         reportMaximumCardHeight(context.maximumDetentValue + systemBottomInset)
-        let height = shownHeight > 0 ? shownHeight : cardHeight
+        let height = detentCardHeight
         guard height > 0 else { return nil }
-        return min(height - systemBottomInset, context.maximumDetentValue)
+        return min(height - bottomInsetLeftOut(of: height), context.maximumDetentValue)
+    }
+
+    /// The card height the detent is for: the height shown, or the card's before any is.
+    private var detentCardHeight: CGFloat {
+        shownHeight > 0 ? shownHeight : cardHeight
+    }
+
+    /// How much of the sheet's bottom safe area the detent for a card `height` tall leaves out.
+    private func bottomInsetLeftOut(of height: CGFloat) -> CGFloat {
+        height <= tallestShortSheet ? 0 : systemBottomInset
+    }
+
+    /// Gives a short card its full height in the detent once its sheet lays out shorter than it.
+    ///
+    /// A floating sheet with a short detent lifts clear of the home indicator and takes a compact
+    /// style with wider margins, and it then adds no bottom safe area to its detent, so a card that
+    /// leaves that area out of the detent hangs past the sheet's top and is clipped. The detent
+    /// that holds the whole card puts the sheet back in its regular style, a little taller than
+    /// the card, with the card on its bottom edge. Only this height and shorter ones change, so the
+    /// sheet can't flip between the two styles.
+    func fitShortSheet() {
+        guard let sheet, systemBottomInset > 0, shownHeight > tallestShortSheet,
+              shownHeight - systemBottomInset < maximumDetentValue,
+              let view = sheet.presentedViewController.viewIfLoaded, view.window != nil else { return }
+        sheet.containerView?.layoutIfNeeded()
+        guard view.bounds.height < shownHeight - 0.5 else { return }
+        tallestShortSheet = shownHeight
+        moveBottomInset(sheet)
+        sheet.invalidateDetents()
+        sheet.containerView?.layoutIfNeeded()
     }
 
     /// Passes on the tallest card the detent can show, after the layout pass that resolved it.
@@ -315,8 +373,12 @@ final class TraySheetDriver {
     }
 
     /// Cancels the floating sheet's bottom safe area, which nothing covers, so the card's bottom
-    /// edge sits on the sheet's.
-    private func cancelBottomInset(_ sheet: UISheetPresentationController) {
+    /// edge sits on the sheet's, and makes whatever of it the detent keeps the top safe area.
+    ///
+    /// The sheet adds its bottom safe area to the detent, and the card covers it, so what the
+    /// detent keeps sits above the card. As safe area it reaches the card's layout in the pass that
+    /// sizes the sheet; reported to the host as a value, it arrived a frame later.
+    private func moveBottomInset(_ sheet: UISheetPresentationController) {
         guard #available(iOS 26, *) else { return }
         let controller = sheet.presentedViewController
         guard controller.isViewLoaded else { return }
@@ -324,6 +386,10 @@ final class TraySheetDriver {
             systemBottomInset = controller.view.safeAreaInsets.bottom
         }
         controller.additionalSafeAreaInsets.bottom = -systemBottomInset
+        let above = systemBottomInset - bottomInsetLeftOut(of: detentCardHeight)
+        if controller.additionalSafeAreaInsets.top != above {
+            controller.additionalSafeAreaInsets.top = above
+        }
     }
 
     // MARK: - Lookup
@@ -363,6 +429,8 @@ struct TraySheetSeam: UIViewControllerRepresentable {
     let cycle: TraySheetCycle
     /// Told the tallest the card can be in this sheet.
     let onMaximumCardHeight: (CGFloat) -> Void
+    /// Told when the sheet has finished sliding in.
+    let onPresented: () -> Void
 
     func makeUIViewController(context: Context) -> TraySheetSeamController {
         TraySheetSeamController()
@@ -371,6 +439,7 @@ struct TraySheetSeam: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: TraySheetSeamController, context: Context) {
         cycle.driver = controller.driver
         controller.driver.onMaximumCardHeight = onMaximumCardHeight
+        controller.onPresented = onPresented
         controller.driver.attach(from: controller)
         controller.driver.update(cardHeight: cardHeight, dimsBackground: dimsBackground)
     }
@@ -380,6 +449,8 @@ struct TraySheetSeam: UIViewControllerRepresentable {
 final class TraySheetSeamController: UIViewController {
 
     let driver = TraySheetDriver()
+    /// Told when the sheet has finished sliding in.
+    var onPresented: (() -> Void)?
 
     override func loadView() {
         view = UIView()
@@ -400,5 +471,7 @@ final class TraySheetSeamController: UIViewController {
         super.viewDidAppear(animated)
         // SwiftUI can configure the sheet once more as the presentation lands.
         driver.reclaimIfNeeded()
+        driver.fitShortSheet()
+        onPresented?()
     }
 }

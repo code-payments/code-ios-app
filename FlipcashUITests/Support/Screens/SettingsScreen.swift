@@ -36,6 +36,17 @@ struct SettingsUIScreen {
     /// Edit Profile's row that opens the display-name editor.
     var displayNameRow: XCUIElement { app.buttons["edit-profile-name"] }
 
+    /// The Advanced-section row that opens the Appearance tray.
+    var appearanceRow: XCUIElement { app.buttons["settings-appearance-row"] }
+
+    /// The Appearance tray's segmented control: System, Light and Dark.
+    var appearancePicker: XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "appearance-theme-picker").firstMatch
+    }
+
+    /// The Appearance tray's Save button.
+    var appearanceSave: XCUIElement { app.buttons["Save"] }
+
     /// The Privacy row that opens the Blocked list.
     var blockedRow: XCUIElement { app.buttons["Blocked"] }
 

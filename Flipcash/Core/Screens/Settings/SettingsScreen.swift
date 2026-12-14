@@ -25,6 +25,7 @@ struct SettingsScreen: View {
     @Environment(UpdateAvailability.self) private var updateAvailability
 
     @State private var dialogItem: DialogItem?
+    @State private var isShowingAppearance = false
     /// The version card's beta-access easter egg — the tap count and the line
     /// it shows for the last few taps.
     @State private var versionUnlock = VersionTapUnlock()
@@ -75,6 +76,9 @@ struct SettingsScreen: View {
         .navigationTitle("Settings")
         .toolbarTitleDisplayMode(.inline)
         .dialog(item: $dialogItem)
+        .tray(isPresented: $isShowingAppearance) {
+            AppearanceTray()
+        }
         // The update toast would sit on the pinned card, so it comes down while Settings is open.
         .onAppear { updateAvailability.dismissToast(on: toasts) }
     }
@@ -143,6 +147,11 @@ struct SettingsScreen: View {
     private var advancedSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsSectionHeader("Advanced")
+
+            SettingsRow(image: Image(systemName: "circle.lefthalf.filled"), title: "Appearance", insets: insets) {
+                isShowingAppearance = true
+            }
+            .accessibilityIdentifier("settings-appearance-row")
 
             SettingsRow(icon: .bug, title: "Beta Features", insets: insets) {
                 router.push(.settingsAdvancedBetaFeatures)

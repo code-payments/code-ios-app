@@ -41,14 +41,17 @@ extension View {
     }
 }
 
-/// The sheet's root: hangs the tray's card from the sheet's bottom edge, measures it, and hands
-/// the height to the UIKit seam, which keeps the sheet invisible and tall enough.
+/// The sheet's root: hangs the tray's card from the sheet's bottom edge once the sheet lands,
+/// measures it, and hands the height to the UIKit seam, which keeps the sheet invisible and tall
+/// enough.
 private struct TrayHost<Content: View>: View {
 
     let isDismissable: Bool
     @ViewBuilder let content: Content
 
     @State private var cardHeight: CGFloat = 0
+    /// Whether the sheet has finished sliding in; until then the card hangs from the sheet's top.
+    @State private var isPresented = false
     /// Whether a swipe or button action in the card is in flight, which holds the sheet against a drag down.
     @State private var isSwipeSending = false
     @State private var isActionBusy = false
@@ -58,6 +61,8 @@ private struct TrayHost<Content: View>: View {
     @State private var cycle = TraySheetCycle()
 
     private var isSending: Bool { isSwipeSending || isActionBusy }
+
+    private var cardAlignment: Alignment { isPresented ? .bottom : .top }
 
     /// The floating sheet's bottom safe area covers nothing, so the card sits on its bottom edge;
     /// the iOS 18 sheet keeps the card's content above the home indicator.
@@ -69,8 +74,14 @@ private struct TrayHost<Content: View>: View {
         // The root takes the sheet's size whatever the card's. A root sized by a card taller than
         // the sheet is centred by the hosting controller, which moved the card by half the change
         // on every grow; an overlay lets the card overhang instead.
+        //
+        // The presentation lays the sheet out at SwiftUI's `.medium` detent before the card has a
+        // height, then animates it down to the seam's detent as it slides in. A card hung from the
+        // bottom of that shrinking sheet trails its top edge by the difference, so until the sheet
+        // lands it hangs from the top, as far down as it will rest: the sheet's height less the
+        // card's, which the seam makes the top safe area.
         Color.clear
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: cardAlignment) {
                 content
                     // Its full height until the sheet's limit is known, then offered that limit.
                     .fixedSize(horizontal: false, vertical: maximumCardHeight == nil)
@@ -83,7 +94,7 @@ private struct TrayHost<Content: View>: View {
                     .environment(\.traySheetCycle, cycle)
                     // A tap meant for the outgoing tray can't land on the next one.
                     .allowsHitTesting(!cycle.isRunning)
-                    .frame(height: maximumCardHeight, alignment: .bottom)
+                    .frame(height: maximumCardHeight, alignment: cardAlignment)
             }
             .onPreferenceChange(SwipeControlInFlightKey.self) { isSwipeSending = $0 }
             .onPreferenceChange(TrayActionInFlightKey.self) { isActionBusy = $0 }
@@ -93,15 +104,16 @@ private struct TrayHost<Content: View>: View {
                     cardHeight: cardHeight,
                     dimsBackground: TrayMetrics.dimsBackground,
                     cycle: cycle,
-                    onMaximumCardHeight: { maximumCardHeight = $0 }
+                    onMaximumCardHeight: { maximumCardHeight = $0 },
+                    onPresented: { isPresented = true }
                 )
                 .frame(width: 0, height: 0)
                 .accessibilityHidden(true)
             }
             // The card draws its own surface; the sheet stays clear (see `TrayFill`).
             .presentationBackground(.clear)
-            // Never changes, so SwiftUI never re-applies it over the seam's detent; it only shows
-            // if the seam can't reach the sheet.
+            // Never changes, so SwiftUI never re-applies it over the seam's detent. The sheet starts
+            // at it before the card is measured, and stays at it only if the seam can't reach it.
             .presentationDetents([.medium])
             .presentationDragIndicator(.hidden)
             // Reaching the bottom in a hand-off isn't a dismissal, and nothing can dismiss mid-way.
