@@ -252,7 +252,9 @@ struct PaymentRequestDetailsScreen: View {
             .buttonStyle(.plain)
             .disabled(isUpdating)
             .accessibilityElement(children: .combine)
-            .rowPressHighlight(.inline(bleed: 20), isEnabled: !isUpdating)
+            .rowPressHighlight(.inline(), isEnabled: !isUpdating)
+            // Each row is its own card, so the fill keeps to the card's corners.
+            .clipShape(.rect(cornerRadius: 12))
         case .none:
             shareRowContent(row)
                 .accessibilityElement(children: .combine)

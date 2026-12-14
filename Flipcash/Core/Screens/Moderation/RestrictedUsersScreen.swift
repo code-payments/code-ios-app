@@ -83,7 +83,8 @@ struct RestrictedUsersScreen: View {
                                 undo: { Task { await undo(user, in: model) } }
                             )
                             // Lift and Unban sit in the row, so only the profile button lights it.
-                            .rowPressHighlight(source: .manual)
+                            // A user with no ID has no profile to open, so the row never lights.
+                            .rowPressHighlight(source: .manual, isEnabled: user.userID != nil)
                             .task(id: user.userID) {
                                 await sessionContainer.profileAvatars.load(userID: user.userID, picture: user.profilePicture)
                             }

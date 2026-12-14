@@ -83,7 +83,8 @@ struct JoinRequestsScreen: View {
                         approve: { Task { await approve(member) } }
                     )
                     // Deny and Approve sit in the row, so only the profile button lights it.
-                    .rowPressHighlight(source: .manual)
+                    // A member with no ID has no profile to open, so the row never lights.
+                    .rowPressHighlight(source: .manual, isEnabled: member.userID != nil)
                     .task(id: member.userID) {
                         await sessionContainer.profileAvatars.load(
                             userID: member.userID,

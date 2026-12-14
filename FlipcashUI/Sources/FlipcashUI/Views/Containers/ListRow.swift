@@ -7,6 +7,8 @@ import SwiftUI
 
 /// A tappable list row: a fixed leading slot, a title with an optional subtitle, and a trailing
 /// accessory, with a divider that starts at the text and stops at the trailing margin.
+///
+/// The row draws no press of its own: put `.rowPressHighlight(_:source:isEnabled:)` on it.
 public struct ListRow<Leading: View, Trailing: View>: View {
 
     private let title: Text

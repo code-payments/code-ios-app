@@ -371,3 +371,38 @@ public extension View {
         modifier(RowPressSourceModifier())
     }
 }
+
+// MARK: - Previews -
+
+#Preview("Row press highlight") {
+    @Previewable @State var taps = 0
+    List {
+        Section {
+            ForEach(["Settings row", "Currency row"], id: \.self) { title in
+                RowPressButton { taps += 1 } label: {
+                    Text(title).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .rowPressHighlight()
+            }
+            RowPressButton { taps += 1 } label: {
+                Text("Disabled row").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .disabled(true)
+            .rowPressHighlight(isEnabled: false)
+        }
+        Section {
+            VStack(spacing: 0) {
+                RowPressButton { taps += 1 } label: {
+                    Text("Card row").padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .rowPressHighlight(.inline())
+            }
+            .background(Color.backgroundRow, in: .rect(cornerRadius: 12))
+            .clipShape(.rect(cornerRadius: 12))
+            .listRowBackground(Color.clear)
+        }
+    }
+}
