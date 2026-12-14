@@ -46,7 +46,7 @@ struct FeaturedGroupsSection: View {
                     .font(.appTextLarge)
                     .foregroundStyle(Color.textMain)
                     .padding(.top, 24)
-                    .padding(.bottom, groups.isEmpty ? 10 : 24)
+                    .padding(.bottom, groups.isEmpty ? 10 : 24 - Self.rowVerticalPadding)
                     .accessibilityAddTraits(.isHeader)
 
                 if groups.isEmpty {
@@ -54,26 +54,51 @@ struct FeaturedGroupsSection: View {
                         .font(.appTextSmall)
                         .foregroundStyle(Color.textSecondary)
                         .accessibilityIdentifier("profile-featured-groups-empty")
-                }
-
-                VStack(spacing: 16) {
-                    ForEach(groups) { group in
-                        Button { onTap(group.id) } label: {
-                            FeaturedGroupRow(group: group) { EmptyView() }
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(group.featuredRowAccessibilityLabel))
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityIdentifier("profile-featured-group")
-                    }
+                } else {
+                    rows
+                        // The last row's bottom padding is its own hit area and fill, not extra space
+                        // under the section.
+                        .padding(.bottom, -Self.rowVerticalPadding)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, ProfileHeaderMetrics.inset)
             .accessibilityIdentifier("profile-featured-groups")
         }
+    }
+
+    /// The space above and below each row's content, inside the row so its press fill and hit area
+    /// reach halfway to the next row.
+    static let rowVerticalPadding: CGFloat = 8
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(groups) { group in
+                FeaturedGroupButton(group: group) { onTap(group.id) }
+            }
+        }
+    }
+}
+
+/// One tappable featured-group row whose press fill and hit area reach
+/// `FeaturedGroupsSection.rowVerticalPadding` past its content.
+struct FeaturedGroupButton: View {
+
+    let group: Conversation
+    let onTap: () -> Void
+
+    var body: some View {
+        RowPressButton(action: onTap) {
+            FeaturedGroupRow(group: group) { EmptyView() }
+                .padding(.vertical, FeaturedGroupsSection.rowVerticalPadding)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(group.featuredRowAccessibilityLabel))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("profile-featured-group")
+        .rowPressHighlight(.inline(bleed: ProfileHeaderMetrics.inset))
     }
 }
 

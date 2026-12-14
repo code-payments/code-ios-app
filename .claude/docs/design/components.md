@@ -21,6 +21,7 @@ I need a button (first match wins)
 ├── It filters a list → .selectableChip(isSelected:)
 ├── Its label draws its own capsule (a chip, a pill, a preset) → .pressable; the label sets the hit shape
 ├── It is an icon-over-caption tile → copy TipCardActionButton, say so in the PR (.card(icon:), LargeButton: 0 uses)
+├── It is a flat list row → RowPressButton for the row's Button, and .rowPressHighlight(_:source:isEnabled:) on the row for its press fill
 └── Anything else → the Buttons table; never .buttonStyle(.plain) on a tappable surface (it gives no feedback)
 
 I need to present something (first match wins)
@@ -97,7 +98,7 @@ I need a list item (first match wins)
 ### Rows and lists
 | Component | File | Use when | Instead of | Variants and states | Preview | Uses |
 |---|---|---|---|---|---|---|
-| `Row(insets:disabled:accessory:content:action:)` | `UI/Views/Containers/Row.swift` | a tappable list item over a hairline | `Button { HStack { …; Spacer(); chevron } }` | `RowAccessory` `.chevron`, `.loader(Color)`; `disabled` turns the text `textSecondary`; spacing 12; 1 px `rowSeparator`; system press dim; its chevron inherits white | no | 11 |
+| `Row(insets:disabled:accessory:content:action:)` | `UI/Views/Containers/Row.swift` | a tappable list item over a hairline | `Button { HStack { …; Spacer(); chevron } }` | `RowAccessory` `.chevron`, `.loader(Color)`; `disabled` turns the text `textSecondary`; spacing 12; 1 px `rowSeparator`; system press dim, plus the press fill when the caller adds `.rowPressHighlight`; its chevron inherits white | no | 11 |
 | `SettingsRow(image:title:badge:insets:action:)` | `Screens/Settings/SettingsRow.swift` | a Settings or You-tab action; `asset:` and `systemImage:` inits too | `Row` + `Image().frame(minWidth: 45)` + `Text` + `Spacer()` | 45 pt icon slot; title inherits `appDisplayXS`; `Badge.beta`; no accessory, no disabled; insets 25/0/25/0 at every site | no | 13 |
 | `CurrencyBalanceRow` | `Screens/Main/SelectCurrencyScreen.swift` | a currency with its balance in a picker or list | coin, name and amount HStacks | `CurrencyRowAccessory` `.chevron`, `.check(isSelected:)`, `.loader`; `CurrencyLabel.AmountStyle` `.plain`, `.pill`; disabled when `action` is nil, dimmed to 0.4 by the caller | no | 4 |
 | `ActivityRow(activity:)` | `Screens/Main/Home/ActivityRow.swift` | a transaction in activity or history | a hand-built avatar and amount row | swap and peer layouts; 40 pt avatar; one line per text; pushes `transactionDetails`; no horizontal padding (the list pads) | no | 3 |
@@ -203,7 +204,7 @@ The transcript is its own system: UIKit views in `UI/Chat/`, its own rhythm (row
 | Button rebuilt inline | 34 pt primary (`BarMetrics.fieldMinHeight`) with its own font and spinner, on `.pressable`, at `ShareToChatsSheet.swift:514` (1); the two hand-built text buttons became `.textLink` on 2026-11-19 | a 34 pt `.filled` size that takes `ButtonStateLabel` (variant) |
 | Circle or capsule glass re-rolled | `WalletScreen.swift:816`, `CurrencyInfoScreen.swift:527`, `:540`, `ConversationGatePanel.swift:71`, `MarketCapSlider.swift:107`, `EmojiPickerSheet.swift:430` (6; four iOS 18 fallbacks) | `.liquidGlassButtonStyle(shape: .circle)` on buttons; a circle shape in the `GlassBackground` family for surfaces (variant) |
 | Chip or value pill re-rolled | `ReactorsSheet.swift:129`, `SelectCurrencyScreen.swift:250`, `StockChart.swift:88`, `E2eeLearnMoreSheet.swift:35` (4) | `ChipStyle` with fill, stroke and shape options, absorbing `.pill()` and `Badge.bubble` (variant) |
-| Pressed feedback re-rolled or missing | `MentionSuggestionList.swift:141`, `ColorEditorControl.swift:275` (2); `.buttonStyle(.plain)` on tappable surfaces (89 in `Screens/`, 2026-11-19) | `ButtonPress` through a library style or `.pressable` on a titled button; tiles, rows and cards keep their own press until the tile recipe is decided |
+| Pressed feedback re-rolled or missing | `MentionSuggestionList.swift:141`, `ColorEditorControl.swift:275` (2); `.buttonStyle(.plain)` on tappable surfaces (89 in `Screens/`, 2026-11-19) | `ButtonPress` through a library style or `.pressable` on a titled button; a flat list row presses with `.rowPressHighlight(_:source:isEnabled:)` (`FlipcashUI/Modifiers/RowPressHighlight.swift`); tiles and cards keep their own press until the tile recipe is decided |
 | Sheet title bar inline | `E2eeLearnMoreSheet.swift:30`, `MuteChatSheet.swift:122`, `GroupInviteSheet.swift:150`, `ReactorsSheet.swift:88` (4, against 14 toolbar sites) | new `SheetTitleBar` once one shape is chosen (decision open) |
 | Medium and large detent sheet | `CurrencyPickerSheet.swift:63`, `ReactorsSheet.swift:43`, `ConversationScreen.swift:590`, `GroupInviteSheet.swift:139` (4) | new `DetentSheet` beside `PartialSheet` |
 | System alert | `SettingsAdvancedBetaFeaturesScreen.swift:83`, `:94`, `:105` (3) | `DialogItem` with a `DialogAction.destructive` |

@@ -169,7 +169,7 @@ struct CurrencyBalanceRow: View {
     }
 
     var body: some View {
-        Button {
+        RowPressButton {
             action?()
         } label: {
             CurrencyLabel(
@@ -182,9 +182,10 @@ struct CurrencyBalanceRow: View {
         }
         .accessibilityIdentifier(accessibilityIdentifier)
         .disabled(action == nil)
-        .listRowBackground(Color.clear)
         .padding(.horizontal, 20)
         .padding(.vertical, 20)
+        // A caller's `.disabled` reaches the highlight through the environment, so a disabled row never lights.
+        .rowPressHighlight(isEnabled: action != nil)
     }
 }
 

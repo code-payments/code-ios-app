@@ -244,7 +244,7 @@ struct PaymentRequestDetailsScreen: View {
     private func shareRow(_ row: PaymentRequestDetailsContent.Row) -> some View {
         switch row.action {
         case .markPaid:
-            Button {
+            RowPressButton {
                 presentMarkPaidOptions(row)
             } label: {
                 shareRowContent(row)
@@ -252,6 +252,9 @@ struct PaymentRequestDetailsScreen: View {
             .buttonStyle(.plain)
             .disabled(isUpdating)
             .accessibilityElement(children: .combine)
+            .rowPressHighlight(.inline(), isEnabled: !isUpdating)
+            // Each row is its own card, so the fill keeps to the card's corners.
+            .clipShape(.rect(cornerRadius: 12))
         case .none:
             shareRowContent(row)
                 .accessibilityElement(children: .combine)

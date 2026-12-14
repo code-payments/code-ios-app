@@ -246,8 +246,9 @@ struct InviteLinksContent: View {
                 ForEach(entries) { entry in
                     let row = InviteLinkRow(entry: entry, isCurrent: entry.id == currentID, isActive: isActive)
                     if isActive {
-                        Button { onSelect(entry) } label: { row }
+                        RowPressButton { onSelect(entry) } label: { row }
                             .buttonStyle(.plain)
+                            .rowPressHighlight(.inline())
                     } else {
                         row
                     }
@@ -260,6 +261,8 @@ struct InviteLinksContent: View {
                 }
             }
             .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
+            // Rounds the first and last rows' press fills to the card.
+            .clipShape(RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
         }
     }
 }

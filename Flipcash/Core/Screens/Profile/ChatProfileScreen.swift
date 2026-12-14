@@ -578,6 +578,8 @@ struct ChatProfileScreen: View {
                 requirementRow("Chat", requirements.chat, namesToken: token == nil, identifier: "group-profile-chat-minimum")
             }
             .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
+            // Rounds the token row's press fill to the card.
+            .clipShape(RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
 
             if let yourBalance = yourBalance(in: requirements) {
                 HStack {
@@ -597,7 +599,7 @@ struct ChatProfileScreen: View {
 
     /// The chat's one token, opening its info page. The rows below then state bare amounts.
     private func tokenRow(_ token: StoredMintMetadata) -> some View {
-        Button {
+        RowPressButton {
             Analytics.tokenInfoOpened(from: .openedFromChat, mint: token.mint)
             router.push(.currencyInfo(token.mint))
         } label: {
@@ -617,6 +619,7 @@ struct ChatProfileScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("group-profile-token")
+        .rowPressHighlight(.inline())
     }
 
     private func requirementRow(_ label: String, _ requirement: MinimumBalanceRequirement?, namesToken: Bool, identifier: String) -> some View {

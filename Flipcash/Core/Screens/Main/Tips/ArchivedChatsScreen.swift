@@ -33,6 +33,7 @@ struct ArchivedChatsScreen: View {
                             router.push(.tipConversation(conversation.id))
                         }
                         .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
+                        .rowPressHighlight()
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button {
                                 conversationController.unarchive(conversation.id)

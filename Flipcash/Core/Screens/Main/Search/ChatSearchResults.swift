@@ -89,12 +89,14 @@ struct ChatSearchResults: View {
             TipConversationRow(conversation: conversation) { onOpenChat(conversation) }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
+                .rowPressHighlight(.inline())
         }
     }
 
     private func messageRows(_ hits: [ChatSearchMessageHit]) -> some View {
         ForEach(hits) { hit in
             MessageHitRow(hit: hit, model: model) { onOpenMessage(hit) }
+                .rowPressHighlight(.inline())
         }
     }
 
@@ -182,7 +184,7 @@ private struct MessageHitRow: View {
     var body: some View {
         let conversation = conversationController.conversation(withID: hit.conversationID)
         let title = model.chatName(for: hit.conversationID) ?? ""
-        Button(action: onTap) {
+        RowPressButton(action: onTap) {
             HStack(alignment: .top, spacing: 12) {
                 if let conversation {
                     ChatSearchAvatar(conversation: conversation)

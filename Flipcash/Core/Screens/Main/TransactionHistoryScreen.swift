@@ -35,7 +35,7 @@ struct TransactionHistoryScreen: View {
                         ForEach(activities) { activity in
                             ActivityRow(activity: activity)
                                 .padding(.horizontal, 20)
-                                .listRowBackground(Color.clear)
+                                .rowPressHighlight()
                         }
                     case .loading:
                         ProgressView()

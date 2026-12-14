@@ -51,6 +51,7 @@ private struct ActivityHistoryContent: View {
                     LazyVStack(spacing: 0) {
                         ForEach(activities) { activity in
                             ActivityRow(activity: activity)
+                                .rowPressHighlight(.inline(bleed: 20))
                         }
                     }
                     .padding(.horizontal, 20)

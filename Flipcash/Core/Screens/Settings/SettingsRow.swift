@@ -42,6 +42,7 @@ struct SettingsRow: View {
                 }
             }
         }
+        .rowPressHighlight(.inline())
     }
 
     // Rows v2 exploration: set per call site without widening every initializer.

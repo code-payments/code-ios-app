@@ -30,6 +30,7 @@ struct CurrencySelectionScreen: View {
                         if viewModel.isSearching {
                             if !viewModel.searchingCurrencies.isEmpty {
                                 ListSectionTitle("Results")
+                                    .listRowBackground(Color.backgroundMain)
                                 ForEach(viewModel.searchingCurrencies) { description in
                                     CurrencyRow(
                                         description: description,
@@ -42,6 +43,7 @@ struct CurrencySelectionScreen: View {
                         } else {
                             if !viewModel.availableRecentCurrencies.isEmpty {
                                 ListSectionTitle("Recent Regions")
+                                    .listRowBackground(Color.backgroundMain)
                                 ForEach(viewModel.availableRecentCurrencies) { description in
                                     CurrencyRow(
                                         description: description,
@@ -52,6 +54,7 @@ struct CurrencySelectionScreen: View {
                                 }
                             }
                             ListSectionTitle("Other Regions")
+                                .listRowBackground(Color.backgroundMain)
                             ForEach(viewModel.availableCurrencies) { description in
                                 CurrencyRow(
                                     description: description,
@@ -66,7 +69,6 @@ struct CurrencySelectionScreen: View {
                     // list adds no insets, separators or header chrome of its own.
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
-                    .listRowBackground(Color.backgroundMain)
                 }
                 .listStyle(.plain)
                 .environment(\.defaultMinListRowHeight, 0)
@@ -101,7 +103,7 @@ private struct CurrencyRow: View {
 
     var body: some View {
         if allowDelete {
-            CurrencyRowContent(description: description, viewModel: viewModel, isLast: isLast)
+            content
                 .swipeActions {
                     Button {
                         withAnimation { viewModel.removeRecent(description.currency) }
@@ -112,8 +114,16 @@ private struct CurrencyRow: View {
                     .accessibilityLabel("Remove")
                 }
         } else {
-            CurrencyRowContent(description: description, viewModel: viewModel, isLast: isLast)
+            content
         }
+    }
+
+    private var content: some View {
+        CurrencyRowContent(description: description, viewModel: viewModel, isLast: isLast)
+            .rowPressHighlight(
+                .listRow(resting: .backgroundMain),
+                isEnabled: !viewModel.isSelectionDisabled(for: description.currency)
+            )
     }
 }
 

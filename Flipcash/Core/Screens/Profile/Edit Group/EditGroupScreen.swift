@@ -179,6 +179,8 @@ struct EditGroupScreen: View {
                 requirementRow("Chat", requirements.chat, role: .chat)
             }
             .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
+            // Rounds the first and last rows' press fills to the card.
+            .clipShape(RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
 
             Text("People keep their balance. These amounts determine who can join and send messages.")
                 .font(.appTextSmall)
@@ -188,7 +190,7 @@ struct EditGroupScreen: View {
     }
 
     private func requirementRow(_ title: String, _ requirement: MinimumBalanceRequirement?, role: GroupBalanceRole) -> some View {
-        Button {
+        RowPressButton {
             router.push(.editGroupBalanceRequirement(conversationID, role: role))
         } label: {
             HStack {
@@ -210,6 +212,7 @@ struct EditGroupScreen: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(role == .join ? "edit-group-join-requirement" : "edit-group-chat-requirement")
+        .rowPressHighlight(.inline())
     }
 
     private func nonEmpty(_ string: String?) -> String? {

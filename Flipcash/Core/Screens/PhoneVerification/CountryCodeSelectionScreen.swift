@@ -32,7 +32,7 @@ struct CountryCodeSelectionScreen: View {
                 VStack {
                     LazyTable() {
                         ForEach(regions, id: \.region.rawValue) { regionDescription in
-                            Button {
+                            RowPressButton {
                                 didSelectRegion(regionDescription.region)
                             } label: {
                                 HStack(spacing: 15) {
@@ -53,6 +53,7 @@ struct CountryCodeSelectionScreen: View {
                             .padding(.trailing, 20)
                             .vSeparator(color: .rowSeparator)
                             .padding(.leading, 20)
+                            .rowPressHighlight(.inline())
                         }
                     }
                 }

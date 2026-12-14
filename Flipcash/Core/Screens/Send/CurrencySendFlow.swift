@@ -179,7 +179,7 @@ private struct CurrencySelectRecipientScreen: View {
             List {
                 ForEach(recipients) { chat in
                     row(chat)
-                        .listRowBackground(Color.clear)
+                        .rowPressHighlight()
                         .listRowSeparatorTint(.rowSeparator)
                         // The divider sits under each row; the first row has none above it.
                         .listRowSeparator(.hidden, edges: .top)
@@ -268,7 +268,7 @@ private struct CurrencySelectRecipientScreen: View {
 
         // Compact, per the design: a 24pt avatar and a 17pt demi-bold name, 52pt tall. The chat list's
         // row is 44pt of avatar and a bold 16pt title, which reads as twice the size here.
-        Button {
+        RowPressButton {
             select(chat, name: name, counterpart: counterpart)
         } label: {
             HStack(spacing: 16) {

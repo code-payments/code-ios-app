@@ -43,16 +43,46 @@ struct RecipientRowScaffold<Trailing: View>: View {
     let onTap: () -> Void
     @ViewBuilder let trailing: Trailing
 
+    /// Set by ``SwiftUI/View/rowPressHighlight(_:source:isEnabled:)`` on the list row around this one.
+    @Environment(\.rowPressHandler) private var pressHandler
+
     var body: some View {
         let isSelecting = selection != nil
-        Button(action: onTap) {
-            // Always laid out, never inserted: an inserted circle with a move transition slid on its
-            // own while the content beside it jumped.
-            RecipientRowSelectReveal(progress: isSelecting ? 1 : 0) {
-                RecipientRowSelectCircle(isSelected: selection == true)
-                    .opacity(isSelecting ? 1 : 0)
-                    .accessibilityHidden(!isSelecting)
-                RecipientRowBody(
+        if let pressHandler {
+            Button {
+                if !isSelecting { pressHandler() }
+                onTap()
+            } label: {
+                content(isSelecting: isSelecting)
+            }
+            .recipientRowChrome(
+                accessibilityLabel: accessibilityLabel,
+                isSelecting: isSelecting,
+                isSelected: selection == true,
+                press: pressHandler
+            )
+            .accessibilityAddTraits(selection == true ? .isSelected : [])
+        } else {
+            Button(action: onTap) {
+                content(isSelecting: isSelecting)
+            }
+            .recipientRowChrome(
+                accessibilityLabel: accessibilityLabel,
+                isSelecting: isSelecting,
+                isSelected: selection == true
+            )
+            .accessibilityAddTraits(selection == true ? .isSelected : [])
+        }
+    }
+
+    private func content(isSelecting: Bool) -> some View {
+        // Always laid out, never inserted: an inserted circle with a move transition slid on its
+        // own while the content beside it jumped.
+        RecipientRowSelectReveal(progress: isSelecting ? 1 : 0) {
+            RecipientRowSelectCircle(isSelected: selection == true)
+                .opacity(isSelecting ? 1 : 0)
+                .accessibilityHidden(!isSelecting)
+            RecipientRowBody(
                 avatarID: avatarID,
                 title: title,
                 subtitle: subtitle,
@@ -62,19 +92,12 @@ struct RecipientRowScaffold<Trailing: View>: View {
                 mute: mute,
                 animatesSubtitle: animatesSubtitle,
                 subtitleLineLimit: subtitleLineLimit
-                ) {
-                    trailing
-                }
+            ) {
+                trailing
             }
-            // Inside the row: a List cell doesn't reliably pick up an animation set on the List.
-            .animation(.smooth(duration: 0.3), value: isSelecting)
         }
-        .recipientRowChrome(
-            accessibilityLabel: accessibilityLabel,
-            isSelecting: isSelecting,
-            isSelected: selection == true
-        )
-        .accessibilityAddTraits(selection == true ? .isSelected : [])
+        // Inside the row: a List cell doesn't reliably pick up an animation set on the List.
+        .animation(.smooth(duration: 0.3), value: isSelecting)
     }
 }
 
@@ -219,7 +242,8 @@ private extension View {
     func recipientRowChrome(
         accessibilityLabel: String,
         isSelecting: Bool = false,
-        isSelected: Bool = false
+        isSelected: Bool = false,
+        press: RowPressHandler? = nil
     ) -> some View {
         self
             .buttonStyle(.plain)
@@ -230,8 +254,10 @@ private extension View {
                 RecipientRowMetrics.avatarSize + RecipientRowMetrics.avatarGap
                     + (isSelecting ? RecipientRowMetrics.selectSlot : 0)
             }
-            // A picked row in select mode takes the row fill; otherwise rows sit on the screen.
-            .listRowBackground(isSelected ? Color.backgroundRow : Color.clear)
+            // A picked row in select mode takes the row fill; otherwise rows sit on the screen. Set
+            // here as well as by the press highlight, because which of the two `listRowBackground`s
+            // a `List` keeps depends on the call site.
+            .listRowBackground(RowPressBackground(resting: isSelected ? .backgroundRow : .clear, press: press))
             .listRowSeparatorTint(.rowSeparator)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(accessibilityLabel))

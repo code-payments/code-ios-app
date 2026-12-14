@@ -207,7 +207,7 @@ struct ReactorsSheet: View {
         let handle = identity?.handle
         // Only the person opens their profile; the emoji are theirs to scroll, not a tap target.
         return HStack(spacing: 0) {
-            Button {
+            RowPressButton {
                 openProfile(reactor.userID)
             } label: {
                 HStack(spacing: 15) {
@@ -232,12 +232,15 @@ struct ReactorsSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .rowPressSource()
             .layoutPriority(1)
             ReactorEmojis(emojis: reactor.emojis, boostCents: reactor.boostCents)
                 .frame(minWidth: reactor.boostCents > 0 ? Self.minPaidWidth : Self.minEmojiWidth, maxWidth: .infinity)
         }
         .padding(.leading, 20)
         .padding(.vertical, 8.5)
+        // The emoji scroll beside the person, so only the profile button lights the row.
+        .rowPressHighlight(.inline(), source: .manual)
         .task(id: reactor.userID) {
             await resolveProfile(for: reactor.userID)
         }
