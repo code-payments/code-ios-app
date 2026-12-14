@@ -310,7 +310,7 @@ private struct WalletScreenContent: View {
     private var moneyRecentActivity: some View {
         let activities = listedActivities
         return VStack(spacing: 0) {
-            RecentActivitySection(activities: activities, title: MoneyHeaderContent.recentActivityTitle, rowStyle: .money, showMoreTitle: MoneyHeaderContent.seeMoreTitle, showMoreAccessibilityLabel: MoneyHeaderContent.seeMoreAccessibilityLabel, hasMore: hasMoreActivity) {
+            RecentActivitySection(activities: activities, title: MoneyHeaderContent.recentActivityTitle, rowStyle: .money, showMoreTitle: MoneyHeaderContent.seeMoreTitle, showMoreAccessibilityLabel: MoneyHeaderContent.seeMoreAccessibilityLabel, hasMore: hasMoreActivity, rowBleed: Self.contentMargin) {
                 router.push(.activity)
             }
             if activities.isEmpty && !addMoneyRowState.isAwaitingHistory {

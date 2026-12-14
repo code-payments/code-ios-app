@@ -79,8 +79,8 @@ struct GroupSendDetailsSheet: View {
                     ButtonStateLabel("Close", state: .normal)
                 }
                 .buttonStyle(.filled)
+                .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 20)
             .padding(.top, 30)
             .padding(.bottom, 20)
         }
@@ -94,6 +94,8 @@ struct GroupSendDetailsSheet: View {
                 personRow(label: index == 0 ? "To" : nil, person)
             }
         }
+        // Inside the scroll view, which clips, so a row's fill can reach the sheet's edges.
+        .padding(.horizontal, 20)
     }
 
     private var tokenRow: some View {
@@ -135,7 +137,7 @@ struct GroupSendDetailsSheet: View {
 
     /// A label column, then `content`, with a chevron when the row opens something.
     private func row(label: String?, action: (() -> Void)?, @ViewBuilder content: () -> some View) -> some View {
-        Button {
+        RowPressButton {
             action?()
         } label: {
             HStack(spacing: 12) {
@@ -156,6 +158,7 @@ struct GroupSendDetailsSheet: View {
         }
         .buttonStyle(.plain)
         .disabled(action == nil)
+        .rowPressHighlight(.inline(bleed: 20), isEnabled: action != nil)
     }
 
     /// Dismisses first, so the page opens on the chat's stack rather than under the sheet.

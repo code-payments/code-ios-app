@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import UIKit
 import FlipcashCore
 import FlipcashUI
 
@@ -44,8 +43,8 @@ struct RecipientRowScaffold<Trailing: View>: View {
     let onTap: () -> Void
     @ViewBuilder let trailing: Trailing
 
-    /// Set by ``View/recipientRowPressHighlight(isEnabled:)`` on the list row around this one.
-    @Environment(\.recipientRowPressHandler) private var pressHandler
+    /// Set by ``SwiftUI/View/rowPressHighlight(_:source:isEnabled:)`` on the list row around this one.
+    @Environment(\.rowPressHandler) private var pressHandler
 
     var body: some View {
         let isSelecting = selection != nil
@@ -99,234 +98,6 @@ struct RecipientRowScaffold<Trailing: View>: View {
         }
         // Inside the row: a List cell doesn't reliably pick up an animation set on the List.
         .animation(.smooth(duration: 0.3), value: isSelecting)
-    }
-}
-
-/// A list row's press. A reference, so a press redraws only the fill that reads it and leaves
-/// the row's value alone: after a scroll, a changed row makes the `List` swap the row's cell,
-/// which cancels the touch and drops the tap.
-@MainActor @Observable
-final class RecipientRowPress {
-    var isPressed = false {
-        didSet { if isPressed { fades = true } }
-    }
-    /// `isPressed` drops on release, so the tap sets this to hold the fill into the push.
-    private(set) var isOpening = false
-    /// Whether the fill fades when it lets go. ``clear()`` turns it off, so a row leaving the screen
-    /// or entering select mode drops its fill at once; the next touch or tap turns it back on.
-    private(set) var fades = true
-
-    /// How long a tap holds the fill before it fades, counted from the tap. The hold and the fade
-    /// together end within a push, so the fill is gone before the user can come back. The hold ends
-    /// on this timer, so it doesn't rely on the row's `onAppear` or `onDisappear` to clear it.
-    static let openingHold: Duration = .milliseconds(60)
-
-    /// Starts a timer on the hold's clock: the returned sleep ends the given time after this call,
-    /// however late it starts.
-    @ObservationIgnored private let startTimer: @Sendable (Duration) -> @Sendable () async throws -> Void
-    /// The pending end of the current hold, so a test can wait for it.
-    @ObservationIgnored private(set) var openingExpiry: Task<Void, Never>?
-
-    /// Times the hold on `clock`.
-    init<C: Clock<Duration>>(clock: C = ContinuousClock()) {
-        startTimer = { duration in
-            let deadline = clock.now.advanced(by: duration)
-            return { try await clock.sleep(until: deadline, tolerance: nil) }
-        }
-    }
-
-    /// Holds the fill for ``openingHold`` from now, restarting the hold if one is already running.
-    func open() {
-        openingExpiry?.cancel()
-        fades = true
-        isOpening = true
-        // The deadline is set here because the task first runs only after the push's own work on
-        // the main thread, which can outlast the whole hold.
-        let holdEnds = startTimer(Self.openingHold)
-        openingExpiry = Task { [weak self] in
-            try? await holdEnds()
-            // A cancelled hold was replaced or cleared, and must not end the hold after it.
-            guard !Task.isCancelled, let self else { return }
-            self.isOpening = false
-        }
-    }
-
-    /// Drops the press and any hold without starting a fade. A fade already running plays out.
-    func clear() {
-        openingExpiry?.cancel()
-        openingExpiry = nil
-        fades = false
-        isPressed = false
-        isOpening = false
-    }
-}
-
-/// Tells the list row around a conversation row that its tap landed and the row's action ran.
-struct RecipientRowPressHandler {
-    let press: RecipientRowPress
-    /// Off in select mode, where a tap picks the row instead of opening it.
-    let isEnabled: Bool
-
-    func callAsFunction() {
-        press.open()
-    }
-}
-
-extension EnvironmentValues {
-    /// Nil unless a list row asked to highlight presses, so other rows keep the plain button.
-    @Entry var recipientRowPressHandler: RecipientRowPressHandler? = nil
-}
-
-/// Fills a list row edge to edge while its conversation row is pressed, and keeps the fill into
-/// the push the tap starts. Set on the row's own background, so it covers the whole cell behind
-/// the content without changing the row's insets.
-struct RecipientRowPressHighlight: ViewModifier {
-
-    /// Off in select mode, where a tap picks the row instead of opening it.
-    let isEnabled: Bool
-
-    @State private var press = RecipientRowPress()
-
-    /// A darker grey than ``Color/fillSubtle`` in light mode, where `fillSubtle` reads as white.
-    static let fill = Color(light: .fillSelected, dark: .fillSubtle)
-
-    /// Whether the fill draws.
-    static func showsFill(isPressed: Bool, isOpening: Bool, isEnabled: Bool) -> Bool {
-        isEnabled && (isPressed || isOpening)
-    }
-
-    /// How long the fill takes to fade once it lets go.
-    static let fadeOut: Duration = .milliseconds(180)
-
-    /// How the fill moves to `showsFill`: at once when it comes on, so a touch lands even mid-fade,
-    /// and with an ease-out when it goes, unless `fades` is off. An opacity change, so it stays
-    /// under Reduce Motion.
-    static func fillAnimation(showsFill: Bool, fades: Bool) -> Animation? {
-        showsFill || !fades ? nil : .easeOut(duration: fadeOut / .seconds(1))
-    }
-
-    // Reads no press state, so a press doesn't redraw the row.
-    func body(content: Content) -> some View {
-        let handler = RecipientRowPressHandler(press: press, isEnabled: isEnabled)
-        content
-            .environment(\.recipientRowPressHandler, handler)
-            .gesture(RecipientRowTouchDown { [press] isPressed in
-                // Lift and reset both report a release.
-                if press.isPressed != isPressed { press.isPressed = isPressed }
-            })
-            .listRowBackground(RecipientRowBackground(isSelected: false, press: handler))
-            .onAppear { press.clear() }
-            .onDisappear { press.clear() }
-            .onChange(of: isEnabled) { press.clear() }
-    }
-}
-
-/// A conversation row's list background: the row fill while picked in select mode, else the press
-/// fill when the row has one, else clear. The row's chrome sets it as well as the press modifier,
-/// because which of the two `listRowBackground`s a `List` keeps depends on the call site.
-///
-/// The press fill stays mounted and only its opacity changes, so it can fade out and a new touch
-/// can bring it back at once mid-fade. The animation sits on the fill alone, so picking a row in
-/// select mode still swaps its background without one.
-private struct RecipientRowBackground: View {
-    let isSelected: Bool
-    let press: RecipientRowPressHandler?
-
-    var body: some View {
-        if isSelected {
-            Color.backgroundRow
-        } else if let press {
-            let showsFill = RecipientRowPressHighlight.showsFill(
-                isPressed: press.press.isPressed,
-                isOpening: press.press.isOpening,
-                isEnabled: press.isEnabled
-            )
-            // The view's opacity, not `Color.opacity`: animations add up, so a touch mid-fade would
-            // stack what's left of the fade on the fill's alpha and draw it darker than the fill.
-            // A view's opacity stops at 1.
-            Rectangle()
-                .fill(RecipientRowPressHighlight.fill)
-                .opacity(showsFill ? 1 : 0)
-                .animation(
-                    RecipientRowPressHighlight.fillAnimation(showsFill: showsFill, fades: press.press.fades),
-                    value: showsFill
-                )
-        } else {
-            Color.clear
-        }
-    }
-}
-
-/// Reports a finger landing on a row and leaving it as soon as UIKit sees the touch. A `List`'s
-/// scroll view holds touches about 150ms before its buttons see them, so a quick tap lifts before
-/// `ButtonStyle.Configuration.isPressed` turns on and the fill would never show.
-private struct RecipientRowTouchDown: UIGestureRecognizerRepresentable {
-
-    let onPress: (Bool) -> Void
-
-    func makeUIGestureRecognizer(context: Context) -> RecipientRowTouchDownRecognizer {
-        RecipientRowTouchDownRecognizer(onPress: onPress)
-    }
-
-    func updateUIGestureRecognizer(_ recognizer: RecipientRowTouchDownRecognizer, context: Context) {
-        recognizer.onPress = onPress
-    }
-}
-
-/// Watches touches without ever recognizing, so the row's tap, its swipe actions and context menu,
-/// and the list's scroll all still get them. The press ends when the finger lifts, or when a pan
-/// (scroll, swipe actions) or a long press (context menu) takes the touch over.
-final class RecipientRowTouchDownRecognizer: UIGestureRecognizer {
-
-    var onPress: (Bool) -> Void
-
-    init(onPress: @escaping (Bool) -> Void) {
-        self.onPress = onPress
-        super.init(target: nil, action: nil)
-        cancelsTouchesInView = false
-        delaysTouchesBegan = false
-        delaysTouchesEnded = false
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesBegan(touches, with: event)
-        onPress(true)
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesEnded(touches, with: event)
-        onPress(false)
-        state = .failed
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesCancelled(touches, with: event)
-        onPress(false)
-        state = .failed
-    }
-
-    override func reset() {
-        super.reset()
-        onPress(false)
-    }
-
-    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
-        false
-    }
-
-    /// Only a pan or a long press ends the press early. By default any recognizer that wins
-    /// fails this one, and SwiftUI's own touch recognizer on the row wins on touch-down.
-    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
-        preventingGestureRecognizer is UIPanGestureRecognizer
-            || preventingGestureRecognizer is UILongPressGestureRecognizer
-    }
-}
-
-extension View {
-    /// A conversation list row's background: clear, filled while the row is pressed or opening.
-    /// Put it on the row in the `List` in place of `.listRowBackground(Color.clear)`.
-    func recipientRowPressHighlight(isEnabled: Bool = true) -> some View {
-        modifier(RecipientRowPressHighlight(isEnabled: isEnabled))
     }
 }
 
@@ -472,7 +243,7 @@ private extension View {
         accessibilityLabel: String,
         isSelecting: Bool = false,
         isSelected: Bool = false,
-        press: RecipientRowPressHandler? = nil
+        press: RowPressHandler? = nil
     ) -> some View {
         self
             .buttonStyle(.plain)
@@ -483,8 +254,10 @@ private extension View {
                 RecipientRowMetrics.avatarSize + RecipientRowMetrics.avatarGap
                     + (isSelecting ? RecipientRowMetrics.selectSlot : 0)
             }
-            // A picked row in select mode takes the row fill; otherwise rows sit on the screen.
-            .listRowBackground(RecipientRowBackground(isSelected: isSelected, press: press))
+            // A picked row in select mode takes the row fill; otherwise rows sit on the screen. Set
+            // here as well as by the press highlight, because which of the two `listRowBackground`s
+            // a `List` keeps depends on the call site.
+            .listRowBackground(RowPressBackground(resting: isSelected ? .backgroundRow : .clear, press: press))
             .listRowSeparatorTint(.rowSeparator)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(accessibilityLabel))

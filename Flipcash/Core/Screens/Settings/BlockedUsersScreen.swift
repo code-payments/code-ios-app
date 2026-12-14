@@ -32,6 +32,7 @@ struct BlockedUsersScreen: View {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(blocklistController.blockedUsers) { user in
                                 blockedRow(user)
+                                    .rowPressHighlight(.inline(bleed: 20))
                             }
                         }
                         .font(.appDisplayXS)

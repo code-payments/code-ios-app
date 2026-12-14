@@ -79,11 +79,11 @@ struct GroupMembersScreen: View {
             ForEach(members, id: \.portrait.userID) { entry in
                 let silence = canModerate ? sessionContainer.groupRestrictions.silence(of: entry.portrait.userID, in: conversationID, at: now) : nil
                 row(entry.portrait, joinedAt: entry.joinedAt, silence: silence, now: now)
+                    .rowPressHighlight()
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         swipeActions(for: entry.portrait, options: options(for: entry.portrait.userID, isRestricted: silence != nil))
                     }
                     .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20))
-                    .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
         }
@@ -155,7 +155,7 @@ struct GroupMembersScreen: View {
     // MARK: - Row -
 
     private func row(_ portrait: GroupPortrait, joinedAt: Date?, silence: ConversationSilenceState?, now: Date) -> some View {
-        Button {
+        RowPressButton {
             if portrait.userID == sessionContainer.session.userID {
                 router.push(.userProfile(portrait.userID, origin: .groupMember(conversationID)))
             } else {

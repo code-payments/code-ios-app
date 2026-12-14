@@ -14,8 +14,8 @@ struct ArchivedRow: View {
     let count: Int
     let onTap: () -> Void
 
-    /// Set by ``View/recipientRowPressHighlight(isEnabled:)`` on the list row around this one.
-    @Environment(\.recipientRowPressHandler) private var pressHandler
+    /// Set by ``SwiftUI/View/rowPressHighlight(_:source:isEnabled:)`` on the list row around this one.
+    @Environment(\.rowPressHandler) private var pressHandler
 
     var body: some View {
         Button {

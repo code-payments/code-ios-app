@@ -43,7 +43,7 @@ struct ActivityRow: View {
     @State private var resolution = ActivityResolution()
 
     var body: some View {
-        Button {
+        RowPressButton {
             guard activity.returnedPayment != nil else {
                 router.push(.transactionDetails(activity))
                 return

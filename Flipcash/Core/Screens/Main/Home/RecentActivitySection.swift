@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import FlipcashUI
 import FlipcashCore
 
 /// The "Recent" activity preview: a short list of ``ActivityRow``s, each of which opens its own
@@ -24,6 +25,8 @@ struct RecentActivitySection: View {
     var showMoreAccessibilityLabel: String? = nil
     /// Whether the history holds more than `activities`; the footer button shows only then.
     var hasMore: Bool = false
+    /// How far a row's press fill reaches past the section on each side: the container's margin.
+    var rowBleed: CGFloat = 0
     /// Opens the full history — cross-token on the wallet, per-token on currency info.
     let onShowAll: () -> Void
 
@@ -58,6 +61,7 @@ struct RecentActivitySection: View {
             ForEach(activities) { activity in
                 ActivityRow(activity: activity, style: rowStyle)
                     .accessibilityIdentifier("recent-activity-row")
+                    .rowPressHighlight(.inline(bleed: rowBleed))
             }
 
             if let showMoreTitle, hasMore {

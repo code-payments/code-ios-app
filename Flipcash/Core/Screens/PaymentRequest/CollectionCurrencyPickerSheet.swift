@@ -30,7 +30,7 @@ struct CollectionCurrencyPickerSheet: View {
                 // A List so a drag scrolls and never fires a row on release.
                 List {
                     ForEach(options) { balance in
-                        Button {
+                        RowPressButton {
                             onSelect(balance.stored.mint)
                         } label: {
                             row(for: balance)
@@ -43,8 +43,8 @@ struct CollectionCurrencyPickerSheet: View {
                         )
                         .accessibilityAddTraits(balance.stored.mint == selectedMint ? .isSelected : [])
                         .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
+                        .rowPressHighlight()
                     }
                 }
                 .listStyle(.plain)

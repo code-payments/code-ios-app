@@ -253,7 +253,7 @@ private struct AccountRow: View {
     let onCopyVaultAddress: () -> Void
 
     var body: some View {
-        Button(action: onTap) {
+        RowPressButton(action: onTap) {
             HStack(alignment: .center, spacing: 15) {
                 RadioButton(isSelected: isSelected)
 
@@ -291,8 +291,9 @@ private struct AccountRow: View {
             }
         }
         .disabled(isSelected)
-        .listRowBackground(Color.backgroundMain)
         .padding(20)
+        // The current account is disabled, so it never lights.
+        .rowPressHighlight(.listRow(resting: .backgroundMain), isEnabled: !isSelected)
         .swipeActions(allowsFullSwipe: false) {
             if !isSelected {
                 Button(action: onDelete) {

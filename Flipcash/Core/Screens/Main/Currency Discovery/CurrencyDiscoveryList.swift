@@ -5,6 +5,7 @@
 
 import SwiftUI
 import FlipcashCore
+import FlipcashUI
 
 struct CurrencyDiscoveryList: View {
     @Environment(Container.self) private var container
@@ -34,7 +35,7 @@ struct CurrencyDiscoveryList: View {
             switch loadState {
             case .loaded(let mints):
                 ForEach(mints.indexed(), id: \.element.address) { item in
-                    Button {
+                    RowPressButton {
                         onSelectMint(item.element.address)
                     } label: {
                         CurrencyDiscoveryRow(rank: item.index + 1, mint: item.element, rankingSystem: .marketCap)
@@ -43,6 +44,7 @@ struct CurrencyDiscoveryList: View {
                     // Stable handle for UI tests — the visible label is
                     // rank + name + market data, too volatile to match on.
                     .accessibilityIdentifier("discover-leaderboard-row")
+                    .rowPressHighlight(.inline())
                 }
             case .loading:
                 ForEach(1...10, id: \.self) { rank in

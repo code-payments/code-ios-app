@@ -7,6 +7,8 @@ import SwiftUI
 
 /// A tappable list row: a fixed leading slot, a title with an optional subtitle, and a trailing
 /// accessory, with a divider that starts at the text and stops at the trailing margin.
+///
+/// The row draws no press of its own: put `.rowPressHighlight(_:source:isEnabled:)` on it.
 public struct ListRow<Leading: View, Trailing: View>: View {
 
     private let title: Text
@@ -18,6 +20,7 @@ public struct ListRow<Leading: View, Trailing: View>: View {
     private let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.rowPressHandler) private var pressHandler
     @Environment(\.displayScale) private var displayScale
 
     /// Creates a row with localized copy; pass `EmptyView()` content for a slot the row doesn't use.
@@ -61,7 +64,10 @@ public struct ListRow<Leading: View, Trailing: View>: View {
     }
 
     public var body: some View {
-        Button(action: action) {
+        Button {
+            pressHandler?()
+            action()
+        } label: {
             HStack(spacing: ListRowMetrics.gap) {
                 if Leading.self != EmptyView.self {
                     leading
@@ -207,11 +213,11 @@ public struct ListSectionTitle: View {
     }
 }
 
-/// Dims a row while it's pressed.
+/// Draws the row without the system's press dim; ``SwiftUI/View/rowPressHighlight(_:source:isEnabled:)``
+/// around the row shows the press.
 private struct ListRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 

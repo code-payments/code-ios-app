@@ -133,7 +133,7 @@ struct TipConversationsScreen: View {
                                             router.push(.archivedChats)
                                         }
                                         .listRowSeparator(.hidden, edges: .top)
-                                        .recipientRowPressHighlight()
+                                        .rowPressHighlight()
                                     }
                                     ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
                                         TipConversationRow(
@@ -154,7 +154,7 @@ struct TipConversationsScreen: View {
                                         .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
                                         // Clear like the rows above it, so the list sits on the screen's background
                                         // and not the plain list's black row fill, until a press fills it.
-                                        .recipientRowPressHighlight(isEnabled: !isSelecting)
+                                        .rowPressHighlight(isEnabled: !isSelecting)
                                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                             if !isSelecting {
                                                 // First is outermost and takes the full swipe: Archive, the
@@ -664,7 +664,7 @@ struct TipConversationsScreen: View {
                     openChat(match.id)
                 }
                 .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
-                .recipientRowPressHighlight()
+                .rowPressHighlight()
             }
         }
         if !messages.isEmpty {
@@ -680,7 +680,7 @@ struct TipConversationsScreen: View {
                         openMessage(hit)
                     }
                     .listRowSeparator(index == 0 ? .hidden : .automatic, edges: .top)
-                    .listRowBackground(Color.clear)
+                    .rowPressHighlight()
                 }
             }
         }
