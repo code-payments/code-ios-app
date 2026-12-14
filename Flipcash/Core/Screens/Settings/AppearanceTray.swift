@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UIKit
 import FlipcashUI
 
 /// The Appearance tray from Settings: System, Light and Dark as a native segmented control.
@@ -37,16 +38,19 @@ struct AppearanceTray: View {
 
     private static let title = "Appearance"
 
+    /// The floating sheet draws the card at 96% of its size, so these lay out the design's 34pt
+    /// control, 24pt bottom inset and 130pt card at their drawn size.
+    private enum Layout {
+        static let pickerHeight: CGFloat = 34.5
+        static let pickerTop: CGFloat = 3
+        static let pickerBottom: CGFloat = 2
+    }
+
     private var picker: some View {
-        Picker(Self.title, selection: selection) {
-            ForEach(AppearanceTheme.allCases) { theme in
-                Text(theme.title)
-                    .tag(theme)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityIdentifier("appearance-theme-picker")
+        ThemeSegments(selection: selection, height: Layout.pickerHeight)
+            .accessibilityIdentifier("appearance-theme-picker")
+            .padding(.top, Layout.pickerTop)
+            .padding(.bottom, Layout.pickerBottom)
     }
 
     private enum Step: Hashable {
@@ -58,5 +62,48 @@ struct AppearanceTray: View {
             get: { appearance.theme },
             set: { appearance.select($0) }
         )
+    }
+}
+
+/// UIKit's segmented control at a set height; SwiftUI's segmented `Picker` draws the same control
+/// but holds it at 32pt, or 49pt at `.large`.
+private struct ThemeSegments: UIViewRepresentable {
+
+    @Binding var selection: AppearanceTheme
+    let height: CGFloat
+
+    func makeUIView(context: Context) -> UISegmentedControl {
+        let control = UISegmentedControl(items: AppearanceTheme.allCases.map(\.title))
+        control.accessibilityIdentifier = "appearance-theme-picker"
+        control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
+        return control
+    }
+
+    func updateUIView(_ control: UISegmentedControl, context: Context) {
+        context.coordinator.selection = $selection
+        control.selectedSegmentIndex = AppearanceTheme.allCases.firstIndex(of: selection) ?? UISegmentedControl.noSegment
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISegmentedControl, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? uiView.intrinsicContentSize.width, height: height)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(selection: $selection)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var selection: Binding<AppearanceTheme>
+
+        init(selection: Binding<AppearanceTheme>) {
+            self.selection = selection
+        }
+
+        @objc func changed(_ control: UISegmentedControl) {
+            let themes = AppearanceTheme.allCases
+            guard themes.indices.contains(control.selectedSegmentIndex) else { return }
+            selection.wrappedValue = themes[control.selectedSegmentIndex]
+        }
     }
 }

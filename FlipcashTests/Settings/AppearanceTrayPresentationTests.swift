@@ -34,6 +34,21 @@ struct AppearanceTrayPresentationTests {
         #expect(abs(appearance.sheetFrame.width - regular.sheetFrame.width) < 0.5)
     }
 
+    @Test("The Appearance tray draws at the design's size: a 130pt card, a 34pt picker, 24pt below it", .enabled(if: AppearanceTrayPresentationTests.sheetFloats))
+    func appearanceTrayDrawsAtDesignSize() async throws {
+        let measured = try await TrayPresentationHost.measure(.appearance)
+        let card = try #require(measured.cardHeight)
+        let picker = try #require(measured.picker)
+        let drawnPicker = try #require(measured.pickerInWindow)
+        // The floating sheet draws everything in it scaled down; the design measures what is drawn.
+        let scale = measured.sheetFrame.height / measured.sheetHeight
+        #expect(abs(card * scale - 130) <= 1, "Card draws \(card * scale)pt tall")
+        #expect(abs(drawnPicker.height - 34) <= 1, "Picker draws \(drawnPicker.height)pt tall")
+        #expect(abs(measured.sheetFrame.maxY - drawnPicker.maxY - 24) <= 1, "Picker draws \(measured.sheetFrame.maxY - drawnPicker.maxY)pt above the card's bottom")
+        // The control itself grows; SwiftUI's segmented Picker stays at 32pt and pads around it.
+        #expect(picker.height > 33, "Picker is \(picker.height)pt tall")
+    }
+
     @Test("A short card fits its sheet", .enabled(if: AppearanceTrayPresentationTests.sheetFloats), arguments: [100.0, 120.0, 127.0, 131.0])
     func shortCardFits(height: Double) async throws {
         let measured = try await TrayPresentationHost.measure(.block(height))
@@ -79,6 +94,10 @@ final class TrayPresentationHost {
         let sheetFrame: CGRect
         /// The theme picker in the sheet's own space, when the tray has one.
         let picker: CGRect?
+        /// The theme picker as drawn, in window space.
+        let pickerInWindow: CGRect?
+        /// The card's laid-out height, before the sheet scales it.
+        let cardHeight: CGFloat?
     }
 
     let window: UIWindow
@@ -127,8 +146,14 @@ final class TrayPresentationHost {
     func measurement() throws -> Measurement {
         let presented = try #require(window.rootViewController?.presentedViewController)
         let sheet = try #require(presented.viewIfLoaded)
-        let picker = find(UISegmentedControl.self, in: sheet).map { $0.convert($0.bounds, to: sheet) }
-        return Measurement(sheetHeight: sheet.bounds.height, sheetFrame: sheet.convert(sheet.bounds, to: window), picker: picker)
+        let control = find(UISegmentedControl.self, in: sheet)
+        return Measurement(
+            sheetHeight: sheet.bounds.height,
+            sheetFrame: sheet.convert(sheet.bounds, to: window),
+            picker: control.map { $0.convert($0.bounds, to: sheet) },
+            pickerInWindow: control.map { $0.convert($0.bounds, to: window) },
+            cardHeight: state.cardHeight
+        )
     }
 
     func tearDown() {
@@ -152,6 +177,7 @@ final class TrayPresentationHost {
 final class TrayPresentationHostState {
     var content: TrayPresentationHost.Content
     var isPresented = false
+    var cardHeight: CGFloat?
 
     init(content: TrayPresentationHost.Content) {
         self.content = content
@@ -167,13 +193,16 @@ private struct TrayPresentationHostRoot: View {
         Color.black
             .ignoresSafeArea()
             .tray(isPresented: $state.isPresented) {
-                switch state.content {
-                case .appearance:
-                    AppearanceTray()
-                        .environment(controller)
-                case .block(let height):
-                    Color.red.frame(height: height)
+                Group {
+                    switch state.content {
+                    case .appearance:
+                        AppearanceTray()
+                            .environment(controller)
+                    case .block(let height):
+                        Color.red.frame(height: height)
+                    }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { state.cardHeight = $0 }
             }
     }
 }

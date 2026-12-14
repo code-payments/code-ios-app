@@ -18,11 +18,11 @@ enum AppearanceTheme: String, CaseIterable, Identifiable {
     var id: Self { self }
 
     /// The segment label shown in the Appearance tray.
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
-        case .system: "System"
-        case .light:  "Light"
-        case .dark:   "Dark"
+        case .system: String(localized: "System")
+        case .light:  String(localized: "Light")
+        case .dark:   String(localized: "Dark")
         }
     }
 
