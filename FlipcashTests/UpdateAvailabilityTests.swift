@@ -282,6 +282,27 @@ import FlipcashUI
         #expect(!updates.showToastIfEligible(on: toasts, timeout: .seconds(10)))
     }
 
+    @Test func versionCardOnScreenHoldsTheToastWithoutMarkingItSeen() async {
+        let updates = sut()
+        await updates.check()
+        let toasts = ToastController()
+        updates.setVersionCardShowing(true)
+        #expect(!updates.showToastIfEligible(on: toasts, timeout: .seconds(10)))
+        #expect(toasts.current == nil)
+        #expect(updates.isToastEligible)
+        #expect(sut().isToastEligible)
+    }
+
+    @Test func toastShowsAgainOnceTheVersionCardIsGone() async {
+        let updates = sut()
+        await updates.check()
+        let toasts = ToastController()
+        updates.setVersionCardShowing(true)
+        updates.setVersionCardShowing(false)
+        #expect(updates.showToastIfEligible(on: toasts, timeout: .seconds(10)))
+        #expect(toasts.current != nil)
+    }
+
     @Test func toastDroppedWhileCoveredIsNotSeen() async {
         let updates = sut()
         await updates.check()

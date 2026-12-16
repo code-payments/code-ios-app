@@ -8,24 +8,22 @@ import UIKit
 import FlipcashCore
 import FlipcashUI
 
-/// The "You" tab: the user's own profile — cover, avatar, name, handle and bio — with the stats
-/// card.
+/// You: the user's own profile, pushed from the Money avatar. Avatar, name and handle, Edit Profile
+/// and Share Profile, the five Settings category rows, and the version card at the foot.
 ///
-/// The navigation bar carries the gear that pushes Settings; the action row beside the
-/// avatar carries Edit Profile and Share. Share opens the ``ShareToChatsSheet`` every profile shares
-/// through, whose Show Profile Card tile draws the tip card over it. Settings pushes onto the tab's
-/// `.you` stack, so it never touches the v1 scanner's Settings sheet.
+/// Without a photo, a camera badge on the avatar opens the photo picker until a photo exists, and
+/// an Add a Profile Photo card sits under the buttons until it is closed. Share opens the
+/// ``ShareToChatsSheet`` every profile shares through.
 ///
-/// A profile with no display name has no card: the page then shows the add-your-name invitation
-/// in place of the name block and drops Share, but still renders — the gear is this account's only
-/// way to reach Settings, and with it Log Out.
+/// A profile with no display name keeps the add-your-name invitation in place of the card and
+/// drops Share, but still lists the Settings rows, the account's only way to reach Log Out.
 struct YouScreen: View {
 
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(AppRouter.self) private var router
     @Environment(UpdateAvailability.self) private var updateAvailability
-    @Environment(RatesController.self) private var ratesController
-    @Environment(ConversationController.self) private var conversationController
+    @Environment(BetaFlags.self) private var betaFlags
+    @Environment(ToastController.self) private var toasts
 
     /// Warms the share-sheet preview image ahead of the share tap so it never
     /// lands on the tap; keyed by user.
@@ -33,89 +31,110 @@ struct YouScreen: View {
 
     @State private var isSharingToChats = false
 
-    /// The gap the page keeps between its last row and the tab bar.
-    private static let tabBarGap: CGFloat = 24
+    /// The version card's beta-access easter egg: the tap count and the line it shows for the last
+    /// few taps.
+    @State private var versionUnlock = VersionTapUnlock()
 
-    /// Bottom inset for the scrolling content. Mirrors `WalletScreen`: the iOS 26
-    /// tab bar sits in the safe area, so the gap is the whole inset there; the
-    /// legacy pill floats over the content and has to be cleared on top of it,
-    /// or the footer's last scroll position lands underneath it.
+    /// How the page fits the screen, which is when the inline version card's bottom fade belongs.
+    @State private var scrollFit = ProfileScrollFit()
+
+    /// The photo card's dismissal as this view last read or wrote it; `nil` until it reads the store.
+    @State private var photoCardDismissed: Bool?
+
+    private let photoCardStore = ProfilePhotoCardDismissal()
+
+    /// The gap the page keeps between its last element and the bottom of the screen.
+    private static let bottomGap: CGFloat = 24
+
+    /// Bottom inset for the scrolling content. Mirrors `WalletScreen`: the iOS 26 tab bar sits in
+    /// the safe area, so the gap is the whole inset there; the legacy pill floats over the content
+    /// and has to be cleared on top of it.
     private var bottomContentInset: CGFloat {
         if #available(iOS 26, *) {
-            return Self.tabBarGap
+            return Self.bottomGap
         }
-        return Self.tabBarGap + HomeTabView.legacyPillClearance
+        return Self.bottomGap + HomeTabView.legacyPillClearance
     }
+
+    private static let avatarSize: CGFloat = 112
+    /// How far the camera badge reaches past the avatar's bottom-trailing edge.
+    private static let badgeOverhang: CGFloat = 2
 
     var body: some View {
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 0) {
-                    header
+                    identity
+                        .padding(.top, 8)
 
-                    if displayName == nil {
+                    actions
+                        .padding(.top, 36)
+                        .padding(.horizontal, ListRowMetrics.margin)
+
+                    if display.showsPhotoCard {
+                        YouPhotoCard(action: openPhotoPicker, dismiss: dismissPhotoCard)
+                            .padding(.top, 12)
+                            .padding(.horizontal, ListRowMetrics.margin)
+                    }
+
+                    if display.showsNamePrompt {
                         setupPrompt
                             .padding(.top, 24)
                             .padding(.horizontal, ProfileHeaderMetrics.inset)
-                    } else {
-                        ProfileStatsCard(
-                            minimumToChat: StartChattingFee.amount(
-                                for: profile,
-                                session: sessionContainer.session,
-                                ratesController: ratesController
-                            ),
-                            joinedAt: profile?.joinedAt
-                        )
-                        .padding(.top, 19)
+                    }
 
-                        FeaturedGroupsSection(
-                            groups: sessionContainer.featuredGroups.groups,
-                            showsEmptyState: FeaturedGroupsSection.ownProfileShowsEmptyState(
-                                hasUsername: username != nil,
-                                isLoaded: sessionContainer.featuredGroups.isLoaded
-                            )
-                        ) { id in
-                            if let group = sessionContainer.featuredGroups.group(withID: id) {
-                                conversationController.hold(group)
-                            }
-                            router.push(.chatProfile(id, origin: .featuredGroup))
-                        }
-                        .padding(.top, 20)
+                    settingsSection
+                        .padding(.top, 12)
+
+                    if !cardState.isPinned {
+                        versionCard
+                            .padding(.top, 12)
                     }
                 }
                 .padding(.bottom, bottomContentInset)
             }
-            // The banner runs under the status bar.
-            .ignoresSafeArea(edges: .top)
-            // The blur only belongs once the banner has scrolled up under the bar.
-            .hidesTopScrollEdge(untilOffset: ProfileCoverBanner<EmptyView>.height / 2)
+            .profileScrollFit($scrollFit)
         }
-        // The system bar carries the gear and, on iOS 26, the soft edge the banner scrolls under.
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                settingsGear
+        // Pinned, the card sits on glass in the bar, as Settings pins it; inline the bar is empty
+        // and carries the barless fade while rows run past the screen.
+        .scrollEdgeBar(.bottom) {
+            if cardState.isPinned {
+                versionCard
+                    .padding(.bottom, 16)
+            } else {
+                Color.clear
+                    .frame(height: 0)
+                    .profileBarlessFade(isActive: scrollFit.fadesBottom)
             }
         }
+        .toolbarTitleDisplayMode(.inline)
         .task(id: profilePicture?.thumbnailBlobID) {
             // There is no card to share, and so no preview worth rendering, until
             // the profile has a name. Warmed before the avatar download so a slow
             // network cannot hold it back.
             if displayName != nil {
-                previewCache.warm(TipCode.Payload(userID: sessionContainer.session.userID))
+                previewCache.warm(TipCode.Payload(userID: userID))
             }
-            await sessionContainer.profileAvatars.load(userID: sessionContainer.session.userID, picture: profilePicture)
+            await sessionContainer.profileAvatars.load(userID: userID, picture: profilePicture)
         }
-        .task(id: username) {
-            guard let username else { return }
-            await sessionContainer.featuredGroups.load(username: username)
+        .task(id: userID) {
+            photoCardDismissed = photoCardStore.isDismissed(for: userID)
+        }
+        // The version card shows the update here, so the update toast stays down while You is open.
+        .onAppear {
+            updateAvailability.setVersionCardShowing(true)
+            updateAvailability.dismissToast(on: toasts)
+        }
+        .onDisappear {
+            updateAvailability.setVersionCardShowing(false)
         }
         .fullScreenCover(isPresented: $isSharingToChats) {
             ShareToChatsSheet(
                 subject: .user(
-                    userID: sessionContainer.session.userID,
+                    userID: userID,
                     username: username,
                     displayName: displayName,
-                    preview: previewCache.preview(for: sessionContainer.session.userID),
+                    preview: previewCache.preview(for: userID),
                     directChatID: nil
                 ),
                 isPresented: $isSharingToChats
@@ -125,55 +144,123 @@ struct YouScreen: View {
         }
     }
 
-    // MARK: - Header -
+    // MARK: - Identity -
 
-    private var header: some View {
-        ProfileHeaderView(
-            cover: .user(sessionContainer.session.userID, picture: profile?.coverPicture),
-            title: displayName,
-            subtitle: username.map(\.handle),
-            bodyText: profile?.bio,
-            avatar: {
-                ProfileHeaderAvatar(
-                    id: sessionContainer.session.userID.uuidString,
-                    displayName: displayName ?? "",
-                    imageData: sessionContainer.profileAvatars.data(for: sessionContainer.session.userID),
-                    blurhash: profilePicture?.thumbnailBlurhash
-                )
-            },
-            bannerControls: { EmptyView() },
-            coverAccessory: { EmptyView() },
-            rowActions: {
-                ProfileEditCapsule(
-                    title: editButton.title,
-                    isAccented: editButton.isAccented
-                ) {
-                    Analytics.profileEditProfileViewed()
-                    router.push(.editProfile)
-                }
-                .accessibilityIdentifier("you-edit-profile")
-
-                if displayName != nil {
-                    shareButton
-                }
-            },
-            underSubtitle: { EmptyView() }
+    private var display: YouDisplay {
+        YouDisplay(
+            hasDisplayName: displayName != nil,
+            hasPhoto: profilePicture != nil,
+            isPhotoCardDismissed: photoCardDismissed ?? photoCardStore.isDismissed(for: userID)
         )
     }
 
-    private var editButton: EditProfileButtonState {
-        EditProfileButtonState(isProfileComplete: profile?.isComplete == true)
-    }
+    private var identity: some View {
+        VStack(spacing: 0) {
+            avatar
 
-    private var shareButton: some View {
-        ProfileActionCircle(image: Image.icon(.shareOs)) {
-            isSharingToChats = true
+            if let displayName {
+                Text(displayName)
+                    .font(.appDisplayCompact)
+                    .foregroundStyle(Color.textMain)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 14)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            if let handle = username?.handle {
+                Text(handle)
+                    .font(.appTextMessage)
+                    .foregroundStyle(Color.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.top, displayName == nil ? 14 : 2)
+            }
         }
-        .accessibilityLabel("Share")
-        .accessibilityIdentifier("you-share")
+        .padding(.horizontal, ListRowMetrics.margin)
+        .frame(maxWidth: .infinity)
     }
 
-    private var showsUpdateDot: Bool {
+    /// The 112pt avatar. Without a photo its camera badge opens the picker; a photo does nothing on
+    /// tap.
+    private var avatar: some View {
+        ContactAvatarView(
+            id: userID.uuidString,
+            displayName: displayName ?? "",
+            imageData: sessionContainer.profileAvatars.data(for: userID),
+            blurhash: profilePicture?.thumbnailBlurhash,
+            size: Self.avatarSize
+        )
+        .accessibilityHidden(true)
+        .overlay(alignment: .bottomTrailing) {
+            if display.showsBadge {
+                Button(action: openPhotoPicker) {
+                    ProfilePhotoBadge(style: .you)
+                }
+                .buttonStyle(.plain)
+                .offset(x: Self.badgeOverhang, y: Self.badgeOverhang)
+                .accessibilityLabel(ProfileSettingsCopy.You.photoCardTitle)
+                .accessibilityIdentifier("you-photo-badge")
+            }
+        }
+    }
+
+    // MARK: - Actions -
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button(ProfileSettingsCopy.You.editProfile) {
+                Analytics.profileEditProfileViewed()
+                router.push(.editProfile)
+            }
+            .buttonStyle(.subtleCompact)
+            .accessibilityIdentifier("you-edit-profile")
+
+            if display.showsShare {
+                Button(ProfileSettingsCopy.You.shareProfile) {
+                    isSharingToChats = true
+                }
+                .buttonStyle(.subtleCompact)
+                .accessibilityIdentifier("you-share")
+            }
+        }
+    }
+
+    private func openPhotoPicker() {
+        router.push(.changeProfilePicture)
+    }
+
+    private func dismissPhotoCard() {
+        photoCardStore.dismiss(for: userID)
+        withAnimation(.spring(duration: 0.3, bounce: 0)) {
+            photoCardDismissed = true
+        }
+    }
+
+    // MARK: - Settings -
+
+    private var settingsSection: some View {
+        VStack(spacing: 0) {
+            ListSectionTitle(LocalizedStringKey(ProfileSettingsCopy.You.settingsSection))
+
+            ForEach(YouSettingsRow.allCases, id: \.self) { row in
+                ListRow(row.title, showsDivider: row != YouSettingsRow.allCases.last) {
+                    router.push(row.destination)
+                } leading: {
+                    ListRowIcon(row.icon)
+                } trailing: {
+                    ListRowChevron()
+                }
+                .rowPressHighlight(.inline())
+                .accessibilityIdentifier(row.accessibilityIdentifier)
+            }
+        }
+        .font(.appDisplayXS)
+        .foregroundStyle(.textMain)
+    }
+
+    // MARK: - Version -
+
+    private var cardState: SettingsVersionCardState {
         SettingsVersionCardState(
             newerVersion: updateAvailability.newerVersion,
             isDebugBuild: SettingsVersionCardState.isDebugBuild,
@@ -181,20 +268,30 @@ struct YouScreen: View {
             installedBuild: updateAvailability.installedBuild,
             latestTestFlightBuild: updateAvailability.latestTestFlightBuild,
             isStaff: sessionContainer.session.isStaff
-        ).showsGearDot
+        )
     }
 
-    private var settingsGear: some View {
-        Button {
-            Analytics.profileSettingsViewed()
-            router.push(.settings)
-        } label: {
-            Image.icon(.settingsGear2)
-                .iconSize(24)
-                .notificationDot(showsUpdateDot)
+    private var versionCard: some View {
+        SettingsVersionCard(state: cardState, onTapVersion: registerVersionTap) {
+            switch cardState {
+            case .testFlightUpdate, .testFlightNewer: updateAvailability.openTestFlight()
+            case .updateAvailable, .upToDate, .debug: updateAvailability.openStore()
+            }
         }
-        .accessibilityLabel("Settings")
-        .accessibilityIdentifier("you-settings")
+    }
+
+    private func registerVersionTap() {
+        let message = versionUnlock.registerTap(isUnlocked: betaFlags.accessGranted) {
+            betaFlags.setAccessGranted(!betaFlags.accessGranted)
+        }
+        if let message {
+            // Two seconds and swapped in place, so consecutive taps read as one countdown. Without
+            // an action the toast lets taps through, so it never blocks the version card.
+            toasts.show(
+                .init(message, messageIdentifier: "you-version-toast", width: .fit, duration: .seconds(2)),
+                inPlace: true
+            )
+        }
     }
 
     // MARK: - No name -
@@ -285,6 +382,7 @@ struct YouScreen: View {
 
     // MARK: - Content -
 
+    private var userID: UserID { sessionContainer.session.userID }
     private var profile: Profile? { sessionContainer.session.profile }
     private var profilePicture: ProfilePicture? { profile?.profilePicture }
 
@@ -312,5 +410,88 @@ struct EditProfileButtonState: Equatable {
     init(isProfileComplete: Bool) {
         title = isProfileComplete ? "Edit Profile" : "Complete Your Profile"
         isAccented = !isProfileComplete
+    }
+}
+
+/// What You shows for a profile: the shared display rules, kept apart from the view so each case
+/// is a plain unit test.
+struct YouDisplay: Equatable {
+
+    let hasDisplayName: Bool
+    let hasPhoto: Bool
+    let isPhotoCardDismissed: Bool
+
+    /// The edit button's title, the same for every profile.
+    var editTitle: String { ProfileSettingsCopy.You.editProfile }
+
+    /// Whether the camera badge sits on the avatar; it stays until a photo exists.
+    var showsBadge: Bool { Self.showsBadge(hasPhoto: hasPhoto) }
+
+    /// The badge rule on its own, shared with the Money avatar, which knows only the photo.
+    static func showsBadge(hasPhoto: Bool) -> Bool { !hasPhoto }
+
+    /// Whether the Add a Profile Photo card shows: named, no photo, and never closed.
+    var showsPhotoCard: Bool { hasDisplayName && !hasPhoto && !isPhotoCardDismissed }
+
+    /// Whether Share Profile shows; there is no card to share until the profile has a name.
+    var showsShare: Bool { hasDisplayName }
+
+    /// Whether the add-your-name invitation shows.
+    var showsNamePrompt: Bool { !hasDisplayName }
+
+    /// The Settings rows, which every state lists.
+    var settingsRows: [YouSettingsRow] { YouSettingsRow.allCases }
+}
+
+/// A Settings category row on You, in the order You lists them.
+enum YouSettingsRow: CaseIterable {
+    case account
+    case privacy
+    case notifications
+    case help
+    case advanced
+
+    /// The row's title.
+    var title: String {
+        switch self {
+        case .account:       ProfileSettingsCopy.Page.account
+        case .privacy:       ProfileSettingsCopy.Page.privacy
+        case .notifications: ProfileSettingsCopy.Page.notifications
+        case .help:          ProfileSettingsCopy.Page.help
+        case .advanced:      ProfileSettingsCopy.Page.advanced
+        }
+    }
+
+    /// Where a tap on the row goes.
+    var destination: AppRouter.Destination {
+        switch self {
+        case .account:       .settingsAccount
+        case .privacy:       .settingsPrivacy
+        case .notifications: .settingsNotifications
+        case .help:          .settingsHelp
+        case .advanced:      .settingsAdvanced
+        }
+    }
+
+    /// The row's leading icon.
+    var icon: Image {
+        switch self {
+        case .account:       Image.icon(.circlePerson)
+        case .privacy:       Image.icon(.shieldCheck)
+        case .notifications: Image.icon(.bell2)
+        case .help:          Image.asset(.faq)
+        case .advanced:      Image.icon(.settingsGear2)
+        }
+    }
+
+    /// The row's UI-test identifier.
+    var accessibilityIdentifier: String {
+        switch self {
+        case .account:       "you-settings-account"
+        case .privacy:       "you-settings-privacy"
+        case .notifications: "you-settings-notifications"
+        case .help:          "you-settings-help"
+        case .advanced:      "you-settings-advanced"
+        }
     }
 }
