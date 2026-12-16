@@ -184,6 +184,29 @@ struct DestinationView: View {
         case .settingsNotificationStatus:
             NotificationStatusScreen()
 
+        // MARK: - Own profile and settings pages
+        //
+        // Placeholders until each page's screen lands: every arm opens the shipped screen that
+        // holds those rows today, so each route resolves and no row loses its destination.
+
+        case .ownProfile:
+            YouScreen()
+
+        case .settingsAccount:
+            SettingsScreen()
+
+        case .settingsPrivacy:
+            SettingsScreen()
+
+        case .settingsNotifications:
+            NotificationStatusScreen()
+
+        case .settingsHelp:
+            SettingsScreen()
+
+        case .settingsAdvanced:
+            SettingsScreen()
+
         case .blockedUsers:
             BlockedUsersScreen()
 

@@ -109,6 +109,7 @@ public enum Icon: String, CaseIterable, Sendable {
     case send = "central/Send"
     case settingsGear2 = "central/SettingsGear2"
     case shareOs = "central/ShareOs"
+    case shieldCheck = "central/ShieldCheck"
     case squareBehindSquare1 = "central/SquareBehindSquare1"
     case trashCan = "central/TrashCan"
     case user = "central/User"
