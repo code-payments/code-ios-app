@@ -55,8 +55,9 @@ nonisolated struct GroupInfoAudience: Equatable {
             items.append(.inviteLinks)
         }
         items.append(.encryption)
-        // Mute is a member's: someone reading a gated preview has no viewer state to mute.
-        if isMember {
+        // Mute is a member's: someone reading a gated preview has no viewer state to mute. The
+        // joined private page carries its own Mute button, so its menu leaves the row out.
+        if isMember, !isJoinedPrivate {
             items.append(.muteNotifications)
         }
         if canModerate {

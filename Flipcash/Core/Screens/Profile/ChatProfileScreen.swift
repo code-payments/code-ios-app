@@ -47,6 +47,11 @@ struct ChatProfileScreen: View {
     @State private var mintMetadata: [PublicKey: StoredMintMetadata] = [:]
     @State private var mintNamesTimedOut = false
     @State private var scrollFit = ProfileScrollFit()
+    /// The leave the joined private page's tray is asking about, read when the tray opened.
+    @State private var leavePrompt: GroupLeave.Context?
+    @State private var isConfirmingLeave = false
+    /// The leave the tray confirmed, started once the tray has gone.
+    @State private var confirmedLeave: GroupLeave.Context?
 
     private var session: Session { sessionContainer.session }
 
@@ -178,6 +183,9 @@ struct ChatProfileScreen: View {
         .tray(isPresented: $isShowingE2ee) {
             E2eeLearnMoreSheet(kind: isPrivate ? .privateGroup : .group, isPresented: $isShowingE2ee)
         }
+        .tray(isPresented: $isConfirmingLeave, isDismissable: false, onDismiss: startConfirmedLeave) {
+            leaveTray
+        }
         .tray(isPresented: $isListingChatters, onDismiss: openPickedChatter) {
             ChattersTray(chatters: chatters) { userID in
                 pickedChatter = userID
@@ -261,7 +269,9 @@ struct ChatProfileScreen: View {
     @ViewBuilder
     private var screen: some View {
         if let conversation {
-            if conversation.isPrivate {
+            if audience.isJoinedPrivate {
+                joinedPrivateScreen
+            } else if conversation.isPrivate {
                 privateScreen
             } else {
                 publicScreen
@@ -273,7 +283,49 @@ struct ChatProfileScreen: View {
         }
     }
 
-    /// The shared profile layout, drawn for a private group.
+    /// A joined private group's info page: avatar, name and count, Mute and Edit, the members and
+    /// Leave Group (node 14847:6754).
+    private var joinedPrivateScreen: some View {
+        Background(color: .backgroundMain) {
+            GeometryReader { proxy in
+                GroupInfoJoinedPrivatePage(
+                    conversationID: conversationID,
+                    title: title,
+                    portraits: memberPortraits,
+                    isLeaving: isLeaving,
+                    topInset: max(proxy.safeAreaInsets.top - JoinedPrivateMetrics.avatarUnderBar, 0),
+                    actions: GroupInfoJoinedPrivatePage.Actions(
+                        mute: { isPickingMuteDuration = true },
+                        edit: { router.push(.editGroup(conversationID)) },
+                        invite: openInvite,
+                        openMember: { openMember($0.userID, portrait: $0) },
+                        leave: openLeavePrompt
+                    )
+                )
+                .profilePinnedBackdropClearance(isActive: origin != .chat)
+                .profileScrollFit($scrollFit)
+                // The avatar sits between the bar's buttons, so the list runs under the bar.
+                .ignoresSafeArea(edges: .top)
+                // Clear over the avatar at rest; the blur comes in once the list scrolls under it.
+                .hidesTopScrollEdge(untilOffset: JoinedPrivateMetrics.edgeOffset)
+                .hidesBottomScrollEdge(origin == .chat && !scrollFit.fadesBottom)
+            }
+        }
+        .scrollEdgeBar(.bottom) {
+            pinnedActions
+                .toastClearance(toasts)
+        }
+    }
+
+    /// Where the joined private page's header sits against the bars (node 15575:895).
+    private enum JoinedPrivateMetrics {
+        /// How far the avatar's top rises above the bottom of the top safe area, into the bar.
+        static let avatarUnderBar: CGFloat = 49
+        /// How far the list scrolls before the top edge blurs.
+        static let edgeOffset: CGFloat = 8
+    }
+
+    /// The shared profile layout, drawn for a private group the viewer hasn't joined.
     private var privateScreen: some View {
         Background(color: .backgroundMain) {
             ScrollView {
@@ -906,7 +958,7 @@ struct ChatProfileScreen: View {
                     Label("Removed", systemImage: "person.badge.minus")
                 }
             } label: {
-                Label("Moderation", systemImage: "shield")
+                Label("Moderation", systemImage: audience.isJoinedPrivate ? "checkmark.shield" : "shield")
             }
         case .report(let title):
             Divider()
@@ -915,7 +967,7 @@ struct ChatProfileScreen: View {
             Button(role: .destructive) {
                 isReporting = true
             } label: {
-                Label(title, systemImage: "exclamationmark.bubble")
+                Label(title, systemImage: audience.isJoinedPrivate ? "flag" : "exclamationmark.bubble")
             }
             // Menu icons follow the app's textMain tint while the title follows the role.
             .tint(.red)
@@ -951,12 +1003,47 @@ struct ChatProfileScreen: View {
     /// Opens the leave prompt with the leave's context, read here once. A tap while a prompt is
     /// open or a leave is running opens nothing.
     private func openLeavePrompt() {
-        guard dialogItem == nil, !groupLeave.isLeaving else { return }
+        guard dialogItem == nil, !isConfirmingLeave, confirmedLeave == nil, !groupLeave.isLeaving else { return }
         let context = GroupLeave.Context(
             isJoinedPrivate: audience.isJoinedPrivate,
             originStack: router.topmostStack
         )
-        dialogItem = leaveDialog(context)
+        if context.isJoinedPrivate {
+            leavePrompt = context
+            isConfirmingLeave = true
+        } else {
+            dialogItem = leaveDialog(context)
+        }
+    }
+
+    /// The joined private page's leave confirm (node 15587:1601). Its primary stays white with a
+    /// black label in either appearance, as drawn.
+    private var leaveTray: some View {
+        Tray(
+            title: "Leave \(title)?",
+            message: PrivateGroupCopy.leaveSubtitle(isPrivate: true),
+            icon: .destructive,
+            style: .error,
+            actions: [
+                TrayAction("Cancel", role: .secondary) {
+                    isConfirmingLeave = false
+                },
+                TrayAction(PrivateGroupCopy.leaveAction(isJoinedPrivate: true)) {
+                    confirmedLeave = leavePrompt
+                    isConfirmingLeave = false
+                },
+            ]
+        )
+        .environment(\.trayPrimaryColorScheme, .dark)
+    }
+
+    /// Starts the leave the tray confirmed, once the tray is off screen so the landing isn't
+    /// held behind it. A cancel starts nothing.
+    private func startConfirmedLeave() {
+        leavePrompt = nil
+        guard let context = confirmedLeave else { return }
+        confirmedLeave = nil
+        startLeave(context)
     }
 
     private func leaveDialog(_ context: GroupLeave.Context) -> DialogItem {

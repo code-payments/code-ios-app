@@ -163,6 +163,8 @@ private struct TrayActionButton: View {
     let movesForward: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.trayPrimaryColorScheme) private var primaryColorScheme
 
     @State private var shakePhase: Double = 0
     @State private var isWashed = false
@@ -172,10 +174,18 @@ private struct TrayActionButton: View {
             label
         }
         .buttonStyle(TrayButtonStyle(role: action.role, isWashed: isWashed))
+        .environment(\.colorScheme, scheme)
         .disabled(!action.isInteractive)
         .modifier(SwipeShake(phase: shakePhase, distance: SwipeMetrics.shakeDistance, count: SwipeMetrics.shakeCount))
         .sensoryFeedback(.error, trigger: action.failure) { _, failure in failure != nil }
         .task(id: action.failure) { await play(action.failure) }
+    }
+
+    private var scheme: ColorScheme {
+        switch action.role {
+        case .primary: primaryColorScheme ?? colorScheme
+        case .secondary, .destructive, .swipe: colorScheme
+        }
     }
 
     private func tap() {

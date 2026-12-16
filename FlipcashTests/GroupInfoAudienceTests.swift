@@ -35,7 +35,6 @@ struct GroupInfoAudienceTests {
             .joinRequests(count: 3),
             .inviteLinks,
             .encryption,
-            .muteNotifications,
             .moderation,
             .report(title: "Report Group"),
         ])
@@ -49,7 +48,6 @@ struct GroupInfoAudienceTests {
         #expect(audience.menuItems == [
             .inviteLinks,
             .encryption,
-            .muteNotifications,
             .moderation,
             .report(title: "Report Group"),
         ])
@@ -60,9 +58,13 @@ struct GroupInfoAudienceTests {
     func joinedMemberWithoutInvite() {
         #expect(audience().menuItems == [
             .encryption,
-            .muteNotifications,
             .report(title: "Report Group"),
         ])
+    }
+
+    @Test("The joined private menu leaves Mute to the page's own button")
+    func joinedPrivateMenuHasNoMute() {
+        #expect(!audience(canInvite: true, canModerate: true).menuItems.contains(.muteNotifications))
     }
 
     @Test("The Join Requests count is passed through uncapped")
