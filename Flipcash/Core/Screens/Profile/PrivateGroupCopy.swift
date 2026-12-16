@@ -17,6 +17,12 @@ enum PrivateGroupCopy {
             : "You won't receive messages from this group any more. You can join again with an invite link"
     }
 
+    /// The ⋯ menu's report item: "Report Group" once the viewer has joined a private group,
+    /// "Report" for everyone else.
+    nonisolated static func reportTitle(isJoinedPrivate: Bool) -> String {
+        isJoinedPrivate ? "Report Group" : "Report"
+    }
+
     /// "Private group · 48 members", or "Private group" before the count is known.
     static func summary(memberCount: UInt64) -> String {
         switch memberCount {

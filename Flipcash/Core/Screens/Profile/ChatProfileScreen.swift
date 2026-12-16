@@ -75,6 +75,18 @@ struct ChatProfileScreen: View {
         conversation?.isPrivate ?? false
     }
 
+    /// Who the page is drawn for. The Join Requests card and the ⋯ menu both read it, so they
+    /// change in the same update.
+    private var audience: GroupInfoAudience {
+        GroupInfoAudience(
+            isPrivate: isPrivate,
+            isMember: isMember,
+            joinRequestCount: joinRequestCount,
+            canInvite: conversation?.canInvite ?? false,
+            canModerate: canModerate
+        )
+    }
+
     /// A private group's roster as portraits, the host first; empty until the roster is read.
     private var rosterPortraits: [GroupPortrait] {
         let creator = conversation?.creator
@@ -298,7 +310,7 @@ struct ChatProfileScreen: View {
                             .padding(.top, 16)
                     }
 
-                    if joinRequestCount > 0 {
+                    if audience.showsJoinRequestsCard {
                         joinRequestsCard
                             .padding(.top, 24)
                     }
@@ -830,53 +842,76 @@ struct ChatProfileScreen: View {
 
     private var overflowMenu: some View {
         Menu {
-            Button {
-                isShowingE2ee = true
-            } label: {
-                Label("Encryption", systemImage: isPrivate ? "lock.fill" : "lock.open")
+            ForEach(audience.menuItems, id: \.self) { item in
+                overflowItem(item)
             }
-            // Mute is a member's: someone reading a gated preview has no viewer state to mute.
-            if isMember {
-                Button {
-                    isPickingMuteDuration = true
-                } label: {
-                    Label("Mute Notifications", systemImage: "bell.slash")
-                }
-            }
-            // The host's two lists, behind one row so the overflow stays short. Gated on the
-            // viewer's server-computed flags, never on being the creator.
-            if canModerate {
-                Menu {
-                    Button {
-                        router.push(.silencedMembers(conversationID))
-                    } label: {
-                        Label("Restricted", systemImage: "mic.slash")
-                    }
-                    Button {
-                        router.push(.removedMembers(conversationID))
-                    } label: {
-                        Label("Removed", systemImage: "person.badge.minus")
-                    }
-                } label: {
-                    Label("Moderation", systemImage: "shield")
-                }
-            }
-            Divider()
-            // Outside the membership check: a group you have already left is the one you are most
-            // likely to report.
-            Button(role: .destructive) {
-                isReporting = true
-            } label: {
-                Label("Report", systemImage: "exclamationmark.bubble")
-            }
-            // Menu icons follow the app's textMain tint while the title follows the role.
-            .tint(.red)
         } label: {
             Image.system(.ellipsis)
                 .renderingMode(.template)
         }
         .accessibilityLabel("More")
         .accessibilityIdentifier("chat-profile-overflow")
+    }
+
+    @ViewBuilder
+    private func overflowItem(_ item: GroupInfoMenuItem) -> some View {
+        switch item {
+        case .joinRequests(let count):
+            Button {
+                router.push(.joinRequests(conversationID))
+            } label: {
+                // A menu draws a label's second text as the row's subtitle.
+                Text("Join Requests")
+                Text(PrivateGroupCopy.waiting(count: count))
+                Image(systemName: "person.badge.plus")
+            }
+        case .inviteLinks:
+            Button {
+                router.push(.inviteLinks(conversationID))
+            } label: {
+                Label("Invite Links", systemImage: "link")
+            }
+        case .encryption:
+            Button {
+                isShowingE2ee = true
+            } label: {
+                Label("Encryption", systemImage: isPrivate ? "lock.fill" : "lock.open")
+            }
+        case .muteNotifications:
+            Button {
+                isPickingMuteDuration = true
+            } label: {
+                Label("Mute Notifications", systemImage: "bell.slash")
+            }
+        case .moderation:
+            // The host's two lists, behind one row so the overflow stays short. Gated on the
+            // viewer's server-computed flags, never on being the creator.
+            Menu {
+                Button {
+                    router.push(.silencedMembers(conversationID))
+                } label: {
+                    Label("Restricted", systemImage: "mic.slash")
+                }
+                Button {
+                    router.push(.removedMembers(conversationID))
+                } label: {
+                    Label("Removed", systemImage: "person.badge.minus")
+                }
+            } label: {
+                Label("Moderation", systemImage: "shield")
+            }
+        case .report(let title):
+            Divider()
+            // Outside the membership check: a group you have already left is the one you are most
+            // likely to report.
+            Button(role: .destructive) {
+                isReporting = true
+            } label: {
+                Label(title, systemImage: "exclamationmark.bubble")
+            }
+            // Menu icons follow the app's textMain tint while the title follows the role.
+            .tint(.red)
+        }
     }
 
     // MARK: - Leave -
