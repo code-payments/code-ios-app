@@ -7,22 +7,29 @@ import SwiftUI
 import FlipcashCore
 import FlipcashUI
 
-/// The signed-in user's profile fields as cards under an inset cover and photo, each opening its own
-/// editor. Pushed from the You tab's Edit Profile button.
+/// The signed-in user's photo and the Name, Username and Minimum to Chat value rows, each opening
+/// its own editor (frames 1.3 and 1.3b, nodes 15534:927 and 15608:4869). Pushed from You.
 struct EditProfileScreen: View {
 
     @Environment(AppRouter.self) private var router
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(RatesController.self) private var ratesController
+    @Environment(\.displayScale) private var displayScale
 
     @State private var dialog: DialogItem?
 
-    private static let coverHeight: CGFloat = 126
-    private static let avatarSize: CGFloat = 68
-    private static let cardSpacing: CGFloat = 12
+    private static let avatarSize: CGFloat = 112
+    private static let badgeSize: CGFloat = 36
+    private static let badgeIconSize: CGFloat = 18
+    private static let badgeBorder: CGFloat = 3
+    /// How far the badge reaches past the avatar's bottom-trailing edge.
+    private static let badgeOverhang: CGFloat = 2
+    private static let photoTop: CGFloat = 8
+    private static let photoToRows: CGFloat = 36
 
     private var session: Session { sessionContainer.session }
     private var profile: Profile? { session.profile }
+    private var hasPhoto: Bool { profile?.profilePicture != nil }
 
     /// Whether the handle still needs claiming: none yet, or one the server assigned.
     private var needsUsernameClaim: Bool {
@@ -35,14 +42,15 @@ struct EditProfileScreen: View {
     var body: some View {
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    cover
+                VStack(spacing: 0) {
                     photo
-                    fieldCards
-                        .padding(.top, 20)
+                        .padding(.top, Self.photoTop)
+                        .padding(.bottom, Self.photoToRows)
+                    identityGroup
+                    minimumGroup
+                        .padding(.top, ListRowMetrics.sectionTop)
                 }
-                .padding(.horizontal, ProfileHeaderMetrics.inset)
-                .padding(.vertical, 24)
+                .padding(.bottom, ListRowMetrics.sectionTop)
             }
         }
         .navigationTitle("Edit Profile")
@@ -53,117 +61,97 @@ struct EditProfileScreen: View {
         }
     }
 
-    // MARK: - Cover & photo -
+    // MARK: - Photo -
 
-    private var cover: some View {
-        Button {
-            router.push(.changeCoverPicture)
-        } label: {
-            ProfileCoverBanner(cover: .user(session.userID, picture: profile?.coverPicture), bannerHeight: Self.coverHeight)
-                .clipShape(RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("edit-profile-cover")
-        .overlay(alignment: .topTrailing) {
-            Button(EditProfileCopy.coverChip(hasCover: profile?.coverPicture != nil)) {
-                router.push(.changeCoverPicture)
-            }
-            .buttonStyle(.plain)
-            .modifier(CoverChip())
-            .padding(Self.cardSpacing)
-            .accessibilityIdentifier("edit-profile-change-cover")
-        }
-    }
-
-    /// The avatar overlapping the cover's bottom edge, with a camera badge and a caption beside it.
+    /// The centred avatar with a pencil badge over a photo and a camera badge without one; a tap
+    /// opens the photo picker.
     private var photo: some View {
         Button {
             router.push(.changeProfilePicture)
         } label: {
-            HStack(alignment: .bottom, spacing: Self.cardSpacing) {
-                ContactAvatarView(
-                    id: session.userID.uuidString,
-                    displayName: profile?.displayName ?? "",
-                    imageData: sessionContainer.profileAvatars.data(for: session.userID),
-                    blurhash: profile?.profilePicture?.thumbnailBlurhash,
-                    size: Self.avatarSize
-                )
-                .overlay { Circle().strokeBorder(Color.backgroundMain, lineWidth: 5) }
-                .overlay(alignment: .bottomTrailing) { cameraBadge }
-
-                Text(EditProfileCopy.photoCaption(hasPhoto: profile?.profilePicture != nil))
-                    .font(.appTextSmall)
-                    .foregroundStyle(Color.textSecondary)
-                    .padding(.bottom, 6)
-            }
-            .contentShape(Rectangle())
+            ContactAvatarView(
+                id: session.userID.uuidString,
+                displayName: profile?.displayName ?? "",
+                imageData: sessionContainer.profileAvatars.data(for: session.userID),
+                blurhash: profile?.profilePicture?.thumbnailBlurhash,
+                size: Self.avatarSize
+            )
+            .overlay(alignment: .bottomTrailing) { photoBadge }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(EditProfileCopy.photoCaption(hasPhoto: hasPhoto))
         .accessibilityIdentifier("edit-profile-photo")
-        .padding(.top, -Self.avatarSize / 2)
-        .padding(.leading, 16)
     }
 
-    private var cameraBadge: some View {
-        Image.asset(.camera)
+    private var photoBadge: some View {
+        Image.icon(hasPhoto ? .pencil2 : .camera1)
             .renderingMode(.template)
-            .resizable()
-            .scaledToFit()
+            .iconSize(Self.badgeIconSize)
             .foregroundStyle(Color.textMain)
-            .frame(width: 16, height: 16)
-            .frame(width: 28, height: 28)
-            // Opaque so the avatar doesn't show through; the same grey as the header's buttons.
-            .background(Circle().fill(Color.action.opacity(0.1)))
-            .background(Circle().fill(Color.backgroundMain))
-            .offset(x: 6, y: 2)
+            .frame(width: Self.badgeSize, height: Self.badgeSize)
+            .background(Circle().fill(Color.backgroundSecondary))
+            .overlay { Circle().strokeBorder(Color.backgroundMain, lineWidth: Self.badgeBorder) }
+            .offset(x: Self.badgeOverhang, y: Self.badgeOverhang)
     }
 
-    // MARK: - Fields -
+    // MARK: - Rows -
 
-    private var fieldCards: some View {
-        VStack(spacing: Self.cardSpacing) {
-            FieldCard(title: "Name", value: nonEmpty(profile?.displayName), placeholder: "Add a name") {
+    /// Name and Username, with the profile link under them when there is a handle.
+    private var identityGroup: some View {
+        VStack(spacing: 0) {
+            groupTopDivider
+
+            ListValueRow(
+                ProfileSettingsCopy.EditProfile.name,
+                value: nonEmpty(profile?.displayName) ?? "Add a name"
+            ) {
                 router.push(.changeDisplayName)
             }
             .accessibilityIdentifier("edit-profile-name")
+            .rowPressHighlight(.inline())
 
-            usernameCard
+            ListValueRow(
+                ProfileSettingsCopy.EditProfile.username,
+                value: EditProfileCopy.usernameValue(profile?.username) ?? "Add a username",
+                action: openUsername
+            )
+            .accessibilityIdentifier("edit-profile-username")
+            .rowPressHighlight(.inline())
 
-            FieldCard(title: "Bio", value: nonEmpty(profile?.bio), placeholder: "Add a bio", lineLimit: 3) {
-                router.push(.editBio)
+            if let footer = EditProfileCopy.profileLinkFooter(profile?.username) {
+                ListSectionFooter(footer)
+                    .accessibilityIdentifier("edit-profile-link-footer")
             }
-            .accessibilityIdentifier("edit-profile-bio")
-
-            FieldCard(title: "Minimum To Chat", value: minimumToChat, placeholder: "Not set") {
-                router.push(.setMinimumTip(isSetupStep: false))
-            }
-            .accessibilityIdentifier("edit-profile-minimum")
-
-            FieldCard(title: "Favorite Community Chats", value: featuredGroupsSummary, placeholder: "Add chats") {
-                router.push(.editFeaturedGroups)
-            }
-            .accessibilityIdentifier("edit-profile-featured-groups")
         }
     }
 
-    private var usernameCard: some View {
-        FieldCard(
-            title: "Username",
-            value: EditProfileCopy.usernameValue(profile?.username),
-            placeholder: "Add a username",
-            action: openUsername
-        )
-        .accessibilityIdentifier("edit-profile-username")
+    /// Minimum to Chat and what it means.
+    private var minimumGroup: some View {
+        VStack(spacing: 0) {
+            groupTopDivider
+
+            ListValueRow(
+                ProfileSettingsCopy.EditProfile.minimumToChat,
+                value: minimumToChat ?? "Not set"
+            ) {
+                router.push(.setMinimumTip(isSetupStep: false))
+            }
+            .accessibilityIdentifier("edit-profile-minimum")
+            .rowPressHighlight(.inline())
+
+            ListSectionFooter(ProfileSettingsCopy.EditProfile.minimumFooter)
+        }
     }
 
-    /// How many groups the profile features, or nil for none.
-    private var featuredGroupsSummary: String? {
-        let count = sessionContainer.featuredGroups.groups.count
-        guard count > 0 else { return nil }
-        return count == 1 ? "1 group" : "\(count) groups"
+    /// The hairline above a group's first row; each row draws the one under it.
+    private var groupTopDivider: some View {
+        Rectangle()
+            .fill(Color.rowSeparator)
+            .frame(height: 1 / displayScale)
+            .padding(.horizontal, ListRowMetrics.margin)
     }
 
-    /// What others pay to start a chat, matching the You tab's stats card.
+    /// What others pay to start a chat.
     private var minimumToChat: String? {
         StartChattingFee.amount(for: profile, session: session, ratesController: ratesController)?.formatted()
     }
@@ -193,12 +181,7 @@ struct EditProfileScreen: View {
 
 /// The Edit Profile strings that depend on what the profile already holds.
 enum EditProfileCopy {
-    /// The cover chip's label: "Add cover photo" until there is a cover, then "Change cover".
-    static func coverChip(hasCover: Bool) -> String {
-        hasCover ? "Change cover" : "Add cover photo"
-    }
-
-    /// The caption under the avatar: "Add profile photo" until there is a photo, then "Change photo".
+    /// The photo control's spoken name: "Add profile photo" until there is a photo, then "Change photo".
     static func photoCaption(hasPhoto: Bool) -> String {
         hasPhoto ? "Change photo" : "Add profile photo"
     }
@@ -206,5 +189,10 @@ enum EditProfileCopy {
     /// The Username row's value, or nil when there is no handle to show.
     static func usernameValue(_ username: Username?) -> String? {
         username?.handle
+    }
+
+    /// The footer under Username naming the public link, or nil when there is no handle.
+    static func profileLinkFooter(_ username: Username?) -> String? {
+        username.map { ProfileSettingsCopy.EditProfile.profileLinkFooter(handle: $0.value) }
     }
 }
