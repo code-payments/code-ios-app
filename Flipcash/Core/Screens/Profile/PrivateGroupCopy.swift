@@ -17,6 +17,12 @@ enum PrivateGroupCopy {
             : "You won't receive messages from this group any more. You can join again with an invite link"
     }
 
+    /// The leave row and its confirm: "Leave Group" for a joined private viewer, "Leave Chat" for
+    /// a public group.
+    nonisolated static func leaveAction(isJoinedPrivate: Bool) -> String {
+        isJoinedPrivate ? "Leave Group" : "Leave Chat"
+    }
+
     /// The ⋯ menu's report item: "Report Group" once the viewer has joined a private group,
     /// "Report" for everyone else.
     nonisolated static func reportTitle(isJoinedPrivate: Bool) -> String {

@@ -918,11 +918,24 @@ struct ChatProfileScreen: View {
 
     // MARK: - Leave -
 
+    /// The private page's leave row: the exit glyph and "Leave Group" in the error colour, on the
+    /// shipped subtle button so it shows loading while the call runs.
     private var leaveButton: some View {
-        Button {
+        let title = PrivateGroupCopy.leaveAction(isJoinedPrivate: audience.isJoinedPrivate)
+        return Button {
             dialogItem = leaveDialog()
         } label: {
-            ButtonStateLabel("Leave Chat", state: isLeaving ? .loading : .normal)
+            if isLeaving {
+                ButtonStateLabel(title, state: .loading)
+            } else {
+                HStack(spacing: 8) {
+                    Image.asset(.logout)
+                        .renderingMode(.template)
+                        .accessibilityHidden(true)
+                    Text(title)
+                }
+                .foregroundStyle(Color.textError)
+            }
         }
         .buttonStyle(.subtle)
         .disabled(isLeaving)
@@ -934,7 +947,7 @@ struct ChatProfileScreen: View {
             title: "Leave \(title)?",
             subtitle: PrivateGroupCopy.leaveSubtitle(isPrivate: isPrivate)
         ) {
-            DialogAction.standard("Leave Chat") {
+            DialogAction.standard(PrivateGroupCopy.leaveAction(isJoinedPrivate: audience.isJoinedPrivate)) {
                 Task { await leave() }
             }
             DialogAction.cancel()
