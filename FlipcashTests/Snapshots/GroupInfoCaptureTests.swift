@@ -232,22 +232,25 @@ enum GroupInfoCapture {
     }
 }
 
-/// A chat stack with Group Info pushed on it, so the back button draws as it does in the app.
+/// A chat stack with Group Info pushed on it, so the back button draws as it does in the app and
+/// the page's own pushes land on the router's stack.
 private struct CaptureStack: View {
 
     let conversationID: ConversationID
-    @State private var path: [AppRouter.Destination]
-
-    init(conversationID: ConversationID) {
-        self.conversationID = conversationID
-        _path = State(initialValue: [.chatProfile(conversationID, origin: .chat)])
-    }
+    @Environment(AppRouter.self) private var router
 
     var body: some View {
-        NavigationStack(path: $path) {
+        @Bindable var router = router
+        NavigationStack(path: $router[.balance]) {
             Color.backgroundMain
                 .ignoresSafeArea()
                 .appRouterDestinations()
+        }
+        .onAppear {
+            router.activeTabStack = .balance
+            if router[.balance].isEmpty {
+                router.push(.chatProfile(conversationID, origin: .chat))
+            }
         }
     }
 }
