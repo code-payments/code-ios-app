@@ -12,6 +12,9 @@ import FlipcashUI
 ///
 /// Balance Requirements shows only on a public group with a join minimum, the one rule set the
 /// server lets a group change. It reads the stored rules, so an edit from anywhere shows here at once.
+///
+/// A private group the viewer has joined edits only its photo and name: the cover, description and
+/// rules stay as the server holds them, since each field saves on its own and nothing here sends them.
 struct EditGroupScreen: View {
 
     let conversationID: ConversationID
@@ -25,10 +28,18 @@ struct EditGroupScreen: View {
 
     private static let coverHeight: CGFloat = 126
     private static let avatarSize: CGFloat = 68
+    /// The Group Info page's own avatar size, so the joined private editor shows the same photo.
+    private static let joinedAvatarSize: CGFloat = 88
     private static let cardSpacing: CGFloat = 12
 
     private var conversation: Conversation? {
         conversationController.conversation(withID: conversationID)
+    }
+
+    /// Whether the viewer has joined this private group, which trims the editor to photo and name.
+    private var isJoinedPrivate: Bool {
+        guard let conversation else { return false }
+        return conversation.isPrivate && conversationController.isMember(of: conversation)
     }
 
     /// Nil unless the group's rules can be edited: a public group with a join minimum. A join
@@ -44,13 +55,19 @@ struct EditGroupScreen: View {
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    cover
-                    photo
-                    fieldCards
-                        .padding(.top, 20)
-                    if let requirements {
-                        balanceRequirements(requirements)
-                            .padding(.top, 28)
+                    if isJoinedPrivate {
+                        centeredPhoto
+                        nameCard
+                            .padding(.top, 32)
+                    } else {
+                        cover
+                        photo
+                        fieldCards
+                            .padding(.top, 20)
+                        if let requirements {
+                            balanceRequirements(requirements)
+                                .padding(.top, 28)
+                        }
                     }
                 }
                 .padding(.horizontal, ProfileHeaderMetrics.inset)
@@ -135,6 +152,32 @@ struct EditGroupScreen: View {
         .padding(.leading, 16)
     }
 
+    /// The joined private editor's photo: centered, with the camera badge and a caption beneath.
+    private var centeredPhoto: some View {
+        Button {
+            router.push(.editGroupPicture(conversationID))
+        } label: {
+            VStack(spacing: Self.cardSpacing) {
+                ContactAvatarView(
+                    id: conversationID.description,
+                    displayName: conversation?.title ?? "",
+                    imageData: sessionContainer.profileAvatars.data(for: .chat(conversationID)),
+                    blurhash: conversation?.picture?.thumbnailBlurhash,
+                    size: Self.joinedAvatarSize
+                )
+                .overlay(alignment: .bottomTrailing) { cameraBadge }
+
+                Text("Change photo")
+                    .font(.appTextSmall)
+                    .foregroundStyle(Color.textSecondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("edit-group-picture")
+        .frame(maxWidth: .infinity)
+    }
+
     private var cameraBadge: some View {
         Image.asset(.camera)
             .renderingMode(.template)
@@ -152,16 +195,20 @@ struct EditGroupScreen: View {
 
     private var fieldCards: some View {
         VStack(spacing: Self.cardSpacing) {
-            FieldCard(title: "Group name", value: nonEmpty(conversation?.title), placeholder: "Add a name") {
-                router.push(.editGroupName(conversationID))
-            }
-            .accessibilityIdentifier("edit-group-name")
+            nameCard
 
             FieldCard(title: "Description", value: nonEmpty(conversation?.description), placeholder: "Add a description", lineLimit: 3) {
                 router.push(.editGroupDescription(conversationID))
             }
             .accessibilityIdentifier("edit-group-description")
         }
+    }
+
+    private var nameCard: some View {
+        FieldCard(title: "Group name", value: nonEmpty(conversation?.title), placeholder: "Add a name") {
+            router.push(.editGroupName(conversationID))
+        }
+        .accessibilityIdentifier("edit-group-name")
     }
 
     // MARK: - Balance requirements -
