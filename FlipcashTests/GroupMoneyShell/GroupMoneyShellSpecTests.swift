@@ -304,13 +304,98 @@ struct GroupMoneyShellSpecTests {
         #expect(router.presentedSheet == nil)
     }
 
-    @Test("6.3 the avatar opens You")
+    @Test("6.3 the avatar pushes You onto the Money stack")
     func avatar_opensYou() {
         let router = AppRouter()
         router.activeTabStack = .balance
         MoneyAction.profile.perform(on: router)
 
-        #expect(router.requestedTab == .tipCard)
+        #expect(router[.balance] == Self.path(.ownProfile))
+        #expect(router.requestedTab == nil)
+        #expect(router[.you].isEmpty)
+    }
+
+    @Test("6.3a Back from pushed You returns to Money's root")
+    func avatar_backReturnsToMoney() {
+        let router = AppRouter()
+        router.activeTabStack = .balance
+        MoneyAction.profile.perform(on: router)
+
+        router.popTopmost()
+
+        #expect(router[.balance].isEmpty)
+        #expect(router.activeTabStack == .balance)
+    }
+
+    @Test("6.3b a repeated avatar tap pushes You once")
+    func avatar_repeatedTap_pushesOnce() {
+        let router = AppRouter()
+        router.activeTabStack = .balance
+        MoneyAction.profile.perform(on: router)
+        MoneyAction.profile.perform(on: router)
+
+        #expect(router[.balance] == Self.path(.ownProfile))
+    }
+
+    @Test("6.3c the /tab/you link on a cold start brings Money forward with You pushed")
+    func tabYouLink_coldStart_pushesYouOverMoney() {
+        let router = AppRouter()
+
+        router.showTab(.tipCard)
+
+        #expect(router.requestedTab == .wallet)
+        #expect(router[.balance] == Self.path(.ownProfile))
+        #expect(router[.you].isEmpty)
+    }
+
+    @Test("6.3d a repeat own-profile entry while Money is coming forward does not stack a second You")
+    func tabYouLink_repeatInFlight_isDropped() {
+        let router = AppRouter()
+        router.showTab(.tipCard)
+
+        router.showTab(.tipCard)
+        router.showOwnTipCard()
+
+        #expect(router.requestedTab == .wallet)
+        #expect(router[.balance] == Self.path(.ownProfile))
+    }
+
+    @Test("6.3e once Money lands, a repeat own-profile entry does not stack a second You")
+    func tabYouLink_repeatAfterLanding_isDropped() {
+        let router = AppRouter()
+        router.showTab(.tipCard)
+        router.activeTabStack = .balance
+        router.requestedTab = nil
+
+        router.showOwnTipCard()
+
+        #expect(router[.balance] == Self.path(.ownProfile))
+        #expect(router.requestedTab == nil)
+    }
+
+    @Test("6.3f Back from You after the /tab/you link exits to Money's root")
+    func tabYouLink_back_exitsToMoney() {
+        let router = AppRouter()
+        router.showTab(.tipCard)
+        router.activeTabStack = .balance
+        router.requestedTab = nil
+
+        router.popTopmost()
+
+        #expect(router[.balance].isEmpty)
+    }
+
+    @Test("6.3g the /tab/you link dismisses a presented sheet before pushing You over Money")
+    func tabYouLink_dismissesSheet() {
+        let router = AppRouter()
+        router.activeTabStack = .balance
+        router.present(.switchAccount)
+
+        router.showTab(.tipCard)
+
+        #expect(router.presentedSheet == nil)
+        #expect(router.requestedTab == .wallet)
+        #expect(router[.balance] == Self.path(.ownProfile))
     }
 
     @Test("6.4 the currency count opens the list of currencies held, on the Money tab")
@@ -1027,15 +1112,17 @@ struct GroupMoneyShellSpecTests {
         #expect(container.appRouter.presentedSheet == nil)
     }
 
-    @Test("8.20 a tap on Money's avatar still opens You, with no sheet over it")
+    @Test("8.20 a tap on Money's avatar pushes You on Money, with no sheet over it")
     func moneyAvatar_tapStillOpensYou() async throws {
         let (window, container) = try await Self.hostedMoney(activities: 0, canSwitchAccounts: true)
         defer { window.isHidden = true }
+        let router = container.appRouter
 
         try await Self.activate(identified: "money-profile-button", in: window)
 
-        try await waitUntil(timeout: .seconds(30)) { container.appRouter.activeTabStack == .you }
-        #expect(container.appRouter.presentedSheet == nil)
+        try await waitUntil(timeout: .seconds(30)) { router[.balance] == Self.path(.ownProfile) }
+        #expect(router.activeTabStack == .balance)
+        #expect(router.presentedSheet == nil)
     }
 
     // MARK: - Appreciation on Money
@@ -1179,24 +1266,21 @@ struct GroupMoneyShellSpecTests {
 
     // MARK: - Currencies in Settings
 
-    @Test("8.31 with Currencies in Settings on, Settings lists Create Your Own Currency, then Currency Leaderboard, between Privacy and Advanced")
-    func settings_listsCurrenciesBetweenPrivacyAndAdvanced() async throws {
+    @Test("8.31 with Currencies in Settings on, Advanced lists Create Your Own Currency, then Currency Leaderboard, after Appearance")
+    func settings_listsCurrenciesOnAdvanced() async throws {
         let (window, container) = try await Self.hostedMoney(activities: 0, currencySettingsRows: true)
         defer { window.isHidden = true }
         let router = container.appRouter
 
         try await Self.activate(identified: "money-profile-button", in: window)
-        try await waitUntil(timeout: .seconds(30)) { router.activeTabStack == .you }
-        // What the You screen's gear does.
-        router.push(.settings)
+        try await waitUntil(timeout: .seconds(30)) { router[.balance] == Self.path(.ownProfile) }
+        // What You's Advanced row does.
+        router.push(.settingsAdvanced)
 
-        // Blocked closes Privacy while external-link confirmation is off; Notifications sits
-        // inside Advanced.
         let order = [
-            "settings-blocked-row",
+            "settings-appearance-row",
             "settings-create-currency-row",
             "settings-currency-leaderboard-row",
-            "settings-notifications-row",
         ]
         var tops: [CGFloat] = []
         for identifier in order {
@@ -1204,21 +1288,34 @@ struct GroupMoneyShellSpecTests {
             tops.append(row.accessibilityFrame.minY)
         }
         #expect(tops == tops.sorted(), "\(Array(zip(order, tops)))")
+    }
+
+    @Test("8.31a with external-link confirmation off, Privacy has no Trusted Websites row")
+    func settings_privacy_hidesTrustedWebsites() async throws {
+        let (window, container) = try await Self.hostedMoney(activities: 0)
+        defer { window.isHidden = true }
+        let router = container.appRouter
+
+        try await Self.activate(identified: "money-profile-button", in: window)
+        try await waitUntil(timeout: .seconds(30)) { router[.balance] == Self.path(.ownProfile) }
+        router.push(.settingsPrivacy)
+
+        _ = try #require(try await Self.waitForElement(identified: "settings-blocked-row", in: window))
         #expect(Self.element(identified: "settings-trusted-websites-row", in: window) == nil)
     }
 
-    @Test("8.38 with Currencies in Settings off, Settings has no Currencies rows")
+    @Test("8.38 with Currencies in Settings off, Advanced has no Currencies rows")
     func settings_flagOff_leavesOutCurrencies() async throws {
         let (window, container) = try await Self.hostedMoney(activities: 0)
         defer { window.isHidden = true }
         let router = container.appRouter
 
         try await Self.activate(identified: "money-profile-button", in: window)
-        try await waitUntil(timeout: .seconds(30)) { router.activeTabStack == .you }
-        router.push(.settings)
+        try await waitUntil(timeout: .seconds(30)) { router[.balance] == Self.path(.ownProfile) }
+        router.push(.settingsAdvanced)
 
-        // Advanced is below where Currencies would be, so once it shows, Currencies would have too.
-        _ = try #require(try await Self.waitForElement(identified: "settings-notifications-row", in: window))
+        // Appearance sits above where Currencies would be, so once it shows, Currencies would have too.
+        _ = try #require(try await Self.waitForElement(identified: "settings-appearance-row", in: window))
         for shortcut in CurrencyShortcut.allCases {
             #expect(Self.element(identified: shortcut.settingsRowAccessibilityIdentifier, in: window) == nil, "\(shortcut)")
         }
