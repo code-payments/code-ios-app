@@ -901,6 +901,12 @@ struct ChatProfileScreen: View {
         return state.canSilence || state.canBan
     }
 
+    /// The Encryption item's glyph: outlined on the joined private page, as node 15577:1321 draws it.
+    private var encryptionSymbol: String {
+        guard isPrivate else { return "lock.open" }
+        return audience.isJoinedPrivate ? "lock" : "lock.fill"
+    }
+
     private var overflowMenu: some View {
         Menu {
             ForEach(audience.menuItems, id: \.self) { item in
@@ -936,7 +942,7 @@ struct ChatProfileScreen: View {
             Button {
                 isShowingE2ee = true
             } label: {
-                Label("Encryption", systemImage: isPrivate ? "lock.fill" : "lock.open")
+                Label("Encryption", systemImage: encryptionSymbol)
             }
         case .muteNotifications:
             Button {

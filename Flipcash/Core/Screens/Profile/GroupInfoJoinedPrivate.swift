@@ -96,12 +96,14 @@ struct GroupInfoJoinedPrivatePage: View {
             } trailing: {
                 EmptyView()
             }
+            .frame(minHeight: Metrics.rowHeight)
             .accessibilityIdentifier("chat-profile-invite")
             .rowPressHighlight(.listRow(resting: .backgroundMain))
             .plainListRow()
 
             ForEach(Array(portraits.enumerated()), id: \.element.userID) { index, portrait in
                 memberRow(portrait, showsDivider: index < portraits.count - 1)
+                    .frame(minHeight: Metrics.rowHeight)
                     .rowPressHighlight(.listRow(resting: .backgroundMain))
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         swipeActions(for: portrait, now: now)
@@ -110,6 +112,7 @@ struct GroupInfoJoinedPrivatePage: View {
             }
 
             leaveRow
+                .frame(minHeight: Metrics.rowHeight)
                 .padding(.top, Metrics.leaveGap)
                 .plainListRow()
         }
@@ -288,7 +291,9 @@ struct GroupInfoJoinedPrivatePage: View {
         static let titleToCount: CGFloat = 4
         static let countToActions: CGFloat = 36
         /// Space between the actions and the Members title's own top padding.
-        static let actionsToSection: CGFloat = 24
+        static let actionsToSection: CGFloat = 26
+        /// The drawn row: 20 above and below a 21pt line, a point taller than `ListRow`'s own.
+        static let rowHeight: CGFloat = 61
         /// Space between the last member and Leave Group.
         static let leaveGap: CGFloat = 20
     }
