@@ -276,7 +276,7 @@ struct ChatProfileScreen: View {
                         cover: .group(conversationID, picture: conversation?.coverPicture),
                         title: title,
                         subtitle: nil,
-                        bodyText: conversation?.description,
+                        bodyText: audience.showsDescription ? conversation?.description : nil,
                         avatar: {
                             ProfileHeaderAvatar(
                                 id: conversationID.description,
@@ -334,7 +334,9 @@ struct ChatProfileScreen: View {
                         .padding(.top, 24)
                     }
 
-                    if let requirements, requirementsNamed {
+                    // The token-name wait sits behind the same gate, so the joined page never
+                    // holds for it.
+                    if audience.showsRequirements, let requirements, requirementsNamed {
                         balanceRequirements(requirements)
                             .padding(.top, 24)
                     }

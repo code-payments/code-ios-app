@@ -110,6 +110,34 @@ struct GroupInfoAudienceTests {
         }
     }
 
+    // MARK: - Page sections
+
+    @Test("A joined private viewer gets no description and no Balance Requirements")
+    func joinedPrivateHidesDescriptionAndRequirements() {
+        let audience = audience()
+
+        #expect(!audience.showsDescription)
+        #expect(!audience.showsRequirements)
+    }
+
+    @Test("A private non-member or pending requester keeps the description and Balance Requirements")
+    func privateNonMemberKeepsDescriptionAndRequirements() {
+        let audience = audience(isMember: false)
+
+        #expect(audience.showsDescription)
+        #expect(audience.showsRequirements)
+    }
+
+    @Test("A public viewer keeps both, member or not")
+    func publicKeepsDescriptionAndRequirements() {
+        for isMember in [false, true] {
+            let audience = audience(isPrivate: false, isMember: isMember)
+
+            #expect(audience.showsDescription)
+            #expect(audience.showsRequirements)
+        }
+    }
+
     // MARK: - Audiences that keep the shipped menu
 
     @Test("A public member keeps the shipped menu, whatever the invite flag says")

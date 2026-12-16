@@ -33,6 +33,18 @@ nonisolated struct GroupInfoAudience: Equatable {
         joinRequestCount > 0 && !isJoinedPrivate
     }
 
+    /// Whether the page draws the group's description. A joined viewer has read it already; a
+    /// non-member or requester still needs it to decide.
+    var showsDescription: Bool {
+        !isJoinedPrivate
+    }
+
+    /// Whether the page draws Balance Requirements, with Your Balance and the Community Currency
+    /// row. The rule only matters to someone still deciding whether to join.
+    var showsRequirements: Bool {
+        !isJoinedPrivate
+    }
+
     /// The ⋯ menu's items, top to bottom. The menu draws its divider above the report item.
     var menuItems: [GroupInfoMenuItem] {
         var items: [GroupInfoMenuItem] = []
