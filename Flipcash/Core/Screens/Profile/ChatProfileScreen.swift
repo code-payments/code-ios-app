@@ -34,7 +34,7 @@ struct ChatProfileScreen: View {
     @State private var isPickingMuteDuration = false
     @State private var isReporting = false
     @State private var isShowingE2ee = false
-    @State private var isLeaving = false
+    @State private var groupLeave = GroupLeave()
     @State private var isRequesting = false
     @State private var hostName: String?
     @State private var dialogItem: DialogItem?
@@ -59,10 +59,16 @@ struct ChatProfileScreen: View {
     }
 
     /// Whether the viewer belongs to this group. Read from the roster rather than the gate:
-    /// satisfying the balance rule is not membership.
+    /// satisfying the balance rule is not membership. A leave confirmed from the joined private
+    /// page holds it true until the landing, because the controller drops membership before the
+    /// leave call returns.
     private var isMember: Bool {
         guard let conversation, conversation.type == .group else { return false }
-        return conversationController.isMember(of: conversation)
+        return conversationController.isMember(of: conversation) || groupLeave.holdsJoinedLayout
+    }
+
+    private var isLeaving: Bool {
+        groupLeave.isLeaving
     }
 
     /// Reads ``Conversation/canEdit``, the server's answer, and nothing beside it. Membership and
@@ -436,7 +442,7 @@ struct ChatProfileScreen: View {
     /// Leave Chat, closing a public group's stack.
     private var publicLeaveButton: some View {
         Button {
-            dialogItem = leaveDialog()
+            openLeavePrompt()
         } label: {
             ButtonStateLabel("Leave Chat", state: isLeaving ? .loading : .normal)
         }
@@ -923,7 +929,7 @@ struct ChatProfileScreen: View {
     private var leaveButton: some View {
         let title = PrivateGroupCopy.leaveAction(isJoinedPrivate: audience.isJoinedPrivate)
         return Button {
-            dialogItem = leaveDialog()
+            openLeavePrompt()
         } label: {
             if isLeaving {
                 ButtonStateLabel(title, state: .loading)
@@ -942,39 +948,58 @@ struct ChatProfileScreen: View {
         .accessibilityIdentifier("chat-profile-leave")
     }
 
-    private func leaveDialog() -> DialogItem {
+    /// Opens the leave prompt with the leave's context, read here once. A tap while a prompt is
+    /// open or a leave is running opens nothing.
+    private func openLeavePrompt() {
+        guard dialogItem == nil, !groupLeave.isLeaving else { return }
+        let context = GroupLeave.Context(
+            isJoinedPrivate: audience.isJoinedPrivate,
+            originStack: router.topmostStack
+        )
+        dialogItem = leaveDialog(context)
+    }
+
+    private func leaveDialog(_ context: GroupLeave.Context) -> DialogItem {
         .info(
             title: "Leave \(title)?",
             subtitle: PrivateGroupCopy.leaveSubtitle(isPrivate: isPrivate)
         ) {
-            DialogAction.standard(PrivateGroupCopy.leaveAction(isJoinedPrivate: audience.isJoinedPrivate)) {
-                Task { await leave() }
+            DialogAction.standard(PrivateGroupCopy.leaveAction(isJoinedPrivate: context.isJoinedPrivate)) {
+                startLeave(context)
             }
             DialogAction.cancel()
         }
     }
 
-    /// Leaves, then unwinds to the chat list.
+    /// Leaves, then lands where ``GroupLeave/land(_:router:)`` says.
     ///
-    /// Popping one screen would land on the chat the user just left, which the store still holds —
-    /// so they'd be looking at the gated preview of a group they had chosen to be done with, with
-    /// Join Chat offering to undo it. The chat list is this stack's root, and it no longer lists
-    /// the group, so unwinding there is the same as popping both screens.
-    private func leave() async {
-        isLeaving = true
-        defer { isLeaving = false }
+    /// Popping one screen would land on the chat the user just left, which the store still holds,
+    /// with Join Chat offering to undo it. So a public leave unwinds its stack to the root, and a
+    /// joined private leave goes to the main chat list from any entry.
+    private func startLeave(_ context: GroupLeave.Context) {
+        let groupLeave = groupLeave
+        let router = router
+        let conversationController = conversationController
+        let session = session
+        let conversationID = conversationID
         let memberCount = conversation?.rosterSummary.memberCount ?? 0
-        do {
-            try await conversationController.leave(conversationID: conversationID)
-            Analytics.groupLeft(error: nil, memberCount: memberCount)
-            router.popToRoot()
-        } catch {
-            Analytics.groupLeft(error: error, memberCount: memberCount)
-            session.dialogItem = .error(
-                title: "Something Went Wrong",
-                subtitle: "We were unable to leave this group. Please try again"
-            )
-            ErrorReporting.captureError(error, reason: "Failed to leave group")
+        Task {
+            let outcome = await groupLeave.leave(context, router: router) {
+                try await conversationController.leave(conversationID: conversationID)
+            }
+            switch outcome {
+            case .left:
+                Analytics.groupLeft(error: nil, memberCount: memberCount)
+            case .failed(let error):
+                Analytics.groupLeft(error: error, memberCount: memberCount)
+                session.dialogItem = .error(
+                    title: "Something Went Wrong",
+                    subtitle: "We were unable to leave this group. Please try again"
+                )
+                ErrorReporting.captureError(error, reason: "Failed to leave group")
+            case .ignored:
+                break
+            }
         }
     }
 }

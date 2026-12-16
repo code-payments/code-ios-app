@@ -121,6 +121,8 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private var _deltaGateWaiters: [CheckedContinuation<Void, Never>] = []
     private var _sendHeld = false
     private var _sendGateWaiters: [CheckedContinuation<Void, Never>] = []
+    private var _leaveHeld = false
+    private var _leaveGateWaiters: [CheckedContinuation<Void, Never>] = []
     private var _didEnsure = false
     private var _didClose = false
     private var _streamIsHealthy = true
@@ -436,6 +438,22 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
         }
         for waiter in waiters { waiter.resume() }
     }
+
+    /// Parks every `leaveChat` after it records its call until `releaseLeave()`, so a test can act
+    /// while the leave is provably still in flight.
+    func holdLeave() {
+        lock.withLock { _leaveHeld = true }
+    }
+
+    /// Opens the `leaveChat` gate and leaves it open.
+    func releaseLeave() {
+        let waiters = lock.withLock {
+            _leaveHeld = false
+            defer { _leaveGateWaiters.removeAll() }
+            return _leaveGateWaiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
     var didEnsure: Bool { lock.withLock { _didEnsure } }
     var didClose: Bool { lock.withLock { _didClose } }
     /// What ``isConversationStreamLikelyHealthy()`` answers; healthy unless a test says otherwise.
@@ -555,7 +573,20 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
 
     func leaveChat(owner: KeyPair, conversationID: ConversationID) async throws {
-        lock.withLock { _left.append(conversationID) }
+        let held = lock.withLock {
+            _left.append(conversationID)
+            return _leaveHeld
+        }
+        if held {
+            await withCheckedContinuation { continuation in
+                let parked = lock.withLock { () -> Bool in
+                    guard _leaveHeld else { return false }
+                    _leaveGateWaiters.append(continuation)
+                    return true
+                }
+                if !parked { continuation.resume() }
+            }
+        }
         if let leaveError { throw leaveError }
     }
 
