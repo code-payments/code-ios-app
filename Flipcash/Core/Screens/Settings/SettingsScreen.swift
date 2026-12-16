@@ -26,6 +26,7 @@ struct SettingsScreen: View {
 
     @State private var dialogItem: DialogItem?
     @State private var isShowingAppearance = false
+    @State private var exit = SettingsAccountExit()
     /// The version card's beta-access easter egg — the tap count and the line
     /// it shows for the last few taps.
     @State private var versionUnlock = VersionTapUnlock()
@@ -90,14 +91,8 @@ struct SettingsScreen: View {
             SettingsSectionHeader("Security")
 
             SettingsRow(icon: .key1, title: "Access Key", insets: insets) {
-                dialogItem = .alert(
-                    title: "View Your Access Key?",
-                    subtitle: "Your Access Key will grant access to your Flipcash account. Keep it private and safe"
-                ) {
-                    DialogAction.destructive("View Access Key") {
-                        router.push(.accessKey)
-                    }
-                    DialogAction.cancel()
+                dialogItem = SettingsConfirmationTray.viewAccessKey {
+                    router.push(.accessKey)
                 }
             }
             .lastInSection()
@@ -191,27 +186,11 @@ struct SettingsScreen: View {
             }
 
             SettingsRow(icon: .arrowBoxLeft, title: "Log Out", insets: insets) {
-                dialogItem = .alert(
-                    title: "Are You Sure You Want To Log Out?",
-                    subtitle: "You can get into this account using your Access Key"
-                ) {
-                    DialogAction.destructive("Log Out") {
-                        logout()
-                    }
-                    DialogAction.cancel()
-                }
+                dialogItem = SettingsConfirmationTray.logOut { leave(.logOut) }
             }
             .actsInPlace()
             SettingsRow(icon: .trashCan, title: "Delete Account", insets: insets) {
-                dialogItem = .alert(
-                    title: "Permanently Delete Account?",
-                    subtitle: "This will permanently delete your Flipcash account"
-                ) {
-                    DialogAction.destructive("Permanently Delete Account") {
-                        deleteAccount()
-                    }
-                    DialogAction.cancel()
-                }
+                dialogItem = SettingsConfirmationTray.deleteAccount { leave(.deleteAccount) }
             }
             .actsInPlace()
             .destructive()
@@ -255,24 +234,11 @@ struct SettingsScreen: View {
 
     // MARK: - Actions -
 
-    private func deleteAccount() {
-        Task {
-            router.dismissSheet()
-            try await Task.delay(milliseconds: 250)
-            // No server-side account deletion exists; logout only tears down
-            // locally. Wipe the server's stored contact set first so it isn't
-            // retained after the account is "deleted". Best-effort — must run
-            // before logout while the session can still authenticate the call.
-            await contactSyncController.clearServerContactSetForAccountDeletion()
-            sessionAuthenticator.logout()
-        }
-    }
-
-    private func logout() {
-        Task {
-            router.dismissSheet()
-            try await Task.delay(milliseconds: 250)
-            sessionAuthenticator.logout()
-        }
+    private func leave(_ kind: SettingsAccountExit.Kind) {
+        exit.run(kind, effects: .live(
+            router: router,
+            contactSyncController: contactSyncController,
+            sessionAuthenticator: sessionAuthenticator
+        ))
     }
 }
