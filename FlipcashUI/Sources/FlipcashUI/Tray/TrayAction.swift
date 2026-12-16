@@ -173,7 +173,7 @@ private struct TrayActionButton: View {
         Button(action: tap) {
             label
         }
-        .buttonStyle(TrayButtonStyle(role: action.role, isWashed: isWashed))
+        .buttonStyle(TrayButtonStyle(role: action.role, isWashed: isWashed, edge: edge))
         .environment(\.colorScheme, scheme)
         .disabled(!action.isInteractive)
         .modifier(SwipeShake(phase: shakePhase, distance: SwipeMetrics.shakeDistance, count: SwipeMetrics.shakeCount))
@@ -186,6 +186,10 @@ private struct TrayActionButton: View {
         case .primary: primaryColorScheme ?? colorScheme
         case .secondary, .destructive, .swipe: colorScheme
         }
+    }
+
+    private var edge: ColorScheme? {
+        TrayButtonStyle.edge(for: action.role, primary: primaryColorScheme, tray: colorScheme)
     }
 
     private func tap() {
@@ -331,12 +335,23 @@ private struct TrayActionLayout: Layout {
 }
 
 /// The tray's capsule: the action fill and label for the primary, solid red with a white label for
-/// the destructive, and the control fill for the secondary.
+/// the destructive, and the control fill for the secondary, with an optional separator edge.
 struct TrayButtonStyle: ButtonStyle {
 
     let role: TrayAction.Role
     /// Whether the capsule shows the red wash of a failure.
     var isWashed = false
+    /// The appearance the capsule's separator edge resolves in; nil draws no edge.
+    var edge: ColorScheme? = nil
+
+    /// The appearance a capsule's edge resolves in: the tray's own, for a primary drawn in the other
+    /// appearance, so a white capsule keeps an edge on a light tray; nil, drawing none, otherwise.
+    nonisolated static func edge(for role: TrayAction.Role, primary: ColorScheme?, tray: ColorScheme) -> ColorScheme? {
+        switch role {
+        case .primary: primary.flatMap { $0 == tray ? nil : tray }
+        case .secondary, .destructive, .swipe: nil
+        }
+    }
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -356,6 +371,11 @@ struct TrayButtonStyle: ButtonStyle {
                 ZStack {
                     Capsule().fill(fill)
                     Capsule().fill(Color.bannerError.opacity(isWashed ? SwipeMetrics.failureTint : 0))
+                    if let edge {
+                        Capsule()
+                            .strokeBorder(Color.rowSeparator, lineWidth: 1)
+                            .environment(\.colorScheme, edge)
+                    }
                 }
             }
             .contentShape(Capsule())
