@@ -195,6 +195,10 @@ struct YouScreen: View {
             if display.showsBadge {
                 Button(action: openPhotoPicker) {
                     ProfilePhotoBadge(style: .you)
+                        // A 44pt target around the 36pt badge; the padding pulls the layout back.
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                        .padding(-4)
                 }
                 .buttonStyle(.plain)
                 .offset(x: Self.badgeOverhang, y: Self.badgeOverhang)
