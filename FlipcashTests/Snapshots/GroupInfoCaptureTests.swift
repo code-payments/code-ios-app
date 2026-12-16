@@ -73,6 +73,15 @@ struct GroupInfoCaptureTests {
         try await GroupInfoCapture.hold("host-light", viewer: .host, style: .light)
     }
 
+    @Test("Joined private group, host, the mute stepping through its states on each `.next` marker")
+    func hostMuteCycle() async throws {
+        try await GroupInfoCapture.hold(
+            "host-mute-cycle",
+            viewer: .host,
+            muteCycle: [.until(GroupInfoCapture.muteDeadline), .forever, nil]
+        )
+    }
+
     @Test("Private group, outsider")
     func outsider() async throws {
         try await GroupInfoCapture.hold("outsider", viewer: .outsider)
@@ -136,7 +145,8 @@ enum GroupInfoCapture {
         canInvite: Bool = true,
         extraMembers: Int = 0,
         unlistedMembers: Int = 0,
-        style: UIUserInterfaceStyle = .dark
+        style: UIUserInterfaceStyle = .dark,
+        muteCycle: [ConversationMuteState?] = []
     ) async throws {
         let directory = try #require(directory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -224,9 +234,34 @@ enum GroupInfoCapture {
         """
         try Data(state.utf8).write(to: directory.appendingPathComponent("\(name).ready"))
 
+        // Each `<name>.next` seats the cycle's next mute locally, as a streamed viewer state would,
+        // so the button's transitions can be recorded with no server.
+        let next = directory.appendingPathComponent("\(name).next")
+        try? FileManager.default.removeItem(at: next)
+        var cycle = muteCycle.makeIterator()
+        var version: UInt64 = 1
         let end = ContinuousClock.now + timeout
         while !FileManager.default.fileExists(atPath: done.path), ContinuousClock.now < end {
-            try await Task.sleep(for: .milliseconds(250))
+            if FileManager.default.fileExists(atPath: next.path) {
+                try? FileManager.default.removeItem(at: next)
+                if let mute = cycle.next() {
+                    version += 1
+                    let current = try #require(controller.conversation(withID: groupID)?.viewerState)
+                    let viewerState = ConversationViewerState(
+                        mute: mute,
+                        canEdit: current.canEdit,
+                        version: version,
+                        silence: current.silence,
+                        canSilence: current.canSilence,
+                        canBan: current.canBan,
+                        canInvite: current.canInvite,
+                        canPin: current.canPin,
+                        archive: current.archive
+                    )
+                    controller.store.applyViewerStateChanged(viewerState, in: groupID)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(50))
         }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent("\(name).ready"))
     }
