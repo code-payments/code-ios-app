@@ -144,6 +144,9 @@ struct GroupInfoJoinedPrivatePage: View {
                         }
                         .font(.appTextSmall)
                         .foregroundStyle(Color.textSecondary)
+                        // A full-size target, grown up and left so the count stays on the title's baseline.
+                        .frame(minWidth: Metrics.minTapTarget, minHeight: Metrics.minTapTarget, alignment: .bottomTrailing)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, ListRowMetrics.margin)
@@ -294,6 +297,8 @@ struct GroupInfoJoinedPrivatePage: View {
         static let actionsToSection: CGFloat = 26
         /// The drawn row: 20 above and below a 21pt line, a point taller than `ListRow`'s own.
         static let rowHeight: CGFloat = 61
+        /// The smallest tappable size for the Members count.
+        static let minTapTarget: CGFloat = 44
         /// Space between the last member and Leave Group.
         static let leaveGap: CGFloat = 20
     }
