@@ -348,7 +348,7 @@ struct ChatProfileScreen: View {
                     }
 
                     if endsWithLeaveButton {
-                        // Holds Leave Chat at the bottom of the screen when the content is short.
+                        // Holds the leave button at the bottom of the screen when the content is short.
                         Spacer(minLength: 24)
                         leaveButton
                             .padding(.horizontal, ProfileHeaderMetrics.inset)
@@ -364,7 +364,7 @@ struct ChatProfileScreen: View {
             .ignoresSafeArea(edges: .top)
             // The blur only belongs once the banner has scrolled up under the bar.
             .hidesTopScrollEdge(untilOffset: ProfileCoverBanner<EmptyView>.height / 2)
-            // Leave Chat ends the scroll under the empty bar, so the edge blur lifts at the end.
+            // The leave button ends the scroll under the empty bar, so the edge blur lifts at the end.
             .hidesBottomScrollEdge(origin == .chat && !scrollFit.fadesBottom)
             .profileCoverBar(hasPhoto: conversation?.coverPicture != nil)
         }
@@ -667,7 +667,7 @@ struct ChatProfileScreen: View {
         return holding(held, mint: mint)
     }
 
-    /// Whether Leave Chat ends the scroll content: whenever the viewer is a member.
+    /// Whether the leave button ends the scroll content: whenever the viewer is a member.
     private var endsWithLeaveButton: Bool {
         isMember
     }
@@ -962,7 +962,7 @@ struct ChatProfileScreen: View {
     private func leaveDialog(_ context: GroupLeave.Context) -> DialogItem {
         .info(
             title: "Leave \(title)?",
-            subtitle: PrivateGroupCopy.leaveSubtitle(isPrivate: isPrivate)
+            subtitle: PrivateGroupCopy.leaveSubtitle(isPrivate: context.isJoinedPrivate)
         ) {
             DialogAction.standard(PrivateGroupCopy.leaveAction(isJoinedPrivate: context.isJoinedPrivate)) {
                 startLeave(context)
