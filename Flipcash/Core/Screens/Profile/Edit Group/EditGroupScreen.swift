@@ -167,7 +167,7 @@ struct EditGroupScreen: View {
                 )
                 .overlay(alignment: .bottomTrailing) { cameraBadge }
 
-                Text("Change photo")
+                Text("Change Photo")
                     .font(.appTextSmall)
                     .foregroundStyle(Color.textSecondary)
             }
