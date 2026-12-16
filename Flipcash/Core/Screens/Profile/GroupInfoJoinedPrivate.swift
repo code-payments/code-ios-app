@@ -35,6 +35,8 @@ struct GroupInfoJoinedPrivatePage: View {
         let invite: () -> Void
         /// Opens a member's sheet, or the viewer's own profile.
         let openMember: (GroupPortrait) -> Void
+        /// Opens the full Members screen.
+        let openRoster: () -> Void
         /// Opens the leave tray.
         let leave: () -> Void
     }
@@ -85,7 +87,7 @@ struct GroupInfoJoinedPrivatePage: View {
             header
                 .plainListRow()
 
-            ListSectionTitle("Members")
+            membersTitle
                 .plainListRow()
 
             // Every member may bring people in; what the sheet offers follows their permission.
@@ -115,6 +117,38 @@ struct GroupInfoJoinedPrivatePage: View {
         .environment(\.defaultMinListRowHeight, 0)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+    }
+
+    /// The server's member count while the list shows fewer people than it, else nil.
+    nonisolated static func unlistedRosterCount(serverCount: UInt64?, listed: Int) -> UInt64? {
+        guard let serverCount, serverCount > UInt64(max(listed, 0)) else { return nil }
+        return serverCount
+    }
+
+    /// "Members", with an entry to the full screen while some members aren't rows yet.
+    private var membersTitle: some View {
+        ListSectionTitle("Members")
+            .overlay(alignment: .bottomTrailing) {
+                if let count = Self.unlistedRosterCount(
+                    serverCount: conversation?.rosterSummary.memberCount,
+                    listed: portraits.count
+                ) {
+                    Button(action: actions.openRoster) {
+                        HStack(spacing: 4) {
+                            Text("\(count)")
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .font(.appTextSmall)
+                        .foregroundStyle(Color.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, ListRowMetrics.margin)
+                    .padding(.bottom, ListRowMetrics.sectionBottom)
+                    .accessibilityLabel("See all \(count) members")
+                    .accessibilityIdentifier("group-profile-members-count")
+                }
+            }
     }
 
     // MARK: - Header -

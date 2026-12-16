@@ -43,6 +43,11 @@ struct GroupInfoCaptureTests {
         try await GroupInfoCapture.hold("member-no-invite", viewer: .member, canInvite: false)
     }
 
+    @Test("Joined private group, member, the server counting more members than are known")
+    func memberPartialRoster() async throws {
+        try await GroupInfoCapture.hold("member-partial", viewer: .member, unlistedMembers: 4)
+    }
+
     @Test("Joined private group, member, light mode")
     func memberLight() async throws {
         try await GroupInfoCapture.hold("member-light", viewer: .member, style: .light)
@@ -130,6 +135,7 @@ enum GroupInfoCapture {
         isPrivate: Bool = true,
         canInvite: Bool = true,
         extraMembers: Int = 0,
+        unlistedMembers: Int = 0,
         style: UIUserInterfaceStyle = .dark
     ) async throws {
         let directory = try #require(directory)
@@ -156,7 +162,7 @@ enum GroupInfoCapture {
                 lastActivity: Date(timeIntervalSince1970: 1_800_000_000),
                 type: .group,
                 title: "Red Envelope Bot",
-                rosterSummary: ConversationRosterSummary(memberCount: UInt64(everyone.count), version: 1),
+                rosterSummary: ConversationRosterSummary(memberCount: UInt64(everyone.count + unlistedMembers), version: 1),
                 viewerState: ConversationViewerState(
                     mute: mute,
                     canEdit: viewer == .host,
