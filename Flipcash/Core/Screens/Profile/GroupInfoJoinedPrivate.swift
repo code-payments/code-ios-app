@@ -31,7 +31,7 @@ struct GroupInfoJoinedPrivatePage: View {
         let mute: () -> Void
         /// Opens the group editor.
         let edit: () -> Void
-        /// Opens the Invite People sheet.
+        /// Opens the invite sheet, or the plain share sheet when the viewer may not invite.
         let invite: () -> Void
         /// Opens a member's sheet, or the viewer's own profile.
         let openMember: (GroupPortrait) -> Void
@@ -88,16 +88,15 @@ struct GroupInfoJoinedPrivatePage: View {
             ListSectionTitle("Members")
                 .plainListRow()
 
-            if conversation?.canInvite == true {
-                ListRow("Invite People", action: actions.invite) {
-                    InvitePeopleGlyph()
-                } trailing: {
-                    EmptyView()
-                }
-                .accessibilityIdentifier("chat-profile-invite")
-                .rowPressHighlight(.listRow(resting: .backgroundMain))
-                .plainListRow()
+            // Every member may bring people in; what the sheet offers follows their permission.
+            ListRow("Invite People", action: actions.invite) {
+                InvitePeopleGlyph()
+            } trailing: {
+                EmptyView()
             }
+            .accessibilityIdentifier("chat-profile-invite")
+            .rowPressHighlight(.listRow(resting: .backgroundMain))
+            .plainListRow()
 
             ForEach(Array(portraits.enumerated()), id: \.element.userID) { index, portrait in
                 memberRow(portrait, showsDivider: index < portraits.count - 1)
@@ -163,6 +162,7 @@ struct GroupInfoJoinedPrivatePage: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, topInset)
+        .padding(.bottom, Metrics.actionsToSection)
         .animation(.spring(duration: 0.3, bounce: 0), value: viewerState != nil)
     }
 
@@ -253,6 +253,8 @@ struct GroupInfoJoinedPrivatePage: View {
         static let avatarToTitle: CGFloat = 14
         static let titleToCount: CGFloat = 4
         static let countToActions: CGFloat = 36
+        /// Space between the actions and the Members title's own top padding.
+        static let actionsToSection: CGFloat = 24
         /// Space between the last member and Leave Group.
         static let leaveGap: CGFloat = 20
     }

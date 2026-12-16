@@ -320,7 +320,7 @@ struct ChatProfileScreen: View {
     /// Where the joined private page's header sits against the bars (node 15575:895).
     private enum JoinedPrivateMetrics {
         /// How far the avatar's top rises above the bottom of the top safe area, into the bar.
-        static let avatarUnderBar: CGFloat = 49
+        static let avatarUnderBar: CGFloat = 59
         /// How far the list scrolls before the top edge blurs.
         static let edgeOffset: CGFloat = 8
     }

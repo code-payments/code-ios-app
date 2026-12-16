@@ -38,6 +38,21 @@ struct GroupInfoCaptureTests {
         try await GroupInfoCapture.hold("member", viewer: .member)
     }
 
+    @Test("Joined private group, member without invite permission")
+    func memberNoInvite() async throws {
+        try await GroupInfoCapture.hold("member-no-invite", viewer: .member, canInvite: false)
+    }
+
+    @Test("Joined private group, member, light mode")
+    func memberLight() async throws {
+        try await GroupInfoCapture.hold("member-light", viewer: .member, style: .light)
+    }
+
+    @Test("Joined private group, host, a roster longer than the screen")
+    func hostLong() async throws {
+        try await GroupInfoCapture.hold("host-long", viewer: .host, extraMembers: 12)
+    }
+
     @Test("Joined private group, host, muted until a time")
     func hostMuted() async throws {
         try await GroupInfoCapture.hold("host-muted", viewer: .host, mute: .until(GroupInfoCapture.muteDeadline))
@@ -90,7 +105,10 @@ enum GroupInfoCapture {
         return today > .now ? today : calendar.date(byAdding: .day, value: 1, to: today) ?? today
     }
 
-    private static let timeout: Duration = .seconds(600)
+    /// How long a scene waits for its `.done` marker: `GROUP_INFO_CAPTURE_HOLD` seconds, or ten minutes.
+    private static var timeout: Duration {
+        .seconds(ProcessInfo.processInfo.environment["GROUP_INFO_CAPTURE_HOLD"].flatMap(Int.init) ?? 600)
+    }
 
     static let groupID = ConversationID(data: Data(repeating: 0x47, count: 32))
     static let ted = UUID(uuidString: "00000000-0000-4000-8000-00000000000A")!
@@ -110,6 +128,8 @@ enum GroupInfoCapture {
         viewer: Viewer,
         mute: ConversationMuteState? = nil,
         isPrivate: Bool = true,
+        canInvite: Bool = true,
+        extraMembers: Int = 0,
         style: UIUserInterfaceStyle = .dark
     ) async throws {
         let directory = try #require(directory)
@@ -123,22 +143,26 @@ enum GroupInfoCapture {
         case .outsider: stranger
         }
         let isMember = viewer != .outsider
+        let extras: [(UUID, String)] = (0..<extraMembers).map { index in
+            (UUID(uuidString: String(format: "00000000-0000-4000-8000-0000000001%02X", index))!, "Guest \(index + 1)")
+        }
+        let everyone = people + extras
 
         let container = try SessionContainer.makeTest(holdings: [], userID: selfID) { database in
             let conversation = Conversation(
                 id: groupID,
-                members: people.map { ConversationMember(userID: $0.0, displayName: $0.1) },
+                members: everyone.map { ConversationMember(userID: $0.0, displayName: $0.1) },
                 lastMessage: nil,
                 lastActivity: Date(timeIntervalSince1970: 1_800_000_000),
                 type: .group,
                 title: "Red Envelope Bot",
-                rosterSummary: ConversationRosterSummary(memberCount: 5, version: 1),
+                rosterSummary: ConversationRosterSummary(memberCount: UInt64(everyone.count), version: 1),
                 viewerState: ConversationViewerState(
                     mute: mute,
                     canEdit: viewer == .host,
                     canSilence: viewer == .host,
                     canBan: viewer == .host,
-                    canInvite: isMember
+                    canInvite: isMember && canInvite
                 ),
                 creator: ted,
                 useE2Ee: isPrivate,
@@ -147,7 +171,7 @@ enum GroupInfoCapture {
             _ = try database.upsertConversation(conversation)
             try database.setGroupMembership(isMember, for: groupID)
             // Newest first is the order the known-members fallback lists senders in.
-            let senders = [red, chip, brandon, neil]
+            let senders = [red, chip, brandon, neil] + extras.map(\.0)
             try database.upsertConversationMessages(
                 senders.enumerated().map { index, sender in
                     ConversationMessage(
