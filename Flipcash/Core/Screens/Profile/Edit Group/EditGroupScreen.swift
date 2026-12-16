@@ -30,6 +30,8 @@ struct EditGroupScreen: View {
     private static let avatarSize: CGFloat = 68
     /// The Group Info page's own avatar size, so the joined private editor shows the same photo.
     private static let joinedAvatarSize: CGFloat = 88
+    /// Frame 1.11's horizontal inset for the joined private editor.
+    private static let joinedInset: CGFloat = 20
     private static let cardSpacing: CGFloat = 12
 
     private var conversation: Conversation? {
@@ -57,8 +59,8 @@ struct EditGroupScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if isJoinedPrivate {
                         centeredPhoto
-                        nameCard
-                            .padding(.top, 32)
+                        nameRow
+                            .padding(.top, 48)
                     } else {
                         cover
                         photo
@@ -70,8 +72,10 @@ struct EditGroupScreen: View {
                         }
                     }
                 }
-                .padding(.horizontal, ProfileHeaderMetrics.inset)
-                .padding(.vertical, 24)
+                .padding(.horizontal, isJoinedPrivate ? Self.joinedInset : ProfileHeaderMetrics.inset)
+                // Frame 1.11 puts the joined editor's photo 24pt under the navigation bar.
+                .padding(.top, isJoinedPrivate ? 15 : 24)
+                .padding(.bottom, 24)
             }
         }
         .navigationTitle("Edit Group")
@@ -152,12 +156,12 @@ struct EditGroupScreen: View {
         .padding(.leading, 16)
     }
 
-    /// The joined private editor's photo: centered, with the camera badge and a caption beneath.
+    /// The joined private editor's photo: centered, with Change Photo beneath it and no badge.
     private var centeredPhoto: some View {
         Button {
             router.push(.editGroupPicture(conversationID))
         } label: {
-            VStack(spacing: Self.cardSpacing) {
+            VStack(spacing: 18) {
                 ContactAvatarView(
                     id: conversationID.description,
                     displayName: conversation?.title ?? "",
@@ -165,11 +169,10 @@ struct EditGroupScreen: View {
                     blurhash: conversation?.picture?.thumbnailBlurhash,
                     size: Self.joinedAvatarSize
                 )
-                .overlay(alignment: .bottomTrailing) { cameraBadge }
 
                 Text("Change Photo")
-                    .font(.appTextSmall)
-                    .foregroundStyle(Color.textSecondary)
+                    .font(.appTextMessage)
+                    .foregroundStyle(Color.textMain)
             }
             .contentShape(Rectangle())
         }
@@ -208,6 +211,38 @@ struct EditGroupScreen: View {
         FieldCard(title: "Group name", value: nonEmpty(conversation?.title), placeholder: "Add a name") {
             router.push(.editGroupName(conversationID))
         }
+        .accessibilityIdentifier("edit-group-name")
+    }
+
+    /// The joined private editor's name: a flat Name label over an unboxed 61pt value row, as in
+    /// frame 1.11.
+    private var nameRow: some View {
+        Button {
+            router.push(.editGroupName(conversationID))
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Name")
+                    .font(.default(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.textSecondary)
+
+                HStack(spacing: 12) {
+                    Text(nonEmpty(conversation?.title) ?? "Add a name")
+                        .font(.appTextMessage)
+                        .foregroundStyle(nonEmpty(conversation?.title) == nil ? Color.textSecondary : Color.textMain)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image(systemName: "chevron.right")
+                        .font(.default(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.textSecondary.opacity(0.6))
+                        .frame(width: 16, height: 16)
+                }
+                .frame(minHeight: 61)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("edit-group-name")
     }
 
