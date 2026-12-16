@@ -81,12 +81,19 @@ struct GroupInfoActionButton: View {
                     .frame(width: Metrics.iconSize, height: Metrics.iconSize)
                     .frame(width: Metrics.capsuleWidth, height: Metrics.capsuleHeight)
                     .modifier(ActionGlass(isTinted: isTinted))
-                Text(title)
-                    .font(.default(size: 14, weight: .medium))
-                    .lineLimit(1)
-                    // A deadline label is wider than the column; it overhangs rather than pushing
-                    // the next button along.
-                    .fixedSize()
+                ZStack {
+                    Text(title)
+                        .font(.default(size: 14, weight: .medium))
+                        .lineLimit(1)
+                        // A deadline label is wider than the column; it overhangs rather than
+                        // pushing the next button along.
+                        .fixedSize()
+                        // A new title is a new view, so it fades in over the old one where it
+                        // stands instead of the one label sliding between two widths.
+                        .id(title)
+                        .transition(.opacity)
+                }
+                .frame(width: Metrics.columnWidth)
             }
             .foregroundStyle(isTinted ? Color.warning : Color.textMain)
             .frame(width: Metrics.columnWidth)
@@ -105,6 +112,8 @@ struct GroupInfoActionButton: View {
         static let capsuleHeight: CGFloat = 56
         static let iconSize: CGFloat = 24
         static let labelGap: CGFloat = 8
+        /// How long a changed label takes to fade over the old one.
+        static let labelFade: TimeInterval = 0.25
     }
 }
 
@@ -162,7 +171,8 @@ struct GroupInfoMuteButton: View {
             action: tap
         )
         .disabled(isUnmuting)
-        .animation(.spring(duration: 0.3, bounce: 0.2), value: state)
+        // Opacity alone, with no bounce: nothing moves, so the same fade serves Reduce Motion.
+        .animation(.spring(duration: GroupInfoActionButton.Metrics.labelFade, bounce: 0), value: state)
         .accessibilityLabel(state.accessibilityLabel)
         .accessibilityHint(state.accessibilityHint ?? "")
         .accessibilityAddTraits(state.isMuted ? .isSelected : [])
