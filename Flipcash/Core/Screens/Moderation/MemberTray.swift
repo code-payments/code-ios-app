@@ -123,8 +123,9 @@ extension MemberTrayContent {
 
 /// What the member tray hands back to run once it has gone.
 enum MemberTrayFollowUp: Equatable {
-    /// Opens or starts the DM, as the full profile's pinned button does for `action`.
-    case message(ProfilePinnedAction, SendTarget)
+    /// Opens or starts the DM, as the full profile's pinned button does for `action`, carrying the
+    /// member's own chat fee (nil when they set none) so the price is worked out again at dismissal.
+    case message(ProfilePinnedAction, SendTarget, recipientFee: FiatAmount?)
     case report
     case restrict(ModerationTarget)
     case remove(ModerationTarget)
@@ -141,24 +142,27 @@ enum MemberTrayStep: Equatable {
     case remove(ModerationTarget)
 
     /// The step for `pick` on `userID`, given whether they are blocked now, the DM held with them
-    /// now, whether a paid start with them is still waiting on its DM, and the ⋯ rows the grants,
-    /// roster and restrictions allow now.
+    /// now, whether a paid start with them is still waiting on its DM, the chat fee priced now, and
+    /// the ⋯ rows the grants, roster and restrictions allow now.
     static func resolve(
         _ pick: MemberTrayFollowUp,
         userID: UserID,
         isBlocked: Bool,
         dmID: ConversationID?,
         isAwaitingPayment: Bool,
+        fee: FiatAmount?,
         menu: MemberTrayContent
     ) -> MemberTrayStep {
         switch pick {
-        case .message(let pinned, let sendTarget):
+        case .message(let pinned, let sendTarget, _):
             // A block never opens or starts the chat; a DM held now opens free, whatever was drawn.
             guard !isBlocked else { return .nothing }
             if let dmID { return .openChat(dmID) }
             guard !isAwaitingPayment else { return .nothing }
             switch pinned {
-            case .startChatting(let fee):
+            case .startChatting:
+                // Priced again now; a fee that can't be worked out runs nothing, never an amount entry.
+                guard let fee else { return .nothing }
                 return .startChatting(sendTarget, fee)
             case .openChat, .startChattingUnpriced, .none, .unblock:
                 return .nothing
@@ -170,6 +174,13 @@ enum MemberTrayStep: Equatable {
         case .remove(let target):
             return menu.allows(.remove) ? .remove(target) : .nothing
         }
+    }
+
+    /// The member's own chat fee to price a dismissal with: the cached profile's when it carries
+    /// one, otherwise `captured`, the fee the tray's full profile read saw.
+    static func recipientFee(cached: Profile?, captured: FiatAmount?) -> FiatAmount? {
+        // A cached row from GetProfiles never carries the fee, so its nil can't mean "none set".
+        cached?.minDmChatInitFee ?? captured
     }
 }
 
@@ -350,7 +361,7 @@ struct MemberTray: View {
         case .enabled, .disabled:
             TrayAction("Message", isEnabled: content.message == .enabled) {
                 guard let pinned else { return }
-                close(with: .message(pinned, sendTarget))
+                close(with: .message(pinned, sendTarget, recipientFee: profile?.minDmChatInitFee))
             }
         case .hidden:
             nil
@@ -519,8 +530,26 @@ private struct MemberTrayPresenter: ViewModifier {
             }
     }
 
-    /// Runs the tray's pick against the block, DM, payment wait and ⋯ rows held now, not those the
-    /// tray drew.
+    /// The chat fee for a Message pick, priced now from the member's latest known fee and the
+    /// viewer's current currency, rates and presets, or nil when it can't be worked out.
+    private func liveFee(for action: MemberTrayFollowUp, userID: UserID) -> FiatAmount? {
+        switch action {
+        case .message(_, _, let captured):
+            let session = sessionContainer.session
+            let currency = ratesController.balanceCurrency
+            return StartChattingFee.amount(
+                recipientFee: MemberTrayStep.recipientFee(cached: session.cachedUserProfile(for: userID), captured: captured),
+                presets: session.userFlags?.tipPresets(for: currency),
+                currency: currency,
+                rates: ratesController.cachedRates
+            )
+        case .report, .restrict, .remove:
+            return nil
+        }
+    }
+
+    /// Runs the tray's pick against the block, DM, payment wait, fee and ⋯ rows held now, not
+    /// those the tray drew.
     private func runPending() {
         guard let (trayTarget, action) = pending else { return }
         pending = nil
@@ -539,6 +568,7 @@ private struct MemberTrayPresenter: ViewModifier {
             isBlocked: blocklistController.isBlocked(userID),
             dmID: conversationController.tipDMID(withUserID: userID),
             isAwaitingPayment: paidChat.isPending(for: userID),
+            fee: liveFee(for: action, userID: userID),
             menu: menu
         )
         switch step {

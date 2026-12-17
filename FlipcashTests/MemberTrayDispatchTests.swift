@@ -38,6 +38,7 @@ struct MemberTrayDispatchTests {
         isBlocked: Bool = false,
         dmID: ConversationID? = nil,
         isAwaitingPayment: Bool = false,
+        fee liveFee: FiatAmount?? = .none,
         menu: MemberTrayContent? = nil
     ) -> MemberTrayStep {
         MemberTrayStep.resolve(
@@ -46,6 +47,7 @@ struct MemberTrayDispatchTests {
             isBlocked: isBlocked,
             dmID: dmID,
             isAwaitingPayment: isAwaitingPayment,
+            fee: liveFee ?? fee,
             menu: menu ?? regularMenu
         )
     }
@@ -54,12 +56,39 @@ struct MemberTrayDispatchTests {
 
     @Test("A priced start opens the confirmation with the member's fee")
     func priced_startsChatting() {
-        #expect(step(.message(.startChatting(fee), sendTarget)) == .startChatting(sendTarget, fee))
+        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee)) == .startChatting(sendTarget, fee))
     }
 
     @Test("A DM that arrived between the tap and the dismissal opens free, with no payment")
     func dmArrivedAfterTap_opensFree() {
-        #expect(step(.message(.startChatting(fee), sendTarget), dmID: dmID) == .openChat(dmID))
+        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), dmID: dmID) == .openChat(dmID))
+        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), dmID: dmID, fee: .some(nil)) == .openChat(dmID))
+    }
+
+    @Test("A fee that changed between the tap and the dismissal prices the chat at the new amount")
+    func feeChangedAfterTap_usesLiveFee() {
+        let raised = FiatAmount(value: 8, currency: .usd)
+        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), fee: raised) == .startChatting(sendTarget, raised))
+    }
+
+    @Test("A cached profile carrying a fee prices the dismissal over the fee the tray saw")
+    func cachedFee_wins() {
+        let raised = FiatAmount(value: 8, currency: .usd)
+        let cached = Profile(displayName: "Verify B", phone: Optional<Phone>.none, email: nil, minDmChatInitFee: raised)
+        #expect(MemberTrayStep.recipientFee(cached: cached, captured: fee) == raised)
+    }
+
+    @Test("A cached row with no fee, or no cached profile, keeps the fee the tray's full read saw")
+    func cachedRowWithoutFee_keepsCaptured() {
+        let row = Profile(displayName: "Verify B", phone: Optional<Phone>.none, email: nil)
+        #expect(MemberTrayStep.recipientFee(cached: row, captured: fee) == fee)
+        #expect(MemberTrayStep.recipientFee(cached: nil, captured: fee) == fee)
+        #expect(MemberTrayStep.recipientFee(cached: nil, captured: nil) == nil)
+    }
+
+    @Test("A fee that can't be worked out at dismissal runs nothing, with no amount entry")
+    func feeMissingAtDismissal_nothing() {
+        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), fee: .some(nil)) == .nothing)
     }
 
     @Test("A block between the tap and the dismissal runs nothing and never unblocks", arguments: [
@@ -67,13 +96,13 @@ struct MemberTrayDispatchTests {
         .openChat(.test(7)),
     ])
     func blockedAfterTap_nothing(_ pinned: Flipcash.ProfilePinnedAction) {
-        #expect(step(.message(pinned, sendTarget), isBlocked: true, dmID: dmID) == .nothing)
-        #expect(step(.message(pinned, sendTarget), isBlocked: true) == .nothing)
+        #expect(step(.message(pinned, sendTarget, recipientFee: fee), isBlocked: true, dmID: dmID) == .nothing)
+        #expect(step(.message(pinned, sendTarget, recipientFee: fee), isBlocked: true) == .nothing)
     }
 
     @Test("An unpriced pick never opens the amount screen")
     func unpriced_nothing() {
-        #expect(step(.message(.startChattingUnpriced, sendTarget)) == .nothing)
+        #expect(step(.message(.startChattingUnpriced, sendTarget, recipientFee: fee)) == .nothing)
     }
 
     @Test("A fee that arrives after a disabled Message prices the chat at dismissal")
@@ -81,17 +110,17 @@ struct MemberTrayDispatchTests {
         let options = MemberModerationOptions.resolve(canSilence: false, canBan: false, isCreator: false, isSelf: false, isRestricted: false)
         #expect(MemberTrayContent.resolve(pinned: .startChattingUnpriced, options: options, membership: .confirmed).message == .disabled)
         #expect(MemberTrayContent.resolve(pinned: .startChatting(fee), options: options, membership: .confirmed).message == .enabled)
-        #expect(step(.message(.startChatting(fee), sendTarget)) == .startChatting(sendTarget, fee))
+        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee)) == .startChatting(sendTarget, fee))
     }
 
     @Test("A repeat start while the last payment to the member waits on its DM runs nothing")
     func repeatWhileAwaiting_nothing() {
-        #expect(step(.message(.startChatting(fee), sendTarget), isAwaitingPayment: true) == .nothing)
+        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), isAwaitingPayment: true) == .nothing)
     }
 
     @Test("A DM that went away between the tap and the dismissal runs nothing")
     func dmGoneAfterTap_nothing() {
-        #expect(step(.message(.openChat(dmID), sendTarget)) == .nothing)
+        #expect(step(.message(.openChat(dmID), sendTarget, recipientFee: fee)) == .nothing)
     }
 
     // MARK: - ⋯ rows, rechecked at selection and dismissal
