@@ -235,6 +235,38 @@ struct MemberTrayDispatchTests {
         #expect(picks.take() == nil, "A pick with no tray held was queued for the next dismissal")
     }
 
+    // MARK: - A tray opened from a DM mention
+
+    @Test("Report from a DM's tray files a report on the tapped person alone")
+    func dm_report_userOnly() {
+        #expect(step(.report, menu: .directMessage) == .report(member))
+    }
+
+    @Test("A DM's tray runs no host action, even one handed back for a group")
+    func dm_hostActions_dropped() {
+        #expect(step(.restrict(moderationTarget), menu: .directMessage) == .nothing)
+        #expect(step(.lift(moderationTarget), menu: .directMessage) == .nothing)
+        #expect(step(.remove(moderationTarget), menu: .directMessage) == .nothing)
+    }
+
+    @Test("Message from a DM's tray whose capsule now reads View Profile opens nothing at dismissal")
+    func dm_message_nowViewProfile_nothing() {
+        let live = MemberTrayCapsule.resolveInDM(block: .blocked, dmID: dmID, currentDMID: .test(9), isCounterpart: false)
+        #expect(step(.message(recipientName: "Verify B"), capsule: live, menu: .directMessage) == .nothing)
+    }
+
+    @Test("A pick from a DM's tray that has gone leaves the group tray held now")
+    func dm_stalePick_keepsNewerTray() throws {
+        let fromDM = MemberTrayTarget(dmID: .test(9), counterpart: nil, userID: member)
+        let inGroup = MemberTrayTarget(groupID: groupID, userID: member)
+        let held = HeldTray(inGroup)
+        let picks = MemberTrayPicks()
+
+        picks.accept(.report, for: fromDM, closing: held.binding)
+        #expect(held.target == inGroup, "A DM tray's stale pick closed the group tray")
+        #expect(picks.take() == nil)
+    }
+
     @Test("An enabled row's callback checks the live grants and roster")
     func selection_checksLiveState() {
         #expect(menu().allows(.restrict))

@@ -16,6 +16,8 @@ struct MemberTrayPlaceTests {
 
     private let viewer = UserID()
     private let other = UserID()
+    /// In the private group with the viewer, with no DM between them.
+    private let stranger = UserID()
     private let groupID = ConversationID.test(1)
     private let dmID = ConversationID.test(2)
     private let otherDMID = ConversationID.test(3)
@@ -112,7 +114,7 @@ struct MemberTrayPlaceTests {
     // MARK: - A DM reads no group
 
     /// The viewer hosts a private group with `other` in it and holds a DM with them, so a tray that
-    /// borrowed the group would show host rows or start a chat on the group's roster.
+    /// borrowed the group would show host rows or offer a chat on the group's roster.
     private func controllers() async throws -> (ConversationController, BlocklistController, SessionContainer) {
         let database = Database.mock
         _ = try database.upsertConversation(Conversation(
@@ -120,6 +122,7 @@ struct MemberTrayPlaceTests {
             members: [
                 ConversationMember(userID: viewer, displayName: "", readPointer: nil),
                 ConversationMember(userID: other, displayName: "", readPointer: nil),
+                ConversationMember(userID: stranger, displayName: "", readPointer: nil),
             ],
             lastMessage: nil, lastActivity: Date(timeIntervalSince1970: 100), type: .group,
             viewerState: ConversationViewerState(canSilence: true, canBan: true),
@@ -146,7 +149,7 @@ struct MemberTrayPlaceTests {
         return (controller, blocklist, .mock)
     }
 
-    @Test("A host's tray in a DM shows only Report and never starts a chat, though they host a group with that person")
+    @Test("A host's tray in a DM shows only Report, and Message only opens a DM already held, though they host a group with that person")
     func dmTray_ignoresSharedGroup() async throws {
         let (controller, blocklist, container) = try await controllers()
         try #require(controller.tipDMID(withUserID: other) == dmID)
@@ -162,6 +165,10 @@ struct MemberTrayPlaceTests {
         #expect(!menu.isHostSection)
         let capsule = MemberTrayCapsule.live(for: inThirdDM, viewerID: viewer, sessionContainer: container, conversationController: controller, blocklistController: blocklist)
         #expect(capsule == .openChat(dmID))
+
+        let inThirdDMNoDM = MemberTrayTarget(dmID: otherDMID, counterpart: UserID(), userID: stranger)
+        let noDMCapsule = MemberTrayCapsule.live(for: inThirdDMNoDM, viewerID: viewer, sessionContainer: container, conversationController: controller, blocklistController: blocklist)
+        #expect(noDMCapsule == .viewProfile, "A DM's tray started a chat with someone the viewer has no DM with")
 
         let inTheirDM = MemberTrayTarget(dmID: dmID, counterpart: other, userID: other)
         let theirCapsule = MemberTrayCapsule.live(for: inTheirDM, viewerID: viewer, sessionContainer: container, conversationController: controller, blocklistController: blocklist)
