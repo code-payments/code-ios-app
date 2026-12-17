@@ -472,3 +472,104 @@ private let previewPlainURL = URL(string: "https://app.flipcash.com/chat/52fba6a
         }
     }
 }
+
+extension ConversationController {
+    /// Returns the viewer's current access to invites from joined private Group Info.
+    func groupInfoAccess(for id: ConversationID) -> GroupInfoInvite.Access {
+        guard let chat = conversation(withID: id) else { return .unavailable }
+        return .init(chat: chat, viewer: selfUserID, isMember: isMember(of: chat))
+    }
+}
+
+/// Pins the link for one presentation so a delayed response or a change of role cannot switch its target.
+@MainActor
+@Observable
+final class GroupInfoInvite: Identifiable {
+    /// Only a creator who can invite may share a sealed link or manage invites.
+    enum Access: Equatable {
+        case host, guest, unavailable
+
+        /// Resolves the viewer's role independently of edit permission.
+        init(chat: Conversation, viewer: UserID, isMember: Bool) {
+            guard chat.type == .group, chat.isPrivate, isMember, let creator = chat.creator else {
+                self = .unavailable
+                return
+            }
+            if creator != viewer {
+                self = .guest
+            } else {
+                self = chat.canInvite ? .host : .unavailable
+            }
+        }
+    }
+
+    private let links: GroupInviteLinks
+    private let original: Access
+    private let access: () -> Access
+    private let confirmHost: () async -> Bool
+    private var entry: GroupInviteLinks.Entry?
+
+    /// Whether the sheet is still waiting for the host's link.
+    private(set) var isLoading: Bool
+
+    /// The group the sheet was opened for.
+    var conversationID: ConversationID { links.conversationID }
+
+    /// Whether the viewer still has the access they opened the sheet with.
+    var hasAccess: Bool { original != .unavailable && access() == original }
+
+    /// Starts a new presentation without inheriting a previously loaded grant or link.
+    init(links: GroupInviteLinks, access: @escaping () -> Access, confirmHost: @escaping () async -> Bool) {
+        self.links = links
+        self.access = access
+        self.confirmHost = confirmHost
+        original = access()
+        isLoading = original == .host
+    }
+
+    /// Reads the link for this presentation, rechecking access before and after each request.
+    func resolve() async {
+        guard isLoading else { return }
+        defer { isLoading = false }
+        guard hasAccess, await confirmHost(), !Task.isCancelled, hasAccess else { return }
+        do {
+            try await links.load()
+            guard !Task.isCancelled, hasAccess, links.loadState == .loaded else { return }
+            let url = try await links.currentLink()
+            guard !Task.isCancelled, hasAccess, let current = links.current,
+                  current.url == url, current.invite.conversationID == conversationID,
+                  InviteLinkText.isInviteLink(url), let fragment = url.fragment,
+                  InviteLinkSecret(fragment: fragment) != nil else { return }
+            entry = current
+        } catch {
+            // Keep the tiles unavailable until the viewer reopens the sheet.
+            entry = nil
+        }
+    }
+
+    /// Removes a timed link from the pill and any open QR when it expires.
+    func expireLink() async {
+        guard let expiry = entry?.invite.expiresAt else { return }
+        do {
+            try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+            entry = nil
+        } catch { return }
+    }
+
+    /// The link all three tiles can use now, including while a permissions update is awaiting redraw.
+    var link: GroupCardScreen.Card.Link? {
+        guard hasAccess else { return nil }
+        switch original {
+        case .guest:
+            return .plain
+        case .host:
+            guard !isLoading, let entry, let url = entry.url, links.loadState == .loaded,
+                  !links.revoking.contains(entry.id), links.current == entry,
+                  entry.invite.maxUses == 0 || entry.invite.useCount < entry.invite.maxUses,
+                  entry.invite.expiresAt.map({ $0 > .now }) ?? true else { return nil }
+            return .invite(url, expiresAt: entry.invite.expiresAt)
+        case .unavailable:
+            return nil
+        }
+    }
+}

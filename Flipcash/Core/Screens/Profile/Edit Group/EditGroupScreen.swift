@@ -44,6 +44,10 @@ struct EditGroupScreen: View {
         return conversation.isPrivate && conversationController.isMember(of: conversation)
     }
 
+    private var canManageInvites: Bool {
+        conversationController.groupInfoAccess(for: conversationID) == .host
+    }
+
     /// Nil unless the group's rules can be edited: a public group with a join minimum. A join
     /// minimum can't be added to a group without one, nor a private group given rules.
     private var requirements: GroupBalanceRequirements? {
@@ -61,6 +65,19 @@ struct EditGroupScreen: View {
                         centeredPhoto
                         nameRow
                             .padding(.top, 48)
+                        if canManageInvites {
+                            ActionCardRow(
+                                icon: Image(systemName: "list.bullet"),
+                                title: "Manage Invites",
+                                subtitle: "Make more links with an expiry or a use limit",
+                                identifier: "edit-group-manage-invites",
+                                fill: .fillSubtle
+                            ) {
+                                guard canManageInvites else { return }
+                                router.push(.inviteLinks(conversationID))
+                            }
+                            .padding(.top, Self.cardSpacing)
+                        }
                     } else {
                         cover
                         photo

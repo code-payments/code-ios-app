@@ -19,6 +19,8 @@ struct InviteLinkPanel: View {
     enum Pill: Equatable {
         /// `CreateInvite`, or the load before it, is in flight.
         case creating
+        case loading
+        case unavailable
         case link(URL)
     }
 
@@ -41,6 +43,11 @@ struct InviteLinkPanel: View {
     private var pillView: some View {
         HStack(spacing: 10) {
             switch pill {
+            case .loading:
+                ProgressView().tint(Color.textMain)
+            case .unavailable:
+                Text(InviteLinkCopy.cantShare)
+                    .foregroundStyle(Color.textSecondary)
             case .creating:
                 ProgressView()
                     .tint(Color.textMain)

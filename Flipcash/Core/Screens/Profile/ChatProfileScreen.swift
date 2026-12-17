@@ -31,6 +31,7 @@ struct ChatProfileScreen: View {
     @Environment(ToastController.self) private var toasts
 
     @State private var isInviting = false
+    @State private var joinedInvite: GroupInfoInvite?
     @State private var isPickingMuteDuration = false
     @State private var isReporting = false
     @State private var isShowingE2ee = false
@@ -170,11 +171,25 @@ struct ChatProfileScreen: View {
         .memberSheet($memberSheetTarget)
         .invitePeople(
             conversationID,
-            canInvite: conversation?.canInvite ?? false,
+            canInvite: !audience.isJoinedPrivate && conversation?.canInvite == true,
             isPresented: $isInviting,
             onManageInvites: { router.push(.inviteLinks(conversationID)) }
         ) { chatID in
             router.openSharedChat(chatID)
+        }
+        .sheet(item: $joinedInvite) { invite in
+            ShareToChatsSheet(
+                subject: .groupInfo(invite),
+                isPresented: Binding { joinedInvite === invite } set: { if !$0 { joinedInvite = nil } },
+                onInvited: { _ in }
+            )
+            .task {
+                await invite.resolve()
+                await invite.expireLink()
+            }
+            .onChange(of: invite.hasAccess) { _, allowed in
+                if !allowed { joinedInvite = nil }
+            }
         }
         .tray(isPresented: $isPickingMuteDuration) {
             MuteChatSheet(conversationID: conversationID, isPresented: $isPickingMuteDuration)
@@ -296,7 +311,7 @@ struct ChatProfileScreen: View {
                     actions: GroupInfoJoinedPrivatePage.Actions(
                         mute: { isPickingMuteDuration = true },
                         edit: { router.push(.editGroup(conversationID)) },
-                        invite: openInvite,
+                        invite: openJoinedInvite,
                         openMember: { openMember($0.userID, portrait: $0) },
                         leave: openLeavePrompt
                     )
@@ -874,12 +889,28 @@ struct ChatProfileScreen: View {
         .accessibilityIdentifier("chat-profile-share")
     }
 
+    private func openJoinedInvite() {
+        let controller = conversationController
+        let id = conversationID
+        guard let chat = controller.conversation(withID: id), chat.isPrivate, controller.isMember(of: chat) else { return }
+        recordInviteOpened()
+        joinedInvite = GroupInfoInvite(
+            links: sessionContainer.groupInviteLinks.links(for: id),
+            access: { controller.groupInfoAccess(for: id) },
+            confirmHost: { await controller.confirmInviteHost(for: id) }
+        )
+    }
+
     private func openInvite() {
+        recordInviteOpened()
+        isInviting = true
+    }
+
+    private func recordInviteOpened() {
         Analytics.groupInviteSheetOpened(
             source: .profile,
             memberCount: conversation?.rosterSummary.memberCount ?? 0
         )
-        isInviting = true
     }
 
     /// A portrait opens the member sheet; the viewer's own still opens their profile.

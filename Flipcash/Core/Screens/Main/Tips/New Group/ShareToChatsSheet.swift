@@ -13,6 +13,8 @@ enum ShareToChatsSubject {
     /// A group's invite link. A group is not discoverable — the link built from its id is the only
     /// way in.
     case group(ConversationID)
+    /// A joined private group's link, available only while the presenting viewer still has access.
+    case groupInfo(GroupInfoInvite)
     /// A private group's invite link, for a viewer with `can_invite` (surface 1). The link carries
     /// the group's secret, so only E2EE chats are offered (Decision 6). Its group card encodes the
     /// invite link, so whoever scans it joins without approval.
@@ -78,6 +80,7 @@ struct ShareToChatsSheet: View {
         self.onInvited = onInvited
         let url: URL = switch subject {
         case .group(let id): .groupChatInvite(for: id)
+        case .groupInfo(let invite): .groupChatInvite(for: invite.conversationID)
         // Stands in until the link exists; Copy, Share and Invite read the link itself.
         case .inviteLink(let id, let links, let entry): Self.inviteEntry(links, entry)?.url ?? .groupChatInvite(for: id)
         case .user(let userID, let username, _, _, _): .tipcard(for: userID, username: username)
@@ -91,6 +94,7 @@ struct ShareToChatsSheet: View {
     private var groupID: ConversationID? {
         switch subject {
         case .group(let id), .inviteLink(let id, _, _): id
+        case .groupInfo(let invite): invite.conversationID
         case .user, .message, .currency: nil
         }
     }
@@ -98,7 +102,7 @@ struct ShareToChatsSheet: View {
     /// The chat the picker leaves out: the DM with the person shared. A group's sheet has no picker.
     private var excludedChatID: ConversationID? {
         switch subject {
-        case .group, .inviteLink: nil
+        case .group, .groupInfo, .inviteLink: nil
         case .user(_, _, _, _, let directChatID): directChatID
         // The message's own chat stays: a link sent there points at something further up.
         case .message, .currency: nil
@@ -109,7 +113,7 @@ struct ShareToChatsSheet: View {
     /// display name, who has no card.
     private var card: ProfileCardScreen.Card? {
         switch subject {
-        case .group, .inviteLink, .message, .currency:
+        case .group, .groupInfo, .inviteLink, .message, .currency:
             return nil
         case .user(let userID, let username, let displayName, _, _):
             guard let displayName, !displayName.isEmpty else { return nil }
@@ -121,7 +125,7 @@ struct ShareToChatsSheet: View {
     /// and for nothing else.
     nonisolated static func showsGroupCardTile(for subject: ShareToChatsSubject) -> Bool {
         switch subject {
-        case .group, .inviteLink: true
+        case .group, .groupInfo, .inviteLink: true
         case .user, .message, .currency: false
         }
     }
@@ -133,6 +137,9 @@ struct ShareToChatsSheet: View {
         switch subject {
         case .group:
             link = .plain
+        case .groupInfo(let invite):
+            guard let resolved = invite.link else { return nil }
+            link = resolved
         case .inviteLink:
             guard let entry = inviteEntry, let url = entry.url else { return nil }
             link = .invite(url, expiresAt: entry.invite.expiresAt)
@@ -148,12 +155,6 @@ struct ShareToChatsSheet: View {
         )
     }
 
-    /// The invite links behind an invite-link subject.
-    private var inviteLinks: GroupInviteLinks? {
-        guard case .inviteLink(_, let links, _) = subject else { return nil }
-        return links
-    }
-
     /// The link this sheet hands out: the chosen entry, or the current link.
     private var inviteEntry: GroupInviteLinks.Entry? {
         guard case .inviteLink(_, let links, let entry) = subject else { return nil }
@@ -165,23 +166,20 @@ struct ShareToChatsSheet: View {
         return links.active.first { $0.id == id }
     }
 
-    private var isInviteMode: Bool {
-        inviteLinks != nil
+    /// The pill and every tap use the same link as the QR, never the composer's placeholder.
+    private var actionURL: URL? {
+        switch subject {
+        case .groupInfo: groupCard?.url
+        case .inviteLink: inviteEntry?.url
+        case .group, .user, .message, .currency: model.url
+        }
     }
 
-    /// The invite link once it exists. Nil while the tap that opened the sheet is making it.
-    private var inviteURL: URL? {
-        inviteEntry?.url
-    }
-
-    /// Whether Share, Copy and Invite have a link to hand out yet.
-    private var hasLink: Bool {
-        !isInviteMode || inviteURL != nil
-    }
+    private var hasLink: Bool { actionURL != nil }
 
     private var sheetTitle: String {
         switch subject {
-        case .group, .inviteLink: "Invite People"
+        case .group, .groupInfo, .inviteLink: "Invite People"
         case .user: "Share Profile"
         case .message: "Share Message"
         case .currency(_, let name): "Share \(name)"
@@ -190,7 +188,7 @@ struct ShareToChatsSheet: View {
 
     private var copyTitle: String {
         switch subject {
-        case .group, .inviteLink: "Copy"
+        case .group, .groupInfo, .inviteLink: "Copy"
         case .user, .message, .currency: "Copy Link"
         }
     }
@@ -200,7 +198,7 @@ struct ShareToChatsSheet: View {
     /// Whether the sheet is a group's link sheet: no Recent Chats, and a height that wraps its content.
     nonisolated static func isGroupSheet(_ subject: ShareToChatsSubject) -> Bool {
         switch subject {
-        case .group, .inviteLink: true
+        case .group, .groupInfo, .inviteLink: true
         case .user, .message, .currency: false
         }
     }
@@ -249,8 +247,16 @@ struct ShareToChatsSheet: View {
         switch subject {
         case .group:
             [GroupInviteShareItem(url: model.url, title: title, icon: icon())]
+        case .groupInfo:
+            groupCard.map { card in
+                let kind: GroupInviteShareItem.Kind = switch card.link {
+                case .plain: .groupLink
+                case .invite: .inviteLink
+                }
+                return [GroupInviteShareItem(url: card.url, title: title, icon: icon(), kind: kind)]
+            } ?? []
         case .inviteLink:
-            inviteURL.map { [GroupInviteShareItem(url: $0, title: title, icon: icon(), kind: .inviteLink)] } ?? []
+            actionURL.map { [GroupInviteShareItem(url: $0, title: title, icon: icon(), kind: .inviteLink)] } ?? []
         case .user(_, _, let displayName, let preview, _):
             [TipCodeShareItem.profile(url: model.url, displayName: displayName, preview: preview)]
         case .message, .currency:
@@ -282,6 +288,9 @@ struct ShareToChatsSheet: View {
                     isShowingGroupCard = false
                 }
             }
+        }
+        .onChange(of: hasLink) { _, available in
+            if !available { isShowingGroupCard = false }
         }
         .presentationBackground(Color.backgroundMain)
         .interactiveDismissDisabled(model.isSending)
@@ -419,8 +428,10 @@ struct ShareToChatsSheet: View {
                 .resizable()
                 .scaledToFit()
         } action: {
+            let items = shareItems()
+            guard !items.isEmpty else { return }
             if groupID != nil { Analytics.groupInviteShared(method: .share) }
-            ShareSheet.present(activityItems: shareItems()) { _ in }
+            ShareSheet.present(activityItems: items) { _ in }
         }
         .disabled(!hasLink)
         .opacity(hasLink ? 1 : 0.35)
@@ -472,6 +483,7 @@ struct ShareToChatsSheet: View {
                 Image(systemName: "qrcode")
                     .font(.system(size: 22, weight: .regular))
             } action: {
+                guard groupCard != nil else { return }
                 isMessageFocused = false
                 isShowingGroupCard = true
             }
@@ -579,10 +591,15 @@ struct ShareToChatsSheet: View {
 
     /// The group's link over the tiles, with the line that says what to do with it.
     private var linkPanel: some View {
-        InviteLinkPanel(
-            pill: isInviteMode ? inviteURL.map(InviteLinkPanel.Pill.link) ?? .creating : .link(model.url),
-            meta: InviteLinkCopy.groupSheetLine
-        )
+        let pill: InviteLinkPanel.Pill
+        if let actionURL {
+            pill = .link(actionURL)
+        } else if case .groupInfo(let invite) = subject {
+            pill = invite.isLoading ? .loading : .unavailable
+        } else {
+            pill = .creating
+        }
+        return InviteLinkPanel(pill: pill, meta: InviteLinkCopy.groupSheetLine)
     }
 
     private func invite() {
@@ -597,8 +614,9 @@ struct ShareToChatsSheet: View {
     }
 
     private func copy() {
+        guard let actionURL else { return }
         if groupID != nil { Analytics.groupInviteShared(method: .theCopy) }
-        UIPasteboard.general.string = (inviteURL ?? model.url).absoluteString
+        UIPasteboard.general.string = actionURL.absoluteString
         withAnimation(.easeInOut(duration: 0.15)) {
             didCopy = true
         }
