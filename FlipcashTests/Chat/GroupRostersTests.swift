@@ -716,6 +716,28 @@ struct GroupRostersTests {
         #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
     }
 
+    @Test("A read that started before the re-read and lands after it at the same version can't bring back the member it excluded")
+    func olderReadAtSameVersion_cantRestore() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+
+        let early = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(2)
+        rosters.apply(event([(.membershipChanged, 5)]))
+        await reads.waitUntilStarted(3)
+        reads.answer(2, with: [host], version: 5)
+        await settle { rosters.membership(of: banned.userID!, in: chat) == .notMember }
+
+        // The older read was pinned before the removal but reports the same summary version.
+        reads.answer(1, with: [host, banned], version: 5)
+        await early.value
+
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+    }
+
     @Test("An unnamed removal at 6 before the first read keeps a first page at 4 from confirming anyone, and a page at 6 recovers")
     func unnamedRemovalBeforeFirstRead_olderPageCantConfirm() async {
         let host = member("Host")

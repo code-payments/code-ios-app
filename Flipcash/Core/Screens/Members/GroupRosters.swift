@@ -45,8 +45,9 @@ final class GroupRosters {
 
     /// Each chat's newest page, replayed with `changes` into `members`.
     private var members: [ConversationID: [UserID: ConversationMember]] = [:]
-    /// The newest page landed for each chat. A page below it is stale and dropped whole.
-    private var pages: [ConversationID: RosterRead] = [:]
+    /// The newest page landed for each chat, with the sequence number of the read that fetched it.
+    /// A page below it, or at its version from a read that started earlier, is dropped whole.
+    private var pages: [ConversationID: (read: Int, page: RosterRead)] = [:]
     /// The stream's changes above each chat's page version, by roster version. Kept for chats not
     /// read yet too, so their first page can be checked against what the stream already saw.
     private var changes: [ConversationID: [UInt64: RosterChange]] = [:]
@@ -57,6 +58,8 @@ final class GroupRosters {
     /// How many reads of each chat are in flight. A chat being read for the first time takes the
     /// stream's changes as one already read does.
     private var readsInFlight: [ConversationID: Int] = [:]
+    /// The sequence number the next read takes; reads of every chat share it.
+    private var nextRead = 0
 
     @ObservationIgnored private let getRoster: GetRoster
 
@@ -102,9 +105,12 @@ final class GroupRosters {
     /// The read pages to exhaustion, so it is the whole roster as of its version, and a held member
     /// it leaves out is gone unless a change above that version brings them back (a ban reaches the
     /// other members as an undisclosed `membershipChanged`, which moves the count and nothing
-    /// else). A page below the one held is dropped whole. A first page that can't cover the
+    /// else). A page below the one held, or at its version from a read that started before the held
+    /// page's, is dropped whole. A first page that can't cover the
     /// changes the stream already delivered reads once more when no other read is in flight.
     func refresh(_ conversationID: ConversationID) async {
+        let read = nextRead
+        nextRead += 1
         readsInFlight[conversationID, default: 0] += 1
         defer {
             readsInFlight[conversationID, default: 1] -= 1
@@ -113,8 +119,11 @@ final class GroupRosters {
         do {
             let page = try await getRoster(conversationID)
             let isFirst = pages[conversationID] == nil
-            if let held = pages[conversationID], page.version < held.version { return }
-            pages[conversationID] = page
+            if let held = pages[conversationID],
+               page.version < held.page.version || (page.version == held.page.version && read < held.read) {
+                return
+            }
+            pages[conversationID] = (read, page)
             changes[conversationID] = changes[conversationID]?.filter { $0.key > page.version }
             rebuild(conversationID)
             if isFirst, !isConfirmed(conversationID), readsInFlight[conversationID] == 1 {
@@ -137,7 +146,7 @@ final class GroupRosters {
     /// their first read.
     func apply(_ event: ConversationStreamEvent) {
         guard case .rosterChanged(let conversationID, let updates) = event else { return }
-        let base = pages[conversationID]?.version
+        let base = pages[conversationID]?.page.version
         var top = max(base ?? 0, changes[conversationID]?.keys.max() ?? 0)
         var recorded = false
         var reread = false
@@ -176,7 +185,7 @@ final class GroupRosters {
 
     /// Whether the held page and the changes above it account for every version up to the newest.
     private func isConfirmed(_ conversationID: ConversationID) -> Bool {
-        guard let page = pages[conversationID] else { return false }
+        guard let page = pages[conversationID]?.page else { return false }
         let above = changes[conversationID] ?? [:]
         guard let newest = above.keys.max() else { return true }
         let named = above.values.allSatisfy { change in
@@ -189,7 +198,7 @@ final class GroupRosters {
     }
 
     private func rebuild(_ conversationID: ConversationID) {
-        guard let page = pages[conversationID] else { return }
+        guard let page = pages[conversationID]?.page else { return }
         let removed = removedHere[conversationID] ?? [:]
         var roster: [UserID: ConversationMember] = [:]
         func admit(_ member: ConversationMember) {
