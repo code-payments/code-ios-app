@@ -6,7 +6,8 @@
 import SwiftUI
 
 /// A tappable label-and-value row: a fixed secondary label column, the value in the main colour,
-/// then the row chevron, with the `ListRow` divider (Edit Profile value rows, node 15534:927).
+/// then the row chevron, with the `ListRow` divider (Edit Profile value rows, node 15534:927). At
+/// accessibility text sizes the label takes the full width and the value moves under it.
 ///
 /// The row draws no press of its own: put `.rowPressHighlight(_:source:isEnabled:)` on it.
 public struct ListValueRow: View {
@@ -14,6 +15,7 @@ public struct ListValueRow: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.rowPressHandler) private var pressHandler
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let label: Text
     private let value: Text
@@ -54,14 +56,20 @@ public struct ListValueRow: View {
             action()
         } label: {
             HStack(spacing: ListRowMetrics.gap) {
-                label
-                    .foregroundStyle(Color.textSecondary)
-                    .frame(width: ListRowMetrics.valueLabelWidth, alignment: .leading)
-                value
-                    .foregroundStyle(Color.textMain)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: ListRowMetrics.subtitleGap) {
+                        styledLabel
+                            .fixedSize(horizontal: false, vertical: true)
+                        styledValue
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, ListRowMetrics.verticalPadding)
+                } else {
+                    styledLabel
+                        .frame(width: ListRowMetrics.valueLabelWidth, alignment: .leading)
+                    styledValue
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ListRowChevron()
             }
             .font(.default(size: 16, weight: .medium))
@@ -78,6 +86,18 @@ public struct ListValueRow: View {
         }
         .buttonStyle(ListValueRowButtonStyle())
         .opacity(isEnabled ? 1 : 0.4)
+    }
+
+    private var styledLabel: some View {
+        label
+            .foregroundStyle(Color.textSecondary)
+    }
+
+    private var styledValue: some View {
+        value
+            .foregroundStyle(Color.textMain)
+            .lineLimit(1)
+            .truncationMode(.tail)
     }
 }
 
