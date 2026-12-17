@@ -42,6 +42,7 @@ struct SettingsAccountScreen: View {
 
     @State private var dialogItem: DialogItem?
     @State private var exit = SettingsAccountExit()
+    @State private var accessKeyRoute = SettingsTrayRoute()
 
     var body: some View {
         Background(color: .backgroundMain) {
@@ -78,7 +79,7 @@ struct SettingsAccountScreen: View {
         case .accessKey:
             chevronRow("Access Key", showsDivider: showsDivider) {
                 dialogItem = SettingsConfirmationTray.viewAccessKey {
-                    router.push(.accessKey)
+                    accessKeyRoute.run { router.push(.accessKey) }
                 }
             }
         case .accountInfo:

@@ -69,3 +69,33 @@ final class SettingsAccountExit {
         }
     }
 }
+
+/// Runs a confirmation tray's route once the tray has finished leaving, and at most once.
+@MainActor
+final class SettingsTrayRoute {
+
+    /// Waits out the tray's exit; the tray rides a system sheet whose dismissal takes about 344 ms.
+    static let trayExit: () async throws -> Void = { try await Task.delay(milliseconds: 350) }
+
+    private var started = false
+
+    /// Starts `route` after `settle` and returns its task, or nil when a route already started.
+    /// A throw from `settle` drops the route.
+    @discardableResult
+    func run(
+        settle: @escaping () async throws -> Void = SettingsTrayRoute.trayExit,
+        _ route: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never>? {
+        guard !started else { return nil }
+        started = true
+        return Task { @MainActor in
+            defer { started = false }
+            do {
+                try await settle()
+            } catch {
+                return
+            }
+            route()
+        }
+    }
+}

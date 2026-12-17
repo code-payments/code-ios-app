@@ -136,6 +136,28 @@ struct SettingsAccountTests {
         await exit.run(.deleteAccount, effects: recorder.effects)?.value
         #expect(recorder.calls == ["dismiss"])
     }
+
+    @Test("View Access Key routes only after the tray finishes leaving, and once")
+    func accessKeyRoute_waitsForTrayThenRoutesOnce() async {
+        var calls: [String] = []
+        let route = SettingsTrayRoute()
+        let settle: () async throws -> Void = { @MainActor in calls.append("settle") }
+        let first = route.run(settle: settle) { calls.append("route") }
+        let second = route.run(settle: settle) { calls.append("route") }
+        await first?.value
+        #expect(second == nil)
+        #expect(calls == ["settle", "route"])
+    }
+
+    @Test("A failed tray settle drops the route, and the row can confirm again")
+    func accessKeyRoute_failedSettleDropsRoute() async {
+        var calls: [String] = []
+        let route = SettingsTrayRoute()
+        await route.run(settle: { throw CancellationError() }) { calls.append("route") }?.value
+        #expect(calls.isEmpty)
+        await route.run(settle: {}) { calls.append("route") }?.value
+        #expect(calls == ["route"])
+    }
 }
 
 @MainActor
