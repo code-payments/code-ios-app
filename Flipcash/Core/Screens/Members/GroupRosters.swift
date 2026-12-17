@@ -30,7 +30,8 @@ enum MembershipCheck: Equatable {
 /// The held roster is the newest whole page plus the stream's changes above that page's version,
 /// replayed in version order. It confirms anyone only while those changes run unbroken from the
 /// page's version and each names who joined or left; a skipped version or an unnamed
-/// `membershipChanged` leaves it unconfirmed until a page at or above that version lands.
+/// `membershipChanged` leaves it unconfirmed until a page at or above that version lands from a read
+/// that started after the change arrived.
 @MainActor
 @Observable
 final class GroupRosters {
@@ -51,6 +52,10 @@ final class GroupRosters {
     /// The stream's changes above each chat's page version, by roster version. Kept for chats not
     /// read yet too, so their first page can be checked against what the stream already saw.
     private var changes: [ConversationID: [UInt64: RosterChange]] = [:]
+    /// For each unnamed change in `changes`, the sequence number of the first read that started after
+    /// it arrived. A page at or above that change's version from an earlier read may still list whoever
+    /// it removed, so it is dropped whole.
+    private var unnamedCoveredFrom: [ConversationID: [UInt64: Int]] = [:]
     /// Members this device removed, at the version they had joined at, so a page that trails the
     /// removal can't bring them back.
     private var removedHere: [ConversationID: [UserID: UInt64]] = [:]
@@ -105,9 +110,10 @@ final class GroupRosters {
     /// The read pages to exhaustion, so it is the whole roster as of its version, and a held member
     /// it leaves out is gone unless a change above that version brings them back (a ban reaches the
     /// other members as an undisclosed `membershipChanged`, which moves the count and nothing
-    /// else). A page below the one held, or at its version from a read that started before the held
-    /// page's, is dropped whole. A first page that can't cover the
-    /// changes the stream already delivered reads once more when no other read is in flight.
+    /// else). A page below the one held, at its version from a read that started before the held
+    /// page's, or at or above an unnamed change from a read that started before that change arrived,
+    /// is dropped whole. A first page that can't cover the changes the stream already delivered reads
+    /// once more when no other read is in flight.
     func refresh(_ conversationID: ConversationID) async {
         let read = nextRead
         nextRead += 1
@@ -119,12 +125,17 @@ final class GroupRosters {
         do {
             let page = try await getRoster(conversationID)
             let isFirst = pages[conversationID] == nil
+            if let unnamed = unnamedCoveredFrom[conversationID],
+               unnamed.contains(where: { version, coveredFrom in version <= page.version && read < coveredFrom }) {
+                return
+            }
             if let held = pages[conversationID],
                page.version < held.page.version || (page.version == held.page.version && read < held.read) {
                 return
             }
             pages[conversationID] = (read, page)
             changes[conversationID] = changes[conversationID]?.filter { $0.key > page.version }
+            unnamedCoveredFrom[conversationID] = unnamedCoveredFrom[conversationID]?.filter { $0.key > page.version }
             rebuild(conversationID)
             if isFirst, !isConfirmed(conversationID), readsInFlight[conversationID] == 1 {
                 Task { await refresh(conversationID) }
@@ -162,7 +173,8 @@ final class GroupRosters {
             case .membershipChanged:
                 // The update names no one, so the list can't be patched. The count has moved, and a
                 // list left as it was would still show whoever was removed: stop confirming anyone
-                // from it until a page at this version or newer lands.
+                // from it until a page at this version or newer lands from a read started after now.
+                unnamedCoveredFrom[conversationID, default: [:]][version] = nextRead
                 reread = true
             }
             if top > 0 || base != nil, version > top + 1 { reread = true }
@@ -204,6 +216,8 @@ final class GroupRosters {
         func admit(_ member: ConversationMember) {
             guard let userID = member.userID else { return }
             if let joinedAt = removed[userID], joinedAt >= member.version { return }
+            // A page can list someone twice; the entry from their latest join is the one that counts.
+            if let held = roster[userID], held.version >= member.version { return }
             roster[userID] = member
         }
         page.members.forEach(admit)

@@ -838,6 +838,142 @@ struct GroupRostersTests {
         await settle { reads.started == 2 }
         #expect(Set(rosters.members(for: group, creator: nil).map(\.displayName)) == ["Host", "Early", "Later"])
     }
+
+    // MARK: - A read that started before an unnamed change
+
+    @Test("A read pinned before an unnamed removal at 5 that lands first, at 5 or above, can't confirm anyone, and the re-read does", arguments: [UInt64(5), 6])
+    func preChangeReadLandsFirst_cantConfirm(version: UInt64) async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+
+        let early = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(2)
+        rosters.apply(event([(.membershipChanged, 5)]))
+        await reads.waitUntilStarted(3)
+
+        // The older read lands before the re-read, reporting the removal's version but still listing them.
+        reads.answer(1, with: [host, banned], version: version)
+        await early.value
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+
+        // It doesn't hold the roster above the re-read, so the re-read's page lands.
+        reads.answer(2, with: [host], version: 5)
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+    }
+
+    @Test("A read pinned before an unnamed removal lands first and the re-read fails: a check fails, and the next read recovers")
+    func preChangeReadLandsFirst_rereadFails() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+
+        let early = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(2)
+        rosters.apply(event([(.membershipChanged, 5)]))
+        await reads.waitUntilStarted(3)
+        reads.answer(1, with: [host, banned], version: 5)
+        await early.value
+        reads.fail(2)
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+
+        let failedCheck = Task { await rosters.checkMembership(of: banned.userID!, in: chat) }
+        await reads.waitUntilStarted(4)
+        reads.fail(3)
+        #expect(await failedCheck.value == .failed)
+
+        let recovered = Task { await rosters.checkMembership(of: banned.userID!, in: chat) }
+        await reads.waitUntilStarted(5)
+        reads.answer(4, with: [host], version: 5)
+        #expect(await recovered.value == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("A first read pinned before an unnamed removal it reports can't load or confirm the roster, and the re-read does")
+    func firstReadPinnedBeforeUnnamedChange_cantConfirm() async {
+        let host = member("Host")
+        let removed = member("Removed", version: 2)
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+        let chat = conversation(isPrivate: true)
+
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(1)
+        rosters.apply(event([(.membershipChanged, 6)]))
+        await reads.waitUntilStarted(2)
+        reads.answer(0, with: [host, removed], version: 6)
+        await first.value
+
+        #expect(rosters.membership(of: removed.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+
+        reads.answer(1, with: [host], version: 6)
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+        #expect(rosters.membership(of: removed.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(reads.started == 2)
+    }
+
+    @Test("With unnamed removals at 5 and 6, the re-read pinned between them confirms nobody, and the re-read after 6 does", arguments: [UInt64(5), 6])
+    func repeatedUnnamedChanges_needReadAfterTheLast(version: UInt64) async {
+        let host = member("Host")
+        let first = member("First")
+        let second = member("Second")
+        let (rosters, reads) = await rosterRead(at: 4, [host, first, second])
+        let chat = conversation(isPrivate: true)
+
+        rosters.apply(event([(.membershipChanged, 5)]))
+        await reads.waitUntilStarted(2)
+        rosters.apply(event([(.membershipChanged, 6)]))
+        await reads.waitUntilStarted(3)
+
+        // The re-read for 5 started before 6 arrived, so it can still list whoever 6 removed.
+        reads.answer(1, with: [host, second], version: version)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: second.userID!, in: chat) == .pending)
+
+        reads.answer(2, with: [host], version: 6)
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: first.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: second.userID!, in: chat) == .notMember)
+    }
+
+    // MARK: - A page that lists someone twice
+
+    @Test("A member a page lists twice is held at their latest join, so removing them here holds against a trailing page, and a later rejoin counts", arguments: [true, false])
+    func duplicateEntry_keepsLatestJoin(latestFirst: Bool) async {
+        let host = member("Host")
+        let id = UUID()
+        let latest = member("Twice", id: id, version: 3)
+        let earlier = member("Twice", id: id, version: 2)
+        let (rosters, reads) = await rosterRead(at: 3, latestFirst ? [host, latest, earlier] : [host, earlier, latest])
+        let chat = conversation(isPrivate: true)
+
+        rosters.remove(id, from: group)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+
+        let trailing = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(2)
+        reads.answer(1, with: [host, latest], version: 3)
+        await trailing.value
+        #expect(rosters.membership(of: id, in: chat) == .notMember)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+
+        rosters.apply(event([(.joined(member: member("Twice", id: id, version: 4), chat: nil), 4)]))
+        #expect(rosters.membership(of: id, in: chat) == .confirmed)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+    }
 }
 
 extension GroupRosters {
