@@ -57,9 +57,10 @@ struct MemberTrayContent: Equatable {
     /// loaded), given the viewer's moderation `options` and the roster's `membership` answer.
     static func resolve(pinned: ProfilePinnedAction?, options: MemberModerationOptions, membership: MembershipCheck) -> MemberTrayContent {
         let message: Message = switch pinned {
-        case nil, .some(.none):                                  .disabled
-        case .some(.unblock):                                    .hidden
-        case .some(.openChat), .some(.startChatting), .some(.startChattingUnpriced): .enabled
+        // An unpriced start stays disabled: the tray has no path that opens the chat without its fee.
+        case nil, .some(.none), .some(.startChattingUnpriced): .disabled
+        case .some(.unblock):                                   .hidden
+        case .some(.openChat), .some(.startChatting):           .enabled
         }
 
         var rows: [MenuRow] = []
@@ -83,6 +84,43 @@ struct MemberTrayContent: Equatable {
     }
 }
 
+extension MemberTrayContent {
+
+    /// Whether a tap on `row` may act: the row is offered, and a host row also needs the roster's
+    /// confirmation.
+    func allows(_ row: MenuRow) -> Bool {
+        guard menuRows.contains(row) else { return false }
+        switch row {
+        case .report:                   return true
+        case .restrict, .lift, .remove: return hostRowsEnabled
+        }
+    }
+
+    /// The ⋯ rows for `userID` in `conversationID` from the grants, roster and restrictions held
+    /// at `date`, read when a row is picked and again when its follow-up runs.
+    @MainActor
+    static func live(
+        for userID: UserID,
+        in conversationID: ConversationID,
+        viewerID: UserID,
+        sessionContainer: SessionContainer,
+        conversationController: ConversationController,
+        at date: Date
+    ) -> MemberTrayContent {
+        let conversation = conversationController.conversation(withID: conversationID)
+        let state = conversation?.viewerState
+        let options = MemberModerationOptions.resolve(
+            canSilence: state?.canSilence ?? false,
+            canBan: state?.canBan ?? false,
+            isCreator: conversation?.creator == userID,
+            isSelf: userID == viewerID,
+            isRestricted: sessionContainer.groupRestrictions.silence(of: userID, in: conversationID, at: date) != nil
+        )
+        let membership = sessionContainer.groupRosters.membership(of: userID, in: conversation)
+        return resolve(pinned: nil, options: options, membership: membership)
+    }
+}
+
 /// What the member tray hands back to run once it has gone.
 enum MemberTrayFollowUp: Equatable {
     /// Opens or starts the DM, as the full profile's pinned button does for `action`.
@@ -90,6 +128,49 @@ enum MemberTrayFollowUp: Equatable {
     case report
     case restrict(ModerationTarget)
     case remove(ModerationTarget)
+}
+
+/// What the presenter runs for the tray's pick once the tray has gone, checked against what is
+/// held at that moment rather than what the tray drew.
+enum MemberTrayStep: Equatable {
+    case nothing
+    case openChat(ConversationID)
+    case startChatting(SendTarget, FiatAmount)
+    case report(UserID)
+    case restrict(ModerationTarget)
+    case remove(ModerationTarget)
+
+    /// The step for `pick` on `userID`, given whether they are blocked now, the DM held with them
+    /// now, whether a paid start with them is still waiting on its DM, and the ⋯ rows the grants,
+    /// roster and restrictions allow now.
+    static func resolve(
+        _ pick: MemberTrayFollowUp,
+        userID: UserID,
+        isBlocked: Bool,
+        dmID: ConversationID?,
+        isAwaitingPayment: Bool,
+        menu: MemberTrayContent
+    ) -> MemberTrayStep {
+        switch pick {
+        case .message(let pinned, let sendTarget):
+            // A block never opens or starts the chat; a DM held now opens free, whatever was drawn.
+            guard !isBlocked else { return .nothing }
+            if let dmID { return .openChat(dmID) }
+            guard !isAwaitingPayment else { return .nothing }
+            switch pinned {
+            case .startChatting(let fee):
+                return .startChatting(sendTarget, fee)
+            case .openChat, .startChattingUnpriced, .none, .unblock:
+                return .nothing
+            }
+        case .report:
+            return menu.allows(.report) ? .report(userID) : .nothing
+        case .restrict(let target):
+            return menu.allows(.restrict) ? .restrict(target) : .nothing
+        case .remove(let target):
+            return menu.allows(.remove) ? .remove(target) : .nothing
+        }
+    }
 }
 
 /// The tray a group transcript opens on another member's avatar: who they are, Message, and a ⋯
@@ -298,7 +379,7 @@ struct MemberTray: View {
         switch row {
         case .report:
             Button(role: .destructive) {
-                close(with: .report)
+                pick(.report, for: .report)
             } label: {
                 Label {
                     Text("Report")
@@ -311,7 +392,7 @@ struct MemberTray: View {
             .accessibilityIdentifier("member-tray-report")
         case .restrict:
             Button {
-                close(with: .restrict(moderationTarget))
+                pick(.restrict, for: .restrict(moderationTarget))
             } label: {
                 Label("Restrict", systemImage: "mic.slash")
             }
@@ -326,7 +407,7 @@ struct MemberTray: View {
             .accessibilityIdentifier("member-tray-lift")
         case .remove:
             Button(role: .destructive) {
-                close(with: .remove(moderationTarget))
+                pick(.remove, for: .remove(moderationTarget))
             } label: {
                 Label("Remove from Group", systemImage: "person.badge.minus")
             }
@@ -340,8 +421,27 @@ struct MemberTray: View {
         isPresented = false
     }
 
+    /// The ⋯ rows the grants, roster and restrictions allow right now, which may have moved since
+    /// the menu was drawn.
+    private func liveMenu() -> MemberTrayContent {
+        MemberTrayContent.live(
+            for: target.userID,
+            in: target.conversationID,
+            viewerID: session.userID,
+            sessionContainer: sessionContainer,
+            conversationController: conversationController,
+            at: .now
+        )
+    }
+
+    /// Hands `action` back for `row` only while the live state still allows that row.
+    private func pick(_ row: MemberTrayContent.MenuRow, for action: MemberTrayFollowUp) {
+        guard liveMenu().allows(row) else { return }
+        close(with: action)
+    }
+
     private func lift() {
-        guard !isLifting else { return }
+        guard !isLifting, liveMenu().allows(.lift) else { return }
         isLifting = true
         let moderator = MemberModerator(
             conversationID: target.conversationID,
@@ -374,6 +474,7 @@ private struct MemberTrayPresenter: ViewModifier {
 
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(ConversationController.self) private var conversationController
+    @Environment(BlocklistController.self) private var blocklistController
     @Environment(RatesController.self) private var ratesController
     @Environment(ToastController.self) private var toasts
     @Environment(AppRouter.self) private var router
@@ -383,16 +484,12 @@ private struct MemberTrayPresenter: ViewModifier {
     @State private var silenceTarget: ModerationTarget?
     @State private var report: ReportRequest?
     @State private var startChattingRequest: StartChattingRequest?
-    /// Whose DM the start-chat path waits on.
-    @State private var startChattingUserID: UserID?
+    /// The paid start waiting on its DM, bound to the member who was paid.
+    @State private var paidChat = PaidChatWait()
 
     private struct ReportRequest: Identifiable {
         let userID: UserID
         var id: UserID { userID }
-    }
-
-    private var startChattingDMID: ConversationID? {
-        startChattingUserID.flatMap { conversationController.tipDMID(withUserID: $0) }
     }
 
     func body(content: Content) -> some View {
@@ -417,39 +514,48 @@ private struct MemberTrayPresenter: ViewModifier {
                     ReportFlowScreen(target: .user(request.userID))
                 }
             }
-            .startChattingSheet($startChattingRequest, dmID: startChattingDMID)
+            .startChattingSheet($startChattingRequest, wait: $paidChat) { userID in
+                conversationController.tipDMID(withUserID: userID)
+            }
     }
 
+    /// Runs the tray's pick against the block, DM, payment wait and ⋯ rows held now, not those the
+    /// tray drew.
     private func runPending() {
         guard let (trayTarget, action) = pending else { return }
         pending = nil
-        switch action {
-        case .message(let pinned, let sendTarget):
-            message(pinned, sendTarget: sendTarget, userID: trayTarget.userID)
-        case .report:
-            report = ReportRequest(userID: trayTarget.userID)
+        let userID = trayTarget.userID
+        let menu = MemberTrayContent.live(
+            for: userID,
+            in: trayTarget.conversationID,
+            viewerID: sessionContainer.session.userID,
+            sessionContainer: sessionContainer,
+            conversationController: conversationController,
+            at: .now
+        )
+        let step = MemberTrayStep.resolve(
+            action,
+            userID: userID,
+            isBlocked: blocklistController.isBlocked(userID),
+            dmID: conversationController.tipDMID(withUserID: userID),
+            isAwaitingPayment: paidChat.isPending(for: userID),
+            menu: menu
+        )
+        switch step {
+        case .nothing:
+            break
+        case .openChat(let id):
+            router.push(.tipConversation(id))
+        case .startChatting(let sendTarget, let fee):
+            guard passesStartChattingGate(session: sessionContainer.session, ratesController: ratesController, router: router) else { return }
+            startChattingRequest = StartChattingRequest(target: sendTarget, fee: fee)
+        case .report(let reported):
+            report = ReportRequest(userID: reported)
         case .restrict(let moderationTarget):
             silenceTarget = moderationTarget
         case .remove(let moderationTarget):
             MemberModerator(conversationID: trayTarget.conversationID, sessionContainer: sessionContainer, toasts: toasts)
                 .confirmRemove(moderationTarget)
-        }
-    }
-
-    /// The full profile's pinned button, run for the tray's Message.
-    private func message(_ pinned: ProfilePinnedAction, sendTarget: SendTarget, userID: UserID) {
-        switch pinned {
-        case .none, .unblock:
-            break
-        case .openChat(let id):
-            router.push(.tipConversation(id))
-        case .startChattingUnpriced:
-            guard passesStartChattingGate(session: sessionContainer.session, ratesController: ratesController, router: router) else { return }
-            router.presentSendAmount(sendTarget)
-        case .startChatting(let fee):
-            guard passesStartChattingGate(session: sessionContainer.session, ratesController: ratesController, router: router) else { return }
-            startChattingUserID = userID
-            startChattingRequest = StartChattingRequest(target: sendTarget, fee: fee)
         }
     }
 }

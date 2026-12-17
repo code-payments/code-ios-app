@@ -32,10 +32,10 @@ struct MemberTrayContentTests {
         #expect(content.message == .enabled)
     }
 
-    @Test("Message starts a chat when no fee could be priced")
-    func unpriced_messageEnabled() {
+    @Test("Message stays disabled until the member's fee is known, so no unpriced path opens")
+    func unpriced_messageDisabled() {
         let content = MemberTrayContent.resolve(pinned: .startChattingUnpriced, options: member(), membership: .confirmed)
-        #expect(content.message == .enabled)
+        #expect(content.message == .disabled)
     }
 
     @Test("Message prices the chat with the member's fee")
