@@ -98,7 +98,7 @@ final class AppRouter {
     /// The stack that `push`/`pop`-style calls target: the presented sheet's
     /// stack, or — when no sheet is up and a tab is the active surface — the
     /// active tab's stack.
-    private var topmostStack: Stack? { presentedSheet?.stack ?? activeTabStack }
+    var topmostStack: Stack? { presentedSheet?.stack ?? activeTabStack }
 
     /// Stacks whose owning sheet was explicitly dismissed (close button,
     /// swipe-down, or programmatic `dismissSheet`) since the last presentation

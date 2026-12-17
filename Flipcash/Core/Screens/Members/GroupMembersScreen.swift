@@ -113,42 +113,14 @@ struct GroupMembersScreen: View {
 
     // MARK: - Swipe -
 
-    /// Remove outermost, then Restrict or Lift, matching Android, in the chat list's tonal style. No full swipe: each
-    /// one needs a choice or a confirm.
-    @ViewBuilder
     private func swipeActions(for portrait: GroupPortrait, options: MemberModerationOptions) -> some View {
-        if options.canRemove {
-            Button {
-                moderator.confirmRemove(moderationTarget(for: portrait))
-            } label: {
-                SwipeActionLabel(
-                    title: "Remove",
-                    systemImage: SystemSymbol.personBadgeMinus.rawValue,
-                    glyphColor: Color.Sentiment.negative
-                )
-            }
-            .tint(Color.Sentiment.negativeSecondary)
-            .accessibilityLabel("Remove from group")
-        }
-        switch options.silence {
-        case .restrict:
-            Button {
-                silenceTarget = moderationTarget(for: portrait)
-            } label: {
-                SwipeActionLabel(title: "Restrict", systemImage: "mic.slash", glyphColor: .warning)
-            }
-            .tint(.warningSecondary)
-            .accessibilityLabel("Restrict")
-        case .lift:
-            Button {
-                Task { await moderator.lift(portrait.userID, firstName: GroupModerationCopy.firstName(of: portrait.name)) }
-            } label: {
-                SwipeActionLabel(title: "Lift Restriction", systemImage: "lock.open")
-            }
-            .tint(.backgroundRow)
-            .accessibilityLabel("Lift restriction")
-        case nil:
-            EmptyView()
+        MemberSwipeActions(
+            portrait: portrait,
+            options: options,
+            target: moderationTarget(for: portrait),
+            moderator: moderator
+        ) { target in
+            silenceTarget = target
         }
     }
 

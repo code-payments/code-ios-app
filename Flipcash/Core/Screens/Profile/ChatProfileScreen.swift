@@ -34,7 +34,7 @@ struct ChatProfileScreen: View {
     @State private var isPickingMuteDuration = false
     @State private var isReporting = false
     @State private var isShowingE2ee = false
-    @State private var isLeaving = false
+    @State private var groupLeave = GroupLeave()
     @State private var isRequesting = false
     @State private var hostName: String?
     @State private var dialogItem: DialogItem?
@@ -47,6 +47,11 @@ struct ChatProfileScreen: View {
     @State private var mintMetadata: [PublicKey: StoredMintMetadata] = [:]
     @State private var mintNamesTimedOut = false
     @State private var scrollFit = ProfileScrollFit()
+    /// The leave the joined private page's tray is asking about, read when the tray opened.
+    @State private var leavePrompt: GroupLeave.Context?
+    @State private var isConfirmingLeave = false
+    /// The leave the tray confirmed, started once the tray has gone.
+    @State private var confirmedLeave: GroupLeave.Context?
 
     private var session: Session { sessionContainer.session }
 
@@ -59,10 +64,16 @@ struct ChatProfileScreen: View {
     }
 
     /// Whether the viewer belongs to this group. Read from the roster rather than the gate:
-    /// satisfying the balance rule is not membership.
+    /// satisfying the balance rule is not membership. A leave confirmed from the joined private
+    /// page holds it true until the landing, because the controller drops membership before the
+    /// leave call returns.
     private var isMember: Bool {
         guard let conversation, conversation.type == .group else { return false }
-        return conversationController.isMember(of: conversation)
+        return conversationController.isMember(of: conversation) || groupLeave.holdsJoinedLayout
+    }
+
+    private var isLeaving: Bool {
+        groupLeave.isLeaving
     }
 
     /// Reads ``Conversation/canEdit``, the server's answer, and nothing beside it. Membership and
@@ -73,6 +84,17 @@ struct ChatProfileScreen: View {
 
     private var isPrivate: Bool {
         conversation?.isPrivate ?? false
+    }
+
+    /// Who the page is drawn for. The Join Requests card and the ⋯ menu both read it, so they
+    /// change in the same update.
+    private var audience: GroupInfoAudience {
+        GroupInfoAudience(
+            isPrivate: isPrivate,
+            isMember: isMember,
+            joinRequestCount: joinRequestCount,
+            canModerate: canModerate
+        )
     }
 
     /// A private group's roster as portraits, the host first; empty until the roster is read.
@@ -160,6 +182,9 @@ struct ChatProfileScreen: View {
         .tray(isPresented: $isShowingE2ee) {
             E2eeLearnMoreSheet(kind: isPrivate ? .privateGroup : .group, isPresented: $isShowingE2ee)
         }
+        .tray(isPresented: $isConfirmingLeave, isDismissable: false, onDismiss: startConfirmedLeave) {
+            leaveTray
+        }
         .tray(isPresented: $isListingChatters, onDismiss: openPickedChatter) {
             ChattersTray(chatters: chatters) { userID in
                 pickedChatter = userID
@@ -243,7 +268,9 @@ struct ChatProfileScreen: View {
     @ViewBuilder
     private var screen: some View {
         if let conversation {
-            if conversation.isPrivate {
+            if audience.isJoinedPrivate {
+                joinedPrivateScreen
+            } else if conversation.isPrivate {
                 privateScreen
             } else {
                 publicScreen
@@ -255,7 +282,49 @@ struct ChatProfileScreen: View {
         }
     }
 
-    /// The shared profile layout, drawn for a private group.
+    /// A joined private group's info page: avatar, name and count, Mute and Edit, the members and
+    /// Leave Group (node 14847:6754).
+    private var joinedPrivateScreen: some View {
+        Background(color: .backgroundMain) {
+            GeometryReader { proxy in
+                GroupInfoJoinedPrivatePage(
+                    conversationID: conversationID,
+                    title: title,
+                    portraits: memberPortraits,
+                    isLeaving: isLeaving,
+                    topInset: max(proxy.safeAreaInsets.top - JoinedPrivateMetrics.avatarUnderBar, 0),
+                    actions: GroupInfoJoinedPrivatePage.Actions(
+                        mute: { isPickingMuteDuration = true },
+                        edit: { router.push(.editGroup(conversationID)) },
+                        invite: openInvite,
+                        openMember: { openMember($0.userID, portrait: $0) },
+                        leave: openLeavePrompt
+                    )
+                )
+                .profilePinnedBackdropClearance(isActive: origin != .chat)
+                .profileScrollFit($scrollFit)
+                // The avatar sits between the bar's buttons, so the list runs under the bar.
+                .ignoresSafeArea(edges: .top)
+                // Clear over the avatar at rest; the blur comes in once the list scrolls under it.
+                .hidesTopScrollEdge(untilOffset: JoinedPrivateMetrics.edgeOffset)
+                .hidesBottomScrollEdge(origin == .chat && !scrollFit.fadesBottom)
+            }
+        }
+        .scrollEdgeBar(.bottom) {
+            pinnedActions
+                .toastClearance(toasts)
+        }
+    }
+
+    /// Where the joined private page's header sits against the bars (node 15575:895).
+    private enum JoinedPrivateMetrics {
+        /// How far the avatar's top rises above the bottom of the top safe area, into the bar.
+        static let avatarUnderBar: CGFloat = 59
+        /// How far the list scrolls before the top edge blurs.
+        static let edgeOffset: CGFloat = 8
+    }
+
+    /// The shared profile layout, drawn for a private group the viewer hasn't joined.
     private var privateScreen: some View {
         Background(color: .backgroundMain) {
             ScrollView {
@@ -264,7 +333,7 @@ struct ChatProfileScreen: View {
                         cover: .group(conversationID, picture: conversation?.coverPicture),
                         title: title,
                         subtitle: nil,
-                        bodyText: conversation?.description,
+                        bodyText: audience.showsDescription ? conversation?.description : nil,
                         avatar: {
                             ProfileHeaderAvatar(
                                 id: conversationID.description,
@@ -298,7 +367,7 @@ struct ChatProfileScreen: View {
                             .padding(.top, 16)
                     }
 
-                    if joinRequestCount > 0 {
+                    if audience.showsJoinRequestsCard {
                         joinRequestsCard
                             .padding(.top, 24)
                     }
@@ -322,13 +391,15 @@ struct ChatProfileScreen: View {
                         .padding(.top, 24)
                     }
 
-                    if let requirements, requirementsNamed {
+                    // The token-name wait sits behind the same gate, so the joined page never
+                    // holds for it.
+                    if audience.showsRequirements, let requirements, requirementsNamed {
                         balanceRequirements(requirements)
                             .padding(.top, 24)
                     }
 
                     if endsWithLeaveButton {
-                        // Holds Leave Chat at the bottom of the screen when the content is short.
+                        // Holds the leave button at the bottom of the screen when the content is short.
                         Spacer(minLength: 24)
                         leaveButton
                             .padding(.horizontal, ProfileHeaderMetrics.inset)
@@ -344,7 +415,7 @@ struct ChatProfileScreen: View {
             .ignoresSafeArea(edges: .top)
             // The blur only belongs once the banner has scrolled up under the bar.
             .hidesTopScrollEdge(untilOffset: ProfileCoverBanner<EmptyView>.height / 2)
-            // Leave Chat ends the scroll under the empty bar, so the edge blur lifts at the end.
+            // The leave button ends the scroll under the empty bar, so the edge blur lifts at the end.
             .hidesBottomScrollEdge(origin == .chat && !scrollFit.fadesBottom)
             .profileCoverBar(hasPhoto: conversation?.coverPicture != nil)
         }
@@ -422,7 +493,7 @@ struct ChatProfileScreen: View {
     /// Leave Chat, closing a public group's stack.
     private var publicLeaveButton: some View {
         Button {
-            dialogItem = leaveDialog()
+            openLeavePrompt()
         } label: {
             ButtonStateLabel("Leave Chat", state: isLeaving ? .loading : .normal)
         }
@@ -647,7 +718,7 @@ struct ChatProfileScreen: View {
         return holding(held, mint: mint)
     }
 
-    /// Whether Leave Chat ends the scroll content: whenever the viewer is a member.
+    /// Whether the leave button ends the scroll content: whenever the viewer is a member.
     private var endsWithLeaveButton: Bool {
         isMember
     }
@@ -828,49 +899,17 @@ struct ChatProfileScreen: View {
         return state.canSilence || state.canBan
     }
 
+    /// The Encryption item's glyph: outlined on the joined private page, as node 15577:1321 draws it.
+    private var encryptionSymbol: String {
+        guard isPrivate else { return "lock.open" }
+        return audience.isJoinedPrivate ? "lock" : "lock.fill"
+    }
+
     private var overflowMenu: some View {
         Menu {
-            Button {
-                isShowingE2ee = true
-            } label: {
-                Label("Encryption", systemImage: isPrivate ? "lock.fill" : "lock.open")
+            ForEach(audience.menuItems, id: \.self) { item in
+                overflowItem(item)
             }
-            // Mute is a member's: someone reading a gated preview has no viewer state to mute.
-            if isMember {
-                Button {
-                    isPickingMuteDuration = true
-                } label: {
-                    Label("Mute Notifications", systemImage: "bell.slash")
-                }
-            }
-            // The host's two lists, behind one row so the overflow stays short. Gated on the
-            // viewer's server-computed flags, never on being the creator.
-            if canModerate {
-                Menu {
-                    Button {
-                        router.push(.silencedMembers(conversationID))
-                    } label: {
-                        Label("Restricted", systemImage: "mic.slash")
-                    }
-                    Button {
-                        router.push(.removedMembers(conversationID))
-                    } label: {
-                        Label("Removed", systemImage: "person.badge.minus")
-                    }
-                } label: {
-                    Label("Moderation", systemImage: "shield")
-                }
-            }
-            Divider()
-            // Outside the membership check: a group you have already left is the one you are most
-            // likely to report.
-            Button(role: .destructive) {
-                isReporting = true
-            } label: {
-                Label("Report", systemImage: "exclamationmark.bubble")
-            }
-            // Menu icons follow the app's textMain tint while the title follows the role.
-            .tint(.red)
         } label: {
             Image.system(.ellipsis)
                 .renderingMode(.template)
@@ -879,52 +918,171 @@ struct ChatProfileScreen: View {
         .accessibilityIdentifier("chat-profile-overflow")
     }
 
+    @ViewBuilder
+    private func overflowItem(_ item: GroupInfoMenuItem) -> some View {
+        switch item {
+        case .joinRequests(let count):
+            Button {
+                router.push(.joinRequests(conversationID))
+            } label: {
+                // A menu draws a label's second text as the row's subtitle.
+                Text("Join Requests")
+                Text(PrivateGroupCopy.waiting(count: count))
+                Image(systemName: "person.badge.plus")
+            }
+        case .encryption:
+            Button {
+                isShowingE2ee = true
+            } label: {
+                Label("Encryption", systemImage: encryptionSymbol)
+            }
+        case .muteNotifications:
+            Button {
+                isPickingMuteDuration = true
+            } label: {
+                Label("Mute Notifications", systemImage: "bell.slash")
+            }
+        case .moderation:
+            // The host's two lists, behind one row so the overflow stays short. Gated on the
+            // viewer's server-computed flags, never on being the creator.
+            Menu {
+                Button {
+                    router.push(.silencedMembers(conversationID))
+                } label: {
+                    Label("Restricted", systemImage: "mic.slash")
+                }
+                Button {
+                    router.push(.removedMembers(conversationID))
+                } label: {
+                    Label("Removed", systemImage: "person.badge.minus")
+                }
+            } label: {
+                Label("Moderation", systemImage: audience.isJoinedPrivate ? "checkmark.shield" : "shield")
+            }
+        case .report(let title):
+            Divider()
+            // Outside the membership check: a group you have already left is the one you are most
+            // likely to report.
+            Button(role: .destructive) {
+                isReporting = true
+            } label: {
+                Label(title, systemImage: audience.isJoinedPrivate ? "flag" : "exclamationmark.bubble")
+            }
+            // Menu icons follow the app's textMain tint while the title follows the role.
+            .tint(.red)
+        }
+    }
+
     // MARK: - Leave -
 
+    /// The private page's leave row: the exit glyph and "Leave Group" in the error colour, on the
+    /// shipped subtle button so it shows loading while the call runs.
     private var leaveButton: some View {
-        Button {
-            dialogItem = leaveDialog()
+        let title = PrivateGroupCopy.leaveAction(isJoinedPrivate: audience.isJoinedPrivate)
+        return Button {
+            openLeavePrompt()
         } label: {
-            ButtonStateLabel("Leave Chat", state: isLeaving ? .loading : .normal)
+            if isLeaving {
+                ButtonStateLabel(title, state: .loading)
+            } else {
+                HStack(spacing: 8) {
+                    Image.asset(.logout)
+                        .renderingMode(.template)
+                        .accessibilityHidden(true)
+                    Text(title)
+                }
+                .foregroundStyle(Color.textError)
+            }
         }
         .buttonStyle(.subtle)
         .disabled(isLeaving)
         .accessibilityIdentifier("chat-profile-leave")
     }
 
-    private func leaveDialog() -> DialogItem {
+    /// Opens the leave prompt with the leave's context, read here once. A tap while a prompt is
+    /// open or a leave is running opens nothing.
+    private func openLeavePrompt() {
+        guard dialogItem == nil, !isConfirmingLeave, confirmedLeave == nil, !groupLeave.isLeaving else { return }
+        let context = GroupLeave.Context(
+            isJoinedPrivate: audience.isJoinedPrivate,
+            originStack: router.topmostStack
+        )
+        if context.isJoinedPrivate {
+            leavePrompt = context
+            isConfirmingLeave = true
+        } else {
+            dialogItem = leaveDialog(context)
+        }
+    }
+
+    private var leaveTray: some View {
+        Tray(
+            title: "Leave \(title)?",
+            message: PrivateGroupCopy.leaveSubtitle(isPrivate: true),
+            icon: .destructive,
+            style: .error,
+            actions: [
+                TrayAction("Cancel", role: .secondary) {
+                    isConfirmingLeave = false
+                },
+                TrayAction(PrivateGroupCopy.leaveAction(isJoinedPrivate: true)) {
+                    confirmedLeave = leavePrompt
+                    isConfirmingLeave = false
+                },
+            ]
+        )
+    }
+
+    /// Starts the leave the tray confirmed, once the tray is off screen so the landing isn't
+    /// held behind it. A cancel starts nothing.
+    private func startConfirmedLeave() {
+        leavePrompt = nil
+        guard let context = confirmedLeave else { return }
+        confirmedLeave = nil
+        startLeave(context)
+    }
+
+    private func leaveDialog(_ context: GroupLeave.Context) -> DialogItem {
         .info(
             title: "Leave \(title)?",
-            subtitle: PrivateGroupCopy.leaveSubtitle(isPrivate: isPrivate)
+            subtitle: PrivateGroupCopy.leaveSubtitle(isPrivate: context.isJoinedPrivate)
         ) {
-            DialogAction.standard("Leave Chat") {
-                Task { await leave() }
+            DialogAction.standard(PrivateGroupCopy.leaveAction(isJoinedPrivate: context.isJoinedPrivate)) {
+                startLeave(context)
             }
             DialogAction.cancel()
         }
     }
 
-    /// Leaves, then unwinds to the chat list.
+    /// Leaves, then lands where ``GroupLeave/land(_:router:)`` says.
     ///
-    /// Popping one screen would land on the chat the user just left, which the store still holds —
-    /// so they'd be looking at the gated preview of a group they had chosen to be done with, with
-    /// Join Chat offering to undo it. The chat list is this stack's root, and it no longer lists
-    /// the group, so unwinding there is the same as popping both screens.
-    private func leave() async {
-        isLeaving = true
-        defer { isLeaving = false }
+    /// Popping one screen would land on the chat the user just left, which the store still holds,
+    /// with Join Chat offering to undo it. So a public leave unwinds its stack to the root, and a
+    /// joined private leave goes to the main chat list from any entry.
+    private func startLeave(_ context: GroupLeave.Context) {
+        let groupLeave = groupLeave
+        let router = router
+        let conversationController = conversationController
+        let session = session
+        let conversationID = conversationID
         let memberCount = conversation?.rosterSummary.memberCount ?? 0
-        do {
-            try await conversationController.leave(conversationID: conversationID)
-            Analytics.groupLeft(error: nil, memberCount: memberCount)
-            router.popToRoot()
-        } catch {
-            Analytics.groupLeft(error: error, memberCount: memberCount)
-            session.dialogItem = .error(
-                title: "Something Went Wrong",
-                subtitle: "We were unable to leave this group. Please try again"
-            )
-            ErrorReporting.captureError(error, reason: "Failed to leave group")
+        Task {
+            let outcome = await groupLeave.leave(context, router: router) {
+                try await conversationController.leave(conversationID: conversationID)
+            }
+            switch outcome {
+            case .left:
+                Analytics.groupLeft(error: nil, memberCount: memberCount)
+            case .failed(let error):
+                Analytics.groupLeft(error: error, memberCount: memberCount)
+                session.dialogItem = .error(
+                    title: "Something Went Wrong",
+                    subtitle: "We were unable to leave this group. Please try again"
+                )
+                ErrorReporting.captureError(error, reason: "Failed to leave group")
+            case .ignored:
+                break
+            }
         }
     }
 }

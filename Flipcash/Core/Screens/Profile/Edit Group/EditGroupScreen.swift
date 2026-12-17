@@ -12,6 +12,9 @@ import FlipcashUI
 ///
 /// Balance Requirements shows only on a public group with a join minimum, the one rule set the
 /// server lets a group change. It reads the stored rules, so an edit from anywhere shows here at once.
+///
+/// A private group the viewer has joined edits only its photo and name: the cover, description and
+/// rules stay as the server holds them, since each field saves on its own and nothing here sends them.
 struct EditGroupScreen: View {
 
     let conversationID: ConversationID
@@ -25,10 +28,20 @@ struct EditGroupScreen: View {
 
     private static let coverHeight: CGFloat = 126
     private static let avatarSize: CGFloat = 68
+    /// The Group Info page's own avatar size, so the joined private editor shows the same photo.
+    private static let joinedAvatarSize: CGFloat = 88
+    /// Frame 1.11's horizontal inset for the joined private editor.
+    private static let joinedInset: CGFloat = 20
     private static let cardSpacing: CGFloat = 12
 
     private var conversation: Conversation? {
         conversationController.conversation(withID: conversationID)
+    }
+
+    /// Whether the viewer has joined this private group, which trims the editor to photo and name.
+    private var isJoinedPrivate: Bool {
+        guard let conversation else { return false }
+        return conversation.isPrivate && conversationController.isMember(of: conversation)
     }
 
     /// Nil unless the group's rules can be edited: a public group with a join minimum. A join
@@ -44,17 +57,25 @@ struct EditGroupScreen: View {
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    cover
-                    photo
-                    fieldCards
-                        .padding(.top, 20)
-                    if let requirements {
-                        balanceRequirements(requirements)
-                            .padding(.top, 28)
+                    if isJoinedPrivate {
+                        centeredPhoto
+                        nameRow
+                            .padding(.top, 48)
+                    } else {
+                        cover
+                        photo
+                        fieldCards
+                            .padding(.top, 20)
+                        if let requirements {
+                            balanceRequirements(requirements)
+                                .padding(.top, 28)
+                        }
                     }
                 }
-                .padding(.horizontal, ProfileHeaderMetrics.inset)
-                .padding(.vertical, 24)
+                .padding(.horizontal, isJoinedPrivate ? Self.joinedInset : ProfileHeaderMetrics.inset)
+                // Frame 1.11 puts the joined editor's photo 24pt under the navigation bar.
+                .padding(.top, isJoinedPrivate ? 15 : 24)
+                .padding(.bottom, 24)
             }
         }
         .navigationTitle("Edit Group")
@@ -135,6 +156,31 @@ struct EditGroupScreen: View {
         .padding(.leading, 16)
     }
 
+    /// The joined private editor's photo: centered, with Change Photo beneath it and no badge.
+    private var centeredPhoto: some View {
+        Button {
+            router.push(.editGroupPicture(conversationID))
+        } label: {
+            VStack(spacing: 18) {
+                ContactAvatarView(
+                    id: conversationID.description,
+                    displayName: conversation?.title ?? "",
+                    imageData: sessionContainer.profileAvatars.data(for: .chat(conversationID)),
+                    blurhash: conversation?.picture?.thumbnailBlurhash,
+                    size: Self.joinedAvatarSize
+                )
+
+                Text("Change Photo")
+                    .font(.appTextMessage)
+                    .foregroundStyle(Color.textMain)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("edit-group-picture")
+        .frame(maxWidth: .infinity)
+    }
+
     private var cameraBadge: some View {
         Image.asset(.camera)
             .renderingMode(.template)
@@ -152,16 +198,52 @@ struct EditGroupScreen: View {
 
     private var fieldCards: some View {
         VStack(spacing: Self.cardSpacing) {
-            FieldCard(title: "Group name", value: nonEmpty(conversation?.title), placeholder: "Add a name") {
-                router.push(.editGroupName(conversationID))
-            }
-            .accessibilityIdentifier("edit-group-name")
+            nameCard
 
             FieldCard(title: "Description", value: nonEmpty(conversation?.description), placeholder: "Add a description", lineLimit: 3) {
                 router.push(.editGroupDescription(conversationID))
             }
             .accessibilityIdentifier("edit-group-description")
         }
+    }
+
+    private var nameCard: some View {
+        FieldCard(title: "Group name", value: nonEmpty(conversation?.title), placeholder: "Add a name") {
+            router.push(.editGroupName(conversationID))
+        }
+        .accessibilityIdentifier("edit-group-name")
+    }
+
+    /// The joined private editor's name: a flat Name label over an unboxed 61pt value row, as in
+    /// frame 1.11.
+    private var nameRow: some View {
+        Button {
+            router.push(.editGroupName(conversationID))
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Name")
+                    .font(.default(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.textSecondary)
+
+                HStack(spacing: 12) {
+                    Text(nonEmpty(conversation?.title) ?? "Add a name")
+                        .font(.appTextMessage)
+                        .foregroundStyle(nonEmpty(conversation?.title) == nil ? Color.textSecondary : Color.textMain)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image(systemName: "chevron.right")
+                        .font(.default(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.textSecondary.opacity(0.6))
+                        .frame(width: 16, height: 16)
+                }
+                .frame(minHeight: 61)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("edit-group-name")
     }
 
     // MARK: - Balance requirements -

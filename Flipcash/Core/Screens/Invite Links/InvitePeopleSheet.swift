@@ -195,14 +195,15 @@ struct InviteLinkCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Frame 1m's card fill (Link card, Approve New Members, Manage Invites), white 8%.
-    private static let cardFill = Color.white.opacity(0.08)
-    /// Frame 1m's link pill fill, inside the link card, white 6%.
-    private static let pillFill = Color.white.opacity(0.06)
+    /// The card fill (Link card, Approve New Members, Manage Invites): frame 1m's white 8% in dark.
+    static let cardFill = Color.fillSubtle
+    /// The link pill fill inside the link card: frame 1m's white 6% in dark.
+    static let pillFill = Color.paymentRequestRowFill
     /// The caption and Approve New Members subtitle. Figma has Inter Regular 13 at white 60%;
     /// Medium at 68% matches its weight in the app face.
     private static let secondaryFont = AppFont.default(size: 13, weight: .medium)
-    private static let secondaryText = Color.white.opacity(0.68)
+    /// The caption and subtitle colour: frame 1m's white 68% in dark, the secondary text colour in light.
+    static let secondaryText = Color(light: .textSecondary, dark: .white.opacity(0.68))
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -257,6 +258,23 @@ struct InviteLinkCard: View {
             .buttonStyle(.filled)
             .disabled(!buttonState.isNormal)
             .accessibilityIdentifier("invite-card-share")
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(Self.cardFill)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    /// The link with its caption under it. The caption arrives with the link, so it sits inside
+    /// the pill's 48pt minimum instead of growing the sheet; larger text still grows the pill.
+    private var pillView: some View {
+        VStack(spacing: 2) {
+            pillText
+                .contentTransition(.opacity)
+                .font(.default(size: 14, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityIdentifier("invite-card-pill")
 
             if let caption {
                 Text(caption)
@@ -267,23 +285,11 @@ struct InviteLinkCard: View {
                     .accessibilityIdentifier("invite-card-caption")
             }
         }
-        .padding(20)
         .frame(maxWidth: .infinity)
-        .background(Self.cardFill)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private var pillView: some View {
-        pillText
-            .contentTransition(.opacity)
-            .font(.default(size: 14, weight: .medium))
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("invite-card-pill")
-            .padding(.horizontal, 16)
-            .frame(height: 48)
-        .background(Self.pillFill, in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .frame(minHeight: 48)
+        .background(Self.pillFill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     @ViewBuilder
