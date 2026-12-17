@@ -300,11 +300,18 @@ public final class ChatScreenViewController: UIViewController {
         set { transcript.onInviteCardTap = newValue }
     }
 
-    /// Forwards gutter-avatar taps from the transcript to the owner — see
-    /// ``ChatViewController/onAuthorTap``.
+    /// Forwards author-name taps, and gutter-avatar taps while ``onAuthorAvatarTap`` is unset, from
+    /// the transcript to the owner — see ``ChatViewController/onAuthorTap``.
     public var onAuthorTap: ((UserID) -> Void)? {
         get { transcript.onAuthorTap }
         set { transcript.onAuthorTap = newValue }
+    }
+
+    /// Forwards gutter-avatar taps from the transcript to the owner — see
+    /// ``ChatViewController/onAuthorAvatarTap``.
+    public var onAuthorAvatarTap: ((UserID) -> Void)? {
+        get { transcript.onAuthorAvatarTap }
+        set { transcript.onAuthorAvatarTap = newValue }
     }
 
     /// Called when the blur behind an open edit is tapped — WhatsApp's way out of an edit, beside

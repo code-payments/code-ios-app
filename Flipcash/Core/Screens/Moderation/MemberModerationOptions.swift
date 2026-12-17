@@ -8,7 +8,7 @@
 import Foundation
 import FlipcashCore
 
-/// What the viewer may do to one member from a Members row swipe or the member sheet.
+/// What the viewer may do to one member from a Members row swipe or the member tray.
 nonisolated struct MemberModerationOptions: Equatable {
 
     /// The silence entry a row or sheet offers: Restrict for a member who can talk, Lift for one who can't.
@@ -51,7 +51,7 @@ nonisolated struct MemberModerationOptions: Equatable {
 
 extension GroupModerationCopy {
 
-    /// A restricted member's status line on their Members row and in the member sheet:
+    /// A restricted member's status line on their Members row and in the member tray:
     /// "Restricted · 6h 12m left", or "Restricted" for Forever.
     static func restrictedStatus(_ silence: ConversationSilenceState, now: Date) -> String {
         switch silence {

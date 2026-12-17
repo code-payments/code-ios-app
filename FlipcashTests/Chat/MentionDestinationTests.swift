@@ -10,7 +10,7 @@ import Testing
 import FlipcashCore
 @testable import Flipcash
 
-/// Where a tapped `@handle` lands once its lookup answers.
+/// Where a tapped `@handle` and a flipcash.com person link land once their lookup answers.
 @Suite struct MentionDestinationTests {
 
     private static let otherID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
@@ -51,21 +51,19 @@ import FlipcashCore
         #expect(destination == .ownTipCard)
     }
 
-    @Test func inAGroupSomeoneElseOpensTheMemberSheet() {
-        let destination = MentionDestination.destination(for: Self.facts(Self.otherID), counterpart: nil, inGroup: true)
-        #expect(destination == .memberSheet(Self.otherID))
+    @Test func aTappedMentionOfSomeoneElseOpensTheMemberTrayForThem() {
+        #expect(MentionTapDestination.destination(for: Self.facts(Self.otherID)) == .memberTray(Self.otherID))
+        #expect(MentionTapDestination.destination(for: Self.facts(Self.counterpartID)) == .memberTray(Self.counterpartID))
     }
 
-    @Test func inAGroupTheViewersOwnHandleStillOpensTheirTipCard() {
-        let destination = MentionDestination.destination(
-            for: Self.facts(Self.otherID, isOwn: true), counterpart: nil, inGroup: true
-        )
-        #expect(destination == .ownTipCard)
+    @Test func aTappedMentionOfTheViewerStillOpensTheirTipCard() {
+        #expect(MentionTapDestination.destination(for: Self.facts(Self.otherID, isOwn: true)) == .ownTipCard)
     }
 
-    @Test func inAGroupAnUnclaimedHandleIsStillNoSuchAccount() {
-        #expect(MentionDestination.destination(for: .failure(NoSuchAccount()), counterpart: nil, inGroup: true) == .noSuchAccount)
-        #expect(MentionDestination.destination(for: .failure(Offline()), counterpart: nil, inGroup: true) == .lookupFailed)
+    @Test func aTappedMentionKeepsTheUnclaimedAndFailedAnswers() {
+        #expect(MentionTapDestination.destination(for: .failure(NoSuchAccount())) == .noSuchAccount)
+        #expect(MentionTapDestination.destination(for: .failure(ErrorFetchProfile.notFound)) == .noSuchAccount)
+        #expect(MentionTapDestination.destination(for: .failure(Offline())) == .lookupFailed)
     }
 
     @Test func anUnclaimedHandleIsNoSuchAccount() {

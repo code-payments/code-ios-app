@@ -131,6 +131,16 @@ final class ChatAuthorAvatarView: UIView {
         isAccessibilityElement = false
     }
 
+    /// What activating the face does, for an owner whose face is tappable; nil leaves it inert to
+    /// VoiceOver as well.
+    var onActivate: (() -> Void)?
+
+    override func accessibilityActivate() -> Bool {
+        guard let onActivate else { return false }
+        onActivate()
+        return true
+    }
+
     /// Clears the image so a recycled row never shows the previous author's face.
     func reset() {
         brandMark.isHidden = true

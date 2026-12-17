@@ -20,7 +20,7 @@ struct GroupMembersScreen: View {
     @Environment(AppRouter.self) private var router
     @Environment(ToastController.self) private var toasts
 
-    @State private var sheetTarget: MemberSheetTarget?
+    @State private var trayTarget: MemberTrayTarget?
     @State private var silenceTarget: ModerationTarget?
 
     private var conversation: Conversation? {
@@ -57,7 +57,7 @@ struct GroupMembersScreen: View {
         }
         .navigationTitle("Members")
         .navigationBarTitleDisplayMode(.inline)
-        .memberSheet($sheetTarget)
+        .memberTray($trayTarget)
         .silenceUserSheet($silenceTarget)
         .task(id: conversationID) {
             await sessionContainer.groupRosters.refresh(conversationID)
@@ -128,10 +128,11 @@ struct GroupMembersScreen: View {
 
     private func row(_ portrait: GroupPortrait, joinedAt: Date?, silence: ConversationSilenceState?, now: Date) -> some View {
         RowPressButton {
-            if portrait.userID == sessionContainer.session.userID {
+            switch MemberTapRoute.resolve(userID: portrait.userID, viewerID: sessionContainer.session.userID, groupID: conversationID, portrait: portrait) {
+            case .tray(let target):
+                trayTarget = target
+            case .profile:
                 router.push(.userProfile(portrait.userID, origin: .groupMember(conversationID)))
-            } else {
-                sheetTarget = MemberSheetTarget(conversationID: conversationID, userID: portrait.userID, portrait: portrait)
             }
         } label: {
             HStack(spacing: 12) {

@@ -43,7 +43,7 @@ struct ChatProfileScreen: View {
     /// The chatter picked in the chatter list, whose profile opens once the list's tray has gone.
     @State private var pickedChatter: UserID?
     @State private var chatters: [SampledChatter] = []
-    @State private var memberSheetTarget: MemberSheetTarget?
+    @State private var memberTrayTarget: MemberTrayTarget?
     @State private var senders: [UserID] = []
     @State private var mintMetadata: [PublicKey: StoredMintMetadata] = [:]
     @State private var mintNamesTimedOut = false
@@ -168,7 +168,7 @@ struct ChatProfileScreen: View {
             }
         }
         .dialog(item: $dialogItem)
-        .memberSheet($memberSheetTarget)
+        .memberTray($memberTrayTarget)
         .invitePeople(
             conversationID,
             canInvite: !audience.isJoinedPrivate && conversation?.canInvite == true,
@@ -580,7 +580,7 @@ struct ChatProfileScreen: View {
 
     // MARK: - Chatting -
 
-    /// Opens the member picked in the chatter list once its tray has gone, so the member sheet (or,
+    /// Opens the member picked in the chatter list once its tray has gone, so the member tray (or,
     /// for the viewer's own face, the profile push) lands on this screen rather than under the tray.
     private func openPickedChatter() {
         guard let userID = pickedChatter else { return }
@@ -913,12 +913,13 @@ struct ChatProfileScreen: View {
         )
     }
 
-    /// A portrait opens the member sheet; the viewer's own still opens their profile.
+    /// A portrait opens the member tray; the viewer's own still opens their profile.
     private func openMember(_ userID: UserID, portrait: GroupPortrait?) {
-        if userID == conversationController.selfUserID {
+        switch MemberTapRoute.resolve(userID: userID, viewerID: conversationController.selfUserID, groupID: conversationID, portrait: portrait) {
+        case .tray(let target):
+            memberTrayTarget = target
+        case .profile:
             router.push(.userProfile(userID, origin: .groupMember(conversationID)))
-        } else {
-            memberSheetTarget = MemberSheetTarget(conversationID: conversationID, userID: userID, portrait: portrait)
         }
     }
 

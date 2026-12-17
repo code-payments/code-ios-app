@@ -849,7 +849,7 @@ final class SessionContainer {
     /// The members of the private groups the signed-in user has opened, kept live from the stream.
     let groupRosters: GroupRosters
 
-    /// Who is restricted in the groups the signed-in user moderates, for the Members swipe and member sheet.
+    /// Who is restricted in the groups the signed-in user moderates, for the Members swipe and member tray.
     let groupRestrictions: GroupRestrictions
 
     /// Reads, makes and revokes a hosted private group's invite links, for ``GroupInviteLinks``.
@@ -1162,7 +1162,8 @@ final class SessionContainer {
 
         let groupRosters = GroupRosters(
             getRoster: { [flipClient, owner = session.ownerKeyPair] conversationID in
-                try await flipClient.getRoster(owner: owner, conversationID: conversationID).members
+                let page = try await flipClient.getRoster(owner: owner, conversationID: conversationID)
+                return GroupRosters.RosterRead(members: page.members, version: page.rosterSummary.version)
             }
         )
         conversationController.groupRosters = groupRosters
