@@ -238,10 +238,12 @@ struct SettingsVersionCard: View {
     private var trailing: some View {
         switch state {
         case .updateAvailable, .testFlightUpdate:
-            ProfileEditCapsule(title: "Update", action: onUpdate)
+            Button("Update", action: onUpdate)
+                .buttonStyle(VersionCardActionStyle())
                 .accessibilityIdentifier("settings-version-update")
         case .testFlightNewer:
-            ProfileEditCapsule(title: "Try it", action: onUpdate)
+            Button("Try it", action: onUpdate)
+                .buttonStyle(VersionCardActionStyle())
                 .accessibilityIdentifier("settings-version-try-it")
         case .upToDate:
             HStack(spacing: 4) {
@@ -255,6 +257,24 @@ struct SettingsVersionCard: View {
         case .debug:
             EmptyView()
         }
+    }
+}
+
+/// The Update and Try it capsule: the profile header's 38pt secondary capsule, which grows with its
+/// title above the default text size instead of letting the title hang outside it.
+private struct VersionCardActionStyle: ButtonStyle {
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.appTextSmall)
+            .padding(.horizontal, 18)
+            .foregroundStyle(Color.textMain)
+            .controlFrame(ControlSizing(height: 38, font: .appTextSmall, dynamicTypeSize: dynamicTypeSize))
+            .background(Capsule().fill(Color.action.opacity(0.1)))
+            .contentShape(Capsule())
+            .buttonPress(isPressed: configuration.isPressed)
     }
 }
 
