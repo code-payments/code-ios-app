@@ -27,7 +27,7 @@ struct MemberTrayContentTests {
     // MARK: - Capsule
 
     private func capsule(
-        isBlocked: Bool = false,
+        block: MemberTrayBlockState = .notBlocked,
         dm: Bool = false,
         isPrivate: Bool = false,
         viewerIsMember: Bool = true,
@@ -35,7 +35,7 @@ struct MemberTrayContentTests {
         viewerCheck: MembershipCheck = .confirmed
     ) -> MemberTrayCapsule {
         MemberTrayCapsule.resolve(
-            isBlocked: isBlocked,
+            block: block,
             dmID: dm ? dmID : nil,
             groupID: groupID,
             isPrivate: isPrivate,
@@ -71,7 +71,73 @@ struct MemberTrayContentTests {
         (false, false), (false, true), (true, false), (true, true),
     ])
     func blocked_viewProfile(_ dm: Bool, _ isPrivate: Bool) {
-        #expect(capsule(isBlocked: true, dm: dm, isPrivate: isPrivate) == .viewProfile)
+        #expect(capsule(block: .blocked, dm: dm, isPrivate: isPrivate) == .viewProfile)
+    }
+
+    @Test("Unknown block state reads View Profile, even with an existing DM, in any group", arguments: [false, true])
+    func blockUnknown_withDM_viewProfile(_ isPrivate: Bool) {
+        #expect(capsule(block: .unknown, dm: true, isPrivate: isPrivate) == .viewProfile)
+    }
+
+    @Test("Unknown block state reads View Profile in a private group both are confirmed in")
+    func blockUnknown_confirmedPrivate_viewProfile() {
+        #expect(capsule(block: .unknown, isPrivate: true) == .viewProfile)
+    }
+
+    // MARK: - Block state from the block list
+
+    private func blocklist(blocking blocked: [UserID] = [], fails: Bool = false) -> (BlocklistController, BlocklistControllerTests.FakeBlocklisting) {
+        let fake = BlocklistControllerTests.FakeBlocklisting()
+        fake.page = blocked.map { BlockedUserProfile(userID: $0, blockedAt: Date(), displayName: "Blocked", avatarBlurhash: nil) }
+        if fails { fake.error = URLError(.notConnectedToInternet) }
+        return (BlocklistController(fetching: fake, database: .mock), fake)
+    }
+
+    @Test("The block state is unknown until a refresh lands, then read from the server's list")
+    func blockState_unknownUntilRefresh() async {
+        let member = UserID()
+        let (clear, _) = blocklist()
+        #expect(MemberTrayBlockState.of(member, in: clear) == .unknown)
+        await clear.refresh()
+        #expect(MemberTrayBlockState.of(member, in: clear) == .notBlocked)
+
+        let (blocking, _) = blocklist(blocking: [member])
+        #expect(MemberTrayBlockState.of(member, in: blocking) == .unknown)
+        await blocking.refresh()
+        #expect(MemberTrayBlockState.of(member, in: blocking) == .blocked)
+    }
+
+    @Test("A failed refresh leaves the block state unknown, so the capsule stays View Profile")
+    func blockState_failedRefresh_staysUnknown() async {
+        let member = UserID()
+        let (controller, _) = blocklist(fails: true)
+        await controller.refresh()
+        #expect(MemberTrayBlockState.of(member, in: controller) == .unknown)
+        #expect(capsule(block: .of(member, in: controller), dm: true) == .viewProfile)
+    }
+
+    @Test("A refresh that lands with the member blocked keeps View Profile; a clear one turns it into Message")
+    func blockState_lateRefresh() async {
+        let member = UserID()
+        let (blocking, _) = blocklist(blocking: [member])
+        #expect(capsule(block: .of(member, in: blocking), dm: true) == .viewProfile)
+        await blocking.refresh()
+        #expect(capsule(block: .of(member, in: blocking), dm: true) == .viewProfile)
+
+        let (clear, _) = blocklist()
+        #expect(capsule(block: .of(member, in: clear), dm: true) == .viewProfile)
+        await clear.refresh()
+        #expect(capsule(block: .of(member, in: clear), dm: true) == .openChat(dmID))
+    }
+
+    @Test("A block made after Message was drawn turns the capsule into View Profile")
+    func blockState_lateBlock() async throws {
+        let member = UserID()
+        let (controller, _) = blocklist()
+        await controller.refresh()
+        #expect(capsule(block: .of(member, in: controller), dm: true) == .openChat(dmID))
+        try await controller.block(userID: member, displayName: "Blocked", avatarBlurhash: nil)
+        #expect(capsule(block: .of(member, in: controller), dm: true) == .viewProfile)
     }
 
     @Test("T21, T24: a private group both are confirmed in starts a DM with that group as proof")
@@ -98,14 +164,14 @@ struct MemberTrayContentTests {
     @Test("T20: every state yields exactly one capsule, Message or View Profile")
     func everyState_oneCapsule() {
         let checks: [MembershipCheck] = [.confirmed, .pending, .notMember, .failed]
-        for isBlocked in [false, true] {
+        for block in [MemberTrayBlockState.unknown, .blocked, .notBlocked] {
             for dm in [false, true] {
                 for isPrivate in [false, true] {
                     for viewerIsMember in [false, true] {
                         for memberCheck in checks {
                             for viewerCheck in checks {
                                 let result = capsule(
-                                    isBlocked: isBlocked,
+                                    block: block,
                                     dm: dm,
                                     isPrivate: isPrivate,
                                     viewerIsMember: viewerIsMember,

@@ -99,6 +99,22 @@ extension MemberTrayContent {
     }
 }
 
+/// Whether the viewer has blocked a member, as far as this launch has read the server's block list.
+enum MemberTrayBlockState: Equatable {
+    /// No refresh has replaced the cached list yet, so a block may be missing from it.
+    case unknown
+    case blocked
+    case notBlocked
+
+    /// The state `blocklist` holds now for `userID`; unknown until a refresh has landed, since a
+    /// failed cache read leaves the list empty and the refresh runs on its own schedule.
+    @MainActor
+    static func of(_ userID: UserID, in blocklist: BlocklistController) -> MemberTrayBlockState {
+        guard blocklist.hasRefreshed else { return .unknown }
+        return blocklist.isBlocked(userID) ? .blocked : .notBlocked
+    }
+}
+
 /// The tray's one capsule and where it leads. It reads Message or View Profile, never both, and is
 /// never drawn disabled; it starts no payment.
 enum MemberTrayCapsule: Equatable {
@@ -133,10 +149,10 @@ enum MemberTrayCapsule: Equatable {
     }
 
     /// The capsule for a member of the group `groupID`: View Profile when the viewer has blocked
-    /// them; else Message to the DM `dmID` when one exists; else Message to a new DM only when the
+    /// them or the block list hasn't been read; else Message to the DM `dmID` when one exists; else Message to a new DM only when the
     /// group is private, the viewer is still in it and the roster confirms both; else View Profile.
     static func resolve(
-        isBlocked: Bool,
+        block: MemberTrayBlockState,
         dmID: ConversationID?,
         groupID: ConversationID,
         isPrivate: Bool,
@@ -144,8 +160,14 @@ enum MemberTrayCapsule: Equatable {
         memberCheck: MembershipCheck,
         viewerCheck: MembershipCheck
     ) -> MemberTrayCapsule {
-        // A block is never messaged from the tray; Unblock stays on the full profile.
-        guard !isBlocked else { return .viewProfile }
+        // A block, or one the list may not show yet, is never messaged from the tray; Unblock
+        // stays on the full profile.
+        switch block {
+        case .unknown, .blocked:
+            return .viewProfile
+        case .notBlocked:
+            break
+        }
         if let dmID { return .openChat(dmID) }
         // A new DM starts free only on a private group's proof, which the server checks for both.
         guard isPrivate, viewerIsMember, memberCheck == .confirmed, viewerCheck == .confirmed else {
@@ -168,7 +190,7 @@ enum MemberTrayCapsule: Equatable {
         let conversation = conversationController.conversation(withID: conversationID)
         let rosters = sessionContainer.groupRosters
         return resolve(
-            isBlocked: blocklistController.isBlocked(userID),
+            block: .of(userID, in: blocklistController),
             dmID: conversationController.tipDMID(withUserID: userID),
             groupID: conversationID,
             isPrivate: conversation?.isPrivate ?? false,
@@ -262,6 +284,9 @@ struct MemberTray: View {
     @State private var profile: UserProfileViewModel?
     @State private var isLifting = false
     @State private var rosterReadFailed = false
+    /// Set once the block list refresh this tray waited on has finished, since `hasRefreshed`
+    /// isn't observed and the capsule must redraw when it flips.
+    @State private var blocklistSettled = false
 
     private var session: Session { sessionContainer.session }
 
@@ -317,7 +342,8 @@ struct MemberTray: View {
 
     /// The capsule the block list, DMs, membership and roster held now give this member.
     private var capsule: MemberTrayCapsule {
-        MemberTrayCapsule.live(
+        _ = blocklistSettled
+        return MemberTrayCapsule.live(
             for: target.userID,
             in: target.conversationID,
             viewerID: session.userID,
@@ -373,6 +399,12 @@ struct MemberTray: View {
             guard membership == .pending else { return }
             let answer = await sessionContainer.groupRosters.checkMembership(of: target.userID, in: conversation)
             rosterReadFailed = answer == .failed
+        }
+        .task {
+            // Until a refresh lands the capsule reads View Profile; this joins the one in flight.
+            guard !blocklistController.hasRefreshed else { return }
+            await blocklistController.refresh()
+            blocklistSettled = true
         }
         .task(id: target.conversationID) {
             // A host can reach this tray from a cold launch with nothing read yet.

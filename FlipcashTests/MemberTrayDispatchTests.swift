@@ -82,15 +82,22 @@ struct MemberTrayDispatchTests {
     func tap_labelMoved_nothing() {
         // Blocked by the tap, or the private group no longer confirmed: the live capsule is View Profile.
         let blocked = MemberTrayCapsule.resolve(
-            isBlocked: true, dmID: dmID, groupID: groupID, isPrivate: true,
+            block: .blocked, dmID: dmID, groupID: groupID, isPrivate: true,
             viewerIsMember: true, memberCheck: .confirmed, viewerCheck: .confirmed
         )
         let unconfirmed = MemberTrayCapsule.resolve(
-            isBlocked: false, dmID: nil, groupID: groupID, isPrivate: true,
+            block: .notBlocked, dmID: nil, groupID: groupID, isPrivate: true,
             viewerIsMember: true, memberCheck: .notMember, viewerCheck: .confirmed
         )
         #expect(MemberTrayFollowUp.capsuleTap(.message, live: blocked, recipientName: "Verify B") == nil)
         #expect(MemberTrayFollowUp.capsuleTap(.message, live: unconfirmed, recipientName: "Verify B") == nil)
+        // The block list's refresh failed or hasn't landed by the tap, with a DM held.
+        let unknown = MemberTrayCapsule.resolve(
+            block: .unknown, dmID: dmID, groupID: groupID, isPrivate: true,
+            viewerIsMember: true, memberCheck: .confirmed, viewerCheck: .confirmed
+        )
+        #expect(MemberTrayFollowUp.capsuleTap(.message, live: unknown, recipientName: "Verify B") == nil)
+        #expect(step(.message(recipientName: "Verify B"), capsule: unknown) == .nothing)
         #expect(MemberTrayFollowUp.capsuleTap(.viewProfile, live: .openChat(dmID), recipientName: "Verify B") == nil)
     }
 
