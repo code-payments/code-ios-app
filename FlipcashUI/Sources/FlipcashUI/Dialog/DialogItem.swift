@@ -18,6 +18,9 @@ public struct DialogItem: Identifiable {
     /// A checkbox drawn between the subtitle and the actions, or `nil` for none.
     public let checkbox: DialogCheckbox?
 
+    /// Whether the tray shows its X beside a Cancel or other secondary action; see ``closeButton()``.
+    public let showsCloseButton: Bool
+
     init(
         style: Dialog.Style,
         title: String?,
@@ -26,6 +29,7 @@ public struct DialogItem: Identifiable {
         tracked: Bool,
         onDismiss: (() -> Void)? = nil,
         checkbox: DialogCheckbox? = nil,
+        showsCloseButton: Bool = false,
         @ActionBuilder actions: () -> [DialogAction]
     ) {
         self.id          = UUID()
@@ -36,6 +40,7 @@ public struct DialogItem: Identifiable {
         self.tracked     = tracked
         self.onDismiss   = onDismiss
         self.checkbox    = checkbox
+        self.showsCloseButton = showsCloseButton
         self.actions     = actions()
     }
 
@@ -51,6 +56,7 @@ public struct DialogItem: Identifiable {
             tracked: tracked,
             onDismiss: { existing?(); handler() },
             checkbox: checkbox,
+            showsCloseButton: showsCloseButton,
             actions: { actions }
         )
     }
@@ -66,10 +72,29 @@ public struct DialogItem: Identifiable {
             tracked: tracked,
             onDismiss: onDismiss,
             checkbox: DialogCheckbox(label: label),
+            showsCloseButton: showsCloseButton,
+            actions: { actions }
+        )
+    }
+
+    /// Returns a copy whose tray shows its X (labelled Close) even when the actions include
+    /// Cancel. A dialog that is not dismissable still shows no X.
+    public func closeButton() -> DialogItem {
+        DialogItem(
+            style: style,
+            title: title,
+            subtitle: subtitle,
+            dismissable: dismissable,
+            tracked: tracked,
+            onDismiss: onDismiss,
+            checkbox: checkbox,
+            showsCloseButton: true,
             actions: { actions }
         )
     }
 }
+
+extension DialogItem: TrayCloseButtonOption {}
 
 /// A checkbox row inside a dialog. It starts unchecked each time the dialog is shown.
 public struct DialogCheckbox: Equatable {
