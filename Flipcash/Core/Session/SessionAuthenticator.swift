@@ -1162,7 +1162,8 @@ final class SessionContainer {
 
         let groupRosters = GroupRosters(
             getRoster: { [flipClient, owner = session.ownerKeyPair] conversationID in
-                try await flipClient.getRoster(owner: owner, conversationID: conversationID).members
+                let page = try await flipClient.getRoster(owner: owner, conversationID: conversationID)
+                return GroupRosters.RosterRead(members: page.members, version: page.rosterSummary.version)
             }
         )
         conversationController.groupRosters = groupRosters

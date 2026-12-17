@@ -28,19 +28,27 @@ enum MembershipCheck: Equatable {
 /// Read with `GetRoster` when a member opens the group's profile or member list, and kept live with
 /// the stream's `RosterUpdate`s. A page can trail the stream, so it never brings back a member the
 /// stream already saw leave, and never replaces an entry the stream delivered at a newer version.
+/// Both carry the roster version, which moves up by one per change, and nothing older than the
+/// newest version seen from either is applied.
 @MainActor
 @Observable
 final class GroupRosters {
 
-    typealias GetRoster = @MainActor @Sendable (ConversationID) async throws -> [ConversationMember]
+    /// One whole read of a group's roster: the members it listed and the roster version it was read at.
+    struct RosterRead: Sendable {
+        let members: [ConversationMember]
+        let version: UInt64
+    }
+
+    typealias GetRoster = @MainActor @Sendable (ConversationID) async throws -> RosterRead
 
     private var members: [ConversationID: [UserID: ConversationMember]] = [:]
     /// The roster version at which each departed member left, so a trailing page can't resurrect them.
     private var departures: [ConversationID: [UserID: UInt64]] = [:]
 
-    /// Members the stream delivered while each read of that chat was in flight, keyed by the read's
-    /// sequence number. A read was pinned before them, so its page cannot be taken as proof they are gone.
-    private var joinedDuringRead: [ConversationID: [Int: Set<UserID>]] = [:]
+    /// How many reads of each chat are in flight. The stream's changes apply to a chat being read for
+    /// the first time, so its page can be checked against them.
+    private var readsInFlight: [ConversationID: Int] = [:]
 
     /// The sequence number the next read takes; reads of every chat share it.
     private var nextRead = 0
@@ -48,14 +56,14 @@ final class GroupRosters {
     /// that lands after it is dropped, so a trailing page can't bring back a member a newer one
     /// left out.
     private var landedRead: [ConversationID: Int] = [:]
-    /// Chats whose held roster may still list someone who has been removed, mapped to the first
-    /// read sequence number that can confirm it again: a `membershipChanged` named no one, or the
-    /// stream skipped a version, and no read started after it has landed yet. The list still shows;
-    /// ``membership(of:in:)`` answers ``MembershipCheck/pending`` until then.
-    private var unconfirmedUntilRead: [ConversationID: Int] = [:]
-    /// The newest roster version the stream has delivered for each chat, read or not. The stream
-    /// can deliver an update late or out of order, and one at or below this is stale.
-    private var streamVersion: [ConversationID: UInt64] = [:]
+    /// Chats whose held roster may still list someone who has been removed, mapped to what a read
+    /// must reach to confirm it again: a `membershipChanged` named no one, or the stream skipped a
+    /// version, and no read started after it, at that version or newer, has landed yet. The list
+    /// still shows; ``membership(of:in:)`` answers ``MembershipCheck/pending`` until then.
+    private var unconfirmedUntil: [ConversationID: (read: Int, version: UInt64)] = [:]
+    /// The newest roster version each chat's stream or a landed page has reached. The stream can
+    /// deliver an update late or out of order, and one at or below this is stale.
+    private var rosterVersion: [ConversationID: UInt64] = [:]
 
     @ObservationIgnored private let getRoster: GetRoster
 
@@ -74,7 +82,7 @@ final class GroupRosters {
     /// confirmed there. A private group is pending until its roster has been read.
     func membership(of userID: UserID, in conversation: Conversation?) -> MembershipCheck {
         guard let conversation, conversation.isPrivate else { return .confirmed }
-        guard let roster = members[conversation.id], unconfirmedUntilRead[conversation.id] == nil else { return .pending }
+        guard let roster = members[conversation.id], unconfirmedUntil[conversation.id] == nil else { return .pending }
         return roster[userID] != nil ? .confirmed : .notMember
     }
 
@@ -97,26 +105,30 @@ final class GroupRosters {
     /// Reads `conversationID`'s roster and merges it into what the stream has delivered. A failed
     /// read keeps what was held, and a roster awaiting a re-read stays unconfirmed.
     ///
-    /// The read pages to exhaustion, so it is the whole roster: a held member it leaves out was removed
-    /// without the stream naming them (a ban reaches the other members as an undisclosed
-    /// `membershipChanged`, which moves the count and nothing else), and is dropped here. A page from a
-    /// read older than one already landed is dropped whole.
+    /// The read pages to exhaustion, so it is the whole roster as of its version: a held member it
+    /// leaves out is gone unless held from a join above that version (a ban reaches the other members
+    /// as an undisclosed `membershipChanged`, which moves the count and nothing else), and is dropped
+    /// here. A page from a read older than one already landed is dropped whole, and one below the
+    /// version that unconfirmed the roster can't confirm it.
     func refresh(_ conversationID: ConversationID) async {
         let read = nextRead
         nextRead += 1
-        joinedDuringRead[conversationID, default: [:]][read] = []
+        readsInFlight[conversationID, default: 0] += 1
         defer {
-            joinedDuringRead[conversationID]?[read] = nil
-            if joinedDuringRead[conversationID]?.isEmpty == true { joinedDuringRead[conversationID] = nil }
+            readsInFlight[conversationID, default: 1] -= 1
+            if readsInFlight[conversationID] == 0 { readsInFlight[conversationID] = nil }
         }
         do {
             let page = try await getRoster(conversationID)
             if let landed = landedRead[conversationID], landed > read { return }
             landedRead[conversationID] = read
-            merge(page, into: conversationID)
-            dropMembers(missingFrom: page, in: conversationID, keeping: joinedDuringRead[conversationID]?[read] ?? [])
-            if let firstConfirming = unconfirmedUntilRead[conversationID], read >= firstConfirming {
-                unconfirmedUntilRead[conversationID] = nil
+            merge(page.members, into: conversationID)
+            dropMembers(missingFrom: page, in: conversationID)
+            if page.version > rosterVersion[conversationID] ?? 0 {
+                rosterVersion[conversationID] = page.version
+            }
+            if let unconfirmed = unconfirmedUntil[conversationID], read >= unconfirmed.read, page.version >= unconfirmed.version {
+                unconfirmedUntil[conversationID] = nil
             }
         } catch {
             logger.warning("Failed to read a group roster", metadata: [
@@ -134,26 +146,23 @@ final class GroupRosters {
     /// list it, so the roster never becomes a partial list the stream started.
     ///
     /// Each update carries the chat's roster version, which moves up by one per change. An update at
-    /// or below the newest version seen is stale and changes nothing, even for a chat not read yet.
-    /// One that skips a version means a change never arrived, so the roster is unconfirmed and read
-    /// again, as for a `membershipChanged`.
+    /// or below the newest version seen from the stream or a landed page is stale and changes
+    /// nothing, even for a chat not read yet. One that skips a version means a change never arrived,
+    /// so the roster is unconfirmed and read again, as for a `membershipChanged`.
     func apply(_ event: ConversationStreamEvent) {
         guard case .rosterChanged(let conversationID, let updates) = event else { return }
         var reread = false
         for update in updates.sorted(by: { $0.rosterSummary.version < $1.rosterSummary.version }) {
             let version = update.rosterSummary.version
-            let previous = streamVersion[conversationID]
+            let previous = rosterVersion[conversationID]
             if let previous, version <= previous { continue }
-            streamVersion[conversationID] = version
-            guard members[conversationID] != nil || joinedDuringRead[conversationID] != nil else { continue }
+            rosterVersion[conversationID] = version
+            guard members[conversationID] != nil || readsInFlight[conversationID] != nil else { continue }
             if let previous, version > previous + 1 { reread = true }
             switch update.change {
             case .joined(let member, _):
                 guard members[conversationID] != nil, let userID = member.userID else { continue }
                 departures[conversationID]?[userID] = nil
-                for read in Array((joinedDuringRead[conversationID] ?? [:]).keys) {
-                    joinedDuringRead[conversationID]?[read]?.insert(userID)
-                }
                 insert(member, userID: userID, into: conversationID)
             case .left(let userID):
                 members[conversationID]?[userID] = nil
@@ -165,8 +174,8 @@ final class GroupRosters {
                 reread = true
             }
         }
-        if reread {
-            unconfirmedUntilRead[conversationID] = nextRead
+        if reread, let version = rosterVersion[conversationID] {
+            unconfirmedUntil[conversationID] = (read: nextRead, version: version)
             Task { await refresh(conversationID) }
         }
     }
@@ -179,9 +188,9 @@ final class GroupRosters {
         departures[conversationID, default: [:]][userID] = held.version
     }
 
-    private func dropMembers(missingFrom page: [ConversationMember], in conversationID: ConversationID, keeping kept: Set<UserID>) {
-        let pageIDs = Set(page.compactMap(\.userID))
-        for userID in Array((members[conversationID] ?? [:]).keys) where !pageIDs.contains(userID) && !kept.contains(userID) {
+    private func dropMembers(missingFrom page: RosterRead, in conversationID: ConversationID) {
+        let pageIDs = Set(page.members.compactMap(\.userID))
+        for (userID, held) in members[conversationID] ?? [:] where !pageIDs.contains(userID) && held.version <= page.version {
             members[conversationID]?[userID] = nil
         }
     }
