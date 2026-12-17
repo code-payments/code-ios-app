@@ -27,6 +27,8 @@ struct GroupInviteLinksTests {
         var createdExpiries: [Date?] = []
         var createdMaxUses: [UInt32] = []
         var listError: Error?
+        var beforeList: (() async -> Void)?
+        var access = GroupInfoInvite.Access.host
         var revoked: [InviteID] = []
         var secretCounter: UInt8 = 0
         /// While true, a create waits before answering, so a test can ask again mid-flight.
@@ -51,6 +53,7 @@ struct GroupInviteLinksTests {
         GroupInviteLinks.Service(
             selfUserID: me,
             list: { _ in
+                await server.beforeList?()
                 if let error = server.listError { throw error }
                 return server.invites
             },
@@ -74,7 +77,9 @@ struct GroupInviteLinksTests {
             },
             revoke: { _, id in server.revoked.append(id) },
             secret: { invite in unopenable.contains(invite.id) ? nil : invite.id.data },
-            link: { secret in URL(string: "https://app.flipcash.com/chat/invite#s=\(secret.first ?? 0)") },
+            link: { secret in
+                try? SharedCoreInviteSealer().link(secret: Data(repeating: secret.first ?? 0, count: 32))
+            },
             newSecret: {
                 server.secretCounter += 1
                 return Data(repeating: server.secretCounter, count: 32)
@@ -321,6 +326,103 @@ struct GroupInviteLinksTests {
             #expect(!ShareToChatsSheet.isGroupSheet(subject))
             #expect(ShareToChatsSheet.showsRecentChats(for: subject))
         }
+    }
+
+    // MARK: - Joined private Group Info -
+
+    @Test("The creator needs invite permission even when they can edit", arguments: [true, false], [true, false])
+    func groupInfoAccess(canInvite: Bool, canEdit: Bool) {
+        let chat = Conversation(
+            id: group, members: [], lastMessage: nil, lastActivity: now, type: .group,
+            viewerState: ConversationViewerState(canEdit: canEdit, canInvite: canInvite),
+            creator: me, isPrivate: true
+        )
+        typealias Access = GroupInfoInvite.Access
+        #expect(Access(chat: chat, viewer: me, isMember: true) == (canInvite ? .host : .unavailable))
+        #expect(Access(chat: chat, viewer: UUID(), isMember: true) == .guest)
+        #expect(Access(chat: chat, viewer: me, isMember: false) == .unavailable)
+        #expect(chat.canEdit == canEdit)
+    }
+
+    @Test("Group Info ignores the saved switch, even for a guest who can invite", arguments: [true, false])
+    func joinedInvite(approving: Bool) async throws {
+        let suite = "joined-invite-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preference = ApproveNewMembers(defaults: defaults, owner: KeyPair.generate()!.publicKey)
+        preference.set(approving, for: group)
+
+        let server = Server()
+        server.invites = [invite(1, createdBy: UUID()), invite(2, daysAgo: 1)]
+        let links = makeLinks(server)
+        let host = GroupInfoInvite(links: links, access: { server.access }, confirmHost: { true })
+        #expect(host.link == nil)
+        await host.resolve()
+        let url = try #require(links.current?.url)
+        #expect(host.link == .invite(url, expiresAt: nil))
+        #expect(ShareToChatsSheet.isGroupSheet(.groupInfo(host)))
+        #expect(!ShareToChatsSheet.showsRecentChats(for: .groupInfo(host)))
+        server.access = .guest
+        #expect(host.link == nil)
+        let guest = GroupInfoInvite(links: links, access: { server.access }, confirmHost: { Issue.record("Guest requested access"); return false })
+        await guest.resolve()
+        #expect(guest.link == .plain)
+        server.access = .unavailable
+        #expect(guest.link == nil)
+        #expect(preference.isOn(for: group) == approving)
+    }
+
+    @Test("A cached link cannot survive a denied refresh, failed list or revocation")
+    func unavailableInvite() async throws {
+        let server = Server()
+        server.invites = [invite(1), invite(2, daysAgo: 1)]
+        let links = makeLinks(server)
+        try await links.load()
+        let denied = GroupInfoInvite(links: links, access: { .host }, confirmHost: { false })
+        await denied.resolve()
+        #expect(denied.link == nil)
+        server.listError = ErrorGetChatInvites.denied
+        let failed = GroupInfoInvite(links: links, access: { .host }, confirmHost: { true })
+        await failed.resolve()
+        #expect(failed.link == nil)
+        #expect(!failed.isLoading)
+        server.listError = nil
+        let sheet = GroupInfoInvite(links: links, access: { .host }, confirmHost: { true })
+        await sheet.resolve()
+        #expect(sheet.link != nil)
+        try await links.revoke(try #require(links.current))
+        #expect(links.current != nil)
+        #expect(sheet.link == nil)
+        #expect(failed.link == nil)
+        #expect(server.createdSecrets.isEmpty)
+    }
+
+    @Test("Revocation during a list read discards its result and cannot start a create", arguments: [true, false])
+    func delayedInvite(empty: Bool) async {
+        let server = Server()
+        server.invites = empty ? [] : [invite(1)]
+        let links = makeLinks(server)
+        let sheet = GroupInfoInvite(links: links, access: { server.access }, confirmHost: { true })
+        server.beforeList = {
+            #expect(sheet.link == nil)
+            server.access = .unavailable
+        }
+        await sheet.resolve()
+        server.beforeList = nil
+        server.access = .host
+        #expect(sheet.link == nil)
+        #expect(server.createdSecrets.isEmpty)
+    }
+
+    @Test("A host creates only after a successful empty list and never falls back on failure", arguments: [true, false])
+    func makeJoinedInvite(succeeds: Bool) async {
+        let server = Server()
+        server.createResults = [succeeds ? .success(.active) : .failure(.denied)]
+        let sheet = GroupInfoInvite(links: makeLinks(server), access: { .host }, confirmHost: { true })
+        await sheet.resolve()
+        #expect(server.createdSecrets.count == 1)
+        #expect((sheet.link != nil) == succeeds)
+        #expect(sheet.link != .plain)
     }
 
     // MARK: - First link and the group-ready card -

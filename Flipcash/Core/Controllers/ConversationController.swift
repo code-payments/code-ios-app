@@ -480,6 +480,14 @@ final class ConversationController {
         applyCover(cover, to: conversationID)
     }
 
+    /// Confirms the current viewer can share a sealed invite without relying on the cached permissions refresh.
+    func confirmInviteHost(for id: ConversationID) async -> Bool {
+        guard let fresh = try? await fetching.getChat(owner: owner, conversationID: id),
+              fresh.id == id, fresh.isPrivate, fresh.creator == selfUserID, fresh.canInvite,
+              fresh.members.contains(where: { $0.userID == selfUserID }) else { return false }
+        return groupInfoAccess(for: id) == .host
+    }
+
     /// Re-reads the viewer's permissions for a stored chat. The row keeps the state it was saved with
     /// and the stream only carries version changes, so a chat saved before the moderation permissions
     /// existed would never show its host the Silence and Ban actions. A failed fetch leaves it as is.

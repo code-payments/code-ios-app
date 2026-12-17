@@ -57,6 +57,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
 
     private let lock = NSLock()
 
+    private var _getChatHandler: (@Sendable (ConversationID) async throws -> Conversation)?
     private var _feed: [Conversation] = []
     private var _groupFeed: [Conversation] = []
     private var _joined: [ConversationID] = []
@@ -548,7 +549,14 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
         return groupFeed
     }
 
+    /// Overrides the feed response for a single-chat read, including delayed permission changes.
+    var getChatHandler: (@Sendable (ConversationID) async throws -> Conversation)? {
+        get { lock.withLock { _getChatHandler } }
+        set { lock.withLock { _getChatHandler = newValue } }
+    }
+
     func getChat(owner: KeyPair, conversationID: ConversationID) async throws -> Conversation {
+        if let getChatHandler { return try await getChatHandler(conversationID) }
         guard let conversation = feed.first(where: { $0.id == conversationID }) else {
             throw CancellationError()
         }
