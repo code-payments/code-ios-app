@@ -110,6 +110,9 @@ public struct ChatMemberTray<Avatar: View, MenuContent: View>: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
+        // The last line keeps 36 pt above the capsule, where the stack's own gap is 24. The 12 pt
+        // the stack puts under the header stays: content pulled above the page region is clipped.
+        .padding(.bottom, Self.identityToActions - TrayMetrics.contentToActions)
     }
 
     private var moreButton: some View {
@@ -139,6 +142,7 @@ public struct ChatMemberTray<Avatar: View, MenuContent: View>: View {
     private static var avatarToName: CGFloat { 14 }
     private static var nameToHandle: CGFloat { 4 }
     private static var statusToNote: CGFloat { 4 }
+    private static var identityToActions: CGFloat { 36 }
     private static var moreGlyphSize: CGFloat { 15 }
 }
 
