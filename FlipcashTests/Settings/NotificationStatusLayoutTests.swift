@@ -84,10 +84,10 @@ struct NotificationStatusLayoutTests {
         #expect(NotificationStatusLayout.canSendTest(page: nil, isSendingTest: false) == false)
     }
 
-    @Test("The footer says who the test goes to, or why it is off")
+    @Test("The footer says who the test goes to, or why it is off, once the settings are read")
     func footer_states() {
         let note = ProfileSettingsCopy.Settings.testNotificationNote
-        #expect(NotificationStatusLayout.footer(page: nil) == note)
+        #expect(NotificationStatusLayout.footer(page: nil) == nil)
         #expect(NotificationStatusLayout.footer(page: page(.init(authorization: .authorized))) == note)
         #expect(NotificationStatusLayout.footer(page: page(.init(authorization: .denied))) == "Turn on notifications to send a test.")
     }
@@ -100,6 +100,27 @@ struct NotificationStatusLayoutTests {
         #expect(NotificationStatusLayout.showsChecks(checking, isExpanded: true, awaitingFirstResult: true) == true)
         #expect(NotificationStatusLayout.cardHint(checking, isExpanded: false, awaitingFirstResult: true) == "Shows each check")
         #expect(NotificationStatusLayout.cardDetail(checking, awaitingFirstResult: true) == nil)
+    }
+
+    @Test("Before the settings are read, only the Checking card shows: no checks, no fold, no actions, no footer")
+    func beforeSettingsRead_cardOnly() {
+        for awaiting in [true, false] {
+            #expect(NotificationStatusLayout.showsActions(page: nil) == false)
+            #expect(NotificationStatusLayout.foldsChecks(nil, awaitingFirstResult: awaiting) == false)
+            #expect(NotificationStatusLayout.showsChecks(nil, isExpanded: false, awaitingFirstResult: awaiting) == false)
+            #expect(NotificationStatusLayout.showsChecks(nil, isExpanded: true, awaitingFirstResult: awaiting) == false)
+            #expect(NotificationStatusLayout.cardHint(nil, isExpanded: false, awaitingFirstResult: awaiting) == nil)
+            #expect(NotificationStatusLayout.cardDetail(nil, awaitingFirstResult: awaiting) == nil)
+        }
+        #expect(NotificationStatusLayout.footer(page: nil) == nil)
+        #expect(NotificationStatusLayout.canSendTest(page: nil, isSendingTest: false) == false)
+    }
+
+    @Test("Once the settings are read, the actions show whatever the checks say")
+    func afterSettingsRead_showsActions() {
+        #expect(NotificationStatusLayout.showsActions(page: NotificationStatus.checkingPage()))
+        #expect(NotificationStatusLayout.showsActions(page: page(.init(authorization: .authorized), registration: .checking)))
+        #expect(NotificationStatusLayout.showsActions(page: page(.init(authorization: .denied), registration: .checking)))
     }
 
     @Test("A passing page still awaiting its first result shows no count")

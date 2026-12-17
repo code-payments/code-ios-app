@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 import FlipcashCore
+import FlipcashUI
 @testable import Flipcash
 
 @MainActor
@@ -359,41 +360,176 @@ struct NotificationStatusViewModelTests {
 
     // MARK: - First run -
 
-    /// Whether the page shows the per-check groups, as the screen decides it.
+    /// Whether the page shows the per-check groups, as the screen decides it from the model.
     private func showsChecks(_ model: NotificationStatusViewModel) -> Bool {
         NotificationStatusLayout.showsChecks(
-            model.page ?? NotificationStatus.checkingPage(),
+            model.page,
             isExpanded: model.isExpanded,
             awaitingFirstResult: model.isAwaitingFirstResult
         )
     }
 
     private func cardDetail(_ model: NotificationStatusViewModel) -> String? {
-        NotificationStatusLayout.cardDetail(
-            model.page ?? NotificationStatus.checkingPage(),
-            awaitingFirstResult: model.isAwaitingFirstResult
-        )
+        NotificationStatusLayout.cardDetail(model.page, awaitingFirstResult: model.isAwaitingFirstResult)
     }
 
-    @Test("Before the phone's settings are read, the checks are folded under a card that opens them")
-    func firstRun_beforeSettingsRead_folded() async {
+    private func foldsChecks(_ model: NotificationStatusViewModel) -> Bool {
+        NotificationStatusLayout.foldsChecks(model.page, awaitingFirstResult: model.isAwaitingFirstResult)
+    }
+
+    private func showsActions(_ model: NotificationStatusViewModel) -> Bool {
+        NotificationStatusLayout.showsActions(page: model.page)
+    }
+
+    private func canSendTest(_ model: NotificationStatusViewModel) -> Bool {
+        NotificationStatusLayout.canSendTest(page: model.page, isSendingTest: model.isSendingTest)
+    }
+
+    private func fixes(_ model: NotificationStatusViewModel) -> [NotificationStatus.Fix] {
+        guard showsChecks(model) else { return [] }
+        return model.page?.rows.filter { $0.status != .checking }.compactMap(\.fix) ?? []
+    }
+
+    @Test("Before the phone's settings are read, only the Checking card shows and nothing registers yet")
+    func firstRun_beforeSettingsRead_cardOnly() async {
         let settings = Gate<NotificationStatus.Snapshot>(.init(authorization: .authorized))
         settings.holdsNext = true
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
         let model = NotificationStatusViewModel(
             pushController: .mock,
             readSettings: { await settings.next() },
-            registrationCheck: { _ in .finished(.ok) },
+            registrationCheck: { _ in await registration.next() },
             recheckPause: .zero
         )
 
         let run = Task { await model.runChecks() }
         await until { settings.isHolding }
-        #expect(model.isAwaitingFirstResult)
+        // Registration only starts after the settings are read, so a server result can't land first.
+        #expect(registration.calls == 0)
+        #expect(model.page == nil)
+        #expect(!showsActions(model))
+        #expect(!foldsChecks(model))
         #expect(!showsChecks(model))
-        #expect(NotificationStatusLayout.foldsChecks(NotificationStatus.checkingPage(), awaitingFirstResult: true))
+        #expect(fixes(model).isEmpty)
+        #expect(!canSendTest(model))
+        #expect(NotificationStatusLayout.footer(page: model.page) == nil)
+        #expect(cardDetail(model) == nil)
+
+        // A tap can't reach the card yet, and an open flag set anyway doesn't show the checks.
+        model.isExpanded = true
+        #expect(!showsChecks(model))
+        model.isExpanded = false
 
         settings.release()
         await run.value
+        await until { !model.isRunning }
+    }
+
+    @Test("Notifications on: the settings read shows the actions and footer while registration is still out")
+    func firstRun_localOn_revealsActionsBeforeServer() async {
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { .init(authorization: .authorized) },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+
+        await model.runChecks()
+        await until { registration.isHolding }
+        #expect(model.isRunning)
+        #expect(showsActions(model))
+        #expect(canSendTest(model))
+        #expect(NotificationStatusLayout.footer(page: model.page) == ProfileSettingsCopy.Settings.testNotificationNote)
+        #expect(foldsChecks(model))
+        #expect(!showsChecks(model))
+        #expect(model.page?.summary.title == "Checking…")
+        #expect(cardDetail(model) == nil)
+
+        registration.release()
+        await until { !model.isRunning }
+        #expect(showsActions(model))
+        #expect(!showsChecks(model))
+        #expect(cardDetail(model) == "Checked just now · 4 checks passed")
+    }
+
+    @Test("Notifications off: the settings read shows Turn On, the actions and the off footer while registration is still out")
+    func firstRun_localOff_revealsFixBeforeServer() async {
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { .init(authorization: .notDetermined) },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+
+        await model.runChecks()
+        await until { registration.isHolding }
+        #expect(model.isRunning)
+        #expect(showsActions(model))
+        #expect(showsChecks(model))
+        #expect(!foldsChecks(model))
+        #expect(fixes(model) == [.requestAuthorization])
+        #expect(!canSendTest(model))
+        #expect(NotificationStatusLayout.footer(page: model.page) == "Turn on notifications to send a test.")
+        #expect(model.page?.summary.title == "Notifications are off")
+
+        registration.release()
+        await until { !model.isRunning }
+        #expect(showsActions(model))
+        #expect(showsChecks(model))
+    }
+
+    @Test("A registration that never answers doesn't hold back the phone's fixes or the actions")
+    func firstRun_blockedRegistration_showsLocalFixes() async {
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { .init(authorization: .authorized, sound: .disabled, alertStyle: .none) },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+
+        await model.runChecks()
+        await until { registration.isHolding }
+        #expect(model.isRunning)
+        #expect(showsActions(model))
+        #expect(showsChecks(model))
+        #expect(fixes(model) == [.openNotificationSettings, .openNotificationSettings])
+        #expect(model.page?.rows.last?.status == .checking)
+        #expect(canSendTest(model))
+        #expect(NotificationStatusLayout.footer(page: model.page) == ProfileSettingsCopy.Settings.testNotificationNote)
+
+        model.stop()
+        #expect(showsActions(model))
+        #expect(showsChecks(model))
+    }
+
+    @Test("Check Again keeps the actions on the page through the re-run")
+    func checkAgain_keepsActions() async {
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { .init(authorization: .authorized) },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+        await model.runChecks()
+        await until { !model.isRunning }
+
+        registration.holdsNext = true
+        let run = Task { await model.checkAgain() }
+        await until { registration.isHolding }
+        #expect(model.isRunning)
+        #expect(showsActions(model))
+        #expect(!showsChecks(model))
+        #expect(NotificationStatusLayout.footer(page: model.page) == ProfileSettingsCopy.Settings.testNotificationNote)
+        registration.release()
+        await run.value
+        #expect(showsActions(model))
     }
 
     @Test("A first run that passes stays folded and only then counts the checks")

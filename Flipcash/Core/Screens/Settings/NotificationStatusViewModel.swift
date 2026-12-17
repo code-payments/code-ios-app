@@ -72,7 +72,8 @@ final class NotificationStatusViewModel {
         self.recheckPause = recheckPause
     }
 
-    /// `nil` until the phone's settings have been read once.
+    /// `nil` until the phone's settings have been read once, while the page shows only its
+    /// Checking card. Registration starts after that read, so its result never lands first.
     var page: NotificationStatus.Page? {
         if let recheckingFrom {
             return recheckingFrom.rechecking
@@ -93,7 +94,8 @@ final class NotificationStatusViewModel {
     }
 
     /// Whether the page's first run has found neither a result nor a problem yet, including before
-    /// the phone's settings are read. The checks stay folded under the card until it has.
+    /// the phone's settings are read. Once they are read, the checks stay folded under the card
+    /// until it has.
     var isAwaitingFirstResult: Bool {
         !hasFirstResult && !hasChecked && (page?.summary.status ?? .checking) == .checking
     }

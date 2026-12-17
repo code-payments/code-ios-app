@@ -125,7 +125,7 @@ struct NotificationStatusContent: View {
         var shareReport: () -> Void = {}
     }
 
-    /// `nil` until the phone's settings have been read; every check shows as running until then.
+    /// `nil` until the phone's settings have been read; only the Checking card shows until then.
     let page: NotificationStatus.Page?
     let isExpanded: Bool
     let isTestSent: Bool
@@ -137,9 +137,11 @@ struct NotificationStatusContent: View {
     var actions = Actions()
 
     var body: some View {
-        // The checks stay folded through the first run, so Manage, the test and Share Report don't
-        // move under a finger when the result lands. Later status changes, hidden rows and the
-        // fold animate in place.
+        // Only the Checking card shows until the phone's settings are read. The read puts the
+        // phone's fixes, Manage, the test, Share Report and the footer in their places at once,
+        // without waiting for registration. The checks stay folded through the first run unless
+        // the read finds a problem, so the rows don't move under a finger when a passing result
+        // lands. Later status changes, hidden rows and the fold animate in place.
         let shown = page ?? NotificationStatus.checkingPage()
         let awaiting = isAwaitingFirstResult
 
@@ -147,7 +149,7 @@ struct NotificationStatusContent: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     SummaryCard(
-                        page: shown,
+                        page: page,
                         isExpanded: isExpanded,
                         awaitingFirstResult: awaiting,
                         onToggle: actions.toggleChecks
@@ -155,19 +157,24 @@ struct NotificationStatusContent: View {
                     .padding(.horizontal, ListRowMetrics.margin)
                     .padding(.top, ListRowMetrics.gap)
 
-                    if NotificationStatusLayout.showsChecks(shown, isExpanded: isExpanded, awaitingFirstResult: awaiting) {
+                    if NotificationStatusLayout.showsChecks(page, isExpanded: isExpanded, awaitingFirstResult: awaiting) {
                         checks(page: shown)
                             .transition(.opacity)
                     }
 
-                    rows
-                        .padding(.top, ListRowMetrics.gap)
+                    if NotificationStatusLayout.showsActions(page: page) {
+                        rows
+                            .padding(.top, ListRowMetrics.gap)
+                    }
 
-                    ListSectionFooter(NotificationStatusLayout.footer(page: page))
-                        .contentTransition(.opacity)
+                    if let footer = NotificationStatusLayout.footer(page: page) {
+                        ListSectionFooter(footer)
+                            .contentTransition(.opacity)
+                    }
                 }
-                // The first result lands in place, open on a problem or folded on a pass. This sits
-                // inside the animations below so it overrides them for that one change.
+                // The settings read and the first result land in place, with no animation on
+                // either change. These sit inside the animations below so they override them.
+                .transaction(value: page == nil) { $0.animation = nil }
                 .transaction(value: awaiting) { $0.animation = nil }
                 .padding(.bottom, ListRowMetrics.sectionTop)
                 .animation(.smooth, value: shown)
@@ -233,11 +240,13 @@ struct NotificationStatusContent: View {
 
 // MARK: - Summary -
 
-/// The status card. While every check passes, or the first run is still out, it also folds the
-/// checks: a tap opens or closes the groups, and once a run passes its second line counts them.
+/// The status card, reading Checking until the phone's settings are read. Once they are, while
+/// every check passes or the first run is still out, it also folds the checks: a tap opens or
+/// closes the groups, and once a run passes its second line counts them.
 private struct SummaryCard: View {
 
-    let page: NotificationStatus.Page
+    /// `nil` until the phone's settings are read, when the card shows Checking and doesn't fold.
+    let page: NotificationStatus.Page?
     let isExpanded: Bool
     let awaitingFirstResult: Bool
     let onToggle: () -> Void
@@ -258,11 +267,12 @@ private struct SummaryCard: View {
     }
 
     private var card: some View {
-        HStack(spacing: ListRowMetrics.gap) {
-            StatusMark(status: page.summary.status, size: .small)
+        let summary = (page ?? NotificationStatus.checkingPage()).summary
+        return HStack(spacing: ListRowMetrics.gap) {
+            StatusMark(status: summary.status, size: .small)
 
             VStack(alignment: .leading, spacing: ListRowMetrics.subtitleGap) {
-                Text(page.summary.title)
+                Text(summary.title)
                     .font(.appTextMedium)
                     .foregroundStyle(Color.textMain)
                 // The line is held while it is blank, so the card doesn't grow and push the rows
@@ -515,14 +525,30 @@ private extension NotificationStatus.Page {
     }
 }
 
-#Preview("Checking") {
+#Preview("Checking, before the settings are read") {
     NavigationStack {
         NotificationStatusContent(
             page: nil,
             isExpanded: false,
             isTestSent: false,
             isSendingTest: false,
-            canShareReport: false
+            canShareReport: false,
+            isAwaitingFirstResult: true
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+#Preview("Checking, settings read") {
+    NavigationStack {
+        NotificationStatusContent(
+            page: .preview(.init(authorization: .authorized), registration: .checking),
+            isExpanded: false,
+            isTestSent: false,
+            isSendingTest: false,
+            canShareReport: true,
+            isAwaitingFirstResult: true
         )
         .navigationTitle(ProfileSettingsCopy.Page.notifications)
         .toolbarTitleDisplayMode(.inline)
