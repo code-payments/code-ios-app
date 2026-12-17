@@ -39,7 +39,7 @@ struct ProfilePhotoCardDismissal {
     private static let key = "com.flipcash.profile.photoCardDismissed"
 }
 
-/// The white camera badge that sits on an avatar without a photo, on You and on the Money avatar.
+/// The camera badge on You when the account has no photo.
 struct ProfilePhotoBadge: View {
 
     /// The badge's sizes for one host.
@@ -50,8 +50,6 @@ struct ProfilePhotoBadge: View {
 
         /// On You's 112 avatar.
         static let you = Style(size: 36, iconSize: 20, border: 3)
-        /// On the Money avatar in the bar.
-        static let money = Style(size: 20, iconSize: 12, border: 2)
     }
 
     let style: Style
@@ -152,10 +150,7 @@ struct YouPhotoCard: View {
     Background(color: .backgroundMain) {
         VStack(spacing: 20) {
             YouPhotoCard(action: {}, dismiss: {})
-            HStack(spacing: 20) {
-                ProfilePhotoBadge(style: .you)
-                ProfilePhotoBadge(style: .money)
-            }
+            ProfilePhotoBadge(style: .you)
         }
         .padding(20)
     }

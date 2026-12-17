@@ -348,8 +348,7 @@ private struct WalletScreenContent: View {
     /// The avatar: a tap opens You, and a hold opens the account switcher, as holding the You tab
     /// does.
     private var moneyProfileButton: some View {
-        // The camera badge is part of the target: it overhangs the circle, so the hit area is the frame.
-        ShellProfileAvatar(showsPhotoBadge: true)
+        ShellProfileAvatar()
         .contentShape(.rect)
         // One composed gesture on a plain view: a Button runs its action when a hold lifts, which
         // would dismiss the switcher the hold just opened.
@@ -531,9 +530,6 @@ struct ShellProfileAvatar: View {
     /// Inner photo diameter after the ring and gap on both sides (36pt).
     static let photoSize: CGFloat = outerSize - 2 * (ringWidth + ringGap)
 
-    /// Whether a camera badge marks a profile with no photo. Off by default for other hosts.
-    var showsPhotoBadge = false
-
     var body: some View {
         let session = sessionContainer.session
         ContactAvatarView(
@@ -548,11 +544,5 @@ struct ShellProfileAvatar: View {
             Circle().strokeBorder(Color.badgeFocus, lineWidth: Self.ringWidth)
         }
         .frame(width: Self.outerSize, height: Self.outerSize)
-        .overlay(alignment: .bottomTrailing) {
-            if showsPhotoBadge, YouDisplay.showsBadge(hasPhoto: session.profile?.profilePicture != nil) {
-                ProfilePhotoBadge(style: .money)
-                    .accessibilityHidden(true)
-            }
-        }
     }
 }

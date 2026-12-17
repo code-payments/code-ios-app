@@ -430,7 +430,7 @@ struct YouDisplay: Equatable {
     /// Whether the camera badge sits on the avatar; it stays until a photo exists.
     var showsBadge: Bool { Self.showsBadge(hasPhoto: hasPhoto) }
 
-    /// The badge rule on its own, shared with the Money avatar, which knows only the photo.
+    /// Whether You offers the camera on the profile avatar.
     static func showsBadge(hasPhoto: Bool) -> Bool { !hasPhoto }
 
     /// Whether the Add a Profile Photo card shows: named, no photo, and never closed.
