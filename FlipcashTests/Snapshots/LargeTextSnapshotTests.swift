@@ -83,6 +83,52 @@ struct LargeTextSnapshotTests {
         )
     }
 
+    // MARK: - Member tray -
+
+    /// A member with no photo: the initials avatar, name, handle and Message.
+    @Test("Member tray, initials", arguments: SnapshotTextSize.allCases)
+    func memberTrayInitials(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            MemberTraySnapshotFixture.tray(name: "Verify B", handle: "@verifyb", action: TrayAction("Message") {}),
+            named: "member-tray-initials", size: size, frame: .fitting
+        )
+    }
+
+    /// A member with a photo, so the whole 88 pt circle shows whether the stack clips the top.
+    @Test("Member tray, photo", arguments: SnapshotTextSize.allCases)
+    func memberTrayPhoto(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            MemberTraySnapshotFixture.tray(
+                name: "Verify B", handle: "@verifyb", action: TrayAction("Message") {},
+                imageData: MemberTraySnapshotFixture.photo()
+            ),
+            named: "member-tray-photo", size: size, frame: .fitting
+        )
+    }
+
+    /// A host's view of a restricted member the roster can't find: the status and note lines.
+    @Test("Member tray, host status and note", arguments: SnapshotTextSize.allCases)
+    func memberTrayHost(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            MemberTraySnapshotFixture.tray(
+                name: "Verify B", handle: "@verifyb",
+                status: "Restricted · 6h 12m left",
+                note: GroupModerationCopy.notInGroup(firstName: "Verify"),
+                action: TrayAction("Message") {}
+            ),
+            named: "member-tray-host", size: size, frame: .fitting
+        )
+    }
+
+    /// A blocked member: no Message capsule, so no action bar.
+    @Test("Member tray, blocked", arguments: SnapshotTextSize.allCases)
+    func memberTrayBlocked(_ size: SnapshotTextSize) {
+        LargeTextSnapshot.assert(
+            MemberTraySnapshotFixture.tray(name: "Verify B", handle: "@verifyb", action: nil),
+            named: "member-tray-blocked", size: size, frame: .fitting
+        )
+    }
+
     @Test("Swipe to send", arguments: SnapshotTextSize.allCases)
     func swipe(_ size: SnapshotTextSize) {
         LargeTextSnapshot.assert(
@@ -239,6 +285,45 @@ struct LargeTextSnapshotTests {
             },
             named: "profile-settings-notifications", size: size, frame: .device
         )
+    }
+}
+
+/// The member tray a group transcript avatar opens, drawn on its stack with no sheet surface.
+@MainActor
+private enum MemberTraySnapshotFixture {
+
+    static func tray(
+        name: String,
+        handle: String?,
+        status: String? = nil,
+        note: String? = nil,
+        action: TrayAction?,
+        imageData: Data? = nil
+    ) -> some View {
+        ChatMemberTray(name: name, handle: handle, status: status, note: note, action: action) {
+            ContactAvatarView(
+                id: "member-tray-snapshot-\(imageData == nil ? "initials" : "photo")",
+                displayName: name,
+                imageData: imageData,
+                size: ChatMemberTrayMetrics.avatarSize
+            )
+        } menu: {
+            Button("Report") {}
+        }
+    }
+
+    /// A generated photo with a light edge, so a clipped top shows as a flat line.
+    static func photo() -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 264, height: 264), format: format).image { context in
+            UIColor(red: 0.95, green: 0.75, blue: 0.35, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 264, height: 264))
+            UIColor(red: 0.20, green: 0.45, blue: 0.75, alpha: 1).setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 82, y: 48, width: 100, height: 100))
+            context.cgContext.fillEllipse(in: CGRect(x: 42, y: 160, width: 180, height: 140))
+        }
+        return image.pngData()!
     }
 }
 
