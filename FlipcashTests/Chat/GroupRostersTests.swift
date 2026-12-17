@@ -210,4 +210,170 @@ struct GroupRostersTests {
 
         #expect(Set(rosters.members(for: group, creator: nil).map(\.displayName)) == ["Host", "Newcomer"])
     }
+
+    // MARK: - An undisclosed removal while a re-read is slow, fails or trails
+
+    /// Roster reads that wait until the test answers them, in the order they started.
+    @MainActor
+    private final class HeldReads {
+        private var waiting: [Int: CheckedContinuation<[ConversationMember], Error>] = [:]
+        private(set) var started = 0
+
+        func read() async throws -> [ConversationMember] {
+            try await withCheckedThrowingContinuation { continuation in
+                waiting[started] = continuation
+                started += 1
+            }
+        }
+
+        func waitUntilStarted(_ count: Int) async {
+            for _ in 0..<500 where started < count { await Task.yield() }
+        }
+
+        func answer(_ read: Int, with page: [ConversationMember]) {
+            waiting.removeValue(forKey: read)?.resume(returning: page)
+        }
+
+        func fail(_ read: Int) {
+            waiting.removeValue(forKey: read)?.resume(throwing: ErrorGetChat.denied)
+        }
+    }
+
+    private func settle(until done: () -> Bool) async {
+        for _ in 0..<500 where !done() { await Task.yield() }
+    }
+
+    /// A read roster holding `host` and `banned`, with every later read held for the test.
+    private func heldRoster(_ host: ConversationMember, _ banned: ConversationMember) async -> (GroupRosters, HeldReads) {
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(1)
+        reads.answer(0, with: [host, banned])
+        await first.value
+        return (rosters, reads)
+    }
+
+    @Test("An unnamed membership change stops confirming anyone at once, while the re-read is slow, and still shows the list")
+    func undisclosedRemoval_unconfirmedWhileRereading() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .confirmed)
+
+        rosters.apply(event([(.membershipChanged, 4)]))
+
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+        #expect(rosters.members(for: group, creator: host.userID).count == 2)
+
+        await reads.waitUntilStarted(2)
+        reads.answer(1, with: [host])
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+    }
+
+    @Test("A failed re-read leaves the roster unconfirmed, a check fails rather than confirming, and the next read recovers it")
+    func undisclosedRemoval_failedRereadThenRecovery() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+
+        rosters.apply(event([(.membershipChanged, 4)]))
+        await reads.waitUntilStarted(2)
+        reads.fail(1)
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .pending)
+        #expect(rosters.members(for: group, creator: host.userID).count == 2)
+
+        let failedCheck = Task { await rosters.checkMembership(of: banned.userID!, in: chat) }
+        await reads.waitUntilStarted(3)
+        reads.fail(2)
+        #expect(await failedCheck.value == .failed)
+
+        let recovered = Task { await rosters.checkMembership(of: banned.userID!, in: chat) }
+        await reads.waitUntilStarted(4)
+        reads.answer(3, with: [host])
+        #expect(await recovered.value == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("A read that started before the change can't confirm the roster, landing before the re-read or after it")
+    func undisclosedRemoval_olderReadCantRestoreProof() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+
+        // Two reads already in flight when the change arrives, pinned before the removal.
+        let early = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(2)
+        let late = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(3)
+        rosters.apply(event([(.membershipChanged, 4)]))
+        await reads.waitUntilStarted(4)
+
+        // One lands before the re-read: the list keeps the member, but nobody is confirmed.
+        reads.answer(1, with: [host, banned])
+        await early.value
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+
+        reads.answer(3, with: [host])
+        await settle { rosters.membership(of: banned.userID!, in: chat) == .notMember }
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+
+        // The other lands after it and is dropped whole, so the removed member doesn't come back.
+        reads.answer(2, with: [host, banned])
+        await late.value
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+    }
+
+    @Test("While unconfirmed, the tray's capsule and host rows read from the roster neither start a chat nor run a removal")
+    func undisclosedRemoval_trayGrantsNothing() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+        let viewer = host.userID!
+        let userID = banned.userID!
+
+        func capsule() -> MemberTrayCapsule {
+            MemberTrayCapsule.resolve(
+                block: .notBlocked, dmID: nil, groupID: group, isPrivate: true, viewerIsMember: true,
+                memberCheck: rosters.membership(of: userID, in: chat),
+                viewerCheck: rosters.membership(of: viewer, in: chat)
+            )
+        }
+        func menu() -> MemberTrayContent {
+            MemberTrayContent.resolve(
+                options: MemberModerationOptions.resolve(canSilence: true, canBan: true, isCreator: false, isSelf: false, isRestricted: false),
+                membership: rosters.membership(of: userID, in: chat)
+            )
+        }
+        let target = ModerationTarget(conversationID: group, userID: userID, firstName: "Banned", groupName: "Group")
+        #expect(capsule() == .startChat(rosterProof: group))
+        #expect(menu().allows(.remove))
+
+        rosters.apply(event([(.membershipChanged, 4)]))
+
+        #expect(capsule() == .viewProfile)
+        #expect(MemberTrayStep.resolve(.message(recipientName: "Banned"), userID: userID, capsule: capsule(), menu: menu()) == .nothing)
+        #expect(MemberTrayStep.resolve(.remove(target), userID: userID, capsule: capsule(), menu: menu()) == .nothing)
+        #expect(MemberTrayStep.resolve(.restrict(target), userID: userID, capsule: capsule(), menu: menu()) == .nothing)
+
+        await reads.waitUntilStarted(2)
+        reads.answer(1, with: [host])
+        await settle { rosters.membership(of: userID, in: chat) != .pending }
+
+        #expect(capsule() == .viewProfile)
+        #expect(MemberTrayStep.resolve(.remove(target), userID: userID, capsule: capsule(), menu: menu()) == .nothing)
+    }
 }

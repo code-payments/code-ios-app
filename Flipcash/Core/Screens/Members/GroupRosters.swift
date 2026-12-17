@@ -38,9 +38,21 @@ final class GroupRosters {
     /// The roster version at which each departed member left, so a trailing page can't resurrect them.
     private var departures: [ConversationID: [UserID: UInt64]] = [:]
 
-    /// Members the stream delivered while a read of that chat was in flight. The read was pinned
-    /// before them, so its page cannot be taken as proof they are gone.
-    private var joinedDuringRead: [ConversationID: Set<UserID>] = [:]
+    /// Members the stream delivered while each read of that chat was in flight, keyed by the read's
+    /// sequence number. A read was pinned before them, so its page cannot be taken as proof they are gone.
+    private var joinedDuringRead: [ConversationID: [Int: Set<UserID>]] = [:]
+
+    /// The sequence number the next read takes; reads of every chat share it.
+    private var nextRead = 0
+    /// The sequence number of the newest read of each chat whose page has landed. An older read
+    /// that lands after it is dropped, so a trailing page can't bring back a member a newer one
+    /// left out.
+    private var landedRead: [ConversationID: Int] = [:]
+    /// Chats whose held roster may still list someone who has been removed, mapped to the first
+    /// read sequence number that can confirm it again: a `membershipChanged` named no one, and no
+    /// read started after it has landed yet. The list still shows; ``membership(of:in:)`` answers
+    /// ``MembershipCheck/pending`` until then.
+    private var unconfirmedUntilRead: [ConversationID: Int] = [:]
 
     @ObservationIgnored private let getRoster: GetRoster
 
@@ -59,7 +71,7 @@ final class GroupRosters {
     /// confirmed there. A private group is pending until its roster has been read.
     func membership(of userID: UserID, in conversation: Conversation?) -> MembershipCheck {
         guard let conversation, conversation.isPrivate else { return .confirmed }
-        guard let roster = members[conversation.id] else { return .pending }
+        guard let roster = members[conversation.id], unconfirmedUntilRead[conversation.id] == nil else { return .pending }
         return roster[userID] != nil ? .confirmed : .notMember
     }
 
@@ -80,18 +92,29 @@ final class GroupRosters {
     }
 
     /// Reads `conversationID`'s roster and merges it into what the stream has delivered. A failed
-    /// read keeps what was held.
+    /// read keeps what was held, and a roster awaiting a re-read stays unconfirmed.
     ///
     /// The read pages to exhaustion, so it is the whole roster: a held member it leaves out was removed
     /// without the stream naming them (a ban reaches the other members as an undisclosed
-    /// `membershipChanged`, which moves the count and nothing else), and is dropped here.
+    /// `membershipChanged`, which moves the count and nothing else), and is dropped here. A page from a
+    /// read older than one already landed is dropped whole.
     func refresh(_ conversationID: ConversationID) async {
-        joinedDuringRead[conversationID] = []
-        defer { joinedDuringRead[conversationID] = nil }
+        let read = nextRead
+        nextRead += 1
+        joinedDuringRead[conversationID, default: [:]][read] = []
+        defer {
+            joinedDuringRead[conversationID]?[read] = nil
+            if joinedDuringRead[conversationID]?.isEmpty == true { joinedDuringRead[conversationID] = nil }
+        }
         do {
             let page = try await getRoster(conversationID)
+            if let landed = landedRead[conversationID], landed > read { return }
+            landedRead[conversationID] = read
             merge(page, into: conversationID)
-            dropMembers(missingFrom: page, in: conversationID)
+            dropMembers(missingFrom: page, in: conversationID, keeping: joinedDuringRead[conversationID]?[read] ?? [])
+            if let firstConfirming = unconfirmedUntilRead[conversationID], read >= firstConfirming {
+                unconfirmedUntilRead[conversationID] = nil
+            }
         } catch {
             logger.warning("Failed to read a group roster", metadata: [
                 "conversationID": "\(conversationID)",
@@ -110,14 +133,18 @@ final class GroupRosters {
             case .joined(let member, _):
                 guard let userID = member.userID else { continue }
                 departures[conversationID]?[userID] = nil
-                joinedDuringRead[conversationID]?.insert(userID)
+                for read in Array((joinedDuringRead[conversationID] ?? [:]).keys) {
+                    joinedDuringRead[conversationID]?[read]?.insert(userID)
+                }
                 insert(member, userID: userID, into: conversationID)
             case .left(let userID):
                 members[conversationID]?[userID] = nil
                 departures[conversationID, default: [:]][userID] = update.rosterSummary.version
             case .membershipChanged:
                 // The update names no one, so the list can't be patched. The count has moved, and a
-                // list left as it was would still show whoever was removed: read it again.
+                // list left as it was would still show whoever was removed: stop confirming anyone
+                // from it now, and read it again. Only a read started from here can confirm it.
+                unconfirmedUntilRead[conversationID] = nextRead
                 Task { await refresh(conversationID) }
             }
         }
@@ -131,9 +158,8 @@ final class GroupRosters {
         departures[conversationID, default: [:]][userID] = held.version
     }
 
-    private func dropMembers(missingFrom page: [ConversationMember], in conversationID: ConversationID) {
+    private func dropMembers(missingFrom page: [ConversationMember], in conversationID: ConversationID, keeping kept: Set<UserID>) {
         let pageIDs = Set(page.compactMap(\.userID))
-        let kept = joinedDuringRead[conversationID] ?? []
         for userID in Array((members[conversationID] ?? [:]).keys) where !pageIDs.contains(userID) && !kept.contains(userID) {
             members[conversationID]?[userID] = nil
         }

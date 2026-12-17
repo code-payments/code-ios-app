@@ -422,6 +422,16 @@ struct MemberTray: View {
         return held == .pending && rosterReadFailed ? .failed : held
     }
 
+    /// Whether the roster has yet to confirm this member, before any failed read is counted.
+    private var rosterPending: Bool {
+        sessionContainer.groupRosters.membership(of: target.userID, in: conversation) == .pending
+    }
+
+    private struct RosterCheck: Equatable {
+        let target: String
+        let isPending: Bool
+    }
+
     private var canModerate: Bool {
         guard let state = conversation?.viewerState else { return false }
         return state.canSilence || state.canBan
@@ -527,9 +537,11 @@ struct MemberTray: View {
             profile = model
             await model.loadProfile()
         }
-        .task(id: target.id) {
-            // A private group's roster may not be held yet; the capsule and the host rows wait on it.
-            guard target.groupID != nil, membership == .pending else { return }
+        .task(id: RosterCheck(target: target.id, isPending: rosterPending)) {
+            // A private group's roster may not be held yet, or may have stopped confirming anyone
+            // while the tray is open; the capsule and the host rows wait on it.
+            guard target.groupID != nil, rosterPending else { return }
+            rosterReadFailed = false
             let answer = await sessionContainer.groupRosters.checkMembership(of: target.userID, in: conversation)
             rosterReadFailed = answer == .failed
         }
