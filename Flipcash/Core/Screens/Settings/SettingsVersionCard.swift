@@ -168,11 +168,12 @@ struct SettingsVersionCard: View {
             }
             trailing
         }
-        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 15)
         .frame(minHeight: 70)
+        // The card, not only its text, keeps its full height, so its edge never cuts through a line.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var titleText: some View {
