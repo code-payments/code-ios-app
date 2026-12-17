@@ -667,6 +667,54 @@ struct NotificationStatusViewModelTests {
         #expect(showsChecks(model))
     }
 
+    @Test("Retry and recheck keep one registration fix until recovery and can fail again")
+    func registrationRetryAndRecovery() async {
+        let registration = Gate<NotificationStatus.Registration>(.finished(.transport))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { .init(authorization: .authorized) },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+        await model.runChecks()
+        await until { registration.isHolding }
+        #expect(canSendTest(model))
+        registration.release()
+        await until { !model.isRunning }
+        let summary = model.page?.summary
+        #expect(summary?.status == .fail)
+        #expect(fixes(model) == [.retryRegistration])
+
+        registration.holdsNext = true
+        await model.perform(.retryRegistration)
+        await until { registration.isHolding }
+        #expect(model.page?.summary == summary)
+        #expect(model.page?.rows(in: .flipcash).map(\.status) == [.checking])
+        #expect(model.page?.rows(in: .flipcash).compactMap(\.fix) == [.retryRegistration])
+        #expect(registration.calls == 2)
+        registration.release()
+        await until { !model.isRunning }
+        #expect(fixes(model) == [.retryRegistration])
+
+        registration.value = .finished(.ok)
+        registration.holdsNext = true
+        let run = Task { await model.checkAgain() }
+        await until { registration.isHolding }
+        #expect(model.page?.summary == summary)
+        #expect(model.page?.rows(in: .flipcash).compactMap(\.fix) == [.retryRegistration])
+        registration.release()
+        await run.value
+        #expect(registration.calls == 3)
+        #expect(model.page?.foldedTitle == "4 checks passed")
+        #expect(fixes(model).isEmpty)
+
+        registration.value = .finished(.invalidPushToken)
+        await model.checkAgain()
+        #expect(registration.calls == 4)
+        #expect(fixes(model) == [.retryRegistrationDeletingToken])
+    }
+
     // MARK: - Support -
 
     /// Yields until `condition` holds, so the view model's unstructured registration task can run.

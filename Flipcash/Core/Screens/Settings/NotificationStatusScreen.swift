@@ -136,14 +136,19 @@ struct NotificationStatusContent: View {
     var isAwaitingFirstResult = false
     var actions = Actions()
 
+    // Record what actually reached the screen. A fast registration can finish between the
+    // settings read and the first render, in which case its fix belongs above Manage.
+    @State private var revealedWithoutRegistrationFix = false
+
     var body: some View {
-        // Only the Checking card shows until the phone's settings are read. The read puts the
-        // phone's fixes, Manage, the test, Share Report and the footer in their places at once,
-        // without waiting for registration. The checks stay folded through the first run unless
-        // the read finds a problem, so the rows don't move under a finger when a passing result
-        // lands. Later status changes, hidden rows and the fold animate in place.
         let shown = page ?? NotificationStatus.checkingPage()
-        let awaiting = isAwaitingFirstResult
+        let registration = shown.rows(in: .flipcash).first
+        let pending = registration?.status == .checking && registration?.fix == nil
+        let lateFix = revealedWithoutRegistrationFix && registration?.fix != nil
+        let separateRegistration = pending || lateFix
+        let showsChecks = NotificationStatusLayout.showsChecks(
+            page, isExpanded: isExpanded, awaitingFirstResult: isAwaitingFirstResult, lateRegistrationFix: lateFix
+        )
 
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
@@ -151,14 +156,18 @@ struct NotificationStatusContent: View {
                     SummaryCard(
                         page: page,
                         isExpanded: isExpanded,
-                        awaitingFirstResult: awaiting,
+                        awaitingFirstResult: isAwaitingFirstResult,
+                        hint: NotificationStatusLayout.cardHint(
+                            page, isExpanded: isExpanded, awaitingFirstResult: isAwaitingFirstResult, lateRegistrationFix: lateFix
+                        ),
+                        separateRegistration: separateRegistration,
                         onToggle: actions.toggleChecks
                     )
                     .padding(.horizontal, ListRowMetrics.margin)
                     .padding(.top, ListRowMetrics.gap)
 
-                    if NotificationStatusLayout.showsChecks(page, isExpanded: isExpanded, awaitingFirstResult: awaiting) {
-                        checks(page: shown)
+                    if showsChecks {
+                        checks(page: shown, groups: separateRegistration ? [.phone] : NotificationStatus.Group.allCases)
                             .transition(.opacity)
                     }
 
@@ -171,11 +180,23 @@ struct NotificationStatusContent: View {
                         ListSectionFooter(footer)
                             .contentTransition(.opacity)
                     }
+
+                    if lateFix || (pending && showsChecks) {
+                        checks(page: shown, groups: [.flipcash])
+                    }
+                }
+                .onChange(of: page, initial: true) { _, current in
+                    if current == nil {
+                        revealedWithoutRegistrationFix = false
+                    } else if registration?.fix == nil {
+                        revealedWithoutRegistrationFix = true
+                    }
                 }
                 // The settings read and the first result land in place, with no animation on
                 // either change. These sit inside the animations below so they override them.
                 .transaction(value: page == nil) { $0.animation = nil }
-                .transaction(value: awaiting) { $0.animation = nil }
+                .transaction(value: separateRegistration) { $0.animation = nil }
+                .transaction(value: isAwaitingFirstResult) { $0.animation = nil }
                 .padding(.bottom, ListRowMetrics.sectionTop)
                 .animation(.smooth, value: shown)
                 .animation(.smooth, value: isExpanded)
@@ -183,9 +204,9 @@ struct NotificationStatusContent: View {
         }
     }
 
-    private func checks(page: NotificationStatus.Page) -> some View {
+    private func checks(page: NotificationStatus.Page, groups: [NotificationStatus.Group]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(NotificationStatus.Group.allCases, id: \.self) { group in
+            ForEach(groups, id: \.self) { group in
                 let rows = page.rows(in: group)
                 if !rows.isEmpty {
                     // Title case, which `SettingsSectionHeader` would uppercase; padded to match it.
@@ -249,17 +270,19 @@ private struct SummaryCard: View {
     let page: NotificationStatus.Page?
     let isExpanded: Bool
     let awaitingFirstResult: Bool
+    let hint: String?
+    let separateRegistration: Bool
     let onToggle: () -> Void
 
     var body: some View {
-        if NotificationStatusLayout.foldsChecks(page, awaitingFirstResult: awaitingFirstResult) {
+        if let hint {
             Button(action: onToggle) {
                 card
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-            .accessibilityHint(NotificationStatusLayout.cardHint(page, isExpanded: isExpanded, awaitingFirstResult: awaitingFirstResult) ?? "")
+            .accessibilityHint(hint)
             .accessibilityIdentifier("notification-status-folded")
         } else {
             card
@@ -271,24 +294,23 @@ private struct SummaryCard: View {
         return HStack(spacing: ListRowMetrics.gap) {
             StatusMark(status: summary.status, size: .small)
 
-            VStack(alignment: .leading, spacing: ListRowMetrics.subtitleGap) {
-                Text(summary.title)
-                    .font(.appTextMedium)
-                    .foregroundStyle(Color.textMain)
-                // The line is held while it is blank, so the card doesn't grow and push the rows
-                // below it when the first result lands.
-                let detail = NotificationStatusLayout.cardDetail(page, awaitingFirstResult: awaitingFirstResult)
-                Text(detail ?? " ")
-                    .font(.appTextCaption)
-                    .foregroundStyle(Color.textSecondary)
-                    .accessibilityHidden(detail == nil)
+            // Reserve the wrapped result at the current width and text size. Holding just
+            // one blank line is insufficient when the title or the count spans several lines.
+            ZStack(alignment: .leading) {
+                if separateRegistration, page != nil {
+                    let result = Self.passingPage
+                    text(title: result.summary.title, detail: hint != nil ? NotificationStatusLayout.cardDetail(result) : result.summary.detail)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                text(title: summary.title, detail: NotificationStatusLayout.cardDetail(page, awaitingFirstResult: awaitingFirstResult))
+                    .contentTransition(.opacity)
             }
-            .contentTransition(.opacity)
             Spacer(minLength: 0)
 
             // Points down while the passing checks are folded and up once they show, so the
             // card reads as something to open.
-            if NotificationStatusLayout.foldsChecks(page, awaitingFirstResult: awaitingFirstResult) {
+            if hint != nil {
                 ListRowChevron()
                     .rotationEffect(.degrees(isExpanded ? -90 : 90))
                     .accessibilityHidden(true)
@@ -298,6 +320,23 @@ private struct SummaryCard: View {
         .padding(16)
         .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+
+    private static let passingPage = NotificationStatus.evaluate(
+        snapshot: .init(authorization: .authorized), registration: .finished(.ok),
+        saved: nil, now: .distantPast
+    )
+
+    private func text(title: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: ListRowMetrics.subtitleGap) {
+            Text(title)
+                .font(.appTextMedium)
+                .foregroundStyle(Color.textMain)
+            Text(detail ?? " ")
+                .font(.appTextCaption)
+                .foregroundStyle(Color.textSecondary)
+                .accessibilityHidden(detail == nil)
+        }
     }
 }
 

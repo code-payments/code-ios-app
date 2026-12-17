@@ -27,23 +27,37 @@ enum NotificationStatusLayout {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// Whether the per-check groups show: never before the settings are read, always while
-    /// something needs attention, and only after the card is tapped open while every check passes
-    /// or the first run is still out.
-    static func showsChecks(_ page: NotificationStatus.Page?, isExpanded: Bool, awaitingFirstResult: Bool = false) -> Bool {
+    /// A late registration fix is always visible below the footer. The card still controls
+    /// the phone checks unless one of them needs attention.
+    static func showsChecks(
+        _ page: NotificationStatus.Page?,
+        isExpanded: Bool,
+        awaitingFirstResult: Bool = false,
+        lateRegistrationFix: Bool = false
+    ) -> Bool {
         guard page != nil else { return false }
-        return !foldsChecks(page, awaitingFirstResult: awaitingFirstResult) || isExpanded
+        return !foldsChecks(page, awaitingFirstResult: awaitingFirstResult, lateRegistrationFix: lateRegistrationFix) || isExpanded
     }
 
     /// Whether the card folds the checks, so it shows a chevron and opens or closes them on a tap.
-    static func foldsChecks(_ page: NotificationStatus.Page?, awaitingFirstResult: Bool = false) -> Bool {
+    static func foldsChecks(
+        _ page: NotificationStatus.Page?,
+        awaitingFirstResult: Bool = false,
+        lateRegistrationFix: Bool = false
+    ) -> Bool {
         guard let page else { return false }
         return page.foldedTitle != nil || awaitingFirstResult
+            || (lateRegistrationFix && page.rows(in: .phone).allSatisfy { $0.fix == nil })
     }
 
     /// What tapping the card does, read by VoiceOver; `nil` when the card does not fold the checks.
-    static func cardHint(_ page: NotificationStatus.Page?, isExpanded: Bool, awaitingFirstResult: Bool = false) -> String? {
-        guard foldsChecks(page, awaitingFirstResult: awaitingFirstResult) else { return nil }
+    static func cardHint(
+        _ page: NotificationStatus.Page?,
+        isExpanded: Bool,
+        awaitingFirstResult: Bool = false,
+        lateRegistrationFix: Bool = false
+    ) -> String? {
+        guard foldsChecks(page, awaitingFirstResult: awaitingFirstResult, lateRegistrationFix: lateRegistrationFix) else { return nil }
         return isExpanded ? "Hides each check" : "Shows each check"
     }
 

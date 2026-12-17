@@ -30,6 +30,8 @@ final class NotificationStatusViewModel {
     /// The summary the page showed when a re-run started, kept until that run's registration
     /// finishes. `nil` on the page's first run, which shows "Checking…".
     private var heldSummary: NotificationStatus.Summary?
+    /// Keep the previous problem and its disabled retry in place while Try Again runs.
+    private var retryingRow: NotificationStatus.Row?
     /// Whether a run has finished since the page opened, after which the summary keeps
     /// "Checked just now" through every later run.
     private var hasChecked = false
@@ -88,6 +90,10 @@ final class NotificationStatusViewModel {
             )
             if let heldSummary {
                 page.summary = heldSummary
+            }
+            if let retryingRow, let index = page.rows.firstIndex(where: { $0.check == .registration }) {
+                page.rows[index] = retryingRow
+                page.rows[index].status = .checking
             }
             return page
         }
@@ -184,6 +190,7 @@ final class NotificationStatusViewModel {
             registration = result
             hasChecked = true
             heldSummary = nil
+            retryingRow = nil
             registrationTask = nil
             settleFirstResult()
         }
@@ -209,10 +216,9 @@ final class NotificationStatusViewModel {
             if granted {
                 register(keeping: shownSummary)
             }
-        case .retryRegistration:
-            register()
-        case .retryRegistrationDeletingToken:
-            register(deletingToken: true)
+        case .retryRegistration, .retryRegistrationDeletingToken:
+            retryingRow = page?.rows(in: .flipcash).first
+            register(deletingToken: fix == .retryRegistrationDeletingToken)
         }
     }
 
