@@ -298,7 +298,6 @@ struct ChatProfileScreen: View {
                         edit: { router.push(.editGroup(conversationID)) },
                         invite: openInvite,
                         openMember: { openMember($0.userID, portrait: $0) },
-                        openRoster: { router.push(.groupMembers(conversationID)) },
                         leave: openLeavePrompt
                     )
                 )
