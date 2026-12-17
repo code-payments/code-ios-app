@@ -329,7 +329,7 @@ extension BetaFlags {
             case .vibrateOnScan:
                 return "If enabled, the device will vibrate to indicate that the camera has registered the code on the bill"
             case .chatCashBill:
-                return "Show the bill when someone sends you cash in the chat you have open."
+                return "Show the bill when someone sends you cash in an open chat"
             case .leftAlignedTabBar:
                 return "If enabled, the Groups and Money tab bar is a small bar at the left edge instead of the center."
             case .shortNotificationsCardCadence:

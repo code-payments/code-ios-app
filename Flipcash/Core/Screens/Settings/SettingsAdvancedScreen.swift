@@ -56,9 +56,9 @@ struct SettingsAdvancedScreen: View {
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    BetaFlagToggleRow(
+                    SettingsAdvancedToggleRow(
                         title: BetaFlags.Option.chatCashBill.localizedTitle,
-                        detail: ProfileSettingsCopy.Settings.showBillInOpenChat,
+                        subtitle: BetaFlags.Option.chatCashBill.localizedDescription,
                         isOn: betaFlags.bindingFor(option: .chatCashBill)
                     )
                     .accessibilityIdentifier("settings-chat-cash-bill-row")
@@ -172,5 +172,42 @@ struct SettingsAdvancedScreen: View {
         Task {
             unlinkFailure = await SettingsAdvancedUnlink.unlink(target, session: session, container: container)
         }
+    }
+}
+
+/// A settings toggle on the list row's metrics (node 15551:2817): title, a subtitle that wraps,
+/// and the success-tinted switch, with the row divider inset from the text.
+private struct SettingsAdvancedToggleRow: View {
+
+    let title: String
+    let subtitle: String
+    @Binding var isOn: Bool
+
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: ListRowMetrics.subtitleGap) {
+                Text(title)
+                    .font(.default(size: 16, weight: .medium))
+                    .foregroundStyle(Color.textMain)
+                Text(subtitle)
+                    .font(.appTextSmall)
+                    .foregroundStyle(Color.textSecondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(.success)
+        .padding(.vertical, ListRowMetrics.verticalPadding)
+        .padding(.trailing, ListRowMetrics.margin)
+        .frame(minHeight: ListRowMetrics.minHeight)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.rowSeparator)
+                .frame(height: 1 / displayScale)
+                .padding(.trailing, ListRowMetrics.dividerTrailingInset)
+        }
+        .padding(.leading, ListRowMetrics.margin)
     }
 }

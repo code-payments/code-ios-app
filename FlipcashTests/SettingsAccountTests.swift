@@ -58,14 +58,43 @@ struct SettingsAccountTests {
         #expect(item.actions.map(\.title) == ["View Access Key", "Cancel"])
     }
 
-    @Test("Confirming a tray runs its action; Cancel does not")
-    func tray_confirmRunsAction() {
+    /// Every confirmation tray, built with `onConfirm`.
+    private static func allTrays(onConfirm: @escaping () -> Void) -> [DialogItem] {
+        [
+            SettingsConfirmationTray.viewAccessKey(onConfirm: onConfirm),
+            SettingsConfirmationTray.logOut(onConfirm: onConfirm),
+            SettingsConfirmationTray.deleteAccount(onConfirm: onConfirm),
+            SettingsConfirmationTray.unlinkEmail(onConfirm: onConfirm),
+            SettingsConfirmationTray.unlinkPhone(onConfirm: onConfirm),
+        ]
+    }
+
+    @Test("Cancel on every tray dismisses only; the confirm runs its action once")
+    func trays_cancelDismissesOnly() {
         var confirmed = 0
-        let item = SettingsConfirmationTray.deleteAccount { confirmed += 1 }
-        item.actions[1].perform(isChecked: false)
+        for item in Self.allTrays(onConfirm: { confirmed += 1 }) {
+            let before = confirmed
+            #expect(item.actions.count == 2)
+            #expect(item.actions[0].kind == .destructive)
+            #expect(item.actions[1].title == "Cancel")
+            #expect(item.actions[1].kind == .subtle)
+            item.actions[1].perform(isChecked: false)
+            #expect(confirmed == before, "\(item.title ?? "") Cancel ran the confirm")
+            item.actions[0].perform(isChecked: false)
+            #expect(confirmed == before + 1, "\(item.title ?? "") confirm didn't run once")
+        }
+        #expect(confirmed == 5)
+    }
+
+    @Test("Closing any tray, by swipe or X, runs no action")
+    func trays_closeRunsNothing() {
+        var confirmed = 0
+        for item in Self.allTrays(onConfirm: { confirmed += 1 }) {
+            #expect(item.dismissable, "\(item.title ?? "") can't be closed")
+            #expect(item.onDismiss == nil, "\(item.title ?? "") runs code on close")
+            #expect(item.style == .destructive)
+        }
         #expect(confirmed == 0)
-        item.actions[0].perform(isChecked: false)
-        #expect(confirmed == 1)
     }
 
     // MARK: - Exit -
