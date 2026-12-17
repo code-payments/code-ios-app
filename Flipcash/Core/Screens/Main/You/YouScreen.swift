@@ -212,22 +212,34 @@ struct YouScreen: View {
 
     // MARK: - Actions -
 
+    /// Side by side while both titles fit on one line at their full size, otherwise stacked, so
+    /// large text never truncates them.
     private var actions: some View {
-        HStack(spacing: 12) {
-            Button(ProfileSettingsCopy.You.editProfile) {
-                Analytics.profileEditProfileViewed()
-                router.push(.editProfile)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                actionButtons
+            }
+            VStack(spacing: 12) {
+                actionButtons
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        Button(ProfileSettingsCopy.You.editProfile) {
+            Analytics.profileEditProfileViewed()
+            router.push(.editProfile)
+        }
+        .buttonStyle(.subtleCompact)
+        .accessibilityIdentifier("you-edit-profile")
+
+        if display.showsShare {
+            Button(ProfileSettingsCopy.You.shareProfile) {
+                isSharingToChats = true
             }
             .buttonStyle(.subtleCompact)
-            .accessibilityIdentifier("you-edit-profile")
-
-            if display.showsShare {
-                Button(ProfileSettingsCopy.You.shareProfile) {
-                    isSharingToChats = true
-                }
-                .buttonStyle(.subtleCompact)
-                .accessibilityIdentifier("you-share")
-            }
+            .accessibilityIdentifier("you-share")
         }
     }
 
