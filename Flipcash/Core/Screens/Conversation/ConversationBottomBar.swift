@@ -380,14 +380,14 @@ struct ConversationBottomBar: View {
     var quoteThumbnailLocation: (ChatQuote.Kind) async -> ChatMediaLocation? = { _ in nil }
 
     /// The curve the bar narrows and widens on as the keyboard goes and comes.
-    private static let widthSpring = ChatMotion.barInset.animation
+    static let widthSpring = ChatMotion.barInset.animation
     /// `$` splitting from the field's glass and joining back into it. Low bounce, so the overshoot
     /// does not carry the drop back into the field it just left.
-    private static let cashSpring = Animation.spring(duration: 0.42, bounce: 0.12)
+    static let cashSpring = Animation.spring(duration: 0.42, bounce: 0.12)
     /// How long `$` waits for the send arrow to shrink out of the spot it buds from.
-    private static let cashBudDelay: TimeInterval = 0.1
+    static let cashBudDelay: TimeInterval = 0.1
     /// `$`'s glyph between the field's trailing edge, where its glass buds, and its own place.
-    private static let cashGlyphTravel = AnyTransition
+    static let cashGlyphTravel = AnyTransition
         .offset(x: -(BarMetrics.contentHeight / 2 + leadingSpacing))
         .combined(with: .scale(scale: 0.4))
     /// The gap between the field and the control beside it: cancel-edit on its left, `$` on its right. The composer's glass joins across no
@@ -1151,20 +1151,20 @@ struct ConversationComposer: View {
     @FocusState private var isFocused: Bool
 
     /// Send button scale-in/out as text appears/clears.
-    private static let sendButtonSpring = ChatMotion.sendButton.animation
+    static let sendButtonSpring = ChatMotion.sendButton.animation
     /// How long the send arrow waits for `$` to merge into the field's trailing end.
-    private static let cashJoinDelay: TimeInterval = 0.16
+    static let cashJoinDelay: TimeInterval = 0.16
     /// The text's and chips' inset from the field's leading edge.
     private static let leadingInset: CGFloat = 14
     /// The draft's type, shared by the field, the hidden measure of its one-line width, and the
     /// pending DM's composer so the swap to the started DM keeps the text in place.
     static let draftFont: AppFont = .default(size: 17, weight: .regular)
     /// The stacked text's insets from the field's leading and trailing edges.
-    private static let stackedHorizontalInset: CGFloat = 14
+    static let stackedHorizontalInset: CGFloat = 14
     /// The stacked text's inset from the field's top edge.
-    private static let stackedTopInset: CGFloat = 16
+    static let stackedTopInset: CGFloat = 16
     /// The gap between the row's controls and the text.
-    private static let controlSpacing: CGFloat = 8
+    static let controlSpacing: CGFloat = 8
     /// The move between the one-row and stacked layouts.
     /// The clip around the bar follows a shrink on `replySurface`, so the glass shares it.
     private static let stackSpring = ChatMotion.replySurface.animation
@@ -1554,7 +1554,7 @@ private struct SendButtonStyle: ButtonStyle {
 /// standing where Send Cash stands the rest of the time. Field-sized and glass, so the swap reads
 /// as the same control changing job rather than a foreign button arriving.
 /// The round `$` beside the field. Its glass is drawn by the bar, joined to the field's.
-private struct ComposerCashButton: View {
+struct ComposerCashButton: View {
 
     let symbol: String
     let action: () -> Void

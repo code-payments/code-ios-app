@@ -17,6 +17,7 @@ struct PendingDMScreen: View {
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(ConversationController.self) private var conversationController
     @Environment(AppRouter.self) private var router
+    @Environment(RatesController.self) private var ratesController
 
     @State private var start: PendingDMStart
     @State private var text: String
@@ -32,7 +33,13 @@ struct PendingDMScreen: View {
     }
 
     var body: some View {
-        PendingDMContent(text: $text, isFocused: $isFocused, state: start.state, send: send)
+        PendingDMContent(
+            text: $text,
+            isFocused: $isFocused,
+            state: start.state,
+            symbol: ratesController.balanceCurrency.compactSymbol,
+            send: send
+        )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -100,14 +107,30 @@ struct PendingDMScreen: View {
 }
 
 /// The pending DM below its header: an empty transcript, the failure row once a start fails, and
-/// the composer. A copy of the composer in `ConversationBottomBar`, which needs a conversation's
-/// bar and composer models that don't exist until the DM starts.
+/// the composer. The composer is drawn like the DM's own in `ConversationBottomBar`, from its metrics
+/// and stacking rule, because that one needs a conversation's bar and composer models that don't
+/// exist until the DM starts. `+` and `$` keep their places but stay disabled: photos and Send Cash
+/// both need the chat.
 private struct PendingDMContent: View {
 
     @Binding var text: String
     var isFocused: FocusState<Bool>.Binding
     let state: PendingDMStart.State
+    /// The round `$`'s symbol, as the DM's composer shows it.
+    let symbol: String
     let send: () -> Void
+
+    @Namespace private var glassNamespace
+    /// Whether the text spans the field with the controls in a row under it.
+    @State private var isStacked = false
+    /// The field row's width, which stacking does not change.
+    @State private var rowWidth: CGFloat = 0
+    /// The draft's width laid out on one line.
+    @State private var draftLineWidth: CGFloat = 0
+    /// Whether `$` shows: while the draft is empty. Set in its own transaction after the text update.
+    @State private var cashIsShown = false
+    /// Whether send is up; follows `showsSend` in its own transaction so the pop animates.
+    @State private var sendIsShown = false
 
     var body: some View {
         Background(color: .backgroundMain) {
@@ -126,7 +149,32 @@ private struct PendingDMContent: View {
     // MARK: - Parts -
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: BarMetrics.controlSpacing) {
+        HStack(alignment: .bottom, spacing: ConversationBottomBar.leadingSpacing) {
+            field
+            if cashIsShown {
+                ComposerCashButton(symbol: symbol, action: {})
+                    .disabled(true)
+                    .opacity(Self.unavailableOpacity)
+                    .transition(ConversationBottomBar.cashGlyphTravel.combined(with: .opacity))
+            }
+        }
+        .onAppear { cashIsShown = text.isEmpty }
+        .onChange(of: text.isEmpty) { _, isEmpty in
+            withAnimation(isEmpty ? ConversationBottomBar.cashSpring.delay(ConversationBottomBar.cashBudDelay) : ConversationBottomBar.cashSpring) {
+                cashIsShown = isEmpty
+            }
+        }
+        .padding(.horizontal, BarMetrics.controlInset(isCompact: !isFocused.wrappedValue))
+        .animation(ConversationBottomBar.widthSpring, value: isFocused.wrappedValue)
+        .padding(.vertical, BarMetrics.contentPadding)
+        // The DM's bar rests this far into the home indicator's area while the keyboard is down.
+        .padding(.bottom, isFocused.wrappedValue ? 0 : -BarMetrics.compactDrop)
+    }
+
+    /// The text with `+` and send in the field's row, or under the text once it wraps.
+    private var field: some View {
+        let shape = RoundedRectangle(cornerRadius: BarMetrics.fieldCornerRadius, style: .continuous)
+        return ZStack(alignment: .bottomLeading) {
             TextField("Message", text: $text, axis: .vertical)
                 .font(ConversationComposer.draftFont)
                 .foregroundStyle(Color.textMain)
@@ -134,42 +182,97 @@ private struct PendingDMContent: View {
                 .lineLimit(1...7)
                 .focused(isFocused)
                 .disabled(isStarting)
+                .transaction { $0.animation = nil }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: BarMetrics.fieldMinHeight)
-                .padding(.vertical, BarMetrics.fieldVerticalPadding)
-                .padding(.leading, BarMetrics.fieldPadding * 2)
-                .padding(.trailing, BarMetrics.fieldPadding)
-                .background(
-                    Color.backgroundRow,
-                    in: RoundedRectangle(cornerRadius: BarMetrics.fieldCornerRadius, style: .continuous)
-                )
                 .accessibilityIdentifier("pending-dm-message-field")
-
-            Button(action: send) {
-                Group {
-                    if isStarting {
-                        ProgressView()
-                            .tint(Color.textAction)
-                    } else {
-                        Image.icon(.arrowUp)
-                            .iconSize(20)
-                            .foregroundStyle(Color.textAction)
-                    }
+                .background(alignment: .leading) {
+                    // The draft's width on one line, to tell when the inline field would wrap.
+                    Text(text.isEmpty ? " " : text)
+                        .font(ConversationComposer.draftFont)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .hidden()
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                            draftLineWidth = width
+                            updateStacking()
+                        }
                 }
-                .frame(width: BarMetrics.accessorySize, height: BarMetrics.accessorySize)
-                .background(Color.action, in: Circle())
-                // 44pt to hit, around the 34pt circle.
-                .contentShape(Circle().inset(by: -5))
+                .padding(.leading, isStacked ? ConversationComposer.stackedHorizontalInset - BarMetrics.fieldPadding : Self.inlinePadding)
+                .padding(.trailing, isStacked ? ConversationComposer.stackedHorizontalInset - BarMetrics.fieldPadding : Self.inlinePadding)
+                .padding(.top, isStacked ? ConversationComposer.stackedTopInset - BarMetrics.fieldPadding : 0)
+                .padding(.bottom, isStacked ? BarMetrics.accessorySize + BarMetrics.fieldVerticalPadding : 0)
+
+            HStack(alignment: .bottom, spacing: 0) {
+                attachButton
+                Spacer(minLength: 0)
+                sendButton
             }
-            .buttonStyle(.plain)
-            .padding(.bottom, BarMetrics.fieldVerticalPadding)
-            .disabled(!canSend)
-            .opacity(canSend || isStarting ? 1 : 0.5)
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("pending-dm-send-button")
         }
-        .padding(.horizontal, BarMetrics.edgeInset)
-        .padding(.vertical, BarMetrics.contentPadding)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+            rowWidth = width
+            updateStacking()
+        }
+        .onChange(of: text) { updateStacking() }
+        .padding(BarMetrics.fieldPadding)
+        .background {
+            Color.clear
+                .composerGlass(in: shape, id: "field", namespace: glassNamespace)
+        }
+        .composerRim(in: shape)
+    }
+
+    /// `+` where the DM's composer has it, disabled: a photo is sealed for a chat that doesn't exist yet.
+    private var attachButton: some View {
+        Image.icon(.plusLarge)
+            .iconSize(22)
+            .foregroundStyle(Color.textMain)
+            .frame(width: BarMetrics.accessorySize, height: BarMetrics.accessorySize)
+            .background(AttachSurfaceLayout.plusFill, in: Circle())
+            .opacity(Self.unavailableOpacity)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Attach")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityRemoveTraits(.isImage)
+            .accessibilityValue("Unavailable")
+            .accessibilityIdentifier("pending-dm-attach-button")
+    }
+
+    private var sendButton: some View {
+        ZStack {
+            if sendIsShown {
+                Button(action: send) {
+                    Group {
+                        if isStarting {
+                            ProgressView()
+                                .tint(Color.textAction)
+                        } else {
+                            Image.icon(.arrowUp)
+                                .iconSize(20)
+                                .foregroundStyle(Color.textAction)
+                        }
+                    }
+                    .frame(width: BarMetrics.accessorySize, height: BarMetrics.accessorySize)
+                    .background(Color.action, in: Circle())
+                    // 44pt to hit, around the 34pt circle.
+                    .contentShape(Circle().inset(by: -5))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
+                .accessibilityIdentifier("pending-dm-send-button")
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
+        // The slot stays, so the text does not reflow as the button comes and goes.
+        .frame(width: BarMetrics.accessorySize, height: BarMetrics.accessorySize)
+        .onAppear { sendIsShown = showsSend }
+        .onChange(of: showsSend) { _, shows in
+            let spring = ConversationComposer.sendButtonSpring
+            withAnimation(shows ? spring.delay(ConversationComposer.cashJoinDelay) : spring) {
+                sendIsShown = shows
+            }
+        }
     }
 
     private var failure: some View {
@@ -177,6 +280,27 @@ private struct PendingDMContent: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.horizontal, BarMetrics.edgeInset)
         .accessibilityIdentifier("pending-dm-retry")
+    }
+
+    // MARK: - State -
+
+    /// How far the text stands in from `+` and from send while it sits between them.
+    private static let inlinePadding: CGFloat = BarMetrics.accessorySize + ConversationComposer.controlSpacing
+
+    /// `+` and `$` while the DM doesn't exist yet.
+    private static let unavailableOpacity: Double = 0.5
+
+    private func updateStacking() {
+        let stacked = ConversationComposer.stacks(
+            draft: text,
+            wasStacked: isStacked,
+            draftLineWidth: draftLineWidth,
+            inlineWidth: rowWidth > 0 ? rowWidth - Self.inlinePadding * 2 : 0
+        )
+        guard stacked != isStacked else { return }
+        var snap = Transaction()
+        snap.disablesAnimations = true
+        withTransaction(snap) { isStacked = stacked }
     }
 
     private var trimmedText: String {
@@ -189,6 +313,11 @@ private struct PendingDMContent: View {
 
     private var canSend: Bool {
         !trimmedText.isEmpty && !isStarting
+    }
+
+    /// Send is up while there is something to send and while the start it began is running.
+    private var showsSend: Bool {
+        canSend || isStarting
     }
 }
 
@@ -203,7 +332,7 @@ private struct PendingDMPreview: View {
 
     var body: some View {
         NavigationStack {
-            PendingDMContent(text: $text, isFocused: $isFocused, state: state, send: {})
+            PendingDMContent(text: $text, isFocused: $isFocused, state: state, symbol: "$", send: {})
                 .navigationTitle("Ted")
                 .navigationBarTitleDisplayMode(.inline)
         }
