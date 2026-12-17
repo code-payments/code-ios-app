@@ -29,7 +29,7 @@ struct EditProfileScreen: View {
 
     private var session: Session { sessionContainer.session }
     private var profile: Profile? { session.profile }
-    private var hasPhoto: Bool { profile?.profilePicture != nil }
+    private var display: EditProfileDisplay { EditProfileDisplay(profile: profile) }
 
     /// Whether the handle still needs claiming: none yet, or one the server assigned.
     private var needsUsernameClaim: Bool {
@@ -79,12 +79,12 @@ struct EditProfileScreen: View {
             .overlay(alignment: .bottomTrailing) { photoBadge }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(EditProfileCopy.photoCaption(hasPhoto: hasPhoto))
+        .accessibilityLabel(display.photoCaption)
         .accessibilityIdentifier("edit-profile-photo")
     }
 
     private var photoBadge: some View {
-        Image.icon(hasPhoto ? .pencil2 : .camera1)
+        Image.icon(display.badgeIcon)
             .renderingMode(.template)
             .iconSize(Self.badgeIconSize)
             .foregroundStyle(Color.textMain)
@@ -101,24 +101,9 @@ struct EditProfileScreen: View {
         VStack(spacing: 0) {
             groupTopDivider
 
-            ListValueRow(
-                ProfileSettingsCopy.EditProfile.name,
-                value: nonEmpty(profile?.displayName) ?? "Add a name"
-            ) {
-                router.push(.changeDisplayName)
-            }
-            .accessibilityIdentifier("edit-profile-name")
-            .rowPressHighlight(.inline())
+            ForEach(display.identityRows) { valueRow($0) }
 
-            ListValueRow(
-                ProfileSettingsCopy.EditProfile.username,
-                value: EditProfileCopy.usernameValue(profile?.username) ?? "Add a username",
-                action: openUsername
-            )
-            .accessibilityIdentifier("edit-profile-username")
-            .rowPressHighlight(.inline())
-
-            if let footer = EditProfileCopy.profileLinkFooter(profile?.username) {
+            if let footer = display.linkFooter {
                 ListSectionFooter(footer)
                     .accessibilityIdentifier("edit-profile-link-footer")
             }
@@ -130,16 +115,28 @@ struct EditProfileScreen: View {
         VStack(spacing: 0) {
             groupTopDivider
 
-            ListValueRow(
-                ProfileSettingsCopy.EditProfile.minimumToChat,
-                value: minimumToChat ?? "Not set"
-            ) {
-                router.push(.setMinimumTip(isSetupStep: false))
-            }
-            .accessibilityIdentifier("edit-profile-minimum")
-            .rowPressHighlight(.inline())
+            ForEach(display.minimumRows) { valueRow($0) }
 
             ListSectionFooter(ProfileSettingsCopy.EditProfile.minimumFooter)
+        }
+    }
+
+    private func valueRow(_ row: EditProfileRow) -> some View {
+        ListValueRow(row.title, value: display.value(of: row, minimumToChat: minimumToChat)) {
+            open(row)
+        }
+        .accessibilityIdentifier(row.accessibilityIdentifier)
+        .rowPressHighlight(.inline())
+    }
+
+    private func open(_ row: EditProfileRow) {
+        switch row {
+        case .name:
+            router.push(.changeDisplayName)
+        case .username:
+            openUsername()
+        case .minimumToChat:
+            router.push(.setMinimumTip(isSetupStep: false))
         }
     }
 
@@ -156,11 +153,6 @@ struct EditProfileScreen: View {
         StartChattingFee.amount(for: profile, session: session, ratesController: ratesController)?.formatted()
     }
 
-    private func nonEmpty(_ string: String?) -> String? {
-        guard let string, !string.isEmpty else { return nil }
-        return string
-    }
-
     // MARK: - Username -
 
     /// A handle the user chose is opened directly: the balance gate exists to stop squatting at
@@ -175,6 +167,76 @@ struct EditProfileScreen: View {
             dialog = .usernameMinimumBalance(minimum: ratesController.displayCurrency.amount(minimum)) {
                 router.presentAddMoney(.general, source: .usernameShortfall)
             }
+        }
+    }
+}
+
+/// A value row on Edit Profile; each opens its own editor.
+enum EditProfileRow: CaseIterable, Identifiable {
+    case name
+    case username
+    case minimumToChat
+
+    var id: Self { self }
+
+    /// The row's label.
+    var title: String {
+        switch self {
+        case .name:          ProfileSettingsCopy.EditProfile.name
+        case .username:      ProfileSettingsCopy.EditProfile.username
+        case .minimumToChat: ProfileSettingsCopy.EditProfile.minimumToChat
+        }
+    }
+
+    /// The identifier UI tests and Loupe find the row by.
+    var accessibilityIdentifier: String {
+        switch self {
+        case .name:          "edit-profile-name"
+        case .username:      "edit-profile-username"
+        case .minimumToChat: "edit-profile-minimum"
+        }
+    }
+}
+
+/// What Edit Profile shows for the signed-in user's profile: the photo badge, the rows in their two
+/// groups, each row's value and the profile link footer.
+struct EditProfileDisplay: Equatable {
+
+    /// The profile being edited, or nil before it loads.
+    let profile: Profile?
+
+    /// Whether the profile has a photo.
+    var hasPhoto: Bool { profile?.profilePicture != nil }
+
+    /// The avatar badge: a pencil over a photo, a camera without one.
+    var badgeIcon: Icon { hasPhoto ? .pencil2 : .camera1 }
+
+    /// The photo control's spoken name.
+    var photoCaption: String { EditProfileCopy.photoCaption(hasPhoto: hasPhoto) }
+
+    /// The rows above the profile link footer.
+    var identityRows: [EditProfileRow] { [.name, .username] }
+
+    /// The rows above the Minimum to Chat footer.
+    var minimumRows: [EditProfileRow] { [.minimumToChat] }
+
+    /// Every row, top to bottom.
+    var rows: [EditProfileRow] { identityRows + minimumRows }
+
+    /// The footer under Username, or nil when there is no handle.
+    var linkFooter: String? { EditProfileCopy.profileLinkFooter(profile?.username) }
+
+    /// The value a row shows, or its empty text when the profile holds none. `minimumToChat` is
+    /// the formatted amount, which needs the session and rates the screen holds.
+    func value(of row: EditProfileRow, minimumToChat: String?) -> String {
+        switch row {
+        case .name:
+            guard let name = profile?.displayName, !name.isEmpty else { return "Add a name" }
+            return name
+        case .username:
+            return EditProfileCopy.usernameValue(profile?.username) ?? "Add a username"
+        case .minimumToChat:
+            return minimumToChat ?? "Not set"
         }
     }
 }
