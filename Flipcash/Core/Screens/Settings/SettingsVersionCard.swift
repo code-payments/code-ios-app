@@ -126,7 +126,7 @@ struct SettingsVersionCard: View {
                 pinnedBackground
             } else {
                 RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous)
-                    .fill(Color.backgroundRow)
+                    .strokeBorder(Color.rowSeparator, lineWidth: 1)
             }
         }
         .contentShape(Rectangle())
@@ -188,9 +188,14 @@ struct SettingsVersionCard: View {
             ProfileEditCapsule(title: "Try it", action: onUpdate)
                 .accessibilityIdentifier("settings-version-try-it")
         case .upToDate:
-            Text("Up to date \u{2713}")
-                .font(.appTextCaption)
-                .foregroundStyle(Color.textSecondary)
+            HStack(spacing: 4) {
+                Text("Up to date")
+                Image.asset(.checkmark)
+                    .renderingMode(.template)
+                    .accessibilityHidden(true)
+            }
+            .font(.appTextCaption)
+            .foregroundStyle(Color.textSecondary)
         case .debug:
             EmptyView()
         }

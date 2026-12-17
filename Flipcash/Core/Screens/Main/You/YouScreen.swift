@@ -24,6 +24,8 @@ struct YouScreen: View {
     @Environment(UpdateAvailability.self) private var updateAvailability
     @Environment(BetaFlags.self) private var betaFlags
     @Environment(ToastController.self) private var toasts
+    /// The shell's floating tab bar, `nil` while it is hidden, as it is under a push.
+    @Environment(\.floatingTabBar) private var floatingTabBar
 
     /// Warms the share-sheet preview image ahead of the share tap so it never
     /// lands on the tap; keyed by user.
@@ -46,14 +48,14 @@ struct YouScreen: View {
     /// The gap the page keeps between its last element and the bottom of the screen.
     private static let bottomGap: CGFloat = 24
 
-    /// Bottom inset for the scrolling content. Mirrors `WalletScreen`: the iOS 26 tab bar sits in
-    /// the safe area, so the gap is the whole inset there; the legacy pill floats over the content
-    /// and has to be cleared on top of it.
+    /// Bottom inset for the scrolling content. The iOS 26 tab bar sits in the safe area, so the gap
+    /// is the whole inset there. The legacy pill floats over the content and is cleared only while
+    /// it shows: a pushed You hides it, and the gap alone stays.
     private var bottomContentInset: CGFloat {
         if #available(iOS 26, *) {
             return Self.bottomGap
         }
-        return Self.bottomGap + HomeTabView.legacyPillClearance
+        return floatingTabBar == nil ? Self.bottomGap : Self.bottomGap + HomeTabView.legacyPillClearance
     }
 
     private static let avatarSize: CGFloat = 112
@@ -399,21 +401,6 @@ struct YouScreen: View {
 
     private var codeData: Data {
         TipCode.Payload(userID: sessionContainer.session.userID).codeData()
-    }
-}
-
-/// The label and style of the You tab's edit button for a profile's completeness.
-struct EditProfileButtonState: Equatable {
-
-    /// "Complete Your Profile" until the profile is complete, then "Edit Profile".
-    let title: String
-    /// Whether the button takes the accent fill rather than today's gray capsule.
-    let isAccented: Bool
-
-    /// The state for a profile that is, or is not yet, complete (see `Profile.isComplete`).
-    init(isProfileComplete: Bool) {
-        title = isProfileComplete ? "Edit Profile" : "Complete Your Profile"
-        isAccented = !isProfileComplete
     }
 }
 

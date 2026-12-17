@@ -12,6 +12,8 @@ import FlipcashCore
 @Suite("You tab routing")
 struct YouTabRoutingTests {
 
+    private static let chat = ConversationID(data: Data(repeating: 1, count: 32))
+
     @Test("the .you stack is a tab stack, not a sheet")
     func youStack_hasNoSheet() {
         #expect(AppRouter.Stack.you.sheet == nil)
@@ -27,37 +29,125 @@ struct YouTabRoutingTests {
         #expect(router[.balance].isEmpty) // never leaks onto another tab's stack
     }
 
-    @Test("a self tipcard link brings the You tab forward at its root")
-    func showOwnTipCard_inTabUI_selectsYouTabAtRoot() {
+    @Test("own mention inside a Groups chat pushes You over that chat, and Back returns to it")
+    func showOwnTipCard_fromGroupsChat_pushesYouAndBackReturnsToChat() {
         let router = AppRouter()
-        // Drilled into My Account behind a sheet — where a self link can land.
-        router.setPath([.settings], on: .you)
+        let chat = Self.chat
+        router.activeTabStack = .tips
+        router.push(.tipConversation(chat))
+        router.setPath([.currencyInfo(.usdc)], on: .balance)
+
+        router.showOwnTipCard()
+
+        #expect(router[.tips] == AppRouter.navigationPath(.tipConversation(chat), .ownProfile))
+        #expect(router.requestedTab == nil, "You is pushed in place, the tab does not change")
+        #expect(router[.balance] == AppRouter.navigationPath(.currencyInfo(.usdc)),
+                "Money's stack is not touched")
+
+        // Back.
+        router.popTopmost()
+        #expect(router[.tips] == AppRouter.navigationPath(.tipConversation(chat)))
+    }
+
+    @Test("own mention tapped twice in a chat pushes You once")
+    func showOwnTipCard_repeatedInChat_pushesOnce() {
+        let router = AppRouter()
+        let chat = Self.chat
+        router.activeTabStack = .tips
+        router.push(.tipConversation(chat))
+
+        router.showOwnTipCard()
+        router.showOwnTipCard()
+
+        #expect(router[.tips] == AppRouter.navigationPath(.tipConversation(chat), .ownProfile))
+    }
+
+    @Test("own entry from Money pushes You over Money")
+    func showOwnTipCard_fromMoney_pushesOnBalance() {
+        let router = AppRouter()
+        let chat = Self.chat
+        router.setPath([.tipConversation(chat)], on: .tips)
+        router.activeTabStack = .balance
+
+        router.showOwnTipCard()
+
+        #expect(router[.balance] == AppRouter.navigationPath(.ownProfile))
+        #expect(router.requestedTab == nil)
+        #expect(router[.tips] == AppRouter.navigationPath(.tipConversation(chat)),
+                "the chats stack is not touched")
+
+        // Back goes to Money's root.
+        router.popTopmost()
+        #expect(router[.balance].isEmpty)
+    }
+
+    @Test("own entry dismisses a sheet and pushes You on the tab underneath")
+    func showOwnTipCard_withSheetUp_dismissesAndPushes() {
+        let router = AppRouter()
+        let chat = Self.chat
+        router.activeTabStack = .tips
+        router.push(.tipConversation(chat))
         router.present(.give)
 
         router.showOwnTipCard()
 
-        #expect(router.requestedTab == .tipCard)
-        #expect(router.presentedSheet == nil)
-        #expect(router[.you].isEmpty) // the card itself, not a pushed screen
+        #expect(router.presentedSheets.isEmpty)
+        #expect(router[.tips] == AppRouter.navigationPath(.tipConversation(chat), .ownProfile))
     }
 
-    @Test("a repeat self scan is absorbed once the You tab request is in flight")
-    func showOwnTipCard_whileRequestPending_doesNotRefire() {
+    @Test("a self scan from Scan brings Money forward with You pushed over its root")
+    func showOwnTipCard_fromScan_routesToMoneyWithYouPushed() {
+        let router = AppRouter()
+        let chat = Self.chat
+        // Scan owns no stack, so nothing is the active tab stack.
+        router.activeTabStack = nil
+        router.setPath([.currencyInfo(.usdc)], on: .balance)
+        router.setPath([.tipConversation(chat)], on: .tips)
+
+        router.showOwnTipCard()
+
+        #expect(router.requestedTab == .wallet)
+        #expect(router[.balance] == AppRouter.navigationPath(.ownProfile),
+                "Back from You goes to Money's root")
+        #expect(router[.tips] == AppRouter.navigationPath(.tipConversation(chat)),
+                "the chats stack is not touched")
+    }
+
+    @Test("repeat self scans are absorbed while Money is in flight and after it lands")
+    func showOwnTipCard_repeatedScan_doesNotRefireOrPushAgain() {
         let router = AppRouter()
         router.showOwnTipCard()
-        #expect(router.requestedTab == .tipCard)
-
-        // What HomeTabView does on selecting the tab.
-        router.requestedTab = nil
-        router.activeTabStack = .you
+        #expect(router.requestedTab == .wallet)
 
         // The scanner keeps decoding the same tipcode until the camera tears down.
         router.showOwnTipCard()
+        #expect(router[.balance] == AppRouter.navigationPath(.ownProfile))
+
+        // What HomeTabView does on selecting the tab.
+        router.requestedTab = nil
+        router.activeTabStack = .balance
+
+        router.showOwnTipCard()
         #expect(router.requestedTab == nil, "arriving must not re-request the tab")
+        #expect(router[.balance] == AppRouter.navigationPath(.ownProfile),
+                "arriving must not push a second You")
     }
 
-    @Test("a self scan from a pushed You-tab screen returns to the card")
-    func showOwnTipCard_fromPushedYouScreen_popsToRoot() {
+    @Test("the You tab link opens You over Money")
+    func showTab_tipCard_pushesYouOverMoney() {
+        let router = AppRouter()
+        router.setPath([.currencyInfo(.usdc)], on: .balance)
+        router.present(.give)
+
+        router.showTab(.tipCard)
+
+        #expect(router.presentedSheets.isEmpty)
+        #expect(router.requestedTab == .wallet)
+        #expect(router[.balance] == AppRouter.navigationPath(.ownProfile))
+    }
+
+    @Test("own entry with the legacy You layer up pops it to its root")
+    func showOwnTipCard_fromLegacyYouLayer_popsToRoot() {
         let router = AppRouter()
         router.activeTabStack = .you
         router.push(.settings)
@@ -65,7 +155,7 @@ struct YouTabRoutingTests {
         router.showOwnTipCard()
 
         #expect(router[.you].isEmpty)
-        #expect(router.requestedTab == .tipCard)
+        #expect(router[.balance].isEmpty)
     }
 
     @Test("changing the display name pushes onto the You tab, and saving pops back")

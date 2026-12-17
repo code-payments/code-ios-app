@@ -61,16 +61,6 @@ struct ProfileCompletenessTests {
         #expect(FeaturedGroupsSection.ownProfileShowsEmptyState(hasUsername: true, isLoaded: true))
     }
 
-    @Test("The edit button is accented and asks to complete until the profile is complete")
-    func editButton() {
-        let incomplete = EditProfileButtonState(isProfileComplete: false)
-        #expect(incomplete.title == "Complete Your Profile")
-        #expect(incomplete.isAccented)
-        let complete = EditProfileButtonState(isProfileComplete: true)
-        #expect(complete.title == "Edit Profile")
-        #expect(!complete.isAccented)
-    }
-
     @Test("Favorites count as loaded only after a read or a save")
     func favoritesLoaded() async {
         let unloaded = FeaturedGroups(fetching: { _ in [] })
