@@ -36,6 +36,7 @@ struct PendingDMScreen: View {
         PendingDMContent(
             text: $text,
             isFocused: $isFocused,
+            isComposing: isFocused,
             state: start.state,
             symbol: ratesController.balanceCurrency.compactSymbol,
             send: send
@@ -115,6 +116,8 @@ private struct PendingDMContent: View {
 
     @Binding var text: String
     var isFocused: FocusState<Bool>.Binding
+    /// Whether the field has focus, read by the parent so the bar's width follows it.
+    let isComposing: Bool
     let state: PendingDMStart.State
     /// The round `$`'s symbol, as the DM's composer shows it.
     let symbol: String
@@ -164,11 +167,11 @@ private struct PendingDMContent: View {
                 cashIsShown = isEmpty
             }
         }
-        .padding(.horizontal, BarMetrics.controlInset(isCompact: !isFocused.wrappedValue))
-        .animation(ConversationBottomBar.widthSpring, value: isFocused.wrappedValue)
+        .padding(.horizontal, BarMetrics.controlInset(isCompact: !isComposing))
+        .animation(ConversationBottomBar.widthSpring, value: isComposing)
         .padding(.vertical, BarMetrics.contentPadding)
         // The DM's bar rests this far into the home indicator's area while the keyboard is down.
-        .padding(.bottom, isFocused.wrappedValue ? 0 : -BarMetrics.compactDrop)
+        .padding(.bottom, isComposing ? 0 : -BarMetrics.compactDrop)
     }
 
     /// The text with `+` and send in the field's row, or under the text once it wraps.
@@ -332,7 +335,7 @@ private struct PendingDMPreview: View {
 
     var body: some View {
         NavigationStack {
-            PendingDMContent(text: $text, isFocused: $isFocused, state: state, symbol: "$", send: {})
+            PendingDMContent(text: $text, isFocused: $isFocused, isComposing: isFocused, state: state, symbol: "$", send: {})
                 .navigationTitle("Ted")
                 .navigationBarTitleDisplayMode(.inline)
         }
