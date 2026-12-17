@@ -867,6 +867,52 @@ struct GroupRostersTests {
         #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
     }
 
+    @Test("Reads pinned before an unnamed removal that land after the re-read, at higher versions, can't bring the member back, and later reads and joins still count")
+    func preChangeReadsLandAfterReread_higherVersionsCantRestore() async {
+        let host = member("Host")
+        let banned = member("Banned", version: 2)
+        let (rosters, reads) = await rosterRead(at: 4, [host, banned])
+        let chat = conversation(isPrivate: true)
+
+        // Two reads in flight, pinned before the removal.
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(2)
+        let second = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(3)
+        rosters.apply(event([(.membershipChanged, 5)]))
+        await reads.waitUntilStarted(4)
+
+        // The re-read lands first and confirms the removal.
+        reads.answer(3, with: [host], version: 5)
+        await settle { rosters.membership(of: banned.userID!, in: chat) == .notMember }
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+
+        // Each pinned read lands after it at a higher version, still listing them, and is dropped whole.
+        reads.answer(1, with: [host, banned], version: 6)
+        await first.value
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        reads.answer(2, with: [host, banned], version: 7)
+        await second.value
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+
+        // A read that started after the removal lands at a higher version with a newcomer.
+        let newcomer = member("Newcomer", version: 6)
+        let fresh = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(5)
+        reads.answer(4, with: [host, newcomer], version: 6)
+        await fresh.value
+        #expect(rosters.membership(of: newcomer.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+
+        // A real rejoin from the stream counts.
+        rosters.apply(event([(.joined(member: member("Banned", id: banned.userID!, version: 7), chat: nil), 7)]))
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(reads.started == 5)
+    }
+
     @Test("A read pinned before an unnamed removal lands first and the re-read fails: a check fails, and the next read recovers")
     func preChangeReadLandsFirst_rereadFails() async {
         let host = member("Host")

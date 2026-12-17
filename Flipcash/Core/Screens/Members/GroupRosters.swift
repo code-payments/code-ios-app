@@ -52,17 +52,18 @@ final class GroupRosters {
     /// The stream's changes above each chat's page version, by roster version. Kept for chats not
     /// read yet too, so their first page can be checked against what the stream already saw.
     private var changes: [ConversationID: [UInt64: RosterChange]] = [:]
-    /// For each unnamed change in `changes`, the sequence number of the first read that started after
-    /// it arrived. A page at or above that change's version from an earlier read may still list whoever
-    /// it removed, so it is dropped whole.
+    /// For each unnamed change, the sequence number of the first read that started after it arrived. A
+    /// page at or above that change's version from an earlier read may still list whoever it removed,
+    /// so it is dropped whole. Kept while the change is above the held page or an earlier read is
+    /// still in flight.
     private var unnamedCoveredFrom: [ConversationID: [UInt64: Int]] = [:]
     /// Members this device removed, at the version they had joined at, so a page that trails the
     /// removal can't bring them back.
     private var removedHere: [ConversationID: [UserID: UInt64]] = [:]
 
-    /// How many reads of each chat are in flight. A chat being read for the first time takes the
-    /// stream's changes as one already read does.
-    private var readsInFlight: [ConversationID: Int] = [:]
+    /// The sequence numbers of each chat's reads in flight. A chat being read for the first time takes
+    /// the stream's changes as one already read does.
+    private var readsInFlight: [ConversationID: Set<Int>] = [:]
     /// The sequence number the next read takes; reads of every chat share it.
     private var nextRead = 0
 
@@ -117,10 +118,11 @@ final class GroupRosters {
     func refresh(_ conversationID: ConversationID) async {
         let read = nextRead
         nextRead += 1
-        readsInFlight[conversationID, default: 0] += 1
+        readsInFlight[conversationID, default: []].insert(read)
         defer {
-            readsInFlight[conversationID, default: 1] -= 1
-            if readsInFlight[conversationID] == 0 { readsInFlight[conversationID] = nil }
+            readsInFlight[conversationID]?.remove(read)
+            if readsInFlight[conversationID]?.isEmpty == true { readsInFlight[conversationID] = nil }
+            pruneCoverage(conversationID)
         }
         do {
             let page = try await getRoster(conversationID)
@@ -135,9 +137,8 @@ final class GroupRosters {
             }
             pages[conversationID] = (read, page)
             changes[conversationID] = changes[conversationID]?.filter { $0.key > page.version }
-            unnamedCoveredFrom[conversationID] = unnamedCoveredFrom[conversationID]?.filter { $0.key > page.version }
             rebuild(conversationID)
-            if isFirst, !isConfirmed(conversationID), readsInFlight[conversationID] == 1 {
+            if isFirst, !isConfirmed(conversationID), readsInFlight[conversationID]?.count == 1 {
                 Task { await refresh(conversationID) }
             }
         } catch {
@@ -207,6 +208,19 @@ final class GroupRosters {
             }
         }
         return named && UInt64(above.count) == newest - page.version
+    }
+
+    /// Drops each unnamed change's read cutoff once the held page covers the change and no read that
+    /// started before the change is still in flight; reads that start later are past the cutoff.
+    private func pruneCoverage(_ conversationID: ConversationID) {
+        let held = pages[conversationID]?.page.version
+        let oldestInFlight = readsInFlight[conversationID]?.min()
+        unnamedCoveredFrom[conversationID] = unnamedCoveredFrom[conversationID]?.filter { version, coveredFrom in
+            guard let held, version <= held else { return true }
+            guard let oldestInFlight else { return false }
+            return oldestInFlight < coveredFrom
+        }
+        if unnamedCoveredFrom[conversationID]?.isEmpty == true { unnamedCoveredFrom[conversationID] = nil }
     }
 
     private func rebuild(_ conversationID: ConversationID) {
