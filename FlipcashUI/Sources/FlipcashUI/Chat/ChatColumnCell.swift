@@ -53,6 +53,9 @@ public class ChatColumnCell: UICollectionViewCell {
     var onRetry: ((String) -> Void)?
     /// Fired when the user taps the gutter face; the argument is that author's user id.
     var onAuthorTap: ((UserID) -> Void)?
+    /// The accessibility identifier on every row's gutter face, matching Android's
+    /// `transcript_member_avatar` tag.
+    static let authorAvatarIdentifier = "transcript-member-avatar"
     /// Who the gutter face currently belongs to, so the tap knows whose profile to open. Nil on
     /// every row that draws no face.
     private var authorID: UserID?
@@ -129,6 +132,10 @@ public class ChatColumnCell: UICollectionViewCell {
         // independent of the retry tap on the column and of whatever the bubble does with a touch.
         authorAvatar.isUserInteractionEnabled = true
         authorAvatar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(authorTapped)))
+        authorAvatar.onActivate = { [weak self] in self?.authorTapped() }
+        // The face has no text of its own, and its label is the name label's text, so a UI driver
+        // needs an id to reach it.
+        authorAvatar.accessibilityIdentifier = Self.authorAvatarIdentifier
         contentView.addSubview(authorAvatar)
 
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -384,6 +391,7 @@ public class ChatColumnCell: UICollectionViewCell {
         authorAvatar.isHidden = message.isContinuationFromPrevious
         if !authorAvatar.isHidden {
             authorAvatar.configure(with: author, imageData: authorImageData)
+            authorAvatar.accessibilityTraits = [.image, .button]
         }
     }
 
