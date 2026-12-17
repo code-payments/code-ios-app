@@ -12,6 +12,7 @@ import FlipcashUI
 @MainActor
 @Suite("NotificationStatusViewModel")
 struct NotificationStatusViewModelTests {
+    private typealias Gate<Value: Sendable> = NotificationCheckGate<Value>
 
     @Test("Check again shows every row as Checking, registers again, then settles")
     func checkAgainRerunsEveryCheck() async {
@@ -727,7 +728,7 @@ struct NotificationStatusViewModelTests {
 
 /// Returns `value` on each call, or, once `holdsNext` is set, suspends the next call until `release()`.
 @MainActor
-private final class Gate<Value: Sendable> {
+final class NotificationCheckGate<Value: Sendable> {
 
     var holdsNext = false
     private(set) var calls = 0

@@ -140,12 +140,15 @@ struct NotificationStatusContent: View {
     // settings read and the first render, in which case its fix belongs above Manage.
     @State private var revealedWithoutRegistrationFix = false
 
+    // Moving a visible registration group above Manage on success would displace all three actions.
+    @State private var registrationAppearedBelow = false
+
     var body: some View {
         let shown = page ?? NotificationStatus.checkingPage()
         let registration = shown.rows(in: .flipcash).first
         let pending = registration?.status == .checking && registration?.fix == nil
         let lateFix = revealedWithoutRegistrationFix && registration?.fix != nil
-        let separateRegistration = pending || lateFix
+        let separateRegistration = pending || lateFix || registrationAppearedBelow
         let showsChecks = NotificationStatusLayout.showsChecks(
             page, isExpanded: isExpanded, awaitingFirstResult: isAwaitingFirstResult, lateRegistrationFix: lateFix
         )
@@ -181,13 +184,15 @@ struct NotificationStatusContent: View {
                             .contentTransition(.opacity)
                     }
 
-                    if lateFix || (pending && showsChecks) {
+                    if lateFix || (separateRegistration && showsChecks) {
                         checks(page: shown, groups: [.flipcash])
+                            .onAppear { registrationAppearedBelow = true }
                     }
                 }
                 .onChange(of: page, initial: true) { _, current in
                     if current == nil {
                         revealedWithoutRegistrationFix = false
+                        registrationAppearedBelow = false
                     } else if registration?.fix == nil {
                         revealedWithoutRegistrationFix = true
                     }
