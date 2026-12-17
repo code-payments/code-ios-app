@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 import FlipcashCore
 @testable import Flipcash
@@ -150,6 +151,90 @@ struct MemberTrayDispatchTests {
         #expect(step(.restrict(moderationTarget), menu: menu(isRestricted: true)) == .nothing)
     }
 
+    // MARK: - Lift Restriction, run once the tray has gone
+
+    @Test("Lift runs while the grant, the roster and the restriction still allow it")
+    func lift_stillAllowed() {
+        #expect(step(.lift(moderationTarget), menu: menu(isRestricted: true)) == .lift(moderationTarget))
+    }
+
+    @Test("A revoked grant, a dropped member or a restriction already gone drops a queued Lift")
+    func lift_noLongerAllowed_dropped() {
+        #expect(step(.lift(moderationTarget), menu: menu(canSilence: false, isRestricted: true)) == .nothing)
+        #expect(step(.lift(moderationTarget), menu: menu(isRestricted: true, membership: .notMember)) == .nothing)
+        #expect(step(.lift(moderationTarget), menu: menu(isRestricted: false)) == .nothing)
+        #expect(step(.lift(moderationTarget), menu: regularMenu) == .nothing)
+    }
+
+    @Test("Lift closes its tray as it's accepted, and a lift still running leaves a tray opened since")
+    func delayedLift_keepsNewerTray() async throws {
+        let first = MemberSheetTarget(conversationID: groupID, userID: member)
+        let second = MemberSheetTarget(conversationID: groupID, userID: UserID())
+        let held = HeldTray(first)
+        let picks = MemberTrayPicks()
+
+        picks.accept(.lift(moderationTarget), for: first, closing: held.binding)
+        #expect(held.target == nil, "Lift left its tray open until the lift finished")
+
+        // One pick per tray: a tap on another row while it closes is dropped.
+        picks.accept(.report, for: first, closing: held.binding)
+        let (trayTarget, action) = try #require(picks.take())
+        #expect(picks.take() == nil)
+        #expect(trayTarget == first)
+        #expect(action == .lift(moderationTarget))
+
+        let resolved = MemberTrayStep.resolve(action, userID: trayTarget.userID, capsule: .viewProfile, menu: menu(isRestricted: true))
+        guard case .lift(let liftTarget) = resolved else {
+            Issue.record("Expected Lift, got \(resolved)")
+            return
+        }
+        let gate = LiftGate()
+        let run = picks.run(lift: liftTarget, with: gate.lift)
+        while gate.started.isEmpty {
+            await Task.yield()
+        }
+
+        // The viewer opens another member's tray while the lift is still in flight.
+        held.target = second
+        gate.finish()
+        await run.value
+
+        #expect(held.target == second, "The lift's finish closed a tray opened since")
+        #expect(gate.started == [moderationTarget])
+        #expect(gate.started.first?.userID == member)
+        #expect(gate.started.first?.firstName == "Verify")
+    }
+
+    @Test("A pick from a tray that has already gone is dropped and leaves the tray held now")
+    func stalePick_keepsNewerTray() throws {
+        let first = MemberSheetTarget(conversationID: groupID, userID: member)
+        let second = MemberSheetTarget(conversationID: groupID, userID: UserID())
+        let held = HeldTray(second)
+        let picks = MemberTrayPicks()
+
+        picks.accept(.lift(moderationTarget), for: first, closing: held.binding)
+        #expect(held.target == second, "A stale pick closed the tray held now")
+        #expect(picks.take() == nil, "A stale pick was queued for the next dismissal")
+
+        // The tray held now still takes its own pick.
+        picks.accept(.report, for: second, closing: held.binding)
+        #expect(held.target == nil)
+        let (trayTarget, action) = try #require(picks.take())
+        #expect(trayTarget == second)
+        #expect(action == .report)
+    }
+
+    @Test("A pick with no tray held is dropped")
+    func stalePick_noTrayHeld() {
+        let first = MemberSheetTarget(conversationID: groupID, userID: member)
+        let held = HeldTray(nil)
+        let picks = MemberTrayPicks()
+
+        picks.accept(.lift(moderationTarget), for: first, closing: held.binding)
+        #expect(held.target == nil)
+        #expect(picks.take() == nil, "A pick with no tray held was queued for the next dismissal")
+    }
+
     @Test("An enabled row's callback checks the live grants and roster")
     func selection_checksLiveState() {
         #expect(menu().allows(.restrict))
@@ -161,5 +246,36 @@ struct MemberTrayDispatchTests {
         #expect(!menu(membership: .pending).allows(.remove))
         #expect(regularMenu.allows(.report))
         #expect(!menu().allows(.report))
+    }
+}
+
+/// The presenter's tray target, as `ConversationScreen` holds it.
+@MainActor
+private final class HeldTray {
+    var target: MemberSheetTarget?
+
+    init(_ target: MemberSheetTarget?) {
+        self.target = target
+    }
+
+    var binding: Binding<MemberSheetTarget?> {
+        Binding(get: { self.target }, set: { self.target = $0 })
+    }
+}
+
+/// A lift that stays in flight until the test finishes it.
+@MainActor
+private final class LiftGate {
+    private(set) var started: [ModerationTarget] = []
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func lift(_ target: ModerationTarget) async {
+        started.append(target)
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func finish() {
+        continuation?.resume()
+        continuation = nil
     }
 }

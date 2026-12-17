@@ -208,6 +208,7 @@ enum MemberTrayFollowUp: Equatable {
     case viewProfile
     case report
     case restrict(ModerationTarget)
+    case lift(ModerationTarget)
     case remove(ModerationTarget)
 
     /// The follow-up for a tap on a capsule that read `tapped`, or nil when the capsule held now,
@@ -230,6 +231,7 @@ enum MemberTrayStep: Equatable {
     case viewProfile(UserID)
     case report(UserID)
     case restrict(ModerationTarget)
+    case lift(ModerationTarget)
     case remove(ModerationTarget)
 
     /// The step for `pick` on `userID`, given the capsule and the ⋯ rows held now. A capsule pick
@@ -259,6 +261,8 @@ enum MemberTrayStep: Equatable {
             return menu.allows(.report) ? .report(userID) : .nothing
         case .restrict(let target):
             return menu.allows(.restrict) ? .restrict(target) : .nothing
+        case .lift(let target):
+            return menu.allows(.lift) ? .lift(target) : .nothing
         case .remove(let target):
             return menu.allows(.remove) ? .remove(target) : .nothing
         }
@@ -271,18 +275,16 @@ enum MemberTrayStep: Equatable {
 struct MemberTray: View {
 
     let target: MemberSheetTarget
-    @Binding var isPresented: Bool
-    /// Records what the viewer picked; the presenter runs it once the tray has gone.
-    let followUp: (MemberTrayFollowUp) -> Void
+    /// Hands back what the viewer picked and closes the tray; the presenter runs it once the tray
+    /// has gone.
+    let accept: (MemberTrayFollowUp) -> Void
 
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(ConversationController.self) private var conversationController
     @Environment(BlocklistController.self) private var blocklistController
-    @Environment(ToastController.self) private var toasts
     @Environment(AppRouter.self) private var router
 
     @State private var profile: UserProfileViewModel?
-    @State private var isLifting = false
     @State private var rosterReadFailed = false
     /// Set once the block list refresh this tray waited on has finished, since `hasRefreshed`
     /// isn't observed and the capsule must redraw when it flips.
@@ -478,11 +480,10 @@ struct MemberTray: View {
             .accessibilityIdentifier("member-tray-restrict")
         case .lift:
             Button {
-                lift()
+                pick(.lift, for: .lift(moderationTarget))
             } label: {
                 Label("Lift Restriction", systemImage: "lock.open")
             }
-            .disabled(isLifting)
             .accessibilityIdentifier("member-tray-lift")
         case .remove:
             Button(role: .destructive) {
@@ -496,8 +497,7 @@ struct MemberTray: View {
     }
 
     private func close(with action: MemberTrayFollowUp) {
-        followUp(action)
-        isPresented = false
+        accept(action)
     }
 
     /// The ⋯ rows the grants, roster and restrictions allow right now, which may have moved since
@@ -518,30 +518,42 @@ struct MemberTray: View {
         guard liveMenu().allows(row) else { return }
         close(with: action)
     }
+}
 
-    private func lift() {
-        guard !isLifting, liveMenu().allows(.lift) else { return }
-        isLifting = true
-        let moderator = MemberModerator(
-            conversationID: target.conversationID,
-            sessionContainer: sessionContainer,
-            toasts: toasts,
-            toastDelay: .milliseconds(600)
-        )
-        let firstName = moderationTarget.firstName
-        Task {
-            await moderator.lift(target.userID, firstName: firstName)
-            isLifting = false
-            isPresented = false
-        }
+/// The member tray's one pick, from the tap that closes the tray to its run once the tray has gone.
+/// Nothing run from here writes to the presenter's target, so a pick still in flight can't close a
+/// tray opened since.
+@MainActor
+final class MemberTrayPicks {
+
+    private var pending: (target: MemberSheetTarget, action: MemberTrayFollowUp)?
+
+    /// Records `action` as the pick of the tray opened for `tray` and closes that tray, only while
+    /// `target` still holds it and no pick is waiting; any other pick is dropped.
+    func accept(_ action: MemberTrayFollowUp, for tray: MemberSheetTarget, closing target: Binding<MemberSheetTarget?>) {
+        guard pending == nil, target.wrappedValue == tray else { return }
+        pending = (tray, action)
+        target.wrappedValue = nil
+    }
+
+    /// The pick of the tray that has just gone, handed back once.
+    func take() -> (target: MemberSheetTarget, action: MemberTrayFollowUp)? {
+        defer { pending = nil }
+        return pending
+    }
+
+    /// Runs Lift Restriction on `target` through `lift`, the shipped call and its toast.
+    @discardableResult
+    func run(lift target: ModerationTarget, with lift: @escaping @MainActor (ModerationTarget) async -> Void) -> Task<Void, Never> {
+        Task { await lift(target) }
     }
 }
 
 extension View {
 
     /// Presents the member tray for `target` while it is non-nil, and runs what the tray picked once
-    /// it has gone: the DM, the pending-DM composer, the full profile, Report, the Restrict durations
-    /// or the Remove confirm.
+    /// it has gone: the DM, the pending-DM composer, the full profile, Report, the Restrict durations,
+    /// Lift Restriction or the Remove confirm.
     func memberTray(_ target: Binding<MemberSheetTarget?>) -> some View {
         modifier(MemberTrayPresenter(target: target))
     }
@@ -558,7 +570,7 @@ private struct MemberTrayPresenter: ViewModifier {
     @Environment(AppRouter.self) private var router
 
     /// The tray's pick, held until it has finished closing so the next screen doesn't land under it.
-    @State private var pending: (target: MemberSheetTarget, action: MemberTrayFollowUp)?
+    @State private var picks = MemberTrayPicks()
     @State private var silenceTarget: ModerationTarget?
     @State private var report: ReportRequest?
 
@@ -570,18 +582,9 @@ private struct MemberTrayPresenter: ViewModifier {
     func body(content: Content) -> some View {
         content
             .tray(item: $target, onDismiss: runPending) { value in
-                MemberTray(
-                    target: value,
-                    isPresented: Binding(
-                        get: { target != nil },
-                        set: { if !$0 { target = nil } }
-                    ),
-                    followUp: { action in
-                        // One pick per tray; a second tap while it closes does nothing.
-                        guard pending == nil else { return }
-                        pending = (value, action)
-                    }
-                )
+                MemberTray(target: value) { action in
+                    picks.accept(action, for: value, closing: $target)
+                }
             }
             .silenceUserSheet($silenceTarget)
             .fullScreenCover(item: $report) { request in
@@ -594,8 +597,7 @@ private struct MemberTrayPresenter: ViewModifier {
     /// Runs the tray's pick for the member the tray was opened for, against the capsule and ⋯ rows
     /// held now, not those the tray drew.
     private func runPending() {
-        guard let (trayTarget, action) = pending else { return }
-        pending = nil
+        guard let (trayTarget, action) = picks.take() else { return }
         let userID = trayTarget.userID
         let menu = MemberTrayContent.live(
             for: userID,
@@ -627,6 +629,14 @@ private struct MemberTrayPresenter: ViewModifier {
             report = ReportRequest(userID: reported)
         case .restrict(let moderationTarget):
             silenceTarget = moderationTarget
+        case .lift(let moderationTarget):
+            let moderator = MemberModerator(
+                conversationID: trayTarget.conversationID,
+                sessionContainer: sessionContainer,
+                toasts: toasts,
+                toastDelay: .milliseconds(600)
+            )
+            picks.run(lift: moderationTarget) { await moderator.lift($0.userID, firstName: $0.firstName) }
         case .remove(let moderationTarget):
             MemberModerator(conversationID: trayTarget.conversationID, sessionContainer: sessionContainer, toasts: toasts)
                 .confirmRemove(moderationTarget)
