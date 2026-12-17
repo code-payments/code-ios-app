@@ -11,27 +11,39 @@ import FlipcashUI
 @Suite("Settings Advanced page")
 struct SettingsAdvancedTests {
 
-    @Test("A locked release build for a non-staff account has no Developer section")
-    func developer_lockedRelease_isEmpty() {
-        #expect(SettingsAdvancedDeveloperRow.visible(accessGranted: false, hasStaffFlags: false, isDebugBuild: false).isEmpty)
+    @Test("Locked, the Developer section is empty")
+    func developer_locked_isEmpty() {
+        #expect(SettingsAdvancedDeveloperRow.visible(accessGranted: false).isEmpty)
     }
 
-    @Test("Staff without the unlock reach Developer Flags only")
-    func developer_staffLocked_showsFlagsOnly() {
-        #expect(SettingsAdvancedDeveloperRow.visible(accessGranted: false, hasStaffFlags: true, isDebugBuild: false) == [.developerFlags])
+    @Test("A staff account without the unlock has no Developer section, though staff flags exist")
+    func developer_staffLocked_isEmpty() {
+        #expect(!BetaFlags.developerOptions(isStaff: true, accessGranted: false).isEmpty)
+        #expect(SettingsAdvancedDeveloperRow.visible(accessGranted: false).isEmpty)
     }
 
-    @Test("A locked debug build reaches Developer Flags only")
-    func developer_debugLocked_showsFlagsOnly() {
-        #expect(SettingsAdvancedDeveloperRow.visible(accessGranted: false, hasStaffFlags: false, isDebugBuild: true) == [.developerFlags])
+    #if DEBUG
+    @Test("A locked debug build has no Developer section")
+    func developer_debugLocked_isEmpty() {
+        #expect(SettingsAdvancedDeveloperRow.visible(accessGranted: false).isEmpty)
     }
+    #endif
 
     @Test("Unlocked, the Developer section lists Flags, Contracts, Unlink Email and Unlink Phone")
     func developer_unlocked_showsAll() {
         #expect(
-            SettingsAdvancedDeveloperRow.visible(accessGranted: true, hasStaffFlags: false, isDebugBuild: false)
+            SettingsAdvancedDeveloperRow.visible(accessGranted: true)
                 == [.developerFlags, .contracts, .unlinkEmail, .unlinkPhone]
         )
+    }
+
+    @Test("Unlock shows every Developer row and relock takes each away again")
+    func developer_unlockThenRelock() {
+        let states = [false, true, false].map { SettingsAdvancedDeveloperRow.visible(accessGranted: $0) }
+        #expect(states == [[], SettingsAdvancedDeveloperRow.allCases, []])
+        for row in SettingsAdvancedDeveloperRow.allCases {
+            #expect(!states[2].contains(row), "\(row) stays tappable after relock")
+        }
     }
 
     @Test("Unlink Email keeps the shipped wording")

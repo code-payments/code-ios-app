@@ -14,32 +14,15 @@ enum SettingsAdvancedDeveloperRow: Hashable, CaseIterable {
     case unlinkEmail
     case unlinkPhone
 
-    /// The rows shown, in order. Developer Flags stays reachable wherever Beta Features held
-    /// something beyond the public flags: an unlocked device, a staff account, or a debug build.
-    /// The rest need the unlock.
-    static func visible(accessGranted: Bool, hasStaffFlags: Bool, isDebugBuild: Bool) -> [Self] {
-        allCases.filter { row in
-            switch row {
-            case .developerFlags:
-                accessGranted || hasStaffFlags || isDebugBuild
-            case .contracts, .unlinkEmail, .unlinkPhone:
-                accessGranted
-            }
-        }
-    }
-
-    /// True in a debug build, which adds the Design and Prompts tools to Beta Features.
-    static var isDebugBuild: Bool {
-        #if DEBUG
-        true
-        #else
-        false
-        #endif
+    /// The rows shown, in order: every row needs the developer unlock, so a staff account or a
+    /// debug build alone shows none of them.
+    static func visible(accessGranted: Bool) -> [Self] {
+        accessGranted ? allCases : []
     }
 }
 
 /// The Advanced page: the chat cash bill toggle, Appearance, Application Logs, the currency rows
-/// behind their flag, and the Developer section once it has anything to show (nodes 15539:1733,
+/// behind their flag, and the Developer section once the developer unlock is on (nodes 15539:1733,
 /// 15551:2812).
 struct SettingsAdvancedScreen: View {
 
@@ -81,14 +64,7 @@ struct SettingsAdvancedScreen: View {
                         }
                     }
 
-                    let developerRows = SettingsAdvancedDeveloperRow.visible(
-                        accessGranted: betaFlags.accessGranted,
-                        hasStaffFlags: !BetaFlags.developerOptions(
-                            isStaff: betaFlags.staffStanding(of: session),
-                            accessGranted: false
-                        ).isEmpty,
-                        isDebugBuild: SettingsAdvancedDeveloperRow.isDebugBuild
-                    )
+                    let developerRows = SettingsAdvancedDeveloperRow.visible(accessGranted: betaFlags.accessGranted)
                     if !developerRows.isEmpty {
                         ListSectionTitle(LocalizedStringKey(ProfileSettingsCopy.Settings.developerSection))
                         ForEach(developerRows, id: \.self) { row in
@@ -127,22 +103,22 @@ struct SettingsAdvancedScreen: View {
         switch row {
         case .developerFlags:
             plainRow(LocalizedStringKey(ProfileSettingsCopy.Settings.developerFlags), showsDivider: showsDivider) {
-                router.push(.settingsAdvancedBetaFeatures)
+                open(row)
             }
             .accessibilityIdentifier("settings-developer-flags-row")
         case .contracts:
             plainRow("Contracts", showsDivider: showsDivider) {
-                router.push(.settingsAdvancedBetaFeatures)
+                open(row)
             }
             .accessibilityIdentifier("settings-contracts-row")
         case .unlinkEmail:
             plainRow(LocalizedStringKey(ProfileSettingsCopy.Tray.unlinkEmailAction), showsChevron: false, showsDivider: showsDivider, isEnabled: session.profile?.email != nil) {
-                dialogItem = SettingsConfirmationTray.unlinkEmail { unlink(.email) }
+                open(row)
             }
             .accessibilityIdentifier("settings-unlink-email-row")
         case .unlinkPhone:
             plainRow(LocalizedStringKey(ProfileSettingsCopy.Tray.unlinkPhoneAction), showsChevron: false, showsDivider: showsDivider, isEnabled: session.profile?.phone != nil) {
-                dialogItem = SettingsConfirmationTray.unlinkPhone { unlink(.phone) }
+                open(row)
             }
             .accessibilityIdentifier("settings-unlink-phone-row")
         }
@@ -167,6 +143,19 @@ struct SettingsAdvancedScreen: View {
     }
 
     // MARK: - Actions -
+
+    /// Runs `row`'s action, or nothing when a relock has taken the row away since it was drawn.
+    private func open(_ row: SettingsAdvancedDeveloperRow) {
+        guard SettingsAdvancedDeveloperRow.visible(accessGranted: betaFlags.accessGranted).contains(row) else { return }
+        switch row {
+        case .developerFlags, .contracts:
+            router.push(.settingsAdvancedBetaFeatures)
+        case .unlinkEmail:
+            dialogItem = SettingsConfirmationTray.unlinkEmail { unlink(.email) }
+        case .unlinkPhone:
+            dialogItem = SettingsConfirmationTray.unlinkPhone { unlink(.phone) }
+        }
+    }
 
     private func unlink(_ target: SettingsAdvancedUnlink.Target) {
         Task {
