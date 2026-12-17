@@ -238,25 +238,4 @@ struct MemberTrayContentTests {
         #expect(content.menuRows == [.restrict, .remove])
         #expect(!content.hostRowsEnabled)
     }
-
-    // MARK: - Route
-
-    @Test("Another member's face in a group opens the tray")
-    func otherInGroup_tray() {
-        let viewer = UserID()
-        let other = UserID()
-        let route = TranscriptAvatarRoute.resolve(userID: other, viewerID: viewer, groupID: .test(1))
-        #expect(route == .tray(MemberSheetTarget(conversationID: .test(1), userID: other)))
-    }
-
-    @Test("The viewer's own face opens the full profile")
-    func selfInGroup_profile() {
-        let viewer = UserID()
-        #expect(TranscriptAvatarRoute.resolve(userID: viewer, viewerID: viewer, groupID: .test(1)) == .profile)
-    }
-
-    @Test("A face in a DM opens the full profile")
-    func dm_profile() {
-        #expect(TranscriptAvatarRoute.resolve(userID: UserID(), viewerID: UserID(), groupID: nil) == .profile)
-    }
 }

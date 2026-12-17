@@ -9,17 +9,94 @@ import SwiftUI
 import FlipcashCore
 import FlipcashUI
 
-/// Where a tap on a face in a transcript's gutter goes: the member tray for another member of a
-/// group, and the full profile for the viewer's own face or anyone in a DM.
-enum TranscriptAvatarRoute: Equatable {
-    case tray(MemberSheetTarget)
+/// The person a member tray is open for, the chat it was opened from, and what the entry point
+/// already knows about them.
+struct MemberTrayTarget: Identifiable, Equatable {
+
+    /// The chat a tray was opened from, which decides what the tray may offer.
+    enum Place: Equatable {
+        /// A group, whose grants, roster and restrictions decide the ⋯ menu and the capsule.
+        case group(ConversationID)
+        /// A DM, from an `@mention` in it. No group's grants or roster apply; `counterpart` is the
+        /// person the DM is with, when known.
+        case directMessage(ConversationID, counterpart: UserID?)
+    }
+
+    let place: Place
+    let userID: UserID
+    /// The name and picture the tapped portrait drew, shown until the profile loads.
+    var portrait: GroupPortrait?
+
+    init(groupID: ConversationID, userID: UserID, portrait: GroupPortrait? = nil) {
+        self.place = .group(groupID)
+        self.userID = userID
+        self.portrait = portrait
+    }
+
+    init(dmID: ConversationID, counterpart: UserID?, userID: UserID) {
+        self.place = .directMessage(dmID, counterpart: counterpart)
+        self.userID = userID
+        self.portrait = nil
+    }
+
+    var id: String {
+        switch place {
+        case .group(let groupID):        "group-\(groupID)-\(userID)"
+        case .directMessage(let dmID, _): "dm-\(dmID)-\(userID)"
+        }
+    }
+
+    /// The group the tray acts in, or nil when it was opened from a DM.
+    var groupID: ConversationID? {
+        switch place {
+        case .group(let groupID): groupID
+        case .directMessage:      nil
+        }
+    }
+
+    /// The origin the member's full profile opens with from this tray, given `heldDMID`, the DM the
+    /// viewer holds with them now. From a DM it is the DM's own origin for the person that DM is
+    /// with, so the profile's Message returns to it rather than pushing a second copy.
+    func profileOrigin(heldDMID: ConversationID?) -> UserProfileOrigin {
+        switch place {
+        case .group(let groupID):
+            return .groupMember(groupID)
+        case .directMessage(let dmID, let counterpart):
+            return userID == counterpart || heldDMID == dmID ? .directMessage : .mention
+        }
+    }
+}
+
+/// Where a tap on another person in a chat or in a group's info goes.
+enum MemberTapRoute: Equatable {
+    case tray(MemberTrayTarget)
     case profile
 
-    /// The route for a tap on `userID`'s face, seen by `viewerID`, in the group `groupID` or in a
-    /// DM when it is nil.
-    static func resolve(userID: UserID, viewerID: UserID, groupID: ConversationID?) -> TranscriptAvatarRoute {
+    /// The route for a tap on `userID`'s face or name, seen by `viewerID`, in the group `groupID`
+    /// or in a DM when it is nil: the member tray for another member of a group, and the full
+    /// profile for the viewer's own entry or anyone in a DM.
+    static func resolve(
+        userID: UserID,
+        viewerID: UserID,
+        groupID: ConversationID?,
+        portrait: GroupPortrait? = nil
+    ) -> MemberTapRoute {
         guard let groupID, userID != viewerID else { return .profile }
-        return .tray(MemberSheetTarget(conversationID: groupID, userID: userID))
+        return .tray(MemberTrayTarget(groupID: groupID, userID: userID, portrait: portrait))
+    }
+
+    /// The tray for a tapped `@mention` of `userID`, someone other than the viewer, in the chat
+    /// `conversationID`: in the group's place when the chat is a group, and otherwise in the DM's,
+    /// with `counterpart` the person the DM is with.
+    static func mention(
+        of userID: UserID,
+        in conversationID: ConversationID,
+        isGroup: Bool,
+        counterpart: UserID?
+    ) -> MemberTrayTarget {
+        isGroup
+            ? MemberTrayTarget(groupID: conversationID, userID: userID)
+            : MemberTrayTarget(dmID: conversationID, counterpart: counterpart, userID: userID)
     }
 }
 
@@ -74,17 +151,28 @@ extension MemberTrayContent {
         }
     }
 
-    /// The ⋯ rows for `userID` in `conversationID` from the grants, roster and restrictions held
-    /// at `date`, read when a row is picked and again when its follow-up runs.
+    /// The ⋯ menu in a DM: Report alone, outside any group section, since no group's grants or
+    /// roster apply there.
+    static let directMessage = MemberTrayContent(menuRows: [.report], isHostSection: false, hostRowsEnabled: false)
+
+    /// The ⋯ rows for `target`, read when a row is picked and again when its follow-up runs: in a
+    /// group, from the grants, roster and restrictions held at `date`; in a DM, ``directMessage``.
     @MainActor
     static func live(
-        for userID: UserID,
-        in conversationID: ConversationID,
+        for target: MemberTrayTarget,
         viewerID: UserID,
         sessionContainer: SessionContainer,
         conversationController: ConversationController,
         at date: Date
     ) -> MemberTrayContent {
+        let userID = target.userID
+        let conversationID: ConversationID
+        switch target.place {
+        case .group(let groupID):
+            conversationID = groupID
+        case .directMessage:
+            return .directMessage
+        }
         let conversation = conversationController.conversation(withID: conversationID)
         let state = conversation?.viewerState
         let options = MemberModerationOptions.resolve(
@@ -176,22 +264,53 @@ enum MemberTrayCapsule: Equatable {
         return .startChat(rosterProof: groupID)
     }
 
-    /// The capsule for `userID` in `conversationID` from the block list, DMs, membership and roster
-    /// held now, read when the tray draws, when the capsule is tapped and when its follow-up runs.
+    /// The capsule for someone `@mentioned` in the DM `currentDMID`: View Profile for the person that
+    /// DM is with (`isCounterpart`, or `dmID` is that DM), so no chat pushes itself; View Profile
+    /// when the viewer has blocked them or the block list hasn't been read; else Message to their
+    /// DM `dmID` when one exists; else View Profile. A DM never starts a new DM from the tray.
+    static func resolveInDM(
+        block: MemberTrayBlockState,
+        dmID: ConversationID?,
+        currentDMID: ConversationID,
+        isCounterpart: Bool
+    ) -> MemberTrayCapsule {
+        if isCounterpart || dmID == currentDMID { return .viewProfile }
+        switch block {
+        case .unknown, .blocked:
+            return .viewProfile
+        case .notBlocked:
+            break
+        }
+        if let dmID { return .openChat(dmID) }
+        return .viewProfile
+    }
+
+    /// The capsule for `target` from the block list, DMs, membership and roster held now, read when
+    /// the tray draws, when the capsule is tapped and when its follow-up runs. A DM's tray reads no
+    /// group or roster.
     @MainActor
     static func live(
-        for userID: UserID,
-        in conversationID: ConversationID,
+        for target: MemberTrayTarget,
         viewerID: UserID,
         sessionContainer: SessionContainer,
         conversationController: ConversationController,
         blocklistController: BlocklistController
     ) -> MemberTrayCapsule {
+        let userID = target.userID
+        let block = MemberTrayBlockState.of(userID, in: blocklistController)
+        let dmID = conversationController.tipDMID(withUserID: userID)
+        let conversationID: ConversationID
+        switch target.place {
+        case .group(let groupID):
+            conversationID = groupID
+        case .directMessage(let currentDMID, let counterpart):
+            return resolveInDM(block: block, dmID: dmID, currentDMID: currentDMID, isCounterpart: userID == counterpart)
+        }
         let conversation = conversationController.conversation(withID: conversationID)
         let rosters = sessionContainer.groupRosters
         return resolve(
-            block: .of(userID, in: blocklistController),
-            dmID: conversationController.tipDMID(withUserID: userID),
+            block: block,
+            dmID: dmID,
             groupID: conversationID,
             isPrivate: conversation?.isPrivate ?? false,
             viewerIsMember: conversation.map { conversationController.isMember(of: $0) } ?? false,
@@ -269,12 +388,12 @@ enum MemberTrayStep: Equatable {
     }
 }
 
-/// The tray a group transcript opens on another member's avatar: who they are, one capsule that
-/// reads Message or View Profile, and a ⋯ menu with Report, or the host's Restrict, Lift Restriction
-/// and Remove from Group.
+/// The tray a tap on another person opens, in a group or from an `@mention` in a DM: who they are,
+/// one capsule that reads Message or View Profile, and a ⋯ menu with Report, or in a group the
+/// host's Restrict, Lift Restriction and Remove from Group.
 struct MemberTray: View {
 
-    let target: MemberSheetTarget
+    let target: MemberTrayTarget
     /// Hands back what the viewer picked and closes the tray; the presenter runs it once the tray
     /// has gone.
     let accept: (MemberTrayFollowUp) -> Void
@@ -293,7 +412,7 @@ struct MemberTray: View {
     private var session: Session { sessionContainer.session }
 
     private var conversation: Conversation? {
-        conversationController.conversation(withID: target.conversationID)
+        target.groupID.flatMap { conversationController.conversation(withID: $0) }
     }
 
     /// What the roster says about this member. A private group's host rows stay disabled until it
@@ -316,7 +435,9 @@ struct MemberTray: View {
         conversation?.title ?? "this group"
     }
 
-    private var origin: UserProfileOrigin { .groupMember(target.conversationID) }
+    private var origin: UserProfileOrigin {
+        target.profileOrigin(heldDMID: conversationController.tipDMID(withUserID: target.userID))
+    }
 
     private func options(at date: Date) -> MemberModerationOptions {
         let state = conversation?.viewerState
@@ -330,24 +451,34 @@ struct MemberTray: View {
     }
 
     private func silence(at date: Date) -> ConversationSilenceState? {
-        sessionContainer.groupRestrictions.silence(of: target.userID, in: target.conversationID, at: date)
+        guard let groupID = target.groupID else { return nil }
+        return sessionContainer.groupRestrictions.silence(of: target.userID, in: groupID, at: date)
     }
 
-    private var moderationTarget: ModerationTarget {
-        ModerationTarget(
-            conversationID: target.conversationID,
-            userID: target.userID,
-            firstName: GroupModerationCopy.firstName(of: displayName),
-            groupName: groupName
-        )
+    private var firstName: String {
+        GroupModerationCopy.firstName(of: displayName)
+    }
+
+    /// What the host rows act on; nil from a DM, which has no group to act in.
+    private var moderationTarget: ModerationTarget? {
+        target.groupID.map {
+            ModerationTarget(conversationID: $0, userID: target.userID, firstName: firstName, groupName: groupName)
+        }
+    }
+
+    /// The ⋯ rows `options` and the roster allow in a group, or ``MemberTrayContent/directMessage``.
+    private func content(_ options: MemberModerationOptions) -> MemberTrayContent {
+        switch target.place {
+        case .group:         MemberTrayContent.resolve(options: options, membership: membership)
+        case .directMessage: .directMessage
+        }
     }
 
     /// The capsule the block list, DMs, membership and roster held now give this member.
     private var capsule: MemberTrayCapsule {
         _ = blocklistSettled
         return MemberTrayCapsule.live(
-            for: target.userID,
-            in: target.conversationID,
+            for: target,
             viewerID: session.userID,
             sessionContainer: sessionContainer,
             conversationController: conversationController,
@@ -358,7 +489,7 @@ struct MemberTray: View {
     var body: some View {
         TimelineView(.everyMinute) { context in
             let options = options(at: context.date)
-            let content = MemberTrayContent.resolve(options: options, membership: membership)
+            let content = content(options)
             ChatMemberTray(
                 name: displayName,
                 handle: profile?.username?.handle,
@@ -398,7 +529,7 @@ struct MemberTray: View {
         }
         .task(id: target.id) {
             // A private group's roster may not be held yet; the capsule and the host rows wait on it.
-            guard membership == .pending else { return }
+            guard target.groupID != nil, membership == .pending else { return }
             let answer = await sessionContainer.groupRosters.checkMembership(of: target.userID, in: conversation)
             rosterReadFailed = answer == .failed
         }
@@ -408,10 +539,10 @@ struct MemberTray: View {
             await blocklistController.refresh()
             blocklistSettled = true
         }
-        .task(id: target.conversationID) {
+        .task(id: target.id) {
             // A host can reach this tray from a cold launch with nothing read yet.
-            guard canModerate else { return }
-            await sessionContainer.groupRestrictions.refresh(target.conversationID)
+            guard let groupID = target.groupID, canModerate else { return }
+            await sessionContainer.groupRestrictions.refresh(groupID)
         }
     }
 
@@ -422,7 +553,6 @@ struct MemberTray: View {
 
     /// The line under the disabled host rows once the roster has answered that they can't apply.
     private var membershipNote: String? {
-        let firstName = moderationTarget.firstName
         switch membership {
         case .notMember: return GroupModerationCopy.notInGroup(firstName: firstName)
         case .failed:    return GroupModerationCopy.membershipCheckFailed(firstName: firstName)
@@ -454,7 +584,7 @@ struct MemberTray: View {
         }
     }
 
-    // Icons and roles follow the full profile's ⋯ menu; Lift follows the member sheet.
+    // Icons and roles follow the full profile's ⋯ menu.
     @ViewBuilder
     private func menuButton(_ row: MemberTrayContent.MenuRow) -> some View {
         switch row {
@@ -473,21 +603,21 @@ struct MemberTray: View {
             .accessibilityIdentifier("member-tray-report")
         case .restrict:
             Button {
-                pick(.restrict, for: .restrict(moderationTarget))
+                pick(.restrict) { .restrict($0) }
             } label: {
                 Label("Restrict", systemImage: "mic.slash")
             }
             .accessibilityIdentifier("member-tray-restrict")
         case .lift:
             Button {
-                pick(.lift, for: .lift(moderationTarget))
+                pick(.lift) { .lift($0) }
             } label: {
                 Label("Lift Restriction", systemImage: "lock.open")
             }
             .accessibilityIdentifier("member-tray-lift")
         case .remove:
             Button(role: .destructive) {
-                pick(.remove, for: .remove(moderationTarget))
+                pick(.remove) { .remove($0) }
             } label: {
                 Label("Remove from Group", systemImage: "person.badge.minus")
             }
@@ -504,8 +634,7 @@ struct MemberTray: View {
     /// the menu was drawn.
     private func liveMenu() -> MemberTrayContent {
         MemberTrayContent.live(
-            for: target.userID,
-            in: target.conversationID,
+            for: target,
             viewerID: session.userID,
             sessionContainer: sessionContainer,
             conversationController: conversationController,
@@ -518,6 +647,12 @@ struct MemberTray: View {
         guard liveMenu().allows(row) else { return }
         close(with: action)
     }
+
+    /// Hands a host row's action on the group's member back, as ``pick(_:for:)`` does.
+    private func pick(_ row: MemberTrayContent.MenuRow, _ action: (ModerationTarget) -> MemberTrayFollowUp) {
+        guard let moderationTarget else { return }
+        pick(row, for: action(moderationTarget))
+    }
 }
 
 /// The member tray's one pick, from the tap that closes the tray to its run once the tray has gone.
@@ -526,18 +661,18 @@ struct MemberTray: View {
 @MainActor
 final class MemberTrayPicks {
 
-    private var pending: (target: MemberSheetTarget, action: MemberTrayFollowUp)?
+    private var pending: (target: MemberTrayTarget, action: MemberTrayFollowUp)?
 
     /// Records `action` as the pick of the tray opened for `tray` and closes that tray, only while
     /// `target` still holds it and no pick is waiting; any other pick is dropped.
-    func accept(_ action: MemberTrayFollowUp, for tray: MemberSheetTarget, closing target: Binding<MemberSheetTarget?>) {
+    func accept(_ action: MemberTrayFollowUp, for tray: MemberTrayTarget, closing target: Binding<MemberTrayTarget?>) {
         guard pending == nil, target.wrappedValue == tray else { return }
         pending = (tray, action)
         target.wrappedValue = nil
     }
 
     /// The pick of the tray that has just gone, handed back once.
-    func take() -> (target: MemberSheetTarget, action: MemberTrayFollowUp)? {
+    func take() -> (target: MemberTrayTarget, action: MemberTrayFollowUp)? {
         defer { pending = nil }
         return pending
     }
@@ -554,14 +689,14 @@ extension View {
     /// Presents the member tray for `target` while it is non-nil, and runs what the tray picked once
     /// it has gone: the DM, the pending-DM composer, the full profile, Report, the Restrict durations,
     /// Lift Restriction or the Remove confirm.
-    func memberTray(_ target: Binding<MemberSheetTarget?>) -> some View {
+    func memberTray(_ target: Binding<MemberTrayTarget?>) -> some View {
         modifier(MemberTrayPresenter(target: target))
     }
 }
 
 private struct MemberTrayPresenter: ViewModifier {
 
-    @Binding var target: MemberSheetTarget?
+    @Binding var target: MemberTrayTarget?
 
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(ConversationController.self) private var conversationController
@@ -600,16 +735,14 @@ private struct MemberTrayPresenter: ViewModifier {
         guard let (trayTarget, action) = picks.take() else { return }
         let userID = trayTarget.userID
         let menu = MemberTrayContent.live(
-            for: userID,
-            in: trayTarget.conversationID,
+            for: trayTarget,
             viewerID: sessionContainer.session.userID,
             sessionContainer: sessionContainer,
             conversationController: conversationController,
             at: .now
         )
         let capsule = MemberTrayCapsule.live(
-            for: userID,
-            in: trayTarget.conversationID,
+            for: trayTarget,
             viewerID: sessionContainer.session.userID,
             sessionContainer: sessionContainer,
             conversationController: conversationController,
@@ -624,21 +757,22 @@ private struct MemberTrayPresenter: ViewModifier {
         case .startChat(let dm):
             router.push(.pendingDM(dm))
         case .viewProfile(let profileID):
-            router.push(.userProfile(profileID, origin: .groupMember(trayTarget.conversationID)))
+            let heldDMID = conversationController.tipDMID(withUserID: profileID)
+            router.push(.userProfile(profileID, origin: trayTarget.profileOrigin(heldDMID: heldDMID)))
         case .report(let reported):
             report = ReportRequest(userID: reported)
         case .restrict(let moderationTarget):
             silenceTarget = moderationTarget
         case .lift(let moderationTarget):
             let moderator = MemberModerator(
-                conversationID: trayTarget.conversationID,
+                conversationID: moderationTarget.conversationID,
                 sessionContainer: sessionContainer,
                 toasts: toasts,
                 toastDelay: .milliseconds(600)
             )
             picks.run(lift: moderationTarget) { await moderator.lift($0.userID, firstName: $0.firstName) }
         case .remove(let moderationTarget):
-            MemberModerator(conversationID: trayTarget.conversationID, sessionContainer: sessionContainer, toasts: toasts)
+            MemberModerator(conversationID: moderationTarget.conversationID, sessionContainer: sessionContainer, toasts: toasts)
                 .confirmRemove(moderationTarget)
         }
     }

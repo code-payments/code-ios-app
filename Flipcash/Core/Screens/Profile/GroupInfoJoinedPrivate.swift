@@ -203,7 +203,7 @@ struct GroupInfoJoinedPrivatePage: View {
         }
     }
 
-    /// What the member sheet offers for this member, so a swipe and the sheet never disagree.
+    /// What the member tray offers for this member, so a swipe and the tray never disagree.
     @ViewBuilder
     private func swipeActions(for portrait: GroupPortrait, now: Date) -> some View {
         let silence = canModerate ? sessionContainer.groupRestrictions.silence(of: portrait.userID, in: conversationID, at: now) : nil

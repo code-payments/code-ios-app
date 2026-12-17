@@ -92,8 +92,7 @@ struct ConversationScreen: View {
     /// stops showing and the exit plays; the plain delete follows.
     @State private var messageReport: MessageReportRequest?
     @State private var silenceTarget: ModerationTarget?
-    @State private var memberSheetTarget: MemberSheetTarget?
-    @State private var memberTrayTarget: MemberSheetTarget?
+    @State private var memberTrayTarget: MemberTrayTarget?
     /// The instant ``gate`` judges a timed silence against. A silence lapses with no event, so
     /// ``silenceExpiry`` moves this to the end and the composer returns without reopening the chat.
     @State private var silenceClock = Date.now
@@ -227,20 +226,11 @@ struct ConversationScreen: View {
         return { router.push(.userProfile(userID, origin: .directMessage)) }
     }
 
-    /// Tapping a member's name in a system line opens the member sheet in a group, and the profile
-    /// otherwise — the same screen the counterpart's own card opens in a DM.
-    private func openAuthorProfile(_ userID: UserID) {
-        if groupConversation != nil, let conversationID, userID != session.userID {
-            memberSheetTarget = MemberSheetTarget(conversationID: conversationID, userID: userID)
-        } else {
-            router.push(.userProfile(userID, origin: groupMemberOrigin))
-        }
-    }
-
-    /// Tapping a face in the gutter opens the member tray in a group, and the profile for the
-    /// viewer's own face or in a DM.
-    private func openAuthorTray(_ userID: UserID) {
-        let route = TranscriptAvatarRoute.resolve(
+    /// Tapping a face in the gutter or a member's name in a system line opens the member tray in a
+    /// group, and the profile for the viewer's own entry or in a DM — the same screen the
+    /// counterpart's own card opens there.
+    private func openAuthor(_ userID: UserID) {
+        let route = MemberTapRoute.resolve(
             userID: userID,
             viewerID: session.userID,
             groupID: groupConversation != nil ? conversationID : nil
@@ -553,8 +543,8 @@ struct ConversationScreen: View {
             toasts: container.toasts,
             onEncryptionMarkerTap: { isShowingEncryptionInfo = true },
             onInviteCardTap: openInvite,
-            onAuthorTap: openAuthorProfile,
-            onAuthorAvatarTap: openAuthorTray,
+            onAuthorTap: openAuthor,
+            onAuthorAvatarTap: openAuthor,
             onMessageAction: handleMessageAction,
             onQuoteTap: jumpToQuote,
             onMessagesSeen: markSeen,
@@ -846,14 +836,7 @@ struct ConversationScreen: View {
             let lookup = await sessionContainer.linkCardFeed.person(.username(username))
             guard !Task.isCancelled else { return }
             tappedMention = nil
-            open(
-                MentionDestination.destination(
-                    for: lookup,
-                    counterpart: tipCounterpart?.userID,
-                    inGroup: groupConversation != nil
-                ),
-                for: username
-            )
+            open(MentionTapDestination.destination(for: lookup), for: username)
         }
         .ignoresSafeArea(.keyboard)
         // Extend the transcript under the navigation bar so content scrolls beneath it — that's
@@ -1236,7 +1219,6 @@ struct ConversationScreen: View {
             || isShowingEncryptionInfo
             || messageShare != nil
             || silenceTarget != nil
-            || memberSheetTarget != nil
             || memberTrayTarget != nil
             || messageReport != nil
             || isInviting
@@ -1269,7 +1251,6 @@ struct ConversationScreen: View {
             }
         }
         .silenceUserSheet($silenceTarget)
-        .memberSheet($memberSheetTarget)
         .memberTray($memberTrayTarget)
         .fullScreenCover(item: $messageReport) { report in
             NavigationStack {
@@ -2237,15 +2218,18 @@ struct ConversationScreen: View {
         tappedMention = username
     }
 
-    private func open(_ destination: MentionDestination, for username: Username) {
+    private func open(_ destination: MentionTapDestination, for username: Username) {
         switch destination {
-        case .memberSheet(let userID):
+        case .memberTray(let userID):
             guard let conversationID else { return }
-            memberSheetTarget = MemberSheetTarget(conversationID: conversationID, userID: userID)
+            memberTrayTarget = MemberTapRoute.mention(
+                of: userID,
+                in: conversationID,
+                isGroup: groupConversation != nil,
+                counterpart: tipCounterpart?.userID
+            )
         case .ownTipCard:
             router.showOwnTipCard()
-        case .profile(let userID, let origin):
-            router.push(.userProfile(userID, origin: origin))
         case .noSuchAccount:
             session.dialogItem = .info(title: "No Such Account", subtitle: "Nobody has claimed \(username.handle)")
         case .lookupFailed:

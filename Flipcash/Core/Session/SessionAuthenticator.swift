@@ -849,7 +849,7 @@ final class SessionContainer {
     /// The members of the private groups the signed-in user has opened, kept live from the stream.
     let groupRosters: GroupRosters
 
-    /// Who is restricted in the groups the signed-in user moderates, for the Members swipe and member sheet.
+    /// Who is restricted in the groups the signed-in user moderates, for the Members swipe and member tray.
     let groupRestrictions: GroupRestrictions
 
     /// Reads, makes and revokes a hosted private group's invite links, for ``GroupInviteLinks``.

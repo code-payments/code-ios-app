@@ -12,7 +12,7 @@ import FlipcashCore
 nonisolated private let logger = Logger(label: "flipcash.group-restrictions")
 
 /// Who is restricted in each group the signed-in user moderates, for the Members swipe and the
-/// member sheet.
+/// member tray.
 ///
 /// Read with `GetRestrictedUsers`, which only a moderator may call. The server's index trails
 /// writes, so a silence this device set or lifted wins over any page read afterward.

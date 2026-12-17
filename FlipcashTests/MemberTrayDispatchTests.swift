@@ -168,8 +168,8 @@ struct MemberTrayDispatchTests {
 
     @Test("Lift closes its tray as it's accepted, and a lift still running leaves a tray opened since")
     func delayedLift_keepsNewerTray() async throws {
-        let first = MemberSheetTarget(conversationID: groupID, userID: member)
-        let second = MemberSheetTarget(conversationID: groupID, userID: UserID())
+        let first = MemberTrayTarget(groupID: groupID, userID: member)
+        let second = MemberTrayTarget(groupID: groupID, userID: UserID())
         let held = HeldTray(first)
         let picks = MemberTrayPicks()
 
@@ -207,8 +207,8 @@ struct MemberTrayDispatchTests {
 
     @Test("A pick from a tray that has already gone is dropped and leaves the tray held now")
     func stalePick_keepsNewerTray() throws {
-        let first = MemberSheetTarget(conversationID: groupID, userID: member)
-        let second = MemberSheetTarget(conversationID: groupID, userID: UserID())
+        let first = MemberTrayTarget(groupID: groupID, userID: member)
+        let second = MemberTrayTarget(groupID: groupID, userID: UserID())
         let held = HeldTray(second)
         let picks = MemberTrayPicks()
 
@@ -226,7 +226,7 @@ struct MemberTrayDispatchTests {
 
     @Test("A pick with no tray held is dropped")
     func stalePick_noTrayHeld() {
-        let first = MemberSheetTarget(conversationID: groupID, userID: member)
+        let first = MemberTrayTarget(groupID: groupID, userID: member)
         let held = HeldTray(nil)
         let picks = MemberTrayPicks()
 
@@ -252,13 +252,13 @@ struct MemberTrayDispatchTests {
 /// The presenter's tray target, as `ConversationScreen` holds it.
 @MainActor
 private final class HeldTray {
-    var target: MemberSheetTarget?
+    var target: MemberTrayTarget?
 
-    init(_ target: MemberSheetTarget?) {
+    init(_ target: MemberTrayTarget?) {
         self.target = target
     }
 
-    var binding: Binding<MemberSheetTarget?> {
+    var binding: Binding<MemberTrayTarget?> {
         Binding(get: { self.target }, set: { self.target = $0 })
     }
 }
