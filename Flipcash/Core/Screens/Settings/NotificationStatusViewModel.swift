@@ -33,6 +33,9 @@ final class NotificationStatusViewModel {
     /// Whether a run has finished since the page opened, after which the summary keeps
     /// "Checked just now" through every later run.
     private var hasChecked = false
+    /// Whether the first run has shown a result or a problem. Once set it stays, so a problem
+    /// fixed before that run ends doesn't fold the checks again.
+    private var hasFirstResult = false
 
     @ObservationIgnored private let pushController: PushController
     @ObservationIgnored private let readSettings: () async -> NotificationStatus.Snapshot
@@ -87,6 +90,12 @@ final class NotificationStatusViewModel {
             }
             return page
         }
+    }
+
+    /// Whether the page's first run has found neither a result nor a problem yet, including before
+    /// the phone's settings are read. The checks stay folded under the card until it has.
+    var isAwaitingFirstResult: Bool {
+        !hasFirstResult && !hasChecked && (page?.summary.status ?? .checking) == .checking
     }
 
     /// Whether a run is in progress, during which "Check Again" is disabled.
@@ -149,6 +158,13 @@ final class NotificationStatusViewModel {
 
     private func refreshSettings() async {
         snapshot = await readSettings()
+        settleFirstResult()
+    }
+
+    private func settleFirstResult() {
+        if !hasFirstResult && !isAwaitingFirstResult {
+            hasFirstResult = true
+        }
     }
 
     /// `shownSummary` is the summary to keep while this run goes, when the page has already
@@ -167,6 +183,7 @@ final class NotificationStatusViewModel {
             hasChecked = true
             heldSummary = nil
             registrationTask = nil
+            settleFirstResult()
         }
     }
 

@@ -357,6 +357,180 @@ struct NotificationStatusViewModelTests {
         #expect(model.page?.summary.title == "Notifications are off")
     }
 
+    // MARK: - First run -
+
+    /// Whether the page shows the per-check groups, as the screen decides it.
+    private func showsChecks(_ model: NotificationStatusViewModel) -> Bool {
+        NotificationStatusLayout.showsChecks(
+            model.page ?? NotificationStatus.checkingPage(),
+            isExpanded: model.isExpanded,
+            awaitingFirstResult: model.isAwaitingFirstResult
+        )
+    }
+
+    private func cardDetail(_ model: NotificationStatusViewModel) -> String? {
+        NotificationStatusLayout.cardDetail(
+            model.page ?? NotificationStatus.checkingPage(),
+            awaitingFirstResult: model.isAwaitingFirstResult
+        )
+    }
+
+    @Test("Before the phone's settings are read, the checks are folded under a card that opens them")
+    func firstRun_beforeSettingsRead_folded() async {
+        let settings = Gate<NotificationStatus.Snapshot>(.init(authorization: .authorized))
+        settings.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { await settings.next() },
+            registrationCheck: { _ in .finished(.ok) },
+            recheckPause: .zero
+        )
+
+        let run = Task { await model.runChecks() }
+        await until { settings.isHolding }
+        #expect(model.isAwaitingFirstResult)
+        #expect(!showsChecks(model))
+        #expect(NotificationStatusLayout.foldsChecks(NotificationStatus.checkingPage(), awaitingFirstResult: true))
+
+        settings.release()
+        await run.value
+    }
+
+    @Test("A first run that passes stays folded and only then counts the checks")
+    func firstRun_passes_staysFoldedThenCounts() async {
+        let settings = Gate<NotificationStatus.Snapshot>(.init(authorization: .authorized))
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { await settings.next() },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+
+        await model.runChecks()
+        await until { registration.isHolding }
+        #expect(model.isAwaitingFirstResult)
+        #expect(!showsChecks(model))
+        #expect(cardDetail(model) == nil)
+
+        registration.release()
+        await until { !model.isRunning }
+        #expect(!model.isAwaitingFirstResult)
+        #expect(!model.isExpanded)
+        #expect(!showsChecks(model))
+        #expect(cardDetail(model) == "Checked just now · 4 checks passed")
+    }
+
+    @Test("A problem on the first read shows the checks and their fixes at once")
+    func firstRun_problem_showsChecksAtOnce() async {
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { .init(authorization: .denied) },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+
+        await model.runChecks()
+        await until { registration.isHolding }
+        #expect(!model.isAwaitingFirstResult)
+        #expect(showsChecks(model))
+        #expect(model.page?.rows.first?.fixTitle == "Turn On")
+
+        registration.release()
+        await until { !model.isRunning }
+    }
+
+    @Test("A problem fixed before the first run ends keeps the checks open until the run passes")
+    func firstRun_problemFixedMidRun_staysOpen() async {
+        let settings = Gate<NotificationStatus.Snapshot>(.init(authorization: .denied))
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { await settings.next() },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+
+        await model.runChecks()
+        await until { registration.isHolding }
+        #expect(showsChecks(model))
+
+        settings.value = .init(authorization: .authorized)
+        await model.rereadSettings()
+        #expect(model.page?.summary.title == "Checking…")
+        #expect(!model.isAwaitingFirstResult)
+        #expect(showsChecks(model))
+
+        registration.release()
+        await until { !model.isRunning }
+        #expect(model.page?.foldedTitle == "4 checks passed")
+        #expect(!showsChecks(model))
+    }
+
+    @Test("The card opened while the first run is out stays open when it passes")
+    func firstRun_openedWhilePending_staysOpen() async {
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        registration.holdsNext = true
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { .init(authorization: .authorized) },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+
+        await model.runChecks()
+        await until { registration.isHolding }
+        model.isExpanded = true
+        #expect(showsChecks(model))
+
+        registration.release()
+        await until { !model.isRunning }
+        #expect(showsChecks(model))
+        #expect(cardDetail(model) == "Checked just now · 4 checks passed")
+
+        model.isExpanded = false
+        #expect(!showsChecks(model))
+    }
+
+    @Test("Check again keeps passing checks folded and failing checks open")
+    func checkAgain_afterFirstRun_keepsFold() async {
+        let settings = Gate<NotificationStatus.Snapshot>(.init(authorization: .authorized))
+        let registration = Gate<NotificationStatus.Registration>(.finished(.ok))
+        let model = NotificationStatusViewModel(
+            pushController: .mock,
+            readSettings: { await settings.next() },
+            registrationCheck: { _ in await registration.next() },
+            recheckPause: .zero
+        )
+        await model.runChecks()
+        await until { !model.isRunning }
+
+        registration.holdsNext = true
+        var run = Task { await model.checkAgain() }
+        await until { registration.isHolding }
+        #expect(!model.isAwaitingFirstResult)
+        #expect(!showsChecks(model))
+        #expect(cardDetail(model) == "Checked just now · 4 checks passed")
+        registration.release()
+        await run.value
+
+        settings.value = .init(authorization: .denied)
+        await model.rereadSettings()
+        #expect(showsChecks(model))
+
+        registration.holdsNext = true
+        run = Task { await model.checkAgain() }
+        await until { registration.isHolding }
+        #expect(showsChecks(model))
+        registration.release()
+        await run.value
+        #expect(showsChecks(model))
+    }
+
     // MARK: - Support -
 
     /// Yields until `condition` holds, so the view model's unstructured registration task can run.

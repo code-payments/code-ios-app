@@ -24,6 +24,7 @@ struct NotificationStatusScreen: View {
             isTestSent: model?.isTestSent == true,
             isSendingTest: model?.isSendingTest == true,
             canShareReport: model != nil,
+            isAwaitingFirstResult: model?.isAwaitingFirstResult ?? true,
             actions: actions
         )
         .navigationTitle(ProfileSettingsCopy.Page.notifications)
@@ -130,12 +131,17 @@ struct NotificationStatusContent: View {
     let isTestSent: Bool
     let isSendingTest: Bool
     let canShareReport: Bool
+    /// Whether the first run has found neither a result nor a problem; the checks stay folded
+    /// until it has. See ``NotificationStatusLayout``.
+    var isAwaitingFirstResult = false
     var actions = Actions()
 
     var body: some View {
-        // The page lays out every check before the first read so nothing moves as results land;
-        // status changes, hidden rows and the fold all animate in place.
+        // The checks stay folded through the first run, so Manage, the test and Share Report don't
+        // move under a finger when the result lands. Later status changes, hidden rows and the
+        // fold animate in place.
         let shown = page ?? NotificationStatus.checkingPage()
+        let awaiting = isAwaitingFirstResult
 
         Background(color: .backgroundMain) {
             ScrollView(showsIndicators: false) {
@@ -143,12 +149,13 @@ struct NotificationStatusContent: View {
                     SummaryCard(
                         page: shown,
                         isExpanded: isExpanded,
+                        awaitingFirstResult: awaiting,
                         onToggle: actions.toggleChecks
                     )
                     .padding(.horizontal, ListRowMetrics.margin)
                     .padding(.top, ListRowMetrics.gap)
 
-                    if NotificationStatusLayout.showsChecks(shown, isExpanded: isExpanded) {
+                    if NotificationStatusLayout.showsChecks(shown, isExpanded: isExpanded, awaitingFirstResult: awaiting) {
                         checks(page: shown)
                             .transition(.opacity)
                     }
@@ -159,6 +166,9 @@ struct NotificationStatusContent: View {
                     ListSectionFooter(NotificationStatusLayout.footer(page: page))
                         .contentTransition(.opacity)
                 }
+                // The first result lands in place, open on a problem or folded on a pass. This sits
+                // inside the animations below so it overrides them for that one change.
+                .transaction(value: awaiting) { $0.animation = nil }
                 .padding(.bottom, ListRowMetrics.sectionTop)
                 .animation(.smooth, value: shown)
                 .animation(.smooth, value: isExpanded)
@@ -223,23 +233,24 @@ struct NotificationStatusContent: View {
 
 // MARK: - Summary -
 
-/// The status card. While every check passes it also folds the checks: its second line counts
-/// them and a tap opens or closes the groups.
+/// The status card. While every check passes, or the first run is still out, it also folds the
+/// checks: a tap opens or closes the groups, and once a run passes its second line counts them.
 private struct SummaryCard: View {
 
     let page: NotificationStatus.Page
     let isExpanded: Bool
+    let awaitingFirstResult: Bool
     let onToggle: () -> Void
 
     var body: some View {
-        if NotificationStatusLayout.foldsChecks(page) {
+        if NotificationStatusLayout.foldsChecks(page, awaitingFirstResult: awaitingFirstResult) {
             Button(action: onToggle) {
                 card
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-            .accessibilityHint(NotificationStatusLayout.cardHint(page, isExpanded: isExpanded) ?? "")
+            .accessibilityHint(NotificationStatusLayout.cardHint(page, isExpanded: isExpanded, awaitingFirstResult: awaitingFirstResult) ?? "")
             .accessibilityIdentifier("notification-status-folded")
         } else {
             card
@@ -254,18 +265,20 @@ private struct SummaryCard: View {
                 Text(page.summary.title)
                     .font(.appTextMedium)
                     .foregroundStyle(Color.textMain)
-                if let detail = NotificationStatusLayout.cardDetail(page) {
-                    Text(detail)
-                        .font(.appTextCaption)
-                        .foregroundStyle(Color.textSecondary)
-                }
+                // The line is held while it is blank, so the card doesn't grow and push the rows
+                // below it when the first result lands.
+                let detail = NotificationStatusLayout.cardDetail(page, awaitingFirstResult: awaitingFirstResult)
+                Text(detail ?? " ")
+                    .font(.appTextCaption)
+                    .foregroundStyle(Color.textSecondary)
+                    .accessibilityHidden(detail == nil)
             }
             .contentTransition(.opacity)
             Spacer(minLength: 0)
 
             // Points down while the passing checks are folded and up once they show, so the
             // card reads as something to open.
-            if NotificationStatusLayout.foldsChecks(page) {
+            if NotificationStatusLayout.foldsChecks(page, awaitingFirstResult: awaitingFirstResult) {
                 ListRowChevron()
                     .rotationEffect(.degrees(isExpanded ? -90 : 90))
                     .accessibilityHidden(true)

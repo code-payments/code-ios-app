@@ -91,4 +91,20 @@ struct NotificationStatusLayoutTests {
         #expect(NotificationStatusLayout.footer(page: page(.init(authorization: .authorized))) == note)
         #expect(NotificationStatusLayout.footer(page: page(.init(authorization: .denied))) == "Turn on notifications to send a test.")
     }
+
+    @Test("While the first run is out, the card folds the checks, opens them on a tap and counts nothing")
+    func awaitingFirstResult_foldsWithoutCount() {
+        let checking = NotificationStatus.checkingPage()
+        #expect(NotificationStatusLayout.foldsChecks(checking, awaitingFirstResult: true) == true)
+        #expect(NotificationStatusLayout.showsChecks(checking, isExpanded: false, awaitingFirstResult: true) == false)
+        #expect(NotificationStatusLayout.showsChecks(checking, isExpanded: true, awaitingFirstResult: true) == true)
+        #expect(NotificationStatusLayout.cardHint(checking, isExpanded: false, awaitingFirstResult: true) == "Shows each check")
+        #expect(NotificationStatusLayout.cardDetail(checking, awaitingFirstResult: true) == nil)
+    }
+
+    @Test("A passing page still awaiting its first result shows no count")
+    func awaitingFirstResult_passingPage_noCount() {
+        let page = page(.init(authorization: .authorized))
+        #expect(NotificationStatusLayout.cardDetail(page, awaitingFirstResult: true) == "Checked just now")
+    }
 }
