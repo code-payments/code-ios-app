@@ -17,8 +17,6 @@ nonisolated struct GroupInfoAudience: Equatable {
     let isMember: Bool
     /// Pending requests to join, zero for anyone but a private group's host.
     let joinRequestCount: Int
-    /// The server's invite permission, false until it resolves.
-    let canInvite: Bool
     /// Whether the viewer may silence or ban, which opens Moderation.
     let canModerate: Bool
 
@@ -51,9 +49,6 @@ nonisolated struct GroupInfoAudience: Equatable {
         if isJoinedPrivate, joinRequestCount > 0 {
             items.append(.joinRequests(count: joinRequestCount))
         }
-        if isJoinedPrivate, canInvite {
-            items.append(.inviteLinks)
-        }
         items.append(.encryption)
         // Mute is a member's: someone reading a gated preview has no viewer state to mute. The
         // joined private page carries its own Mute button, so its menu leaves the row out.
@@ -72,8 +67,6 @@ nonisolated struct GroupInfoAudience: Equatable {
 nonisolated enum GroupInfoMenuItem: Hashable {
     /// The host's pending requests, with the waiting count as the row's second line.
     case joinRequests(count: Int)
-    /// The group's invite links, the destination the Invite People sheet's Manage row opens.
-    case inviteLinks
     case encryption
     case muteNotifications
     /// Restricted and Removed, behind one row.

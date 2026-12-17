@@ -93,7 +93,6 @@ struct ChatProfileScreen: View {
             isPrivate: isPrivate,
             isMember: isMember,
             joinRequestCount: joinRequestCount,
-            canInvite: conversation?.canInvite ?? false,
             canModerate: canModerate
         )
     }
@@ -931,12 +930,6 @@ struct ChatProfileScreen: View {
                 Text("Join Requests")
                 Text(PrivateGroupCopy.waiting(count: count))
                 Image(systemName: "person.badge.plus")
-            }
-        case .inviteLinks:
-            Button {
-                router.push(.inviteLinks(conversationID))
-            } label: {
-                Label("Invite Links", systemImage: "link")
             }
         case .encryption:
             Button {

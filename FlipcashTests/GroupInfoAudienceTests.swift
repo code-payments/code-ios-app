@@ -13,27 +13,24 @@ struct GroupInfoAudienceTests {
         isPrivate: Bool = true,
         isMember: Bool = true,
         joinRequestCount: Int = 0,
-        canInvite: Bool = false,
         canModerate: Bool = false
     ) -> GroupInfoAudience {
         GroupInfoAudience(
             isPrivate: isPrivate,
             isMember: isMember,
             joinRequestCount: joinRequestCount,
-            canInvite: canInvite,
             canModerate: canModerate
         )
     }
 
     // MARK: - Menu
 
-    @Test("A joined host with requests and invite permission gets Join Requests, then Invite Links, above the shipped items")
-    func joinedHostWithRequestsAndInvite() {
-        let audience = audience(joinRequestCount: 3, canInvite: true, canModerate: true)
+    @Test("A joined host with requests gets Join Requests first, then Encryption, with no Invite Links row")
+    func joinedHostWithRequests() {
+        let audience = audience(joinRequestCount: 3, canModerate: true)
 
         #expect(audience.menuItems == [
             .joinRequests(count: 3),
-            .inviteLinks,
             .encryption,
             .moderation,
             .report(title: "Report Group"),
@@ -41,12 +38,11 @@ struct GroupInfoAudienceTests {
         #expect(!audience.showsJoinRequestsCard)
     }
 
-    @Test("Without pending requests, Invite Links is the first item")
+    @Test("Without pending requests, Encryption is the first item, with no gap above it")
     func joinedHostWithoutRequests() {
-        let audience = audience(canInvite: true, canModerate: true)
+        let audience = audience(canModerate: true)
 
         #expect(audience.menuItems == [
-            .inviteLinks,
             .encryption,
             .moderation,
             .report(title: "Report Group"),
@@ -54,8 +50,8 @@ struct GroupInfoAudienceTests {
         #expect(!audience.showsJoinRequestsCard)
     }
 
-    @Test("A joined member without invite permission, denied or not yet resolved, gets no Invite Links")
-    func joinedMemberWithoutInvite() {
+    @Test("A joined member gets Encryption and Report Group")
+    func joinedMember() {
         #expect(audience().menuItems == [
             .encryption,
             .report(title: "Report Group"),
@@ -64,7 +60,7 @@ struct GroupInfoAudienceTests {
 
     @Test("The joined private menu leaves Mute to the page's own button")
     func joinedPrivateMenuHasNoMute() {
-        #expect(!audience(canInvite: true, canModerate: true).menuItems.contains(.muteNotifications))
+        #expect(!audience(canModerate: true).menuItems.contains(.muteNotifications))
     }
 
     @Test("The Join Requests count is passed through uncapped")
@@ -72,15 +68,9 @@ struct GroupInfoAudienceTests {
         #expect(audience(joinRequestCount: 250).menuItems.first == .joinRequests(count: 250))
     }
 
-    @Test("Invite permission arriving late adds Invite Links, and revoking it takes the row away")
-    func invitePermissionRefresh() {
-        let unresolved = audience(joinRequestCount: 1)
-        let granted = audience(joinRequestCount: 1, canInvite: true)
-        let revoked = audience(joinRequestCount: 1, canInvite: false)
-
-        #expect(!unresolved.menuItems.contains(.inviteLinks))
-        #expect(Array(granted.menuItems.prefix(2)) == [.joinRequests(count: 1), .inviteLinks])
-        #expect(!revoked.menuItems.contains(.inviteLinks))
+    @Test("Requests arriving put Join Requests directly above Encryption")
+    func requestsArrive() {
+        #expect(Array(audience(joinRequestCount: 1).menuItems.prefix(2)) == [.joinRequests(count: 1), .encryption])
     }
 
     @Test("The count falling to zero removes the row without bringing the card back")
@@ -95,7 +85,7 @@ struct GroupInfoAudienceTests {
 
     @Test("A host whose membership has not resolved keeps the shipped card, with no menu row and \"Report\"")
     func unresolvedHostKeepsCard() {
-        let audience = audience(isMember: false, joinRequestCount: 2, canInvite: true)
+        let audience = audience(isMember: false, joinRequestCount: 2)
 
         #expect(audience.showsJoinRequestsCard)
         #expect(audience.menuItems == [.encryption, .report(title: "Report")])
@@ -142,9 +132,9 @@ struct GroupInfoAudienceTests {
 
     // MARK: - Audiences that keep the shipped menu
 
-    @Test("A public member keeps the shipped menu, whatever the invite flag says")
+    @Test("A public member keeps the shipped menu")
     func publicMember() {
-        let audience = audience(isPrivate: false, canInvite: true, canModerate: true)
+        let audience = audience(isPrivate: false, canModerate: true)
 
         #expect(audience.menuItems == [
             .encryption,
@@ -160,9 +150,9 @@ struct GroupInfoAudienceTests {
         #expect(audience(isPrivate: false, isMember: false).menuItems == [.encryption, .report(title: "Report")])
     }
 
-    @Test("A private non-member or pending requester keeps the shipped menu, with no Invite Links")
+    @Test("A private non-member or pending requester keeps the shipped menu")
     func privateNonMember() {
-        let audience = audience(isMember: false, canInvite: true)
+        let audience = audience(isMember: false)
 
         #expect(audience.menuItems == [.encryption, .report(title: "Report")])
         #expect(!audience.showsJoinRequestsCard)
