@@ -232,13 +232,14 @@ private struct SummaryCard: View {
     let onToggle: () -> Void
 
     var body: some View {
-        if page.foldedTitle != nil {
+        if NotificationStatusLayout.foldsChecks(page) {
             Button(action: onToggle) {
                 card
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(NotificationStatusLayout.cardHint(page, isExpanded: isExpanded) ?? "")
             .accessibilityIdentifier("notification-status-folded")
         } else {
             card
@@ -261,6 +262,15 @@ private struct SummaryCard: View {
             }
             .contentTransition(.opacity)
             Spacer(minLength: 0)
+
+            // Points down while the passing checks are folded and up once they show, so the
+            // card reads as something to open.
+            if NotificationStatusLayout.foldsChecks(page) {
+                ListRowChevron()
+                    .rotationEffect(.degrees(isExpanded ? -90 : 90))
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            }
         }
         .padding(16)
         .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))

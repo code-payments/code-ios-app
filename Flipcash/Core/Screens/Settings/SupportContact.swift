@@ -3,7 +3,7 @@
 //  Flipcash
 //
 
-import Foundation
+import UIKit
 import FlipcashUI
 
 /// Contact Support on the Help page: hands a blank email draft addressed to support to the
@@ -34,15 +34,19 @@ enum SupportContact {
         }
     }
 
-    /// The tray shown when no mail app can take the draft: the address, then Copy, which passes the
-    /// address to `copy`.
-    static func fallbackTray(copy: @escaping (String) -> Void) -> DialogItem {
+    /// The tray shown when no mail app can take the draft: the address, then Copy, which puts the
+    /// address on `pasteboard` and calls `onCopied`, then Cancel.
+    static func fallbackTray(
+        pasteboard: UIPasteboard,
+        onCopied: @escaping () -> Void
+    ) -> DialogItem {
         .info(
             title: ProfileSettingsCopy.Tray.contactSupportTitle,
             subtitle: address
         ) {
             DialogAction.standard(ProfileSettingsCopy.Settings.copy) {
-                copy(address)
+                pasteboard.string = address
+                onCopied()
             }
             DialogAction.cancel()
         }

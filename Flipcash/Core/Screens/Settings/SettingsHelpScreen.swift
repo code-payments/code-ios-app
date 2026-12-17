@@ -71,7 +71,9 @@ struct SettingsHelpScreen: View {
         case .contactSupport:
             SupportContact.start(
                 open: { url, completion in openURL(url, completion: completion) },
-                onFallback: { dialogItem = SupportContact.fallbackTray(copy: copy) }
+                onFallback: {
+                    dialogItem = SupportContact.fallbackTray(pasteboard: .general, onCopied: showCopied)
+                }
             )
         case .shareAppLogs:
             shareLogs()
@@ -80,8 +82,7 @@ struct SettingsHelpScreen: View {
         }
     }
 
-    private func copy(_ address: String) {
-        UIPasteboard.general.string = address
+    private func showCopied() {
         toasts.show(.init("Copied", systemImage: "checkmark.circle.fill", duration: .seconds(2)))
     }
 

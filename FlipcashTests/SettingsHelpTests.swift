@@ -18,10 +18,12 @@ struct SettingsHelpTests {
         #expect(SettingsHelpRow.legal == [.termsOfService, .privacyPolicy])
     }
 
-    @Test("Legal rows open the same pages as the intro screen, support rows open none")
-    func legalURL_matchesIntro() {
+    @Test("legal-urls: legal rows open the intro screen's Terms and Privacy pages, support rows open none")
+    func legalURLs_matchIntro() {
         #expect(SettingsHelpRow.termsOfService.legalURL == URL.termsOfService)
         #expect(SettingsHelpRow.privacyPolicy.legalURL == URL.privacyPolicy)
+        #expect(SettingsHelpRow.termsOfService.legalURL?.absoluteString == "https://www.flipcash.com/terms")
+        #expect(SettingsHelpRow.privacyPolicy.legalURL?.absoluteString == "https://www.flipcash.com/privacy")
         #expect(SettingsHelpRow.contactSupport.legalURL == nil)
         #expect(SettingsHelpRow.shareAppLogs.legalURL == nil)
     }

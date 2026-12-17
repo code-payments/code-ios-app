@@ -22,6 +22,17 @@ enum NotificationStatusLayout {
         page.foldedTitle == nil || isExpanded
     }
 
+    /// Whether the card folds the checks, so it shows a chevron and opens or closes them on a tap.
+    static func foldsChecks(_ page: NotificationStatus.Page) -> Bool {
+        page.foldedTitle != nil
+    }
+
+    /// What tapping the card does, read by VoiceOver; `nil` when the card does not fold the checks.
+    static func cardHint(_ page: NotificationStatus.Page, isExpanded: Bool) -> String? {
+        guard foldsChecks(page) else { return nil }
+        return isExpanded ? "Hides each check" : "Shows each check"
+    }
+
     /// The test row's title: `Send Again` once a test has gone out.
     static func sendTestTitle(isTestSent: Bool) -> String {
         isTestSent ? "Send Again" : "Send Test Notification"

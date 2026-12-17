@@ -44,6 +44,24 @@ struct NotificationStatusLayoutTests {
         #expect(NotificationStatusLayout.showsChecks(page, isExpanded: true) == true)
     }
 
+    @Test("When every check passes, the card folds them and says what a tap does")
+    func cardFold_allPass_hasChevronAndHint() {
+        let page = page(.init(authorization: .authorized))
+        #expect(NotificationStatusLayout.foldsChecks(page) == true)
+        #expect(NotificationStatusLayout.cardHint(page, isExpanded: false) == "Shows each check")
+        #expect(NotificationStatusLayout.cardHint(page, isExpanded: true) == "Hides each check")
+    }
+
+    @Test("When something needs attention, or while checking, the card folds nothing and has no hint")
+    func cardFold_problemOrChecking_none() {
+        let denied = page(.init(authorization: .denied))
+        let checking = NotificationStatus.checkingPage()
+        #expect(NotificationStatusLayout.foldsChecks(denied) == false)
+        #expect(NotificationStatusLayout.cardHint(denied, isExpanded: false) == nil)
+        #expect(NotificationStatusLayout.foldsChecks(checking) == false)
+        #expect(NotificationStatusLayout.cardHint(checking, isExpanded: true) == nil)
+    }
+
     @Test("Checks that need attention always show")
     func showsChecks_problem_alwaysShows() {
         let page = page(.init(authorization: .denied))
