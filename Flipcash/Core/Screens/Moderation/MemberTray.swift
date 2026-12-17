@@ -23,20 +23,8 @@ enum TranscriptAvatarRoute: Equatable {
     }
 }
 
-/// What the member tray offers: its Message capsule, its ⋯ rows, and whether the host rows take
-/// taps.
+/// What the member tray's ⋯ menu offers, and whether its host rows take taps.
 struct MemberTrayContent: Equatable {
-
-    /// How the Message capsule shows.
-    enum Message: Equatable {
-        /// Opens the DM, or starts one through the give-cash gate and the fee confirmation.
-        case enabled
-        /// Drawn but inert while the profile and its fee load.
-        case disabled
-        /// Not drawn, leaving the tray with no capsule: a blocked member's chat stays hidden until
-        /// the full profile unblocks them.
-        case hidden
-    }
 
     /// One row of the ⋯ menu.
     enum MenuRow: Equatable {
@@ -46,23 +34,14 @@ struct MemberTrayContent: Equatable {
         case remove
     }
 
-    let message: Message
     let menuRows: [MenuRow]
     /// Whether the menu's rows sit in the host's "In <group>" section.
     let isHostSection: Bool
     /// Whether the host rows take taps: only once the roster confirms the member is in the group.
     let hostRowsEnabled: Bool
 
-    /// The tray for a member whose pinned profile action is `pinned` (nil until the profile has
-    /// loaded), given the viewer's moderation `options` and the roster's `membership` answer.
-    static func resolve(pinned: ProfilePinnedAction?, options: MemberModerationOptions, membership: MembershipCheck) -> MemberTrayContent {
-        let message: Message = switch pinned {
-        // An unpriced start stays disabled: the tray has no path that opens the chat without its fee.
-        case nil, .some(.none), .some(.startChattingUnpriced): .disabled
-        case .some(.unblock):                                   .hidden
-        case .some(.openChat), .some(.startChatting):           .enabled
-        }
-
+    /// The menu for a viewer with moderation `options`, given the roster's `membership` answer.
+    static func resolve(options: MemberModerationOptions, membership: MembershipCheck) -> MemberTrayContent {
         var rows: [MenuRow] = []
         if options.hasGroupActions {
             switch options.silence {
@@ -76,7 +55,6 @@ struct MemberTrayContent: Equatable {
         }
 
         return MemberTrayContent(
-            message: message,
             menuRows: rows,
             isHostSection: options.hasGroupActions,
             hostRowsEnabled: options.hasGroupActions && membership == .confirmed
@@ -117,18 +95,108 @@ extension MemberTrayContent {
             isRestricted: sessionContainer.groupRestrictions.silence(of: userID, in: conversationID, at: date) != nil
         )
         let membership = sessionContainer.groupRosters.membership(of: userID, in: conversation)
-        return resolve(pinned: nil, options: options, membership: membership)
+        return resolve(options: options, membership: membership)
+    }
+}
+
+/// The tray's one capsule and where it leads. It reads Message or View Profile, never both, and is
+/// never drawn disabled; it starts no payment.
+enum MemberTrayCapsule: Equatable {
+    /// Message: opens the DM already held with the member.
+    case openChat(ConversationID)
+    /// Message: opens an empty pending-DM composer, with the private group `rosterProof` as the
+    /// membership proof the start takes.
+    case startChat(rosterProof: ConversationID)
+    /// View Profile: opens the member's full profile.
+    case viewProfile
+
+    /// What the capsule reads.
+    enum Label: Equatable {
+        case message
+        case viewProfile
+
+        /// The capsule's title.
+        var title: String {
+            switch self {
+            case .message:     "Message"
+            case .viewProfile: "View Profile"
+            }
+        }
+    }
+
+    /// What the capsule reads for this destination.
+    var label: Label {
+        switch self {
+        case .openChat, .startChat: .message
+        case .viewProfile:          .viewProfile
+        }
+    }
+
+    /// The capsule for a member of the group `groupID`: View Profile when the viewer has blocked
+    /// them; else Message to the DM `dmID` when one exists; else Message to a new DM only when the
+    /// group is private, the viewer is still in it and the roster confirms both; else View Profile.
+    static func resolve(
+        isBlocked: Bool,
+        dmID: ConversationID?,
+        groupID: ConversationID,
+        isPrivate: Bool,
+        viewerIsMember: Bool,
+        memberCheck: MembershipCheck,
+        viewerCheck: MembershipCheck
+    ) -> MemberTrayCapsule {
+        // A block is never messaged from the tray; Unblock stays on the full profile.
+        guard !isBlocked else { return .viewProfile }
+        if let dmID { return .openChat(dmID) }
+        // A new DM starts free only on a private group's proof, which the server checks for both.
+        guard isPrivate, viewerIsMember, memberCheck == .confirmed, viewerCheck == .confirmed else {
+            return .viewProfile
+        }
+        return .startChat(rosterProof: groupID)
+    }
+
+    /// The capsule for `userID` in `conversationID` from the block list, DMs, membership and roster
+    /// held now, read when the tray draws, when the capsule is tapped and when its follow-up runs.
+    @MainActor
+    static func live(
+        for userID: UserID,
+        in conversationID: ConversationID,
+        viewerID: UserID,
+        sessionContainer: SessionContainer,
+        conversationController: ConversationController,
+        blocklistController: BlocklistController
+    ) -> MemberTrayCapsule {
+        let conversation = conversationController.conversation(withID: conversationID)
+        let rosters = sessionContainer.groupRosters
+        return resolve(
+            isBlocked: blocklistController.isBlocked(userID),
+            dmID: conversationController.tipDMID(withUserID: userID),
+            groupID: conversationID,
+            isPrivate: conversation?.isPrivate ?? false,
+            viewerIsMember: conversation.map { conversationController.isMember(of: $0) } ?? false,
+            memberCheck: rosters.membership(of: userID, in: conversation),
+            viewerCheck: rosters.membership(of: viewerID, in: conversation)
+        )
     }
 }
 
 /// What the member tray hands back to run once it has gone.
 enum MemberTrayFollowUp: Equatable {
-    /// Opens or starts the DM, as the full profile's pinned button does for `action`, carrying the
-    /// member's own chat fee (nil when they set none) so the price is worked out again at dismissal.
-    case message(ProfilePinnedAction, SendTarget, recipientFee: FiatAmount?)
+    /// Message was tapped; `recipientName` is the name the tray shows, for a new DM's composer.
+    case message(recipientName: String)
+    case viewProfile
     case report
     case restrict(ModerationTarget)
     case remove(ModerationTarget)
+
+    /// The follow-up for a tap on a capsule that read `tapped`, or nil when the capsule held now,
+    /// `live`, reads otherwise: the tray then opens nothing and redraws with the new label.
+    static func capsuleTap(_ tapped: MemberTrayCapsule.Label, live: MemberTrayCapsule, recipientName: String) -> MemberTrayFollowUp? {
+        guard live.label == tapped else { return nil }
+        switch tapped {
+        case .message:     return .message(recipientName: recipientName)
+        case .viewProfile: return .viewProfile
+        }
+    }
 }
 
 /// What the presenter runs for the tray's pick once the tray has gone, checked against what is
@@ -136,36 +204,34 @@ enum MemberTrayFollowUp: Equatable {
 enum MemberTrayStep: Equatable {
     case nothing
     case openChat(ConversationID)
-    case startChatting(SendTarget, FiatAmount)
+    case startChat(PendingDM)
+    case viewProfile(UserID)
     case report(UserID)
     case restrict(ModerationTarget)
     case remove(ModerationTarget)
 
-    /// The step for `pick` on `userID`, given whether they are blocked now, the DM held with them
-    /// now, whether a paid start with them is still waiting on its DM, the chat fee priced now, and
-    /// the ⋯ rows the grants, roster and restrictions allow now.
+    /// The step for `pick` on `userID`, given the capsule and the ⋯ rows held now. A capsule pick
+    /// runs only while the capsule still reads what was tapped.
     static func resolve(
         _ pick: MemberTrayFollowUp,
         userID: UserID,
-        isBlocked: Bool,
-        dmID: ConversationID?,
-        isAwaitingPayment: Bool,
-        fee: FiatAmount?,
+        capsule: MemberTrayCapsule,
         menu: MemberTrayContent
     ) -> MemberTrayStep {
         switch pick {
-        case .message(let pinned, let sendTarget, _):
-            // A block never opens or starts the chat; a DM held now opens free, whatever was drawn.
-            guard !isBlocked else { return .nothing }
-            if let dmID { return .openChat(dmID) }
-            guard !isAwaitingPayment else { return .nothing }
-            switch pinned {
-            case .startChatting:
-                // Priced again now; a fee that can't be worked out runs nothing, never an amount entry.
-                guard let fee else { return .nothing }
-                return .startChatting(sendTarget, fee)
-            case .openChat, .startChattingUnpriced, .none, .unblock:
+        case .message(let recipientName):
+            switch capsule {
+            case .openChat(let dmID):
+                return .openChat(dmID)
+            case .startChat(let rosterProof):
+                return .startChat(PendingDM(recipient: userID, recipientName: recipientName, rosterProof: rosterProof, draft: ""))
+            case .viewProfile:
                 return .nothing
+            }
+        case .viewProfile:
+            switch capsule {
+            case .viewProfile:          return .viewProfile(userID)
+            case .openChat, .startChat: return .nothing
             }
         case .report:
             return menu.allows(.report) ? .report(userID) : .nothing
@@ -175,17 +241,11 @@ enum MemberTrayStep: Equatable {
             return menu.allows(.remove) ? .remove(target) : .nothing
         }
     }
-
-    /// The member's own chat fee to price a dismissal with: the cached profile's when it carries
-    /// one, otherwise `captured`, the fee the tray's full profile read saw.
-    static func recipientFee(cached: Profile?, captured: FiatAmount?) -> FiatAmount? {
-        // A cached row from GetProfiles never carries the fee, so its nil can't mean "none set".
-        cached?.minDmChatInitFee ?? captured
-    }
 }
 
-/// The tray a group transcript opens on another member's avatar: who they are, Message, and a ⋯
-/// menu with Report, or the host's Restrict, Lift Restriction and Remove from Group.
+/// The tray a group transcript opens on another member's avatar: who they are, one capsule that
+/// reads Message or View Profile, and a ⋯ menu with Report, or the host's Restrict, Lift Restriction
+/// and Remove from Group.
 struct MemberTray: View {
 
     let target: MemberSheetTarget
@@ -196,13 +256,10 @@ struct MemberTray: View {
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(ConversationController.self) private var conversationController
     @Environment(BlocklistController.self) private var blocklistController
-    @Environment(RatesController.self) private var ratesController
     @Environment(ToastController.self) private var toasts
     @Environment(AppRouter.self) private var router
 
     @State private var profile: UserProfileViewModel?
-    /// Set once the profile read has answered, so Message prices the chat with the member's own fee.
-    @State private var hasLoadedProfile = false
     @State private var isLifting = false
     @State private var rosterReadFailed = false
 
@@ -258,44 +315,28 @@ struct MemberTray: View {
         )
     }
 
-    /// The full profile's pinned action for this member, or nil until the profile has loaded.
-    private var pinnedAction: ProfilePinnedAction? {
-        guard let profile, hasLoadedProfile else { return nil }
-        let currency = ratesController.balanceCurrency
-        let fee = StartChattingFee.amount(
-            recipientFee: profile.minDmChatInitFee,
-            presets: session.userFlags?.tipPresets(for: currency),
-            currency: currency,
-            rates: ratesController.cachedRates
+    /// The capsule the block list, DMs, membership and roster held now give this member.
+    private var capsule: MemberTrayCapsule {
+        MemberTrayCapsule.live(
+            for: target.userID,
+            in: target.conversationID,
+            viewerID: session.userID,
+            sessionContainer: sessionContainer,
+            conversationController: conversationController,
+            blocklistController: blocklistController
         )
-        return ProfilePinnedAction.resolve(
-            isSelf: target.userID == session.userID,
-            isBlocked: blocklistController.isBlocked(target.userID),
-            dmID: conversationController.tipDMID(withUserID: target.userID),
-            fee: fee
-        )
-    }
-
-    private var sendTarget: SendTarget {
-        .tip(TipRecipient(
-            userID: target.userID,
-            displayName: profile?.displayName ?? displayName,
-            username: profile?.username,
-            origin: origin.tipOrigin
-        ))
     }
 
     var body: some View {
         TimelineView(.everyMinute) { context in
             let options = options(at: context.date)
-            let pinned = pinnedAction
-            let content = MemberTrayContent.resolve(pinned: pinned, options: options, membership: membership)
+            let content = MemberTrayContent.resolve(options: options, membership: membership)
             ChatMemberTray(
                 name: displayName,
                 handle: profile?.username?.handle,
                 status: status(options, at: context.date),
                 note: options.hasGroupActions ? membershipNote : nil,
-                action: messageAction(content, pinned: pinned)
+                action: capsuleAction(capsule.label)
             ) {
                 ContactAvatarView(
                     id: target.userID.uuidString,
@@ -326,10 +367,9 @@ struct MemberTray: View {
             )
             profile = model
             await model.loadProfile()
-            hasLoadedProfile = true
         }
         .task(id: target.id) {
-            // A private group's roster may not be held yet; the host rows wait on it.
+            // A private group's roster may not be held yet; the capsule and the host rows wait on it.
             guard membership == .pending else { return }
             let answer = await sessionContainer.groupRosters.checkMembership(of: target.userID, in: conversation)
             rosterReadFailed = answer == .failed
@@ -356,15 +396,11 @@ struct MemberTray: View {
         }
     }
 
-    private func messageAction(_ content: MemberTrayContent, pinned: ProfilePinnedAction?) -> TrayAction? {
-        switch content.message {
-        case .enabled, .disabled:
-            TrayAction("Message", isEnabled: content.message == .enabled) {
-                guard let pinned else { return }
-                close(with: .message(pinned, sendTarget, recipientFee: profile?.minDmChatInitFee))
-            }
-        case .hidden:
-            nil
+    private func capsuleAction(_ label: MemberTrayCapsule.Label) -> TrayAction {
+        TrayAction(label.title) {
+            // Checked again on the tap; a capsule whose label has moved redraws and opens nothing.
+            guard let action = MemberTrayFollowUp.capsuleTap(label, live: capsule, recipientName: displayName) else { return }
+            close(with: action)
         }
     }
 
@@ -472,8 +508,8 @@ struct MemberTray: View {
 extension View {
 
     /// Presents the member tray for `target` while it is non-nil, and runs what the tray picked once
-    /// it has gone: the DM or the start-chat path, Report, the Restrict durations or the Remove
-    /// confirm.
+    /// it has gone: the DM, the pending-DM composer, the full profile, Report, the Restrict durations
+    /// or the Remove confirm.
     func memberTray(_ target: Binding<MemberSheetTarget?>) -> some View {
         modifier(MemberTrayPresenter(target: target))
     }
@@ -486,7 +522,6 @@ private struct MemberTrayPresenter: ViewModifier {
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(ConversationController.self) private var conversationController
     @Environment(BlocklistController.self) private var blocklistController
-    @Environment(RatesController.self) private var ratesController
     @Environment(ToastController.self) private var toasts
     @Environment(AppRouter.self) private var router
 
@@ -494,9 +529,6 @@ private struct MemberTrayPresenter: ViewModifier {
     @State private var pending: (target: MemberSheetTarget, action: MemberTrayFollowUp)?
     @State private var silenceTarget: ModerationTarget?
     @State private var report: ReportRequest?
-    @State private var startChattingRequest: StartChattingRequest?
-    /// The paid start waiting on its DM, bound to the member who was paid.
-    @State private var paidChat = PaidChatWait()
 
     private struct ReportRequest: Identifiable {
         let userID: UserID
@@ -525,31 +557,10 @@ private struct MemberTrayPresenter: ViewModifier {
                     ReportFlowScreen(target: .user(request.userID))
                 }
             }
-            .startChattingSheet($startChattingRequest, wait: $paidChat) { userID in
-                conversationController.tipDMID(withUserID: userID)
-            }
     }
 
-    /// The chat fee for a Message pick, priced now from the member's latest known fee and the
-    /// viewer's current currency, rates and presets, or nil when it can't be worked out.
-    private func liveFee(for action: MemberTrayFollowUp, userID: UserID) -> FiatAmount? {
-        switch action {
-        case .message(_, _, let captured):
-            let session = sessionContainer.session
-            let currency = ratesController.balanceCurrency
-            return StartChattingFee.amount(
-                recipientFee: MemberTrayStep.recipientFee(cached: session.cachedUserProfile(for: userID), captured: captured),
-                presets: session.userFlags?.tipPresets(for: currency),
-                currency: currency,
-                rates: ratesController.cachedRates
-            )
-        case .report, .restrict, .remove:
-            return nil
-        }
-    }
-
-    /// Runs the tray's pick against the block, DM, payment wait, fee and ⋯ rows held now, not
-    /// those the tray drew.
+    /// Runs the tray's pick for the member the tray was opened for, against the capsule and ⋯ rows
+    /// held now, not those the tray drew.
     private func runPending() {
         guard let (trayTarget, action) = pending else { return }
         pending = nil
@@ -562,23 +573,24 @@ private struct MemberTrayPresenter: ViewModifier {
             conversationController: conversationController,
             at: .now
         )
-        let step = MemberTrayStep.resolve(
-            action,
-            userID: userID,
-            isBlocked: blocklistController.isBlocked(userID),
-            dmID: conversationController.tipDMID(withUserID: userID),
-            isAwaitingPayment: paidChat.isPending(for: userID),
-            fee: liveFee(for: action, userID: userID),
-            menu: menu
+        let capsule = MemberTrayCapsule.live(
+            for: userID,
+            in: trayTarget.conversationID,
+            viewerID: sessionContainer.session.userID,
+            sessionContainer: sessionContainer,
+            conversationController: conversationController,
+            blocklistController: blocklistController
         )
+        let step = MemberTrayStep.resolve(action, userID: userID, capsule: capsule, menu: menu)
         switch step {
         case .nothing:
             break
         case .openChat(let id):
             router.push(.tipConversation(id))
-        case .startChatting(let sendTarget, let fee):
-            guard passesStartChattingGate(session: sessionContainer.session, ratesController: ratesController, router: router) else { return }
-            startChattingRequest = StartChattingRequest(target: sendTarget, fee: fee)
+        case .startChat(let dm):
+            router.push(.pendingDM(dm))
+        case .viewProfile(let profileID):
+            router.push(.userProfile(profileID, origin: .groupMember(trayTarget.conversationID)))
         case .report(let reported):
             report = ReportRequest(userID: reported)
         case .restrict(let moderationTarget):

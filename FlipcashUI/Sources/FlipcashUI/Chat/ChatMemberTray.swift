@@ -22,7 +22,7 @@ public struct ChatMemberTray<Avatar: View, MenuContent: View>: View {
     private let handle: String?
     private let status: String?
     private let note: String?
-    private let action: TrayAction?
+    private let action: TrayAction
     private let avatar: Avatar
     private let menu: MenuContent
 
@@ -31,14 +31,14 @@ public struct ChatMemberTray<Avatar: View, MenuContent: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// Creates a tray for a member called `name`, with `handle` under it when known, then `status`
-    /// in the warning colour and `note` in the secondary colour, then `action` as the one capsule
-    /// when there is one; `menu` holds the ⋯ menu's rows.
+    /// in the warning colour and `note` in the secondary colour, then `action` as the one capsule,
+    /// which every tray draws; `menu` holds the ⋯ menu's rows.
     public init(
         name: String,
         handle: String?,
         status: String? = nil,
         note: String? = nil,
-        action: TrayAction?,
+        action: TrayAction,
         @ViewBuilder avatar: () -> Avatar,
         @ViewBuilder menu: () -> MenuContent
     ) {
@@ -52,8 +52,8 @@ public struct ChatMemberTray<Avatar: View, MenuContent: View>: View {
     }
 
     public var body: some View {
-        // A lone primary leaves the X in place; with no action there is no action bar.
-        TrayStack(flow: flow, actions: { _ in action.map { [$0] } ?? [] }) { _ in
+        // A lone primary leaves the X in place.
+        TrayStack(flow: flow, actions: { _ in [action] }) { _ in
             TrayPage {
                 identity
             }
@@ -110,10 +110,9 @@ public struct ChatMemberTray<Avatar: View, MenuContent: View>: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        // The last line keeps 36 pt above the capsule, where the stack's own gap is 24; with no
-        // capsule the stack drops its gap and so does this. The 12 pt the stack puts under the
-        // header stays: content pulled above the page region is clipped.
-        .padding(.bottom, action == nil ? 0 : Self.identityToActions - TrayMetrics.contentToActions)
+        // The last line keeps 36 pt above the capsule, where the stack's own gap is 24. The 12 pt
+        // the stack puts under the header stays: content pulled above the page region is clipped.
+        .padding(.bottom, Self.identityToActions - TrayMetrics.contentToActions)
     }
 
     private var moreButton: some View {

@@ -16,111 +16,98 @@ struct MemberTrayDispatchTests {
 
     private let member = UserID()
     private let dmID = ConversationID.test(7)
-    private let fee = FiatAmount(value: 5, currency: .usd)
-
-    private var sendTarget: SendTarget {
-        .tip(TipRecipient(userID: member, displayName: "Verify B", origin: .chat))
-    }
+    private let groupID = ConversationID.test(1)
 
     private var moderationTarget: ModerationTarget {
-        ModerationTarget(conversationID: .test(1), userID: member, firstName: "Verify", groupName: "Ski Trip")
+        ModerationTarget(conversationID: groupID, userID: member, firstName: "Verify", groupName: "Ski Trip")
     }
 
     private func menu(canSilence: Bool = true, canBan: Bool = true, isRestricted: Bool = false, membership: MembershipCheck = .confirmed) -> MemberTrayContent {
         let options = MemberModerationOptions.resolve(canSilence: canSilence, canBan: canBan, isCreator: false, isSelf: false, isRestricted: isRestricted)
-        return MemberTrayContent.resolve(pinned: nil, options: options, membership: membership)
+        return MemberTrayContent.resolve(options: options, membership: membership)
     }
 
     private var regularMenu: MemberTrayContent { menu(canSilence: false, canBan: false) }
 
     private func step(
         _ pick: MemberTrayFollowUp,
-        isBlocked: Bool = false,
-        dmID: ConversationID? = nil,
-        isAwaitingPayment: Bool = false,
-        fee liveFee: FiatAmount?? = .none,
+        userID: UserID? = nil,
+        capsule: MemberTrayCapsule = .viewProfile,
         menu: MemberTrayContent? = nil
     ) -> MemberTrayStep {
-        MemberTrayStep.resolve(
-            pick,
-            userID: member,
-            isBlocked: isBlocked,
-            dmID: dmID,
-            isAwaitingPayment: isAwaitingPayment,
-            fee: liveFee ?? fee,
-            menu: menu ?? regularMenu
+        MemberTrayStep.resolve(pick, userID: userID ?? member, capsule: capsule, menu: menu ?? regularMenu)
+    }
+
+    // MARK: - Capsule, rechecked on the tap and at dismissal
+
+    @Test("T1: Message with a DM opens it, with no draft to write")
+    func message_existingDM_opensIt() {
+        #expect(step(.message(recipientName: "Verify B"), capsule: .openChat(dmID)) == .openChat(dmID))
+    }
+
+    @Test("T21: Message in a confirmed private group opens an empty composer proved by that group")
+    func message_privateGroup_pendingDM() {
+        let result = step(.message(recipientName: "Verify B"), capsule: .startChat(rosterProof: groupID))
+        #expect(result == .startChat(PendingDM(recipient: member, recipientName: "Verify B", rosterProof: groupID, draft: "")))
+        guard case .startChat(let dm) = result else {
+            Issue.record("Expected a pending DM")
+            return
+        }
+        #expect(dm.rosterProof == groupID)
+        #expect(dm.draft.isEmpty)
+    }
+
+    @Test("A DM that appeared since the tap opens instead of a new composer")
+    func message_dmSinceTap_opensIt() {
+        #expect(step(.message(recipientName: "Verify B"), capsule: .openChat(dmID)) == .openChat(dmID))
+    }
+
+    @Test("View Profile opens the tapped member's full profile")
+    func viewProfile_opensProfile() {
+        #expect(step(.viewProfile, capsule: .viewProfile) == .viewProfile(member))
+    }
+
+    @Test("T25: Message whose capsule now reads View Profile opens nothing at dismissal")
+    func message_nowViewProfile_nothing() {
+        #expect(step(.message(recipientName: "Verify B"), capsule: .viewProfile) == .nothing)
+    }
+
+    @Test("View Profile whose capsule now reads Message opens nothing at dismissal")
+    func viewProfile_nowMessage_nothing() {
+        #expect(step(.viewProfile, capsule: .openChat(dmID)) == .nothing)
+        #expect(step(.viewProfile, capsule: .startChat(rosterProof: groupID)) == .nothing)
+    }
+
+    @Test("T25: a tap whose live capsule moved since it was drawn hands nothing back")
+    func tap_labelMoved_nothing() {
+        // Blocked by the tap, or the private group no longer confirmed: the live capsule is View Profile.
+        let blocked = MemberTrayCapsule.resolve(
+            isBlocked: true, dmID: dmID, groupID: groupID, isPrivate: true,
+            viewerIsMember: true, memberCheck: .confirmed, viewerCheck: .confirmed
         )
+        let unconfirmed = MemberTrayCapsule.resolve(
+            isBlocked: false, dmID: nil, groupID: groupID, isPrivate: true,
+            viewerIsMember: true, memberCheck: .notMember, viewerCheck: .confirmed
+        )
+        #expect(MemberTrayFollowUp.capsuleTap(.message, live: blocked, recipientName: "Verify B") == nil)
+        #expect(MemberTrayFollowUp.capsuleTap(.message, live: unconfirmed, recipientName: "Verify B") == nil)
+        #expect(MemberTrayFollowUp.capsuleTap(.viewProfile, live: .openChat(dmID), recipientName: "Verify B") == nil)
     }
 
-    // MARK: - Message, rechecked at dismissal
-
-    @Test("A priced start opens the confirmation with the member's fee")
-    func priced_startsChatting() {
-        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee)) == .startChatting(sendTarget, fee))
+    @Test("A tap whose live capsule still reads the tapped label hands its pick back")
+    func tap_labelHeld_picks() {
+        #expect(MemberTrayFollowUp.capsuleTap(.message, live: .openChat(dmID), recipientName: "Verify B") == .message(recipientName: "Verify B"))
+        #expect(MemberTrayFollowUp.capsuleTap(.message, live: .startChat(rosterProof: groupID), recipientName: "Verify B") == .message(recipientName: "Verify B"))
+        #expect(MemberTrayFollowUp.capsuleTap(.viewProfile, live: .viewProfile, recipientName: "Verify B") == .viewProfile)
     }
 
-    @Test("A DM that arrived between the tap and the dismissal opens free, with no payment")
-    func dmArrivedAfterTap_opensFree() {
-        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), dmID: dmID) == .openChat(dmID))
-        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), dmID: dmID, fee: .some(nil)) == .openChat(dmID))
-    }
-
-    @Test("A fee that changed between the tap and the dismissal prices the chat at the new amount")
-    func feeChangedAfterTap_usesLiveFee() {
-        let raised = FiatAmount(value: 8, currency: .usd)
-        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), fee: raised) == .startChatting(sendTarget, raised))
-    }
-
-    @Test("A cached profile carrying a fee prices the dismissal over the fee the tray saw")
-    func cachedFee_wins() {
-        let raised = FiatAmount(value: 8, currency: .usd)
-        let cached = Profile(displayName: "Verify B", phone: Optional<Phone>.none, email: nil, minDmChatInitFee: raised)
-        #expect(MemberTrayStep.recipientFee(cached: cached, captured: fee) == raised)
-    }
-
-    @Test("A cached row with no fee, or no cached profile, keeps the fee the tray's full read saw")
-    func cachedRowWithoutFee_keepsCaptured() {
-        let row = Profile(displayName: "Verify B", phone: Optional<Phone>.none, email: nil)
-        #expect(MemberTrayStep.recipientFee(cached: row, captured: fee) == fee)
-        #expect(MemberTrayStep.recipientFee(cached: nil, captured: fee) == fee)
-        #expect(MemberTrayStep.recipientFee(cached: nil, captured: nil) == nil)
-    }
-
-    @Test("A fee that can't be worked out at dismissal runs nothing, with no amount entry")
-    func feeMissingAtDismissal_nothing() {
-        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), fee: .some(nil)) == .nothing)
-    }
-
-    @Test("A block between the tap and the dismissal runs nothing and never unblocks", arguments: [
-        Flipcash.ProfilePinnedAction.startChatting(FiatAmount(value: 5, currency: .usd)),
-        .openChat(.test(7)),
-    ])
-    func blockedAfterTap_nothing(_ pinned: Flipcash.ProfilePinnedAction) {
-        #expect(step(.message(pinned, sendTarget, recipientFee: fee), isBlocked: true, dmID: dmID) == .nothing)
-        #expect(step(.message(pinned, sendTarget, recipientFee: fee), isBlocked: true) == .nothing)
-    }
-
-    @Test("An unpriced pick never opens the amount screen")
-    func unpriced_nothing() {
-        #expect(step(.message(.startChattingUnpriced, sendTarget, recipientFee: fee)) == .nothing)
-    }
-
-    @Test("A fee that arrives after a disabled Message prices the chat at dismissal")
-    func feeArrives_thenPriced() {
-        let options = MemberModerationOptions.resolve(canSilence: false, canBan: false, isCreator: false, isSelf: false, isRestricted: false)
-        #expect(MemberTrayContent.resolve(pinned: .startChattingUnpriced, options: options, membership: .confirmed).message == .disabled)
-        #expect(MemberTrayContent.resolve(pinned: .startChatting(fee), options: options, membership: .confirmed).message == .enabled)
-        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee)) == .startChatting(sendTarget, fee))
-    }
-
-    @Test("A repeat start while the last payment to the member waits on its DM runs nothing")
-    func repeatWhileAwaiting_nothing() {
-        #expect(step(.message(.startChatting(fee), sendTarget, recipientFee: fee), isAwaitingPayment: true) == .nothing)
-    }
-
-    @Test("A DM that went away between the tap and the dismissal runs nothing")
-    func dmGoneAfterTap_nothing() {
-        #expect(step(.message(.openChat(dmID), sendTarget, recipientFee: fee)) == .nothing)
+    @Test("T26: the step acts for the member the tray was opened for")
+    func step_targetsTrayMember() {
+        let other = UserID()
+        #expect(step(.viewProfile, userID: other) == .viewProfile(other))
+        let result = step(.message(recipientName: "Other"), userID: other, capsule: .startChat(rosterProof: groupID))
+        #expect(result == .startChat(PendingDM(recipient: other, recipientName: "Other", rosterProof: groupID, draft: "")))
+        #expect(step(.report, userID: other) == .report(other))
     }
 
     // MARK: - ⋯ rows, rechecked at selection and dismissal
@@ -167,90 +154,5 @@ struct MemberTrayDispatchTests {
         #expect(!menu(membership: .pending).allows(.remove))
         #expect(regularMenu.allows(.report))
         #expect(!menu().allows(.report))
-    }
-}
-
-/// The post-payment wait, bound to the recipient who was paid.
-@Suite("Paid chat wait")
-struct PaidChatWaitTests {
-
-    private let memberA = UserID()
-    private let memberB = UserID()
-    private let dmA = ConversationID.test(10)
-    private let dmB = ConversationID.test(11)
-
-    @Test("A's paid wait opens A's DM when it arrives")
-    func paidWait_opensPaidDM() {
-        var wait = PaidChatWait()
-        wait.paymentSucceeded(to: memberA)
-        #expect(wait.sheetDismissed(dmID: { _ in nil }, isScreenInFront: true) == nil)
-        #expect(wait.awaitedRecipient == memberA)
-        #expect(wait.dmArrived(dmA, of: memberA, isScreenInFront: true) == dmA)
-        #expect(wait.awaitedRecipient == nil)
-    }
-
-    @Test("B's cancelled sheet and B's DM can't take over A's wait")
-    func cancelledB_cannotHijackA() {
-        var wait = PaidChatWait()
-        wait.paymentSucceeded(to: memberA)
-        _ = wait.sheetDismissed(dmID: { _ in nil }, isScreenInFront: true)
-
-        // B opens and cancels a fee sheet: nothing paid.
-        let bDM = dmB, b = memberB
-        let cancelled = wait.sheetDismissed(dmID: { (user: UserID) -> ConversationID? in user == b ? bDM : nil }, isScreenInFront: true)
-        #expect(cancelled == nil)
-        #expect(wait.awaitedRecipient == memberA)
-
-        // B's DM landing inside A's ten seconds doesn't navigate, and A's wait stays.
-        #expect(wait.dmArrived(dmB, of: memberB, isScreenInFront: true) == nil)
-        #expect(wait.awaitedRecipient == memberA)
-        #expect(wait.dmArrived(dmA, of: memberA, isScreenInFront: true) == dmA)
-    }
-
-    @Test("Only A's own timeout ends A's wait")
-    func otherTimeout_keepsWait() {
-        var wait = PaidChatWait()
-        wait.paymentSucceeded(to: memberA)
-        _ = wait.sheetDismissed(dmID: { _ in nil }, isScreenInFront: true)
-        wait.gaveUp(on: memberB)
-        #expect(wait.awaitedRecipient == memberA)
-        wait.gaveUp(on: memberA)
-        #expect(wait.awaitedRecipient == nil)
-        #expect(wait.dmArrived(dmA, of: memberA, isScreenInFront: true) == nil)
-    }
-
-    @Test("A payment to A is pending for A alone, until A's DM opens")
-    func pending_isPerRecipient() {
-        var wait = PaidChatWait()
-        wait.paymentSucceeded(to: memberA)
-        #expect(wait.isPending(for: memberA))
-        #expect(!wait.isPending(for: memberB))
-        _ = wait.sheetDismissed(dmID: { _ in nil }, isScreenInFront: true)
-        #expect(wait.isPending(for: memberA))
-        #expect(!wait.isPending(for: memberB))
-        _ = wait.dmArrived(dmA, of: memberA, isScreenInFront: true)
-        #expect(!wait.isPending(for: memberA))
-    }
-
-    @Test("A later payment to B takes a fresh wait of its own")
-    func paymentToB_replacesWait() {
-        var wait = PaidChatWait()
-        wait.paymentSucceeded(to: memberA)
-        _ = wait.sheetDismissed(dmID: { _ in nil }, isScreenInFront: true)
-        wait.paymentSucceeded(to: memberB)
-        #expect(wait.sheetDismissed(dmID: { _ in nil }, isScreenInFront: true) == nil)
-        #expect(wait.awaitedRecipient == memberB)
-        #expect(wait.dmArrived(dmA, of: memberA, isScreenInFront: true) == nil)
-        #expect(wait.dmArrived(dmB, of: memberB, isScreenInFront: true) == dmB)
-    }
-
-    @Test("The paid recipient's DM already held is pushed at dismissal")
-    func heldDM_pushedAtDismissal() {
-        var wait = PaidChatWait()
-        wait.paymentSucceeded(to: memberA)
-        let aDM = dmA, a = memberA
-        let pushed = wait.sheetDismissed(dmID: { (user: UserID) -> ConversationID? in user == a ? aDM : nil }, isScreenInFront: true)
-        #expect(pushed == dmA)
-        #expect(wait.awaitedRecipient == nil)
     }
 }

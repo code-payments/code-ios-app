@@ -120,11 +120,11 @@ struct LargeTextSnapshotTests {
         )
     }
 
-    /// A blocked member: no Message capsule, so no action bar.
+    /// A blocked member: the one capsule reads View Profile, at the same height as Message.
     @Test("Member tray, blocked", arguments: SnapshotTextSize.allCases)
     func memberTrayBlocked(_ size: SnapshotTextSize) {
         LargeTextSnapshot.assert(
-            MemberTraySnapshotFixture.tray(name: "Verify B", handle: "@verifyb", action: nil),
+            MemberTraySnapshotFixture.tray(name: "Verify B", handle: "@verifyb", action: TrayAction("View Profile") {}),
             named: "member-tray-blocked", size: size, frame: .fitting
         )
     }
@@ -297,7 +297,7 @@ private enum MemberTraySnapshotFixture {
         handle: String?,
         status: String? = nil,
         note: String? = nil,
-        action: TrayAction?,
+        action: TrayAction,
         imageData: Data? = nil
     ) -> some View {
         ChatMemberTray(name: name, handle: handle, status: status, note: note, action: action) {
