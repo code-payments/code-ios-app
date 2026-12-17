@@ -20,8 +20,8 @@ struct GroupRostersTests {
         ConversationMember(userID: id, displayName: name, joinedAt: Date(timeIntervalSince1970: seconds), version: version)
     }
 
-    private func event(_ changes: [(RosterChange, UInt64)]) -> ConversationStreamEvent {
-        .rosterChanged(conversationID: group, updates: changes.map { change, version in
+    private func event(_ changes: [(RosterChange, UInt64)], in conversationID: ConversationID? = nil) -> ConversationStreamEvent {
+        .rosterChanged(conversationID: conversationID ?? group, updates: changes.map { change, version in
             DecodedRosterUpdate(rosterSummary: ConversationRosterSummary(memberCount: 0, version: version), change: change)
         })
     }
@@ -38,8 +38,8 @@ struct GroupRostersTests {
         #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host", "Late", "Early"])
     }
 
-    private func conversation(isPrivate: Bool) -> Conversation {
-        Conversation(id: group, members: [], lastMessage: nil, lastActivity: .distantPast, type: .group, isPrivate: isPrivate)
+    private func conversation(isPrivate: Bool, id: ConversationID? = nil) -> Conversation {
+        Conversation(id: id ?? group, members: [], lastMessage: nil, lastActivity: .distantPast, type: .group, isPrivate: isPrivate)
     }
 
     @Test("A rostered member is confirmed in a private group")
@@ -415,10 +415,171 @@ struct GroupRostersTests {
         let reads = HeldReads()
         let rosters = GroupRosters { _ in try await reads.read() }
 
-        rosters.apply(event([(.membershipChanged, 2), (.left(userID: UUID()), 2), (.joined(member: member("New"), chat: nil), 2)]))
+        rosters.apply(event([(.membershipChanged, 2), (.left(userID: UUID()), 3), (.joined(member: member("New"), chat: nil), 4)]))
         for _ in 0..<20 { await Task.yield() }
 
         #expect(reads.started == 0)
         #expect(!rosters.isLoaded(group))
+    }
+
+    // MARK: - Roster versions: stale, equal, skipped and out of order
+
+    /// A roster that saw an unnamed removal at version 6 and re-read without `banned`.
+    private func rosterAfterRemovalAt6(_ host: ConversationMember, _ banned: ConversationMember) async -> (GroupRosters, HeldReads) {
+        let (rosters, reads) = await heldRoster(host, banned)
+        rosters.apply(event([(.membershipChanged, 6)]))
+        await reads.waitUntilStarted(2)
+        reads.answer(1, with: [host])
+        await settle { rosters.membership(of: host.userID!, in: conversation(isPrivate: true)) != .pending }
+        return (rosters, reads)
+    }
+
+    @Test("A join delayed from before an unnamed removal can't restore the removed member once the re-read excludes them")
+    func staleJoinAfterRemoval_rejected() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, _) = await rosterAfterRemovalAt6(host, banned)
+        let chat = conversation(isPrivate: true)
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+
+        rosters.apply(event([(.joined(member: member("Banned", id: banned.userID!, version: 5), chat: nil), 5)]))
+
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+    }
+
+    @Test("A join delayed from before an unnamed removal, arriving while the re-read is held, doesn't survive that read")
+    func staleJoinDuringReread_rejected() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+
+        rosters.apply(event([(.membershipChanged, 6)]))
+        await reads.waitUntilStarted(2)
+        rosters.apply(event([(.joined(member: member("Banned", id: banned.userID!, version: 5), chat: nil), 5)]))
+        reads.answer(1, with: [host])
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+    }
+
+    @Test("An update at the version already applied changes nothing and starts no read")
+    func equalVersion_rejected() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await rosterAfterRemovalAt6(host, banned)
+        let chat = conversation(isPrivate: true)
+
+        rosters.apply(event([(.joined(member: member("Banned", id: banned.userID!, version: 6), chat: nil), 6)]))
+        rosters.apply(event([(.membershipChanged, 6)]))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(reads.started == 2)
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("A join at the next version is applied and confirmed without a read")
+    func newerJoin_applied() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await rosterAfterRemovalAt6(host, banned)
+        let chat = conversation(isPrivate: true)
+        let newcomer = member("Newcomer", version: 7)
+
+        rosters.apply(event([(.joined(member: newcomer, chat: nil), 7)]))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(reads.started == 2)
+        #expect(rosters.membership(of: newcomer.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("A version seen before the first read still rejects an older join after it, without starting a read")
+    func versionBeforeFirstRead_rejectsOlderJoin() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+        let chat = conversation(isPrivate: true)
+
+        rosters.apply(event([(.membershipChanged, 6)]))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(reads.started == 0)
+        #expect(!rosters.isLoaded(group))
+
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(1)
+        reads.answer(0, with: [host])
+        await first.value
+        rosters.apply(event([(.joined(member: member("Banned", id: banned.userID!, version: 5), chat: nil), 5)]))
+
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("A skipped version unconfirms the roster and reads it again, and the late update changes nothing")
+    func skippedVersion_rereads() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+        let newcomer = member("Newcomer", version: 5)
+        let late = member("Late", version: 7)
+
+        rosters.apply(event([(.joined(member: newcomer, chat: nil), 5)]))
+        #expect(rosters.membership(of: newcomer.userID!, in: chat) == .confirmed)
+
+        // Version 6, a removal the stream doesn't name, never arrives before 7.
+        rosters.apply(event([(.joined(member: late, chat: nil), 7)]))
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: late.userID!, in: chat) == .pending)
+
+        await reads.waitUntilStarted(2)
+        reads.answer(1, with: [host, newcomer, late])
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: late.userID!, in: chat) == .confirmed)
+
+        rosters.apply(event([(.membershipChanged, 6)]))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(reads.started == 2)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("A batch delivered newest first is applied in version order")
+    func batchOutOfOrder_appliedInOrder() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let (rosters, reads) = await heldRoster(host, banned)
+        let chat = conversation(isPrivate: true)
+        let first = member("First", version: 5)
+        let second = member("Second", version: 6)
+
+        rosters.apply(event([(.joined(member: second, chat: nil), 6), (.joined(member: first, chat: nil), 5)]))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(reads.started == 1)
+        #expect(rosters.membership(of: first.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: second.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("Each group's version is its own: a newer version in one group doesn't make another's stale")
+    func versionsPerGroup() async {
+        let host = member("Host")
+        let other = ConversationID.test(2)
+        let rosters = GroupRosters { _ in [host] }
+        await rosters.refresh(group)
+        await rosters.refresh(other)
+        let newcomer = member("Newcomer", version: 6)
+
+        rosters.apply(event([(.joined(member: member("Elsewhere", version: 9), chat: nil), 9)], in: other))
+        rosters.apply(event([(.joined(member: newcomer, chat: nil), 6)]))
+        rosters.apply(event([(.joined(member: newcomer, chat: nil), 8)], in: other))
+
+        #expect(rosters.membership(of: newcomer.userID!, in: conversation(isPrivate: true)) == .confirmed)
+        #expect(rosters.membership(of: newcomer.userID!, in: conversation(isPrivate: true, id: other)) == .notMember)
     }
 }

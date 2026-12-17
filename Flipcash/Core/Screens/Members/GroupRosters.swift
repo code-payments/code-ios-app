@@ -49,10 +49,13 @@ final class GroupRosters {
     /// left out.
     private var landedRead: [ConversationID: Int] = [:]
     /// Chats whose held roster may still list someone who has been removed, mapped to the first
-    /// read sequence number that can confirm it again: a `membershipChanged` named no one, and no
-    /// read started after it has landed yet. The list still shows; ``membership(of:in:)`` answers
-    /// ``MembershipCheck/pending`` until then.
+    /// read sequence number that can confirm it again: a `membershipChanged` named no one, or the
+    /// stream skipped a version, and no read started after it has landed yet. The list still shows;
+    /// ``membership(of:in:)`` answers ``MembershipCheck/pending`` until then.
     private var unconfirmedUntilRead: [ConversationID: Int] = [:]
+    /// The newest roster version the stream has delivered for each chat, read or not. The stream
+    /// can deliver an update late or out of order, and one at or below this is stale.
+    private var streamVersion: [ConversationID: UInt64] = [:]
 
     @ObservationIgnored private let getRoster: GetRoster
 
@@ -129,10 +132,21 @@ final class GroupRosters {
     /// While a first read is in flight its page may predate a change, so a departure is kept to
     /// filter that page and an unnamed change leaves it unconfirmed. A join waits for a read to
     /// list it, so the roster never becomes a partial list the stream started.
+    ///
+    /// Each update carries the chat's roster version, which moves up by one per change. An update at
+    /// or below the newest version seen is stale and changes nothing, even for a chat not read yet.
+    /// One that skips a version means a change never arrived, so the roster is unconfirmed and read
+    /// again, as for a `membershipChanged`.
     func apply(_ event: ConversationStreamEvent) {
-        guard case .rosterChanged(let conversationID, let updates) = event,
-              members[conversationID] != nil || joinedDuringRead[conversationID] != nil else { return }
-        for update in updates {
+        guard case .rosterChanged(let conversationID, let updates) = event else { return }
+        var reread = false
+        for update in updates.sorted(by: { $0.rosterSummary.version < $1.rosterSummary.version }) {
+            let version = update.rosterSummary.version
+            let previous = streamVersion[conversationID]
+            if let previous, version <= previous { continue }
+            streamVersion[conversationID] = version
+            guard members[conversationID] != nil || joinedDuringRead[conversationID] != nil else { continue }
+            if let previous, version > previous + 1 { reread = true }
             switch update.change {
             case .joined(let member, _):
                 guard members[conversationID] != nil, let userID = member.userID else { continue }
@@ -148,9 +162,12 @@ final class GroupRosters {
                 // The update names no one, so the list can't be patched. The count has moved, and a
                 // list left as it was would still show whoever was removed: stop confirming anyone
                 // from it now, and read it again. Only a read started from here can confirm it.
-                unconfirmedUntilRead[conversationID] = nextRead
-                Task { await refresh(conversationID) }
+                reread = true
             }
+        }
+        if reread {
+            unconfirmedUntilRead[conversationID] = nextRead
+            Task { await refresh(conversationID) }
         }
     }
 
