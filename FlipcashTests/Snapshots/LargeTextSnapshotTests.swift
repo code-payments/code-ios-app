@@ -125,6 +125,7 @@ struct LargeTextSnapshotTests {
             NavigationStack {
                 DestinationView(destination: .settings)
             }
+            .environment(UpdateAvailability.snapshot)
             .environment(SnapshotBetaFlags() as BetaFlags)
             .injectingEnvironment(from: sessionContainer)
             .injectingEnvironment(from: Container.mock),
@@ -157,6 +158,172 @@ struct LargeTextSnapshotTests {
             .injectingEnvironment(from: sessionContainer)
             .injectingEnvironment(from: Container.mock),
             named: "buy-amount", size: size, frame: .device
+        )
+    }
+
+    // MARK: - You, Edit Profile and the settings pages -
+
+    /// You for a named account whose photo is on disk, so the avatar draws the photo with no badge or card.
+    @Test("You, named with photo", arguments: SnapshotTextSize.allCases)
+    func youNamed(_ size: SnapshotTextSize) async throws {
+        let picture = ProfileSnapshotFixture.seedPhoto()
+        defer { ProfileSnapshotFixture.removePhoto(picture) }
+        let sessionContainer = try ProfileSnapshotFixture.session(picture: picture)
+        await ProfileSnapshotFixture.loadPhoto(picture, into: sessionContainer)
+        LargeTextSnapshot.assert(
+            ProfileSnapshotFixture.page(.ownProfile, sessionContainer: sessionContainer),
+            named: "profile-you-named", size: size, frame: .device
+        )
+    }
+
+    /// You for a named account with no photo: the camera badge and the add-photo card show.
+    @Test("You, named without photo", arguments: SnapshotTextSize.allCases)
+    func youNoPhoto(_ size: SnapshotTextSize) throws {
+        let sessionContainer = try ProfileSnapshotFixture.session(picture: nil)
+        LargeTextSnapshot.assert(
+            ProfileSnapshotFixture.page(.ownProfile, sessionContainer: sessionContainer),
+            named: "profile-you-no-photo", size: size, frame: .device
+        )
+    }
+
+    @Test("Edit Profile", arguments: SnapshotTextSize.allCases)
+    func editProfile(_ size: SnapshotTextSize) async throws {
+        let picture = ProfileSnapshotFixture.seedPhoto()
+        defer { ProfileSnapshotFixture.removePhoto(picture) }
+        let sessionContainer = try ProfileSnapshotFixture.session(picture: picture)
+        await ProfileSnapshotFixture.loadPhoto(picture, into: sessionContainer)
+        LargeTextSnapshot.assert(
+            ProfileSnapshotFixture.page(.editProfile, sessionContainer: sessionContainer),
+            named: "profile-edit", size: size, frame: .device
+        )
+    }
+
+    @Test(
+        "Settings pages",
+        arguments: [AppRouter.Destination.settingsAccount, .settingsPrivacy, .settingsHelp, .settingsAdvanced],
+        SnapshotTextSize.allCases
+    )
+    func settingsPage(_ destination: AppRouter.Destination, _ size: SnapshotTextSize) throws {
+        let sessionContainer = try ProfileSnapshotFixture.session(picture: nil)
+        LargeTextSnapshot.assert(
+            ProfileSnapshotFixture.page(destination, sessionContainer: sessionContainer),
+            named: "profile-\(destination.description.kebabCased)", size: size, frame: .device
+        )
+    }
+
+    /// The Notifications page's content on a working phone.
+    ///
+    /// `NotificationStatusScreen` reads the simulator's notification settings and registers with
+    /// the server, which differ between machines, so the page is drawn from a fixed result. The
+    /// screen's own Check Again toolbar button is not part of this capture.
+    @Test("Settings Notifications page", arguments: SnapshotTextSize.allCases)
+    func settingsNotifications(_ size: SnapshotTextSize) {
+        let page = NotificationStatus.evaluate(
+            snapshot: .init(authorization: .authorized),
+            registration: .finished(.ok),
+            saved: nil,
+            now: Date(timeIntervalSince1970: 1_800_000_000),
+            locale: Locale(identifier: "en_US")
+        )
+        LargeTextSnapshot.assert(
+            NavigationStack {
+                NotificationStatusContent(
+                    page: page,
+                    isExpanded: false,
+                    isTestSent: false,
+                    isSendingTest: false,
+                    canShareReport: true
+                )
+                .navigationTitle(ProfileSettingsCopy.Page.notifications)
+                .toolbarTitleDisplayMode(.inline)
+            },
+            named: "profile-settings-notifications", size: size, frame: .device
+        )
+    }
+}
+
+/// The signed-in account the You, Edit Profile and settings page snapshots draw.
+@MainActor
+private enum ProfileSnapshotFixture {
+
+    /// A session whose profile has a name, handle, phone and email, and `picture` as its photo.
+    static func session(picture: ProfilePicture?) throws -> SessionContainer {
+        let sessionContainer = try SessionContainer.makeTest(holdings: [])
+        sessionContainer.session.profile = Profile(
+            displayName: "Ada Lovelace",
+            phone: .mock,
+            email: "ada@example.com",
+            profilePicture: picture,
+            username: Username("ada"),
+            isEmailAddressVerified: true
+        )
+        return sessionContainer
+    }
+
+    /// `destination` as the router draws it, in a navigation stack.
+    static func page(_ destination: AppRouter.Destination, sessionContainer: SessionContainer) -> some View {
+        NavigationStack {
+            DestinationView(destination: destination)
+        }
+        .environment(UpdateAvailability.snapshot)
+        .environment(SnapshotBetaFlags() as BetaFlags)
+        .injectingEnvironment(from: sessionContainer)
+        .injectingEnvironment(from: Container.mock)
+    }
+
+    /// Writes a generated photo to the avatar cache, where the avatar store loads it from disk
+    /// without a download, and returns the picture that names it.
+    static func seedPhoto() -> ProfilePicture {
+        let blobID = BlobID(uuid: UUID())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 224, height: 224), format: format).image { context in
+            UIColor(red: 0.20, green: 0.45, blue: 0.75, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 224, height: 224))
+            UIColor(red: 0.95, green: 0.75, blue: 0.35, alpha: 1).setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 62, y: 40, width: 100, height: 100))
+            context.cgContext.fillEllipse(in: CGRect(x: 22, y: 150, width: 180, height: 140))
+        }
+        BlobCache.profilePictures.write(image.pngData()!, for: blobID)
+        return ProfilePicture(blobID: blobID, thumbnailBlobID: blobID)
+    }
+
+    /// Puts a seeded photo in the session's avatar store before the first frame, which the
+    /// snapshot would otherwise capture ahead of the screen's own load.
+    static func loadPhoto(_ picture: ProfilePicture, into sessionContainer: SessionContainer) async {
+        await sessionContainer.profileAvatars.load(userID: sessionContainer.session.userID, picture: picture)
+    }
+
+    /// Removes a photo ``seedPhoto()`` wrote.
+    static func removePhoto(_ picture: ProfilePicture) {
+        BlobCache.profilePictures.remove(picture.thumbnailBlobID)
+    }
+}
+
+private extension String {
+    /// `settingsAccount` as `settings-account`, for a baseline file name.
+    var kebabCased: String {
+        reduce(into: "") { result, character in
+            if character.isUppercase {
+                result += "-" + character.lowercased()
+            } else {
+                result.append(character)
+            }
+        }
+    }
+}
+
+private extension UpdateAvailability {
+    /// An update checker that has never read the release manifest.
+    ///
+    /// The test host's own checker fetches the live manifest at launch and keeps the newest
+    /// TestFlight build in `UserDefaults`, so the version card's build line would follow whatever
+    /// was last published.
+    static var snapshot: UpdateAvailability {
+        UpdateAvailability(
+            defaults: UserDefaults(suiteName: "LargeTextSnapshot.\(UUID().uuidString)")!,
+            fetch: { _ in throw URLError(.notConnectedToInternet) },
+            installChannel: { nil }
         )
     }
 }

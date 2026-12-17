@@ -184,6 +184,26 @@ struct DestinationView: View {
         case .settingsNotificationStatus:
             NotificationStatusScreen()
 
+        // MARK: - Own profile and settings pages
+
+        case .ownProfile:
+            YouScreen()
+
+        case .settingsAccount:
+            SettingsAccountScreen()
+
+        case .settingsPrivacy:
+            SettingsPrivacyScreen()
+
+        case .settingsNotifications:
+            NotificationStatusScreen()
+
+        case .settingsHelp:
+            SettingsHelpScreen()
+
+        case .settingsAdvanced:
+            SettingsAdvancedScreen()
+
         case .blockedUsers:
             BlockedUsersScreen()
 

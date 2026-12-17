@@ -68,7 +68,7 @@ struct AppRouterCrossStackTests {
     @Test("showTab resets the requested tab's stack to its root", arguments: [
         (HomeTab.wallet, AppRouter.Stack.balance),
         (HomeTab.chat, AppRouter.Stack.tips),
-        (HomeTab.tipCard, AppRouter.Stack.you),
+        // `.tipCard` opens You over Money instead; see YouTabRoutingTests.
     ])
     func showTab_resetsStack(tab: HomeTab, stack: AppRouter.Stack) {
         let router = AppRouter()
@@ -196,6 +196,12 @@ struct AppRouterCrossStackTests {
             (AppRouter.Destination.usdcDepositEducation,            AppRouter.Stack.balance),
             (AppRouter.Destination.usdcDepositAddress,              AppRouter.Stack.balance),
             (AppRouter.Destination.moneyDeposit,                    AppRouter.Stack.balance),
+            (AppRouter.Destination.ownProfile,                      AppRouter.Stack.balance),
+            (AppRouter.Destination.settingsAccount,                 AppRouter.Stack.balance),
+            (AppRouter.Destination.settingsPrivacy,                 AppRouter.Stack.balance),
+            (AppRouter.Destination.settingsNotifications,           AppRouter.Stack.balance),
+            (AppRouter.Destination.settingsHelp,                    AppRouter.Stack.balance),
+            (AppRouter.Destination.settingsAdvanced,                AppRouter.Stack.balance),
             (AppRouter.Destination.settings,                        AppRouter.Stack.you),
             (AppRouter.Destination.accountInfo,                     AppRouter.Stack.you),
             (AppRouter.Destination.changeDisplayName,               AppRouter.Stack.you),

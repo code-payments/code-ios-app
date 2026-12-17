@@ -7,53 +7,27 @@ import SwiftUI
 import FlipcashUI
 import FlipcashCore
 
-/// Settings › Advanced › Notifications: whether notifications can reach this phone, what to fix
-/// when they can't, and a test notification sent by Flipcash.
+/// Settings › Notifications: whether notifications can reach this phone, what to fix when they
+/// can't, a test notification sent by Flipcash, and a report to share (node 15539:1544).
 struct NotificationStatusScreen: View {
 
     @Environment(PushController.self) private var pushController
     @Environment(ToastController.self) private var toasts
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var model: NotificationStatusViewModel?
 
     var body: some View {
-        // The page lays out every check before the first read so nothing moves as results land;
-        // status changes, hidden rows and the fold all animate in place.
-        let page = model?.page
-        let shown = page ?? NotificationStatus.checkingPage()
-        // At accessibility sizes a pinned footer would cover most of the screen.
-        let scrollsFooter = dynamicTypeSize.isAccessibilitySize
-
-        Background(color: .backgroundMain) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    SummaryCard(summary: shown.summary)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 20)
-
-                    checks(page: shown)
-
-                    if scrollsFooter {
-                        footer(page: page)
-                            .padding(.bottom, 20)
-                    }
-                }
-                .padding(.bottom, 20)
-                .animation(.smooth, value: shown)
-                .animation(.smooth, value: model?.isExpanded)
-            }
-        }
-        // A scroll edge bar, so the checks fade out under the buttons.
-        .scrollEdgeBar(.bottom) {
-            if !scrollsFooter {
-                footer(page: page)
-                    .bottomEdgePadding()
-                    .toastClearance(toasts)
-            }
-        }
-        .navigationTitle("Notifications")
+        NotificationStatusContent(
+            page: model?.page,
+            isExpanded: model?.isExpanded == true,
+            isTestSent: model?.isTestSent == true,
+            isSendingTest: model?.isSendingTest == true,
+            canShareReport: model != nil,
+            isAwaitingFirstResult: model?.isAwaitingFirstResult ?? true,
+            actions: actions
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
         .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -76,6 +50,29 @@ struct NotificationStatusScreen: View {
         }
     }
 
+    private var actions: NotificationStatusContent.Actions {
+        .init(
+            toggleChecks: {
+                model?.isExpanded.toggle()
+            },
+            fix: { fix in
+                guard let model else { return }
+                Task { await model.perform(fix) }
+            },
+            sendTest: {
+                guard let model else { return }
+                Task {
+                    guard let result = await model.sendTest() else { return }
+                    toasts.show(Self.toast(for: result))
+                }
+            },
+            shareReport: {
+                guard let model else { return }
+                ShareSheet.present(activityItems: [model.report]) { _ in }
+            }
+        )
+    }
+
     private var checkAgainButton: some View {
         Button {
             guard let model else { return }
@@ -86,90 +83,6 @@ struct NotificationStatusScreen: View {
         .disabled(model?.isRunning != false)
         .accessibilityLabel("Check Again")
         .accessibilityIdentifier("notification-status-check-again")
-    }
-
-    @ViewBuilder
-    private func checks(page: NotificationStatus.Page) -> some View {
-        let isExpanded = model?.isExpanded == true
-
-        // When every check passes, the folded row stays as the toggle above the groups it opens.
-        if let foldedTitle = page.foldedTitle {
-            FoldedRow(title: foldedTitle, status: page.foldedStatus, isExpanded: isExpanded) {
-                model?.isExpanded.toggle()
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .transition(.opacity)
-        }
-
-        if page.foldedTitle == nil || isExpanded {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(NotificationStatus.Group.allCases, id: \.self) { group in
-                    let rows = page.rows(in: group)
-                    if !rows.isEmpty {
-                        // Title case, which `SettingsSectionHeader` would uppercase; padded to match it.
-                        ListHeader(group.title)
-                            .padding(.horizontal, 20)
-                            .padding(.top, 20)
-                            .padding(.bottom, 3)
-                        CheckGroup(rows: rows) { fix in
-                            guard let model else { return }
-                            Task { await model.perform(fix) }
-                        }
-                        .padding(.horizontal, 20)
-                    }
-                }
-            }
-            .transition(.opacity)
-        }
-    }
-
-    /// `page` is `nil` until the phone's settings have been read; the test stays off until then.
-    @ViewBuilder
-    private func footer(page: NotificationStatus.Page?) -> some View {
-        let isTestSent = model?.isTestSent == true
-        let isSendingTest = model?.isSendingTest == true
-        let isTestEnabled = page?.isTestEnabled == true
-
-        VStack(spacing: 12) {
-            Button {
-                guard let model else { return }
-                Task {
-                    guard let result = await model.sendTest() else { return }
-                    toasts.show(Self.toast(for: result))
-                }
-            } label: {
-                ButtonStateLabel(
-                    isTestSent ? "Send Again" : "Send Test Notification",
-                    state: isSendingTest ? .loading : .normal
-                )
-            }
-            // The disabled fill is translucent; without the backing the checks show through it.
-            .buttonStyle(.filled.backed(by: .backgroundMain))
-            .disabled(!isTestEnabled || isSendingTest)
-            .accessibilityIdentifier("notification-status-send-test")
-
-            ShareLink(item: model?.report ?? "") {
-                Text("Share Report")
-            }
-            .buttonStyle(.textLink)
-            .disabled(model == nil)
-
-            Group {
-                if page != nil, !isTestEnabled {
-                    Text("Turn on notifications to send a test.")
-                        .foregroundStyle(Color.textSecondary)
-                } else {
-                    Text("Flipcash sends the test to every phone signed in to this account.")
-                        .foregroundStyle(Color.textSecondary)
-                }
-            }
-            .font(.appTextCaption)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
     }
 
     private static func toast(for result: NotificationStatus.TestResult) -> ToastController.Toast {
@@ -197,65 +110,242 @@ struct NotificationStatusScreen: View {
     }
 }
 
-// MARK: - Summary -
+// MARK: - Content -
 
-private struct SummaryCard: View {
+/// The Notifications page drawn from plain values, so previews can show every state without a
+/// push controller: the status card, the checks that need attention, then Manage, the test and
+/// Share Report with the footer under them.
+struct NotificationStatusContent: View {
 
-    let summary: NotificationStatus.Summary
+    /// What the page's controls ask the screen to do.
+    struct Actions {
+        var toggleChecks: () -> Void = {}
+        var fix: (NotificationStatus.Fix) -> Void = { _ in }
+        var sendTest: () -> Void = {}
+        var shareReport: () -> Void = {}
+    }
+
+    /// `nil` until the phone's settings have been read; only the Checking card shows until then.
+    let page: NotificationStatus.Page?
+    let isExpanded: Bool
+    let isTestSent: Bool
+    let isSendingTest: Bool
+    let canShareReport: Bool
+    /// Whether the first run has found neither a result nor a problem; the checks stay folded
+    /// until it has. See ``NotificationStatusLayout``.
+    var isAwaitingFirstResult = false
+    var actions = Actions()
+
+    // Record what actually reached the screen. A fast registration can finish between the
+    // settings read and the first render, in which case its fix belongs above Manage.
+    @State private var revealedWithoutRegistrationFix = false
+
+    // Moving a visible registration group above Manage on success would displace all three actions.
+    @State private var registrationAppearedBelow = false
 
     var body: some View {
-        HStack(spacing: 12) {
-            StatusMark(status: summary.status, size: .large)
+        let shown = page ?? NotificationStatus.checkingPage()
+        let registration = shown.rows(in: .flipcash).first
+        let pending = registration?.status == .checking && registration?.fix == nil
+        let lateFix = revealedWithoutRegistrationFix && registration?.fix != nil
+        let separateRegistration = pending || lateFix || registrationAppearedBelow
+        let showsChecks = NotificationStatusLayout.showsChecks(
+            page, isExpanded: isExpanded, awaitingFirstResult: isAwaitingFirstResult, lateRegistrationFix: lateFix
+        )
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(summary.title)
-                    .font(.appTextMedium)
-                    .foregroundStyle(Color.textMain)
-                if let detail = summary.detail {
-                    Text(detail)
-                        .font(.appTextCaption)
-                        .foregroundStyle(Color.textSecondary)
+        Background(color: .backgroundMain) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    SummaryCard(
+                        page: page,
+                        isExpanded: isExpanded,
+                        awaitingFirstResult: isAwaitingFirstResult,
+                        hint: NotificationStatusLayout.cardHint(
+                            page, isExpanded: isExpanded, awaitingFirstResult: isAwaitingFirstResult, lateRegistrationFix: lateFix
+                        ),
+                        separateRegistration: separateRegistration,
+                        onToggle: actions.toggleChecks
+                    )
+                    .padding(.horizontal, ListRowMetrics.margin)
+                    .padding(.top, ListRowMetrics.gap)
+
+                    if showsChecks {
+                        checks(page: shown, groups: separateRegistration ? [.phone] : NotificationStatus.Group.allCases)
+                            .transition(.opacity)
+                    }
+
+                    if NotificationStatusLayout.showsActions(page: page) {
+                        rows
+                            .padding(.top, ListRowMetrics.gap)
+                    }
+
+                    if let footer = NotificationStatusLayout.footer(page: page) {
+                        ListSectionFooter(footer)
+                            .contentTransition(.opacity)
+                    }
+
+                    if lateFix || (separateRegistration && showsChecks) {
+                        checks(page: shown, groups: [.flipcash])
+                            .onAppear { registrationAppearedBelow = true }
+                    }
+                }
+                .onChange(of: page, initial: true) { _, current in
+                    if current == nil {
+                        revealedWithoutRegistrationFix = false
+                        registrationAppearedBelow = false
+                    } else if registration?.fix == nil {
+                        revealedWithoutRegistrationFix = true
+                    }
+                }
+                // The settings read and the first result land in place, with no animation on
+                // either change. These sit inside the animations below so they override them.
+                .transaction(value: page == nil) { $0.animation = nil }
+                .transaction(value: separateRegistration) { $0.animation = nil }
+                .transaction(value: isAwaitingFirstResult) { $0.animation = nil }
+                .padding(.bottom, ListRowMetrics.sectionTop)
+                .animation(.smooth, value: shown)
+                .animation(.smooth, value: isExpanded)
+            }
+        }
+    }
+
+    private func checks(page: NotificationStatus.Page, groups: [NotificationStatus.Group]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(groups, id: \.self) { group in
+                let rows = page.rows(in: group)
+                if !rows.isEmpty {
+                    // Title case, which `SettingsSectionHeader` would uppercase; padded to match it.
+                    ListHeader(group.title)
+                        .padding(.horizontal, ListRowMetrics.margin)
+                        .padding(.top, ListRowMetrics.verticalPadding)
+                        .padding(.bottom, 3)
+                    CheckGroup(rows: rows, onFix: actions.fix)
+                        .padding(.horizontal, ListRowMetrics.margin)
                 }
             }
-            .contentTransition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        ListRow(
+            ProfileSettingsCopy.Settings.manageInSystemSettings,
+            action: { actions.fix(.openNotificationSettings) },
+            leading: { EmptyView() },
+            trailing: { ListRowChevron() }
+        )
+        .rowPressHighlight(.inline())
+        .accessibilityIdentifier("notification-status-manage")
+
+        ListRow(
+            NotificationStatusLayout.sendTestTitle(isTestSent: isTestSent),
+            action: actions.sendTest,
+            leading: { EmptyView() },
+            trailing: {
+                if isSendingTest {
+                    ProgressView()
+                }
+            }
+        )
+        .rowPressHighlight(.inline())
+        .disabled(!NotificationStatusLayout.canSendTest(page: page, isSendingTest: isSendingTest))
+        .accessibilityIdentifier("notification-status-send-test")
+
+        ListRow(
+            "Share Report",
+            showsDivider: false,
+            action: actions.shareReport,
+            leading: { EmptyView() },
+            trailing: { EmptyView() }
+        )
+        .rowPressHighlight(.inline())
+        .disabled(!canShareReport)
+        .accessibilityIdentifier("notification-status-share-report")
+    }
+}
+
+// MARK: - Summary -
+
+/// The status card, reading Checking until the phone's settings are read. Once they are, while
+/// every check passes or the first run is still out, it also folds the checks: a tap opens or
+/// closes the groups, and once a run passes its second line counts them.
+private struct SummaryCard: View {
+
+    /// `nil` until the phone's settings are read, when the card shows Checking and doesn't fold.
+    let page: NotificationStatus.Page?
+    let isExpanded: Bool
+    let awaitingFirstResult: Bool
+    let hint: String?
+    let separateRegistration: Bool
+    let onToggle: () -> Void
+
+    var body: some View {
+        if let hint {
+            Button(action: onToggle) {
+                card
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(hint)
+            .accessibilityIdentifier("notification-status-folded")
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
+        let summary = (page ?? NotificationStatus.checkingPage()).summary
+        return HStack(spacing: ListRowMetrics.gap) {
+            StatusMark(status: summary.status, size: .small)
+
+            // Reserve the wrapped result at the current width and text size. Holding just
+            // one blank line is insufficient when the title or the count spans several lines.
+            ZStack(alignment: .leading) {
+                if separateRegistration, page != nil {
+                    let result = Self.passingPage
+                    text(title: result.summary.title, detail: hint != nil ? NotificationStatusLayout.cardDetail(result) : result.summary.detail)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                text(title: summary.title, detail: NotificationStatusLayout.cardDetail(page, awaitingFirstResult: awaitingFirstResult))
+                    .contentTransition(.opacity)
+            }
             Spacer(minLength: 0)
+
+            // Points down while the passing checks are folded and up once they show, so the
+            // card reads as something to open.
+            if hint != nil {
+                ListRowChevron()
+                    .rotationEffect(.degrees(isExpanded ? -90 : 90))
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            }
         }
         .padding(16)
         .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
         .accessibilityElement(children: .combine)
     }
+
+    private static let passingPage = NotificationStatus.evaluate(
+        snapshot: .init(authorization: .authorized), registration: .finished(.ok),
+        saved: nil, now: .distantPast
+    )
+
+    private func text(title: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: ListRowMetrics.subtitleGap) {
+            Text(title)
+                .font(.appTextMedium)
+                .foregroundStyle(Color.textMain)
+            Text(detail ?? " ")
+                .font(.appTextCaption)
+                .foregroundStyle(Color.textSecondary)
+                .accessibilityHidden(detail == nil)
+        }
+    }
 }
 
 // MARK: - Rows -
-
-private struct FoldedRow: View {
-
-    let title: String
-    let status: NotificationStatus.Status
-    let isExpanded: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                StatusMark(status: status, size: .small)
-                Text(title)
-                    .font(.appTextMessage)
-                    .foregroundStyle(Color.textMain)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down")
-                    .foregroundStyle(Color.textSecondary)
-                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
-            }
-            .padding(16)
-            .background(Color.backgroundRow, in: RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("notification-status-folded")
-    }
-}
 
 private struct CheckGroup: View {
 
@@ -406,5 +496,105 @@ private struct StatusMark: View {
         case .warning, .fail: "exclamationmark"
         case .checking:       "questionmark"
         }
+    }
+}
+
+// MARK: - Previews -
+
+private extension NotificationStatus.Page {
+    static func preview(
+        _ snapshot: NotificationStatus.Snapshot,
+        registration: NotificationStatus.Registration = .finished(.ok)
+    ) -> Self {
+        NotificationStatus.evaluate(snapshot: snapshot, registration: registration, saved: nil, now: .now)
+    }
+}
+
+#Preview("Working") {
+    NavigationStack {
+        NotificationStatusContent(
+            page: .preview(.init(authorization: .authorized)),
+            isExpanded: false,
+            isTestSent: false,
+            isSendingTest: false,
+            canShareReport: true
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+#Preview("Working, expanded") {
+    NavigationStack {
+        NotificationStatusContent(
+            page: .preview(.init(authorization: .authorized)),
+            isExpanded: true,
+            isTestSent: true,
+            isSendingTest: false,
+            canShareReport: true
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+#Preview("Off") {
+    NavigationStack {
+        NotificationStatusContent(
+            page: .preview(.init(authorization: .denied)),
+            isExpanded: false,
+            isTestSent: false,
+            isSendingTest: false,
+            canShareReport: true
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+#Preview("Things to fix") {
+    NavigationStack {
+        NotificationStatusContent(
+            page: .preview(
+                .init(authorization: .authorized, alert: .disabled, sound: .disabled),
+                registration: .finished(.invalidPushToken)
+            ),
+            isExpanded: false,
+            isTestSent: false,
+            isSendingTest: true,
+            canShareReport: true
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+#Preview("Checking, before the settings are read") {
+    NavigationStack {
+        NotificationStatusContent(
+            page: nil,
+            isExpanded: false,
+            isTestSent: false,
+            isSendingTest: false,
+            canShareReport: false,
+            isAwaitingFirstResult: true
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
+        .toolbarTitleDisplayMode(.inline)
+    }
+}
+
+#Preview("Checking, settings read") {
+    NavigationStack {
+        NotificationStatusContent(
+            page: .preview(.init(authorization: .authorized), registration: .checking),
+            isExpanded: false,
+            isTestSent: false,
+            isSendingTest: false,
+            canShareReport: true,
+            isAwaitingFirstResult: true
+        )
+        .navigationTitle(ProfileSettingsCopy.Page.notifications)
+        .toolbarTitleDisplayMode(.inline)
     }
 }

@@ -30,9 +30,14 @@ final class NotificationStatusViewModel {
     /// The summary the page showed when a re-run started, kept until that run's registration
     /// finishes. `nil` on the page's first run, which shows "Checking…".
     private var heldSummary: NotificationStatus.Summary?
+    /// Keep the previous problem and its disabled retry in place while Try Again runs.
+    private var retryingRow: NotificationStatus.Row?
     /// Whether a run has finished since the page opened, after which the summary keeps
     /// "Checked just now" through every later run.
     private var hasChecked = false
+    /// Whether the first run has shown a result or a problem. Once set it stays, so a problem
+    /// fixed before that run ends doesn't fold the checks again.
+    private var hasFirstResult = false
 
     @ObservationIgnored private let pushController: PushController
     @ObservationIgnored private let readSettings: () async -> NotificationStatus.Snapshot
@@ -69,7 +74,8 @@ final class NotificationStatusViewModel {
         self.recheckPause = recheckPause
     }
 
-    /// `nil` until the phone's settings have been read once.
+    /// `nil` until the phone's settings have been read once, while the page shows only its
+    /// Checking card. Registration starts after that read, so its result never lands first.
     var page: NotificationStatus.Page? {
         if let recheckingFrom {
             return recheckingFrom.rechecking
@@ -85,8 +91,19 @@ final class NotificationStatusViewModel {
             if let heldSummary {
                 page.summary = heldSummary
             }
+            if let retryingRow, let index = page.rows.firstIndex(where: { $0.check == .registration }) {
+                page.rows[index] = retryingRow
+                page.rows[index].status = .checking
+            }
             return page
         }
+    }
+
+    /// Whether the page's first run has found neither a result nor a problem yet, including before
+    /// the phone's settings are read. Once they are read, the checks stay folded under the card
+    /// until it has.
+    var isAwaitingFirstResult: Bool {
+        !hasFirstResult && !hasChecked && (page?.summary.status ?? .checking) == .checking
     }
 
     /// Whether a run is in progress, during which "Check Again" is disabled.
@@ -149,6 +166,13 @@ final class NotificationStatusViewModel {
 
     private func refreshSettings() async {
         snapshot = await readSettings()
+        settleFirstResult()
+    }
+
+    private func settleFirstResult() {
+        if !hasFirstResult && !isAwaitingFirstResult {
+            hasFirstResult = true
+        }
     }
 
     /// `shownSummary` is the summary to keep while this run goes, when the page has already
@@ -166,7 +190,9 @@ final class NotificationStatusViewModel {
             registration = result
             hasChecked = true
             heldSummary = nil
+            retryingRow = nil
             registrationTask = nil
+            settleFirstResult()
         }
     }
 
@@ -190,10 +216,9 @@ final class NotificationStatusViewModel {
             if granted {
                 register(keeping: shownSummary)
             }
-        case .retryRegistration:
-            register()
-        case .retryRegistrationDeletingToken:
-            register(deletingToken: true)
+        case .retryRegistration, .retryRegistrationDeletingToken:
+            retryingRow = page?.rows(in: .flipcash).first
+            register(deletingToken: fix == .retryRegistrationDeletingToken)
         }
     }
 

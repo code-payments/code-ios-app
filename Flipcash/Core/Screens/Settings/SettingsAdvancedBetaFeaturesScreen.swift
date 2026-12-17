@@ -9,8 +9,6 @@ import SwiftUI
 import FlipcashUI
 import FlipcashCore
 
-private let logger = Logger(label: "flipcash.betaflags")
-
 /// The single Beta Features screen, reached from Advanced.
 ///
 /// Everyone sees the public-beta flags; unlocking developer access (ten taps on
@@ -25,11 +23,8 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
     @Environment(AccessKeyBackupCoordinator.self) private var accessKeyBackup
     @Environment(AppRouter.self) private var router
 
-    @State private var isConfirmingUnlinkEmail: Bool = false
-    @State private var isConfirmingUnlinkPhone: Bool = false
-    @State private var unlinkAlertTitle: String?
-    @State private var unlinkAlertMessage: String?
-    @State private var isShowingUnlinkAlert: Bool = false
+    @State private var dialogItem: DialogItem?
+    @State private var unlinkFailure: String?
 
     private let publicOptions = BetaFlags.Option.allCases.filter { $0.availability == .publicBeta }
 
@@ -95,10 +90,10 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
                         SettingsSectionHeader("Account")
 
                         unlinkRow(title: "Unlink Email", isDisabled: session.profile?.email == nil) {
-                            isConfirmingUnlinkEmail = true
+                            dialogItem = SettingsConfirmationTray.unlinkEmail { unlink(.email) }
                         }
                         unlinkRow(title: "Unlink Phone", isDisabled: session.profile?.phone == nil) {
-                            isConfirmingUnlinkPhone = true
+                            dialogItem = SettingsConfirmationTray.unlinkPhone { unlink(.phone) }
                         }
 
                         SettingsSectionHeader("Contracts")
@@ -112,32 +107,11 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
         }
         .navigationTitle("Beta Features")
         .toolbarTitleDisplayMode(.inline)
+        .dialog(item: $dialogItem)
         .alert(
-            "Unlink Email?",
-            isPresented: $isConfirmingUnlinkEmail
-        ) {
-            Button("Unlink Email", role: .destructive) {
-                Task { await unlinkEmail() }
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("This will unlink the email from your account.")
-        }
-        .alert(
-            "Unlink Phone?",
-            isPresented: $isConfirmingUnlinkPhone
-        ) {
-            Button("Unlink Phone", role: .destructive) {
-                Task { await unlinkPhone() }
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("This will unlink the phone from your account.")
-        }
-        .alert(
-            unlinkAlertTitle ?? "",
-            isPresented: $isShowingUnlinkAlert,
-            presenting: unlinkAlertMessage
+            "Unlink Failed",
+            isPresented: Binding(get: { unlinkFailure != nil }, set: { if !$0 { unlinkFailure = nil } }),
+            presenting: unlinkFailure
         ) { _ in
             Button("OK", role: .cancel) { }
         } message: { message in
@@ -184,37 +158,9 @@ struct SettingsAdvancedBetaFeaturesScreen: View {
     }
     #endif
 
-    private func unlinkEmail() async {
-        guard let email = session.profile?.email else {
-            logger.warning("Unlink email invoked but profile has no email")
-            return
+    private func unlink(_ target: SettingsAdvancedUnlink.Target) {
+        Task {
+            unlinkFailure = await SettingsAdvancedUnlink.unlink(target, session: session, container: container)
         }
-
-        do {
-            try await container.flipClient.unlinkEmail(email: email, owner: session.ownerKeyPair)
-            try? await session.updateProfile()
-        } catch {
-            showUnlinkAlert(title: "Unlink Failed", message: "\(error)")
-        }
-    }
-
-    private func unlinkPhone() async {
-        guard let phone = session.profile?.phone else {
-            logger.warning("Unlink phone invoked but profile has no phone")
-            return
-        }
-
-        do {
-            try await container.flipClient.unlinkPhone(phone: phone.e164, owner: session.ownerKeyPair)
-            try? await session.updateProfile()
-        } catch {
-            showUnlinkAlert(title: "Unlink Failed", message: "\(error)")
-        }
-    }
-
-    private func showUnlinkAlert(title: String, message: String) {
-        unlinkAlertTitle = title
-        unlinkAlertMessage = message
-        isShowingUnlinkAlert = true
     }
 }

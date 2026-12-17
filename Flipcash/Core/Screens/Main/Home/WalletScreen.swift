@@ -349,18 +349,18 @@ private struct WalletScreenContent: View {
     /// does.
     private var moneyProfileButton: some View {
         ShellProfileAvatar()
-        .contentShape(.circle)
+        .contentShape(.rect)
         // One composed gesture on a plain view: a Button runs its action when a hold lifts, which
         // would dismiss the switcher the hold just opened.
         .gesture(
             LongPressGesture(minimumDuration: 0.5)
                 .onEnded { _ in router.presentAccountSwitcher(gatedBy: betaFlags) }
-                .exclusively(before: TapGesture().onEnded { MoneyAction.profile.perform(on: router) })
+                .exclusively(before: TapGesture().onEnded { router.push(.ownProfile) })
         )
         .accessibilityElement()
         .accessibilityLabel("You")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { MoneyAction.profile.perform(on: router) }
+        .accessibilityAction { router.push(.ownProfile) }
         .accessibilityActions {
             if betaFlags.canSwitchAccounts {
                 Button("Switch Accounts") { router.presentAccountSwitcher(gatedBy: betaFlags) }

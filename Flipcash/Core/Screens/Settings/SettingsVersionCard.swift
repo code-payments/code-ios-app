@@ -93,21 +93,48 @@ struct SettingsVersionCard: View {
     let onTapVersion: () -> Void
     let onUpdate: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
+        content
+            .background {
+                if state.isPinned {
+                    pinnedBackground
+                } else {
+                    RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous)
+                        .strokeBorder(Color.rowSeparator, lineWidth: 1)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if state.allowsBetaToggle { onTapVersion() }
+            }
+            .padding(.horizontal, 20)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("you-version-footer")
+    }
+
+    /// The 70pt row while it fits on one line; otherwise, and at every accessibility size, the stacked
+    /// card, which grows to fit its wrapped text.
+    @ViewBuilder
+    private var content: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            stacked
+        } else {
+            ViewThatFits(in: .horizontal) {
+                compact
+                stacked
+            }
+        }
+    }
+
+    /// Text on the left at a fixed 70pt, the status or action on the right.
+    private var compact: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(title)
-                        .font(.appTextSmall)
-                        .foregroundStyle(Color.textMain)
-                    if case .debug = state {
-                        Text("Debug")
-                            .font(.appTextCaption)
-                            .foregroundStyle(Color.textSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.textSecondary.opacity(0.2)))
-                    }
+                    titleText
+                    debugBadge
                 }
                 subtitle
             }
@@ -121,21 +148,50 @@ struct SettingsVersionCard: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 70)
-        .background {
-            if state.isPinned {
-                pinnedBackground
-            } else {
-                RoundedRectangle(cornerRadius: Metrics.boxRadius, style: .continuous)
-                    .fill(Color.backgroundRow)
+    }
+
+    /// Title, subtitle and the status or action one under another, wrapping instead of truncating.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        titleText
+                        debugBadge
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        titleText
+                        debugBadge
+                    }
+                }
+                subtitle
             }
+            trailing
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if state.allowsBetaToggle { onTapVersion() }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 15)
+        .frame(minHeight: 70)
+        // The card, not only its text, keeps its full height, so its edge never cuts through a line.
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(.appTextSmall)
+            .foregroundStyle(Color.textMain)
+    }
+
+    @ViewBuilder
+    private var debugBadge: some View {
+        if case .debug = state {
+            Text("Debug")
+                .font(.appTextCaption)
+                .foregroundStyle(Color.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.textSecondary.opacity(0.2)))
         }
-        .padding(.horizontal, 20)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("you-version-footer")
     }
 
     /// Frosted glass: a tint over a 24pt-blur material, with a hairline edge and a soft shadow. The
@@ -182,18 +238,43 @@ struct SettingsVersionCard: View {
     private var trailing: some View {
         switch state {
         case .updateAvailable, .testFlightUpdate:
-            ProfileEditCapsule(title: "Update", action: onUpdate)
+            Button("Update", action: onUpdate)
+                .buttonStyle(VersionCardActionStyle())
                 .accessibilityIdentifier("settings-version-update")
         case .testFlightNewer:
-            ProfileEditCapsule(title: "Try it", action: onUpdate)
+            Button("Try it", action: onUpdate)
+                .buttonStyle(VersionCardActionStyle())
                 .accessibilityIdentifier("settings-version-try-it")
         case .upToDate:
-            Text("Up to date \u{2713}")
-                .font(.appTextCaption)
-                .foregroundStyle(Color.textSecondary)
+            HStack(spacing: 4) {
+                Text("Up to date")
+                Image.asset(.checkmark)
+                    .renderingMode(.template)
+                    .accessibilityHidden(true)
+            }
+            .font(.appTextCaption)
+            .foregroundStyle(Color.textSecondary)
         case .debug:
             EmptyView()
         }
+    }
+}
+
+/// The Update and Try it capsule: the profile header's 38pt secondary capsule, which grows with its
+/// title above the default text size instead of letting the title hang outside it.
+private struct VersionCardActionStyle: ButtonStyle {
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.appTextSmall)
+            .padding(.horizontal, 18)
+            .foregroundStyle(Color.textMain)
+            .controlFrame(ControlSizing(height: 38, font: .appTextSmall, dynamicTypeSize: dynamicTypeSize))
+            .background(Capsule().fill(Color.action.opacity(0.1)))
+            .contentShape(Capsule())
+            .buttonPress(isPressed: configuration.isPressed)
     }
 }
 

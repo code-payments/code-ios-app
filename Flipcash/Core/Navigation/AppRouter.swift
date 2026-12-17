@@ -657,9 +657,17 @@ final class AppRouter {
     }
 
     /// Brings `tab` forward at its root: dismisses presented sheets and clears the
-    /// tab's own stack. What a tab deep link does.
+    /// tab's own stack. What a tab deep link does. The You tab is a pushed page now, so
+    /// `/tab/you` opens it over Money instead.
     func showTab(_ tab: HomeTab) {
         while !presentedSheets.isEmpty { dismissSheet() }
+        switch tab {
+        case .tipCard:
+            showOwnProfileOverMoney()
+            return
+        case .scan, .chat, .wallet:
+            break
+        }
         if let stack = tab.pushStack { setPath([], on: stack) }
         requestedTab = tab
         logger.info("Routed to tab", metadata: ["tab": "\(tab)"])
@@ -688,26 +696,51 @@ final class AppRouter {
         logger.info("Routed to wallet", metadata: ["stack": "\(Stack.balance)"])
     }
 
-    /// Surfaces the user's own profile: the You tab at its root.
-    ///
-    /// Not expressible as `navigate(to:)` — the You tab's stack is entered by
-    /// tab selection and has no destination that names the profile.
-    ///
-    /// Idempotent, like `navigate(to:)`: the scanner decodes a tipcode every
-    /// frame until its camera tears down, so arriving is not allowed to re-fire
-    /// the tab request.
+    /// Surfaces the user's own profile, the entry for own-profile links, scans and mentions.
+    /// Kept under this name for its callers; see `showOwnProfile()`.
     func showOwnTipCard() {
-        // `requestedTab` covers the gap before `HomeTabView` selects the tab
-        // and publishes `activeTabStack` — until then the request is in flight,
-        // not yet arrived.
-        let alreadyThere = presentedSheets.isEmpty
-                        && activeTabStack == .you
-                        && self[.you].isEmpty
-        guard !alreadyThere, requestedTab != .tipCard else { return }
+        showOwnProfile()
+    }
 
+    /// Shows You as a pushed page over the visible tab, so Back returns to the screen the user
+    /// was on; with no tab stack visible (Scan, a cold-start link) it pushes You over Money's root,
+    /// so Back goes home.
+    ///
+    /// Idempotent: the scanner decodes a tipcode every frame until its camera tears down, so
+    /// arriving is not allowed to push or re-request again.
+    func showOwnProfile() {
         while !presentedSheets.isEmpty { dismissSheet() }
-        setPath([], on: .you)
-        requestedTab = .tipCard
-        logger.info("Routed to own tip card", metadata: ["stack": "\(Stack.you)"])
+
+        switch activeTabStack {
+        case .some(.you):
+            // The legacy You layer is up: it already shows the profile at its root.
+            setPath([], on: .you)
+            logger.info("Routed to own profile", metadata: ["stack": "\(Stack.you)"])
+        case .some(let stack):
+            // `push` drops a repeat of the destination already on top.
+            push(.ownProfile)
+            logger.info("Routed to own profile", metadata: ["stack": "\(stack)"])
+        case .none:
+            showOwnProfileOverMoney()
+        }
+    }
+
+    /// Brings Money forward with You pushed over its root, which the `/tab/you` link and a
+    /// scan from the off-bar Scan layer land on.
+    private func showOwnProfileOverMoney() {
+        var expected = NavigationPath()
+        expected.append(Destination.ownProfile)
+
+        // `requestedTab` covers the gap before `HomeTabView` selects the tab and publishes
+        // `activeTabStack`; until then the request is in flight, not yet arrived.
+        let inFlight = requestedTab == .wallet && self[.balance] == expected
+        guard !inFlight else { return }
+
+        setPath([.ownProfile], on: .balance)
+        // `setPath` clears `lastPush`; naming the new top lets a repeat `push(.ownProfile)`
+        // after the tab lands be dropped as a duplicate.
+        lastPush = (.balance, .ownProfile)
+        requestedTab = .wallet
+        logger.info("Routed to own profile", metadata: ["stack": "\(Stack.balance)"])
     }
 }

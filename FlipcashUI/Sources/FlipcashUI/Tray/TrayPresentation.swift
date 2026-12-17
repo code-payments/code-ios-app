@@ -14,7 +14,8 @@ extension View {
     ///
     /// The card follows its content's height as steps change. With `isDismissable` false it can't
     /// be dragged away and its root step shows no X; nor can it while a swipe in it has a send out.
-    /// `onDismiss` runs however the tray leaves.
+    /// `onDismiss` runs however the tray leaves. An item such as a ``DialogItem`` made with
+    /// ``DialogItem/closeButton()`` keeps the X beside its Cancel.
     public func tray<Item: Identifiable, Content: View>(
         item: Binding<Item?>,
         isDismissable: Bool = true,
@@ -24,6 +25,10 @@ extension View {
         sheet(item: item, onDismiss: onDismiss) { item in
             TrayHost(isDismissable: isDismissable) {
                 content(item)
+                    .environment(
+                        \.trayShowsCloseWithSecondary,
+                        (item as? any TrayCloseButtonOption)?.showsCloseButton ?? false
+                    )
             }
         }
     }
@@ -39,6 +44,13 @@ extension View {
             TrayHost(isDismissable: isDismissable, content: content)
         }
     }
+}
+
+/// An item presented with `tray(item:)` that can ask for the root step's X beside a secondary
+/// action.
+protocol TrayCloseButtonOption {
+    /// Whether the X shows beside a secondary action on a dismissable tray.
+    var showsCloseButton: Bool { get }
 }
 
 /// The sheet's root: hangs the tray's card from the sheet's bottom edge once the sheet lands,

@@ -42,6 +42,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.trayIsDismissable) private var isDismissable
+    @Environment(\.trayShowsCloseWithSecondary) private var showsCloseWithSecondary
     @Environment(\.traySheetCycle) private var cycle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -92,7 +93,8 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         let closeVisible = Self.showsCloseButton(
             canGoBack: shown.canGoBack,
             isDismissable: isDismissable,
-            actions: currentActions
+            actions: currentActions,
+            alongsideSecondary: showsCloseWithSecondary
         )
         let showsHeader = currentIcon != nil || currentHeaderTitle != nil || closeVisible
         return VStack(alignment: .leading, spacing: 0) {
@@ -168,14 +170,17 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
 
     /// Whether the top-right close/back control shows for a step: always on pushed steps, and on
     /// the root step only when the tray is dismissable and does not already offer a secondary
-    /// button (such as Cancel or Don't Share) in its action bar.
+    /// button (such as Cancel or Don't Share) in its action bar, unless `alongsideSecondary` asks
+    /// for it there too.
     public static func showsCloseButton(
         canGoBack: Bool,
         isDismissable: Bool,
-        actions: [TrayAction]
+        actions: [TrayAction],
+        alongsideSecondary: Bool = false
     ) -> Bool {
         if canGoBack { return true }
         guard isDismissable else { return false }
+        if alongsideSecondary { return true }
         return !actions.contains { $0.role == .secondary }
     }
 
@@ -374,6 +379,10 @@ struct TrayStepIdentity<Step: Hashable>: Hashable {
 extension EnvironmentValues {
     /// Whether the presented tray can be dismissed; set by `.tray(…)`.
     @Entry var trayIsDismissable = true
+
+    /// Whether the root step shows its X even beside a secondary action; set by `.tray(item:…)`
+    /// for an item that asks for it.
+    @Entry var trayShowsCloseWithSecondary = false
 
     /// Whether the tray's swipe has a send out, from its commit until its check clears; a page
     /// disables its own controls, such as a token selector, while it is.

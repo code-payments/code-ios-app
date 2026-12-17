@@ -46,6 +46,12 @@ final class UpdateAvailability {
     /// The build number of the installed app, or `nil` when the bundle's isn't a number.
     @ObservationIgnored let installedBuild: Int?
 
+    /// Whether a version card that already offers the update is on screen, which keeps the toast down.
+    var isVersionCardShowing: Bool { versionCardHosts > 0 }
+
+    /// How many on-screen hosts show a version card. A count, since You can mount in two hosts at once.
+    @ObservationIgnored private var versionCardHosts = 0
+
     private var result: UpdateCheckResult?
     private var lastShownVersion: AppVersion?
 
@@ -203,7 +209,7 @@ final class UpdateAvailability {
     /// on screen. Returns whether it showed.
     @discardableResult
     func showToastIfEligible(on toasts: ToastController, timeout: Duration) -> Bool {
-        guard isToastEligible, let version = newerVersion else { return false }
+        guard isToastEligible, !isVersionCardShowing, let version = newerVersion else { return false }
         let toast = ToastController.Toast(
             "New version available",
             messageIdentifier: "update-available-toast",
@@ -220,6 +226,12 @@ final class UpdateAvailability {
         save(version, .updateToastShownVersion)
         logger.info("Showed update toast", metadata: ["version": "\(version)"])
         return true
+    }
+
+    /// Records a host showing or no longer showing a version card that offers the update. While any
+    /// does, the toast neither shows nor counts as seen, so it can still show once every card is gone.
+    func setVersionCardShowing(_ isShowing: Bool) {
+        versionCardHosts = max(0, versionCardHosts + (isShowing ? 1 : -1))
     }
 
     /// Dismisses the update toast from `toasts` if it is still showing. It already counts as seen.

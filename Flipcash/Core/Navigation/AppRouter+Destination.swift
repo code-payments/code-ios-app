@@ -108,6 +108,18 @@ extension AppRouter {
         case settingsApplicationLogs
         /// The notification status page, opened from Settings › Advanced.
         case settingsNotificationStatus
+        /// The signed-in user's own profile page, pushed from the Money avatar.
+        case ownProfile
+        /// Settings › Account, reached from the own profile page.
+        case settingsAccount
+        /// Settings › Privacy, reached from the own profile page.
+        case settingsPrivacy
+        /// Settings › Notifications, reached from the own profile page.
+        case settingsNotifications
+        /// Settings › Help, reached from the own profile page.
+        case settingsHelp
+        /// Settings › Advanced, reached from the own profile page.
+        case settingsAdvanced
         case blockedUsers
         case trustedWebsites
         case accessKey
@@ -194,6 +206,8 @@ extension AppRouter {
                  .buyCurrency, .convertCurrency,
                  .withdrawCurrency, .depositCurrency, .usdcDepositEducation, .usdcDepositAddress, .moneyDeposit:
                 return .balance
+            case .ownProfile, .settingsAccount, .settingsPrivacy, .settingsNotifications, .settingsHelp, .settingsAdvanced:
+                return .balance
             case .settings, .accountInfo, .editProfile, .editBio, .editFeaturedGroups, .changeCoverPicture,
                  .changeDisplayName, .changeProfilePicture, .username,
                  .setMinimumTip,
@@ -259,6 +273,12 @@ extension AppRouter {
             case .settingsAccountSelection:     "settingsAccountSelection"
             case .settingsApplicationLogs:      "settingsApplicationLogs"
             case .settingsNotificationStatus:   "settingsNotificationStatus"
+            case .ownProfile:                   "ownProfile"
+            case .settingsAccount:              "settingsAccount"
+            case .settingsPrivacy:              "settingsPrivacy"
+            case .settingsNotifications:        "settingsNotifications"
+            case .settingsHelp:                 "settingsHelp"
+            case .settingsAdvanced:             "settingsAdvanced"
             case .blockedUsers:                 "blockedUsers"
             case .trustedWebsites:              "trustedWebsites"
             case .accessKey:                    "accessKey"
@@ -346,6 +366,7 @@ extension AppRouter {
                  .changeDisplayName, .changeProfilePicture,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
                  .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw,
+                 .ownProfile, .settingsAccount, .settingsPrivacy, .settingsNotifications, .settingsHelp, .settingsAdvanced,
                  .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
                  .archivedChats, .chatSearch, .requests, .groupInvite:
                 return nil

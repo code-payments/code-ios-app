@@ -55,7 +55,7 @@ struct BetaFlagsTests {
         #expect(BetaFlags.Option.chatCashBill.availability == .publicBeta)
         #expect(BetaFlags.Option.chatCashBill.isOnByDefault)
         #expect(BetaFlags.Option.chatCashBill.localizedTitle == "Chat Cash Bill")
-        #expect(BetaFlags.Option.chatCashBill.localizedDescription == "Show the bill when someone sends you cash in the chat you have open.")
+        #expect(BetaFlags.Option.chatCashBill.localizedDescription == "Show the bill when someone sends you cash in an open chat")
 
         let first = BetaFlags()
         #expect(first.hasEnabled(.chatCashBill))
@@ -321,6 +321,21 @@ struct BetaFlagsTests {
         flags.setAccessGranted(true)
 
         #expect(flags.coinbaseOverride == true)
+    }
+
+    @Test("Account Info and Switch Accounts follow the tap unlock and nothing else")
+    func accountGates_followUnlock() {
+        let flags = BetaFlags()
+        let hadAccess = flags.accessGranted
+        defer { flags.setAccessGranted(hadAccess) }
+
+        flags.setAccessGranted(false)
+        #expect(!flags.canViewAccountInfo)
+        #expect(!flags.canSwitchAccounts)
+
+        flags.setAccessGranted(true)
+        #expect(flags.canViewAccountInfo)
+        #expect(flags.canSwitchAccounts)
     }
 
     @Test("After a reset the toggle and availability return to the server value")

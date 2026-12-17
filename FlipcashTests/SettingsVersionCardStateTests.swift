@@ -4,6 +4,9 @@
 //
 
 import Testing
+import SwiftUI
+import UIKit
+import FlipcashUI
 @testable import Flipcash
 
 @Suite("SettingsVersionCardState")
@@ -123,5 +126,47 @@ struct SettingsVersionCardStateTests {
         #expect(SettingsVersionCardState.debug(latestTestFlightBuild: nil).titleShowsBuild)
         #expect(!SettingsVersionCardState.upToDate.titleShowsBuild)
         #expect(!SettingsVersionCardState.updateAvailable(newer).titleShowsBuild)
+    }
+}
+
+@MainActor
+@Suite("SettingsVersionCard layout")
+struct SettingsVersionCardLayoutTests {
+
+    nonisolated private static let actionStates: [SettingsVersionCardState] = [
+        .updateAvailable(AppVersion("2026.10.4")!),
+        .testFlightNewer(build: 281),
+    ]
+
+    @Test("At the default size a card with an action keeps its 70pt row", arguments: actionStates)
+    func defaultSize_keepsRow(_ state: SettingsVersionCardState) {
+        #expect(Self.height(of: state, width: 362, at: .large) == 70)
+    }
+
+    /// At AX5 the stacked card holds title, subtitle and the action button one under another. With
+    /// the card wide enough that nothing wraps, its height covers the padding, both gaps and one
+    /// line each of title, subtitle and button title, so a button shorter than its title fails.
+    @Test("At AX5 the action button is at least as tall as its title", arguments: actionStates)
+    func ax5_buttonHoldsItsTitle(_ state: SettingsVersionCardState) {
+        let size = DynamicTypeSize.accessibility5
+        let small = AppFont.appTextSmall.lineHeight(at: size)
+        let caption = AppFont.appTextCaption.lineHeight(at: size)
+        // 15pt above and below, 2pt under the title, 12pt above the button.
+        let lines = 15 + small + 2 + caption + 12 + small + 15
+
+        let wide = Self.height(of: state, width: 2000, at: size)
+        #expect(wide >= lines.rounded(.down))
+
+        // On a phone the title wraps, and the card only grows from there.
+        #expect(Self.height(of: state, width: 362, at: size) >= wide)
+    }
+
+    /// The height of the card in `state` offered `width` points at `size`.
+    private static func height(of state: SettingsVersionCardState, width: CGFloat, at size: DynamicTypeSize) -> CGFloat {
+        let host = UIHostingController(
+            rootView: SettingsVersionCard(state: state, onTapVersion: {}, onUpdate: {})
+                .environment(\.dynamicTypeSize, size)
+        )
+        return host.sizeThatFits(in: CGSize(width: width, height: 4000)).height
     }
 }
