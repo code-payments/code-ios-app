@@ -6,7 +6,7 @@
 import FlipcashUI
 
 /// The confirmation trays the settings pages raise before a sensitive or account-ending action,
-/// each shown through `.dialog(item:)` with the shipped wording.
+/// each shown through `.dialog(item:)` with the shipped wording and an X (Close) beside Cancel.
 enum SettingsConfirmationTray {
 
     /// Asks before showing the Access Key; `onConfirm` runs on View Access Key.
@@ -18,6 +18,7 @@ enum SettingsConfirmationTray {
             DialogAction.destructive("View Access Key", action: onConfirm)
             DialogAction.cancel()
         }
+        .closeButton()
     }
 
     /// Asks before logging out; `onConfirm` runs on Log Out.
@@ -29,6 +30,7 @@ enum SettingsConfirmationTray {
             DialogAction.destructive("Log Out", action: onConfirm)
             DialogAction.cancel()
         }
+        .closeButton()
     }
 
     /// Asks before deleting the account; `onConfirm` runs on Permanently Delete Account.
@@ -40,6 +42,7 @@ enum SettingsConfirmationTray {
             DialogAction.destructive("Permanently Delete Account", action: onConfirm)
             DialogAction.cancel()
         }
+        .closeButton()
     }
 
     /// Asks before unlinking the account's email; `onConfirm` runs on Unlink Email.
@@ -51,6 +54,7 @@ enum SettingsConfirmationTray {
             DialogAction.destructive(ProfileSettingsCopy.Tray.unlinkEmailAction, action: onConfirm)
             DialogAction.cancel()
         }
+        .closeButton()
     }
 
     /// Asks before unlinking the account's phone; `onConfirm` runs on Unlink Phone.
@@ -62,5 +66,6 @@ enum SettingsConfirmationTray {
             DialogAction.destructive(ProfileSettingsCopy.Tray.unlinkPhoneAction, action: onConfirm)
             DialogAction.cancel()
         }
+        .closeButton()
     }
 }
