@@ -121,6 +121,10 @@ struct ConversationScreen: View {
     /// In-flight DM seal check triggered by "$"; cancelled on disappear so leaving the chat can
     /// never present the previous conversation's Send or Request flow.
     @State private var dmSealCheckTask: Task<Void, Never>?
+    /// The invite trays for non-members this screen's messages @mention; made on the first send.
+    @State private var mentionInvites: MentionInviteOffers?
+    /// The deposit screen an invite tray's `Add More Cash` asked for, opened once the tray has gone.
+    @State private var mentionInviteDeposit: PublicKey?
     /// The Money sheet's choice, run once that sheet has gone so the next one can present.
     @State private var pendingMoneyAction: MoneyAction?
     /// Whether the Request Money flow is open.
@@ -583,11 +587,13 @@ struct ConversationScreen: View {
             onGateJoin: joinChat,
             isJoiningChat: isJoiningChat,
             mentions: mentions,
+            mentionInvites: mentionInvites,
             authorAvatars: authorAvatars,
             acceptsMedia: acceptsMedia,
             onCameraCapture: stageCapturedPhoto,
             onPhotosAdded: stageAddedPhotos,
             onImagesDropped: stageProvidedImages,
+            onTextSent: offerMentionInvites,
             onImagesPasted: stageProvidedImages,
             mintMediaURL: mintMediaURL,
             mediaBlobDecrypt: mediaBlobDecrypt,
@@ -1235,6 +1241,13 @@ struct ConversationScreen: View {
         .tray(isPresented: $isShowingEncryptionInfo) {
             E2eeLearnMoreSheet(kind: .dm, isPresented: $isShowingEncryptionInfo)
         }
+        .tray(item: mentionInviteTray, onDismiss: mentionInviteTrayDismissed) { presented in
+            if let mentionInvites {
+                MentionInviteTray(offers: mentionInvites, presented: presented) { mint in
+                    mentionInviteDeposit = mint
+                }
+            }
+        }
         .fullScreenCover(item: $messageShare) { share in
             ShareToChatsSheet(
                 subject: .message(share.url),
@@ -1374,6 +1387,8 @@ struct ConversationScreen: View {
         .onDisappear {
             dmSealCheckTask?.cancel()
             dmSealCheckTask = nil
+            mentionInvites?.leave()
+            visit.restoreKeyboardAfterMentionInvite = false
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil
             }
@@ -2005,6 +2020,50 @@ struct ConversationScreen: View {
         }
     }
 
+    /// Offers a DM invite to each non-member `text`, just sent here, @mentions.
+    private func offerMentionInvites(_ text: String) {
+        guard let conversationID, let group = groupConversation else { return }
+        let offers = mentionInvites ?? MentionInviteOffers(
+            services: SessionMentionInviteServices(container: sessionContainer),
+            ledger: sessionContainer.mentionInviteLedger,
+            presentation: .strip,
+            onWillPresentTray: { [keyboardHandle, visit] in
+                if !visit.restoreKeyboardAfterMentionInvite {
+                    visit.restoreKeyboardAfterMentionInvite = keyboardHandle.isUp
+                }
+            }
+        )
+        mentionInvites = offers
+        let chat = MentionInviteChat(id: conversationID, isGroup: true, canInvite: group.canInvite)
+        Task { await offers.messageSent(text, in: chat) }
+    }
+
+    /// The modal sheet opened when the sender taps `View Invite` on a paid offer in the strip;
+    /// dismissing it advances to the next queued person back in the strip and restores the keyboard.
+    private var mentionInviteTray: Binding<MentionInviteOffers.Presented?> {
+        Binding(
+            get: { mentionInvites?.presented },
+            set: { if $0 == nil { mentionInvites?.dragged() } }
+        )
+    }
+
+    private func mentionInviteTrayDismissed() {
+        mentionInvites?.dismissed()
+        if let mint = mentionInviteDeposit {
+            mentionInviteDeposit = nil
+            visit.restoreKeyboardAfterMentionInvite = false
+            router.push(.currencyInfoForDeposit(mint))
+            return
+        }
+        if mentionInvites?.presented == nil {
+            let shouldRestore = visit.restoreKeyboardAfterMentionInvite
+            visit.restoreKeyboardAfterMentionInvite = false
+            if shouldRestore, UIApplication.shared.applicationState == .active {
+                keyboardHandle.raise()
+            }
+        }
+    }
+
     /// Send Back for one open of `id`. Not gated on chat type: the row follows the message's offer.
     private func makeSendBack(_ id: ConversationID) -> SendBackController? {
         let router = router
@@ -2345,6 +2404,8 @@ final class ConversationVisitState {
     var coordinator: ConversationLoadCoordinator?
     var loadedConversationID: ConversationID?
     var restoredDraftID: ConversationID?
+    /// Whether the composer held the keyboard when the current run of mention-invite trays opened.
+    var restoreKeyboardAfterMentionInvite = false
 
     /// The held coordinator, or one built for `id` when none is held; never replaces or commits a held one.
     func firstCoordinator(

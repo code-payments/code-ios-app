@@ -123,6 +123,8 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     let isJoiningChat: Bool
     /// The group's mention picker, or `nil` in a DM.
     let mentions: MentionPickerModel?
+    /// Non-member mention invites docked above the composer, or `nil` in a DM.
+    var mentionInvites: MentionInviteOffers? = nil
     /// Avatar bytes for the group's members, keyed by user id. Empty in a DM, and empty for a group
     /// until the pictures download — the rows fall back to a BlurHash, then a monogram.
     let authorAvatars: [UserID: Data]
@@ -138,6 +140,8 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     var onPhotosAdded: ([PhotosPickerItem], ChatPhotoPreloader<PhotosPickerItem>) -> ComposerChip.ID? = { _, _ in nil }
     /// Receives images dropped on the bar.
     var onImagesDropped: ([NSItemProvider]) -> Void = { _ in }
+    /// Fired with a text message's words once it has sent.
+    var onTextSent: (String) -> Void = { _ in }
     /// Receives images pasted into the composer's field.
     var onImagesPasted: ([NSItemProvider]) -> Void = { _ in }
     /// Mints a signed download URL for a photo in this chat. The transcript's resolver caches what it
@@ -424,6 +428,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
             barModelID: ObjectIdentifier(barModel),
             composerID: ObjectIdentifier(composer),
             mentionsID: mentions.map(ObjectIdentifier.init),
+            mentionInvitesID: mentionInvites.map(ObjectIdentifier.init),
             controllerID: ObjectIdentifier(conversationController),
             toastsID: ObjectIdentifier(toasts)
         )
@@ -477,10 +482,12 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
                 onGateJoin: { [weak coordinator] in coordinator?.barCallbacks.onGateJoin() },
                 isJoiningChat: isJoiningChat,
                 mentions: mentions,
+                mentionInvites: mentionInvites,
                 acceptsMedia: acceptsMedia,
                 onAttachOpen: { [weak coordinator, acceptsMedia] in
                     coordinator?.openAttach(acceptsMedia: acceptsMedia)
                 },
+                onTextSent: onTextSent,
                 attachActions: attachActions,
                 onImagesDropped: { [weak coordinator] providers in
                     coordinator?.barCallbacks.onImagesDropped(providers)
@@ -522,6 +529,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         let barModelID: ObjectIdentifier
         let composerID: ObjectIdentifier
         let mentionsID: ObjectIdentifier?
+        let mentionInvitesID: ObjectIdentifier?
         let controllerID: ObjectIdentifier
         let toastsID: ObjectIdentifier
     }

@@ -102,6 +102,23 @@ final class LargeTextAuditSignedOutTests: LargeTextAuditTestCase {
         try audit("Amount tray")
     }
 
+    func testMentionInviteFreeTray() throws {
+        relaunch(adding: ["--mention-invite-sandbox", "--mention-invite-sandbox-open", "free"])
+        XCTAssertTrue(app.buttons["Send Invite"].waitForExistence(timeout: 30), "Expected the free mention-invite tray")
+        waitForStableFrame(app.buttons["Send Invite"])
+        try audit("Mention invite free tray")
+    }
+
+    func testMentionInvitePaidTray() throws {
+        relaunch(adding: ["--mention-invite-sandbox", "--mention-invite-sandbox-open", "paid"])
+        let control = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Swipe to Invite"))
+            .firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 30), "Expected the paid mention-invite tray")
+        waitForStableFrame(control)
+        try audit("Mention invite paid tray")
+    }
+
     func testSwipeToSend() throws {
         relaunch(adding: ["--swipe-sandbox"])
         let control = app.descendants(matching: .any)

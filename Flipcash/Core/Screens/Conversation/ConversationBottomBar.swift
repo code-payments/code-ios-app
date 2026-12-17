@@ -343,6 +343,9 @@ struct ConversationBottomBar: View {
     var isJoiningChat: Bool = false
     /// The group's mention picker. `nil` in a DM, which never offers one.
     var mentions: MentionPickerModel? = nil
+    /// Non-member mention invites docked above the composer. `nil` in a DM or before the first
+    /// group send.
+    var mentionInvites: MentionInviteOffers? = nil
 
     /// The results the mention list draws: the model's, taken in through `onChange` so a new search
     /// replacing an open list can land inside one animation that covers the whole bar.
@@ -371,6 +374,8 @@ struct ConversationBottomBar: View {
     /// Fired as `+` opens the attach panel with the given rows: the panel goes up over the keyboard,
     /// or the keyboard goes down under it.
     var onAttachOpen: () -> Void = {}
+    /// Fired with a text message's words once it has sent.
+    var onTextSent: (String) -> Void = { _ in }
     /// What the attach menu and its cards hand back, the same value the overlay over the keyboard draws with.
     var attachActions = AttachActions()
     /// Receives images dropped on the bar, such as the system screenshot thumbnail or an image
@@ -504,6 +509,7 @@ struct ConversationBottomBar: View {
                     // Swapped out in one frame for the surface, which is drawn as `+` where it stands.
                     plusIsStoodInFor: model.surfaceStandsInForPlus && motion.animatesGeometry,
                     onAttachOpen: onAttachOpen,
+                    onTextSent: onTextSent,
                     sendWaitsForCashJoin: leadingControl == .cash
                 )
                 // Over the row's other controls, which the attach panel floats across.
@@ -650,8 +656,15 @@ struct ConversationBottomBar: View {
             // No `withAnimation` at the dismiss site either: the `.animation(_, value:)` below
             // already drives this state in both directions, and wrapping the dismissal in a second
             // transaction gave the exit a curve the entry never had.
-            AccessoryReveal(kind: .reply, item: barReply, collapsesInPlace: mentionCandidates != nil) { target in
-                ComposerReplyStrip(target: target, thumbnailLocation: quoteThumbnailLocation) { composer.endReplying() }
+            AccessoryReveal(kind: .reply, item: barStrip, collapsesInPlace: mentionCandidates != nil) { strip in
+                switch strip {
+                case .reply(let target):
+                    ComposerReplyStrip(target: target, thumbnailLocation: quoteThumbnailLocation) { composer.endReplying() }
+                case .mentionInvite(let offer):
+                    if let mentionInvites {
+                        MentionInviteStrip(offers: mentionInvites, offer: offer)
+                    }
+                }
             }
                 // The quote narrows with the row below it, so the two keep one margin.
                 .padding(.horizontal, compactExtraInset)
@@ -690,6 +703,13 @@ struct ConversationBottomBar: View {
         }
     }
 
+    /// What occupies the strip slot above the composer: a reply takes precedence over a docked
+    /// mention-invite offer, which returns once the competing accessory closes.
+    private enum BarStripItem: Equatable {
+        case reply(ComposerModel.ReplyTarget)
+        case mentionInvite(MentionInviteOffer)
+    }
+
     /// Whether a reply strip stands under the mention list.
     private var replyOpen: Bool { barReply != nil }
 
@@ -697,6 +717,28 @@ struct ConversationBottomBar: View {
     /// composer's own, so the clip still uncovers the strip in the update that aims it.
     private var barReply: ComposerModel.ReplyTarget? {
         mentionCandidates == nil ? composer.replyTarget : listedReply
+    }
+
+    /// The mention-invite offer docked above the composer, or `nil` while another bar accessory or
+    /// the paid invite sheet owns the space.
+    private var barMentionInvite: MentionInviteOffer? {
+        guard let offer = mentionInvites?.activeOffer,
+              barReply == nil,
+              mentionCandidates == nil,
+              !composer.isEditing,
+              !composer.showsLinkPreview,
+              composer.chips.isEmpty,
+              !model.attachSurfaceIsMounted,
+              mentionInvites?.presented == nil
+        else { return nil }
+        return offer
+    }
+
+    /// The strip currently occupying the accessory slot above the composer.
+    private var barStrip: BarStripItem? {
+        if let target = barReply { return .reply(target) }
+        if let offer = barMentionInvite { return .mentionInvite(offer) }
+        return nil
     }
 
     /// What the mention list shows, or `nil` while it is closed. Tied to the live query as well as
@@ -1143,6 +1185,8 @@ struct ConversationComposer: View {
     var plusIsStoodInFor = false
     /// Fired as `+` opens the attach panel with the given rows.
     var onAttachOpen: () -> Void = {}
+    /// Fired with a text message's words once it has sent.
+    var onTextSent: (String) -> Void = { _ in }
     /// Whether `$` stands beside the field and merges into it as the draft starts, so the send
     /// arrow waits for it to land instead of appearing over it.
     var sendWaitsForCashJoin = false
@@ -1496,13 +1540,14 @@ struct ConversationComposer: View {
             switch outgoing {
             case .text(let text):
                 Task {
-                    await conversationController.send(
+                    let sent = await conversationController.send(
                         text,
                         to: conversationID,
                         repliedTo: repliedTo,
                         linkPreview: linkPreview,
                         restoringOnFailure: draft
                     )
+                    if sent { onTextSent(text) }
                 }
             case .media(let chips, let caption):
                 // A photo that fails stays in the transcript to be retried, so nothing goes back
