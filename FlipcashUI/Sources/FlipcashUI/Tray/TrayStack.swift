@@ -378,7 +378,4 @@ extension EnvironmentValues {
     /// Whether the tray's swipe has a send out, from its commit until its check clears; a page
     /// disables its own controls, such as a token selector, while it is.
     @Entry public var traySendInFlight = false
-
-    /// The appearance a tray's primary action draws in, whatever the tray's own; nil follows the tray.
-    @Entry public var trayPrimaryColorScheme: ColorScheme? = nil
 }

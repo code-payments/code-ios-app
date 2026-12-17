@@ -163,8 +163,6 @@ private struct TrayActionButton: View {
     let movesForward: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.trayPrimaryColorScheme) private var primaryColorScheme
 
     @State private var shakePhase: Double = 0
     @State private var isWashed = false
@@ -173,23 +171,11 @@ private struct TrayActionButton: View {
         Button(action: tap) {
             label
         }
-        .buttonStyle(TrayButtonStyle(role: action.role, isWashed: isWashed, edge: edge))
-        .environment(\.colorScheme, scheme)
+        .buttonStyle(TrayButtonStyle(role: action.role, isWashed: isWashed))
         .disabled(!action.isInteractive)
         .modifier(SwipeShake(phase: shakePhase, distance: SwipeMetrics.shakeDistance, count: SwipeMetrics.shakeCount))
         .sensoryFeedback(.error, trigger: action.failure) { _, failure in failure != nil }
         .task(id: action.failure) { await play(action.failure) }
-    }
-
-    private var scheme: ColorScheme {
-        switch action.role {
-        case .primary: primaryColorScheme ?? colorScheme
-        case .secondary, .destructive, .swipe: colorScheme
-        }
-    }
-
-    private var edge: ColorScheme? {
-        TrayButtonStyle.edge(for: action.role, primary: primaryColorScheme, tray: colorScheme)
     }
 
     private func tap() {
@@ -335,23 +321,12 @@ private struct TrayActionLayout: Layout {
 }
 
 /// The tray's capsule: the action fill and label for the primary, solid red with a white label for
-/// the destructive, and the control fill for the secondary, with an optional separator edge.
+/// the destructive, and the control fill for the secondary.
 struct TrayButtonStyle: ButtonStyle {
 
     let role: TrayAction.Role
     /// Whether the capsule shows the red wash of a failure.
     var isWashed = false
-    /// The appearance the capsule's separator edge resolves in; nil draws no edge.
-    var edge: ColorScheme? = nil
-
-    /// The appearance a capsule's edge resolves in: the tray's own, for a primary drawn in the other
-    /// appearance, so a white capsule keeps an edge on a light tray; nil, drawing none, otherwise.
-    nonisolated static func edge(for role: TrayAction.Role, primary: ColorScheme?, tray: ColorScheme) -> ColorScheme? {
-        switch role {
-        case .primary: primary.flatMap { $0 == tray ? nil : tray }
-        case .secondary, .destructive, .swipe: nil
-        }
-    }
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -371,11 +346,6 @@ struct TrayButtonStyle: ButtonStyle {
                 ZStack {
                     Capsule().fill(fill)
                     Capsule().fill(Color.bannerError.opacity(isWashed ? SwipeMetrics.failureTint : 0))
-                    if let edge {
-                        Capsule()
-                            .strokeBorder(Color.rowSeparator, lineWidth: 1)
-                            .environment(\.colorScheme, edge)
-                    }
                 }
             }
             .contentShape(Capsule())

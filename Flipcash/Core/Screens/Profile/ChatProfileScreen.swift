@@ -1016,8 +1016,6 @@ struct ChatProfileScreen: View {
         }
     }
 
-    /// The joined private page's leave confirm (node 15587:1601). Its primary stays white with a
-    /// black label in either appearance, as drawn.
     private var leaveTray: some View {
         Tray(
             title: "Leave \(title)?",
@@ -1034,7 +1032,6 @@ struct ChatProfileScreen: View {
                 },
             ]
         )
-        .environment(\.trayPrimaryColorScheme, .dark)
     }
 
     /// Starts the leave the tray confirmed, once the tray is off screen so the landing isn't
