@@ -123,15 +123,19 @@ final class GroupRosters {
         }
     }
 
-    /// Applies the stream's roster changes to any roster already read; others are left for their
-    /// first read.
+    /// Applies the stream's roster changes to any roster already read or being read; others are
+    /// left for their first read.
+    ///
+    /// While a first read is in flight its page may predate a change, so a departure is kept to
+    /// filter that page and an unnamed change leaves it unconfirmed. A join waits for a read to
+    /// list it, so the roster never becomes a partial list the stream started.
     func apply(_ event: ConversationStreamEvent) {
         guard case .rosterChanged(let conversationID, let updates) = event,
-              members[conversationID] != nil else { return }
+              members[conversationID] != nil || joinedDuringRead[conversationID] != nil else { return }
         for update in updates {
             switch update.change {
             case .joined(let member, _):
-                guard let userID = member.userID else { continue }
+                guard members[conversationID] != nil, let userID = member.userID else { continue }
                 departures[conversationID]?[userID] = nil
                 for read in Array((joinedDuringRead[conversationID] ?? [:]).keys) {
                     joinedDuringRead[conversationID]?[read]?.insert(userID)

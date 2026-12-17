@@ -376,4 +376,49 @@ struct GroupRostersTests {
         #expect(capsule() == .viewProfile)
         #expect(MemberTrayStep.resolve(.remove(target), userID: userID, capsule: capsule(), menu: menu()) == .nothing)
     }
+
+    @Test("A held first read can't confirm anyone once an unnamed change arrives during it, and a named departure filters its page")
+    func firstReadInFlight_changeKeepsItUnconfirmed() async {
+        let host = member("Host")
+        let banned = member("Banned")
+        let left = member("Left")
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+        let chat = conversation(isPrivate: true)
+
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(1)
+        rosters.apply(event([(.left(userID: left.userID!), 5)]))
+        rosters.apply(event([(.membershipChanged, 6)]))
+        await reads.waitUntilStarted(2)
+
+        // The first page was pinned before both changes.
+        reads.answer(0, with: [host, banned, left])
+        await first.value
+
+        #expect(rosters.isLoaded(group))
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: left.userID!, in: chat) == .pending)
+        #expect(Set(rosters.members(for: group, creator: nil).map(\.displayName)) == ["Host", "Banned"])
+
+        reads.answer(1, with: [host])
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: banned.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: left.userID!, in: chat) == .notMember)
+    }
+
+    @Test("A change to a group nobody has asked to read starts no read and loads nothing")
+    func unreadGroup_changeStartsNoRead() async {
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+
+        rosters.apply(event([(.membershipChanged, 2), (.left(userID: UUID()), 2), (.joined(member: member("New"), chat: nil), 2)]))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(reads.started == 0)
+        #expect(!rosters.isLoaded(group))
+    }
 }
