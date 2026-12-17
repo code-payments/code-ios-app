@@ -212,6 +212,7 @@ struct TypeTokenCase: Sendable, CustomTestStringConvertible {
         .init(name: "appTitle", size: 20, weight: .semibold, text: { AnyView(Text(sample).font(.appTitle)) }, uiFont: { .appTitle }),
         .init(name: "appBarButton", size: 18, weight: .semibold, text: { AnyView(Text(sample).font(.appBarButton)) }, uiFont: { .appBarButton }),
         .init(name: "appTextXL", size: 22, weight: .semibold, text: { AnyView(Text(sample).font(.appTextXL)) }, uiFont: { .appTextXL }),
+        .init(name: "appTextMenu", size: 22, weight: .medium, text: { AnyView(Text(sample).font(.appTextMenu)) }, uiFont: { .appTextMenu }),
         .init(name: "appTextLarge", size: 20, weight: .semibold, text: { AnyView(Text(sample).font(.appTextLarge)) }, uiFont: { .appTextLarge }),
         medium,
         .init(name: "appTextSmall", size: 14, weight: .semibold, text: { AnyView(Text(sample).font(.appTextSmall)) }, uiFont: { .appTextSmall }),

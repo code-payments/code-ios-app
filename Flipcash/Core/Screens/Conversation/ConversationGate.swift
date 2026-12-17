@@ -428,4 +428,10 @@ extension ConversationRosterSummary {
     var peopleCount: String {
         memberCount == 1 ? "1 person" : "\(memberCount) people"
     }
+
+    /// Whether the chat may hold someone besides you: false only for a count of exactly one, so a
+    /// count not yet read (zero) never shuts anyone out.
+    var mayHaveOthers: Bool {
+        memberCount != 1
+    }
 }
