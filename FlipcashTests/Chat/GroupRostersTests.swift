@@ -493,7 +493,7 @@ struct GroupRostersTests {
         #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
     }
 
-    @Test("A version seen before the first read still rejects an older join after it, without starting a read")
+    @Test("A change seen before the first read is covered by a first page at its version, which rejects an older join after it")
     func versionBeforeFirstRead_rejectsOlderJoin() async {
         let host = member("Host")
         let banned = member("Banned")
@@ -508,7 +508,7 @@ struct GroupRostersTests {
 
         let first = Task { await rosters.refresh(group) }
         await reads.waitUntilStarted(1)
-        reads.answer(0, with: [host])
+        reads.answer(0, with: [host], version: 6)
         await first.value
         rosters.apply(event([(.joined(member: member("Banned", id: banned.userID!, version: 5), chat: nil), 5)]))
 
@@ -679,6 +679,142 @@ struct GroupRostersTests {
         reads.answer(1, with: [host, late], version: 8)
         await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
         #expect(rosters.membership(of: late.userID!, in: chat) == .confirmed)
+    }
+
+    // MARK: - Stale pages and the stream's changes between pages
+
+    @Test("Once a page at 6 confirms a removal at 6, a later refresh answered at 5 can't bring the member back", arguments: [true, false])
+    func confirmedRemoval_stalerPageCantRestore(named: Bool) async {
+        let host = member("Host")
+        let removed = member("Removed", version: 2)
+        let (rosters, reads) = await rosterRead(at: 5, [host, removed])
+        let chat = conversation(isPrivate: true)
+
+        if named {
+            rosters.apply(event([(.left(userID: removed.userID!), 6)]))
+            let confirm = Task { await rosters.refresh(group) }
+            await reads.waitUntilStarted(2)
+            reads.answer(1, with: [host], version: 6)
+            await confirm.value
+        } else {
+            rosters.apply(event([(.membershipChanged, 6)]))
+            await reads.waitUntilStarted(2)
+            reads.answer(1, with: [host], version: 6)
+            await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+        }
+        #expect(rosters.membership(of: removed.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+
+        // A lagging replica answers a later read at 5, still listing them.
+        let stale = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(3)
+        reads.answer(2, with: [host, removed], version: 5)
+        await stale.value
+
+        #expect(rosters.membership(of: removed.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.members(for: group, creator: host.userID).map(\.displayName) == ["Host"])
+    }
+
+    @Test("An unnamed removal at 6 before the first read keeps a first page at 4 from confirming anyone, and a page at 6 recovers")
+    func unnamedRemovalBeforeFirstRead_olderPageCantConfirm() async {
+        let host = member("Host")
+        let removed = member("Removed", version: 2)
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+        let chat = conversation(isPrivate: true)
+
+        rosters.apply(event([(.membershipChanged, 6)]))
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(1)
+        reads.answer(0, with: [host, removed], version: 4)
+        await first.value
+
+        #expect(rosters.isLoaded(group))
+        #expect(rosters.membership(of: removed.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+
+        // The first page couldn't cover what the stream already saw, so it reads once more.
+        await reads.waitUntilStarted(2)
+        reads.answer(1, with: [host], version: 6)
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+
+        #expect(rosters.membership(of: removed.userID!, in: chat) == .notMember)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(reads.started == 2)
+    }
+
+    @Test("A join at 7 that arrives while the first read is in flight is kept on that read's page at 6, and its replay changes nothing")
+    func firstReadInFlight_newerJoinKept() async {
+        let host = member("Host")
+        let joiner = member("Joiner", version: 7)
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+        let chat = conversation(isPrivate: true)
+
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(1)
+        rosters.apply(event([(.joined(member: joiner, chat: nil), 7)]))
+        reads.answer(0, with: [host], version: 6)
+        await first.value
+
+        #expect(rosters.membership(of: joiner.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+
+        rosters.apply(event([(.joined(member: joiner, chat: nil), 7)]))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(reads.started == 1)
+        #expect(rosters.membership(of: joiner.userID!, in: chat) == .confirmed)
+        #expect(Set(rosters.members(for: group, creator: nil).map(\.displayName)) == ["Host", "Joiner"])
+    }
+
+    @Test("A join at 7 during the first read can't confirm anyone on a page at 5 that misses 6, and the re-read at 7 recovers")
+    func firstReadInFlight_joinAboveGap_staysUnconfirmed() async {
+        let host = member("Host")
+        let joiner = member("Joiner", version: 7)
+        let reads = HeldReads()
+        let rosters = GroupRosters { _ in try await reads.read() }
+        let chat = conversation(isPrivate: true)
+
+        let first = Task { await rosters.refresh(group) }
+        await reads.waitUntilStarted(1)
+        rosters.apply(event([(.joined(member: joiner, chat: nil), 7)]))
+        reads.answer(0, with: [host], version: 5)
+        await first.value
+
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+        #expect(rosters.membership(of: joiner.userID!, in: chat) == .pending)
+
+        await reads.waitUntilStarted(2)
+        reads.answer(1, with: [host, joiner], version: 7)
+        await settle { rosters.membership(of: host.userID!, in: chat) != .pending }
+
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: joiner.userID!, in: chat) == .confirmed)
+    }
+
+    @Test("An update that arrives after a newer one fills the gap it left, so the roster is confirmed without waiting on the re-read")
+    func lateUpdate_fillsGap() async {
+        let host = member("Host")
+        let early = member("Early", version: 5)
+        let later = member("Later", version: 6)
+        let (rosters, reads) = await rosterRead(at: 4, [host])
+        let chat = conversation(isPrivate: true)
+
+        rosters.apply(event([(.joined(member: later, chat: nil), 6)]))
+        #expect(rosters.membership(of: host.userID!, in: chat) == .pending)
+        await reads.waitUntilStarted(2)
+
+        rosters.apply(event([(.joined(member: early, chat: nil), 5)]))
+
+        #expect(rosters.membership(of: host.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: early.userID!, in: chat) == .confirmed)
+        #expect(rosters.membership(of: later.userID!, in: chat) == .confirmed)
+
+        reads.answer(1, with: [host, early, later], version: 6)
+        await settle { reads.started == 2 }
+        #expect(Set(rosters.members(for: group, creator: nil).map(\.displayName)) == ["Host", "Early", "Later"])
     }
 }
 
