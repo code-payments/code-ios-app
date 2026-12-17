@@ -25,6 +25,8 @@ struct EditGroupScreen: View {
     @Environment(AppRouter.self) private var router
 
     @State private var mintNames: [PublicKey: String] = [:]
+    @State private var confirmedInviteHost: ConversationID?
+    @State private var manageFrom: AppRouter.StackPosition?
 
     private static let coverHeight: CGFloat = 126
     private static let avatarSize: CGFloat = 68
@@ -44,8 +46,10 @@ struct EditGroupScreen: View {
         return conversation.isPrivate && conversationController.isMember(of: conversation)
     }
 
-    private var canManageInvites: Bool {
-        conversationController.groupInfoAccess(for: conversationID) == .host
+    private var inviteCandidate: ConversationID? {
+        guard conversation?.canEdit == true,
+              conversationController.groupInfoAccess(for: conversationID) == .host else { return nil }
+        return conversationID
     }
 
     /// Nil unless the group's rules can be edited: a public group with a join minimum. A join
@@ -65,7 +69,7 @@ struct EditGroupScreen: View {
                         centeredPhoto
                         nameRow
                             .padding(.top, 48)
-                        if canManageInvites {
+                        if let id = inviteCandidate, confirmedInviteHost == id {
                             ActionCardRow(
                                 icon: Image(systemName: "list.bullet"),
                                 title: "Manage Invites",
@@ -73,9 +77,23 @@ struct EditGroupScreen: View {
                                 identifier: "edit-group-manage-invites",
                                 fill: .fillSubtle
                             ) {
-                                guard canManageInvites else { return }
-                                router.push(.inviteLinks(conversationID))
+                                guard inviteCandidate == id, manageFrom == nil else { return }
+                                manageFrom = router.positionOfTopmost()
                             }
+                            .disabled(manageFrom != nil)
+                            .task(id: manageFrom) { [manageFrom] in
+                                guard let position = manageFrom else { return }
+                                let allowed = await conversationController.confirmInviteHost(for: id)
+                                guard !Task.isCancelled else { return }
+                                self.manageFrom = nil
+                                guard allowed, inviteCandidate == id else {
+                                    confirmedInviteHost = nil
+                                    return
+                                }
+                                guard router.isTopmost(position) else { return }
+                                router.push(.inviteLinks(id))
+                            }
+                            .onDisappear { manageFrom = nil }
                             .padding(.top, Self.cardSpacing)
                         }
                     } else {
@@ -103,6 +121,13 @@ struct EditGroupScreen: View {
         .onChange(of: conversation?.canEdit ?? false) { _, canEdit in
             if !canEdit { router.popTopmost() }
         }
+        .task(id: inviteCandidate) { [inviteCandidate] in
+            confirmedInviteHost = nil
+            guard let id = inviteCandidate, await conversationController.confirmInviteHost(for: id),
+                  !Task.isCancelled, self.inviteCandidate == id else { return }
+            confirmedInviteHost = id
+        }
+        .onDisappear { confirmedInviteHost = nil }
         .task(id: conversation?.picture?.thumbnailBlobID) {
             await sessionContainer.profileAvatars.load(.chat(conversationID), picture: conversation?.picture)
         }
