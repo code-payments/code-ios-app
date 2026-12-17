@@ -55,8 +55,12 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     let onEncryptionMarkerTap: () -> Void
     /// Fired when the user taps Invite People on the group-ready card.
     let onInviteCardTap: () -> Void
-    /// Fired when the user taps an author's face in a group's gutter, with that author's user id.
+    /// Fired when the user taps an inviter's name in a group's invite notice, and an author's face
+    /// in its gutter while `onAuthorAvatarTap` is nil, with that user's id.
     let onAuthorTap: (UserID) -> Void
+    /// Fired when the user taps an author's face in a group's gutter, with that author's user id;
+    /// nil sends the tap to `onAuthorTap`.
+    var onAuthorAvatarTap: ((UserID) -> Void)? = nil
     /// Fired when a context-menu action is chosen on a row, with the row's stable id. Copy never
     /// arrives here — the transcript puts the text on the pasteboard itself.
     let onMessageAction: (String, MessageCapability) -> Void
@@ -219,6 +223,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         screen.onEncryptionMarkerTap = onEncryptionMarkerTap
         screen.onInviteCardTap = onInviteCardTap
         screen.onAuthorTap = onAuthorTap
+        screen.onAuthorAvatarTap = onAuthorAvatarTap
         screen.onMessageAction = keyboardFollowing(onMessageAction, screen: screen)
         screen.onQuoteTap = { [weak screen] stableID in
             onQuoteTap(stableID)
@@ -317,6 +322,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         screen.onEncryptionMarkerTap = onEncryptionMarkerTap
         screen.onInviteCardTap = onInviteCardTap
         screen.onAuthorTap = onAuthorTap
+        screen.onAuthorAvatarTap = onAuthorAvatarTap
         screen.onMessageAction = keyboardFollowing(onMessageAction, screen: screen)
         screen.onQuoteTap = { [weak screen] stableID in
             onQuoteTap(stableID)

@@ -65,21 +65,10 @@ private struct UserProfileContent: View {
     /// Whether the group's host actions apply, answered alongside the profile load.
     @State private var rosterReadFailed = false
     @State private var startChattingRequest: StartChattingRequest?
-    @State private var postPayment = PostPaymentChat()
-    /// Where this screen sits in its stack, recorded when it first appears.
-    @State private var position: AppRouter.StackPosition?
 
     init(origin: UserProfileOrigin, model: UserProfileViewModel) {
         self.origin = origin
         _model = State(initialValue: model)
-    }
-
-    /// What the start-chatting sheet is opened for, snapshotted at the tap.
-    private struct StartChattingRequest: Identifiable {
-        let target: SendTarget
-        let fee: FiatAmount
-
-        var id: SendTarget { target }
     }
 
     // MARK: - Derived state -
@@ -155,12 +144,6 @@ private struct UserProfileContent: View {
             firstName: GroupModerationCopy.firstName(of: model.displayName),
             groupName: group.title ?? "this group"
         )
-    }
-
-    /// Whether this profile is the visible top of its stack, with its tab or sheet active.
-    private var isScreenInFront: Bool {
-        guard let position else { return false }
-        return router.isTopmost(position)
     }
 
     private var sendTarget: SendTarget {
@@ -266,31 +249,8 @@ private struct UserProfileContent: View {
                 ReportFlowScreen(target: .user(model.userID))
             }
         }
-        .sheet(item: $startChattingRequest, onDismiss: {
-            if let id = postPayment.sheetDismissed(dmID: dmID, isScreenInFront: isScreenInFront) {
-                router.push(.tipConversation(id))
-            }
-        }) { request in
-            StartChattingSheet(target: request.target, fee: request.fee) {
-                postPayment.paymentSucceeded()
-            }
-        }
-        .onChange(of: dmID) { _, id in
-            if let id = postPayment.dmArrived(id, isScreenInFront: isScreenInFront) {
-                router.push(.tipConversation(id))
-            }
-        }
-        // The record normally lands within a moment; past this the profile stays put and its
-        // button has already flipped to Open Chat.
-        .task(id: postPayment.isAwaitingChat) {
-            guard postPayment.isAwaitingChat else { return }
-            try? await Task.sleep(for: .seconds(10))
-            guard !Task.isCancelled else { return }
-            postPayment.gaveUp()
-        }
-        .onAppear {
-            if position == nil { position = router.positionOfTopmost() }
-        }
+        // Past the wait the profile stays put and its button has already flipped to Open Chat.
+        .startChattingSheet($startChattingRequest, dmID: dmID)
         .task(id: moderationGroup?.id) {
             guard let group = moderationGroup else { return }
             guard membership == .pending else { return }
@@ -445,12 +405,7 @@ private struct UserProfileContent: View {
 
     /// Shows the blocking dialog and returns false when the viewer can't pay yet.
     private func passesGiveCashGate() -> Bool {
-        let rate = ratesController.rateForBalanceCurrency()
-        guard let dialog = giveCashGate(session: session, rate: rate).blockingDialog(router: router, addMoneySource: .chat, context: .sendTips) else {
-            return true
-        }
-        session.dialogItem = dialog
-        return false
+        passesStartChattingGate(session: session, ratesController: ratesController, router: router)
     }
 
     /// Only a DM that will actually be encrypted claims to be — see ``E2eePolicy``.

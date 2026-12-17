@@ -112,9 +112,14 @@ public final class ChatViewController: UICollectionViewController {
     /// Called when the group-ready card's Invite People button is tapped.
     public var onInviteCardTap: (() -> Void)?
 
-    /// Called when the user taps an author's face in the gutter, or the inviter's name in an invite
-    /// join notice; the argument is that user's id. Never fires in a DM, where no row draws one.
+    /// Called when the user taps the inviter's name in an invite join notice, or an author's face in
+    /// the gutter while ``onAuthorAvatarTap`` is unset; the argument is that user's id. Never fires
+    /// in a DM, where no row draws one.
     public var onAuthorTap: ((UserID) -> Void)?
+
+    /// Called when the user taps an author's face in the gutter, in place of ``onAuthorTap``; the
+    /// argument is that author's user id.
+    public var onAuthorAvatarTap: ((UserID) -> Void)?
 
     /// Fired when a context-menu action other than Copy is chosen, with the row's id. Copy is handled
     /// here — it needs nothing the transcript does not already hold.
@@ -843,6 +848,16 @@ public final class ChatViewController: UICollectionViewController {
         return (width - ChatColumnCell.authorGutterWidth) * Self.maxBubbleWidthFraction
     }
 
+    /// Routes a tap on a gutter face to ``onAuthorAvatarTap``, or to ``onAuthorTap`` for an owner
+    /// that sets only that.
+    func authorAvatarTapped(_ userID: UserID) {
+        if let onAuthorAvatarTap {
+            onAuthorAvatarTap(userID)
+        } else {
+            onAuthorTap?(userID)
+        }
+    }
+
     /// Fills a message cell. Split out of `cellForItemAt` because an avatar landing re-runs it for
     /// the rows already on screen, which must render identically to a fresh dequeue.
     private func configure(_ cell: UICollectionViewCell, with message: ChatMessage) {
@@ -873,7 +888,7 @@ public final class ChatViewController: UICollectionViewController {
             attributedIncoming: message.isAttributedTranscript && message.sender != .me
         )
         let authorImageData = message.author.flatMap { authorAvatars[$0.id] }
-        (cell as? ChatColumnCell)?.onAuthorTap = { [weak self] userID in self?.onAuthorTap?(userID) }
+        (cell as? ChatColumnCell)?.onAuthorTap = { [weak self] userID in self?.authorAvatarTapped(userID) }
         switch cell {
         // Text and photo messages are sent optimistically, so only they can reach the failed state
         // that arms retry. Cash messages are always server-confirmed.

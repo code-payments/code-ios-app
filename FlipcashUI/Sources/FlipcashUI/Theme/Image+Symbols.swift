@@ -177,6 +177,8 @@ public enum Asset: String, Sendable {
     case profile
     case more
     case moreEmoji
+    /// Central Icons' Flag1, for Report.
+    case flag
     case addReaction
     case crown
     case scrollBottom
