@@ -112,7 +112,7 @@ final class LargeTextAuditSignedOutTests: LargeTextAuditTestCase {
     }
 }
 
-/// The signed-in Groups and Money tabs, You and Settings. Skips without `FLIPCASH_UI_TEST_ACCESS_KEY`.
+/// The signed-in Groups and Money tabs, My Profile and settings. Skips without `FLIPCASH_UI_TEST_ACCESS_KEY`.
 /// Navigation only: nothing here sends or changes the account.
 final class LargeTextAuditGroupMoneyTests: LargeTextAuditTestCase {
 
@@ -134,13 +134,19 @@ final class LargeTextAuditGroupMoneyTests: LargeTextAuditTestCase {
             try audit("\(tab) tab")
         }
 
-        // You sits behind the Money avatar; Settings behind its gear.
         let settings = SettingsUIScreen(app: app)
-        settings.openYouTab(from: self)
-        XCTAssertTrue(settings.gear.waitForExistence(timeout: 15), "Expected You")
-        try audit("You")
-        waitAndTap(settings.gear)
-        XCTAssertTrue(settings.accessKeyRow.waitForExistence(timeout: 15), "Expected Settings")
-        try audit("Settings")
+        settings.openProfile(from: self)
+        try audit("My Profile")
+
+        settings.enterAccount(from: self)
+        try audit("Account")
+        settings.returnToProfile(from: self)
+
+        settings.enterPrivacy(from: self)
+        try audit("Privacy")
+        settings.returnToProfile(from: self)
+
+        settings.enterAdvanced(from: self)
+        try audit("Advanced")
     }
 }

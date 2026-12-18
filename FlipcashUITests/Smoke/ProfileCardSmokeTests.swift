@@ -9,7 +9,7 @@ import XCTest
 /// Close button.
 ///
 /// **Prerequisites:** the `FLIPCASH_UI_TEST_ACCESS_KEY` account needs a display
-/// name — without one the tab has no Share button and no card to show.
+/// name — without one My Profile has no Share button and no card to show.
 @MainActor
 final class ProfileCardSmokeTests: BaseUITestCase {
 
@@ -19,7 +19,7 @@ final class ProfileCardSmokeTests: BaseUITestCase {
     /// share sheet.
     func testShowProfileCard_opensAndCloses() throws {
         assertMainScreenReached()
-        SettingsUIScreen(app: app).openYouTab(from: self)
+        SettingsUIScreen(app: app).openProfile(from: self)
         waitAndTap(app.buttons["you-share"])
         waitAndTap(app.buttons["profile-card-tile"])
 

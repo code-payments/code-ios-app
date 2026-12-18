@@ -18,8 +18,8 @@ final class ApplicationLogsRegressionTests: BaseUITestCase {
 
         assertMainScreenReached()
 
-        // Navigate: Wallet → You → gear → Application Logs
-        settings.open(from: self)
+        settings.openProfile(from: self)
+        settings.enterAdvanced(from: self)
         scrollUpToAndTap(settings.applicationLogsRow, in: settings.scrollView)
 
         // Verify the Application Logs screen is displayed

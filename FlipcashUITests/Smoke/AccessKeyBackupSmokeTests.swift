@@ -6,7 +6,7 @@
 import XCTest
 
 /// Smoke tests for viewing and interacting with the Access Key, reached
-/// through the You tab's Advanced list.
+/// through My Profile › Account.
 final class AccessKeyBackupSmokeTests: BaseUITestCase {
 
     override var requiresAuthentication: Bool { true }
@@ -19,8 +19,8 @@ final class AccessKeyBackupSmokeTests: BaseUITestCase {
 
         assertMainScreenReached()
 
-        // Navigate: Wallet → You → gear → Access Key (Security section).
-        settings.open(from: self)
+        settings.openProfile(from: self)
+        settings.enterAccount(from: self)
         scrollUpToAndTap(settings.accessKeyRow, in: settings.scrollView)
 
         // Confirmation dialog: "View Your Access Key?"
@@ -41,8 +41,8 @@ final class AccessKeyBackupSmokeTests: BaseUITestCase {
 
         assertMainScreenReached()
 
-        // Wallet → You → gear → Access Key.
-        settings.open(from: self)
+        settings.openProfile(from: self)
+        settings.enterAccount(from: self)
         scrollUpToAndTap(settings.accessKeyRow, in: settings.scrollView)
 
         let dialog = app.otherElements["View Your Access Key?"]
@@ -73,8 +73,8 @@ final class AccessKeyBackupSmokeTests: BaseUITestCase {
 
         assertMainScreenReached()
 
-        // Wallet → You → gear → Access Key.
-        settings.open(from: self)
+        settings.openProfile(from: self)
+        settings.enterAccount(from: self)
         scrollUpToAndTap(settings.accessKeyRow, in: settings.scrollView)
 
         let dialog = app.otherElements["View Your Access Key?"]

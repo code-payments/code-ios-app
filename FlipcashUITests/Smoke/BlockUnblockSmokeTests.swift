@@ -7,7 +7,7 @@ import XCTest
 
 /// End-to-end round-trip for the Blocking feature: block a user from their tip
 /// DM, confirm the conversation disappears from the Chat tab, then unblock them
-/// from the You tab and confirm the block is cleared.
+/// from My Profile and confirm the block is cleared.
 ///
 /// **Fixture (non-mutating by design).** The Block affordance only exists on a
 /// tip-DM conversation, so the test drives whatever tip DM the standing
@@ -36,7 +36,7 @@ final class BlockUnblockSmokeTests: BaseUITestCase {
     }
 
     /// Blocks the first tip-DM counterpart, asserts their chat leaves the Chat
-    /// tab, then unblocks them from the You tab and asserts the block is gone.
+    /// tab, then unblocks them from My Profile and asserts the block is gone.
     func testBlock_hidesTipConversation_thenUnblockRestores() throws {
         let tips = TipsUIScreen(app: app)
         let settings = SettingsUIScreen(app: app)
@@ -96,8 +96,9 @@ final class BlockUnblockSmokeTests: BaseUITestCase {
             "Expected '\(name)' tip conversation to disappear from the Chat tab after blocking"
         )
 
-        // MARK: Unblock from You › Settings › Blocked.
-        settings.open(from: self)
+        // MARK: Unblock from My Profile › Privacy › Blocked.
+        settings.openProfile(from: self)
+        settings.enterPrivacy(from: self)
         scrollUpToAndTap(settings.blockedRow, in: settings.scrollView)
         blocked.assertLoaded(from: self)
 
@@ -143,7 +144,7 @@ final class BlockUnblockSmokeTests: BaseUITestCase {
         try await super.tearDown()
     }
 
-    /// Navigates You › Settings › Blocked and unblocks `name` if present,
+    /// Navigates My Profile › Privacy › Blocked and unblocks `name` if present,
     /// tolerating every step so a failed test's teardown stays quiet. It cannot
     /// reuse `SettingsUIScreen`'s navigation helpers: those assert, and a
     /// teardown assertion would mask the failure that brought us here.
@@ -155,8 +156,9 @@ final class BlockUnblockSmokeTests: BaseUITestCase {
         let profile = app.buttons["money-profile-button"]
         guard profile.waitForExistence(timeout: 30) else { return }
         profile.tap()
-        guard settings.gear.waitForExistence(timeout: 30) else { return }
-        settings.gear.tap()
+        guard settings.privacyRow.waitForExistence(timeout: 30),
+              scrollTo(settings.privacyRow, in: settings.scrollView) else { return }
+        settings.privacyRow.tap()
         guard scrollTo(settings.blockedRow, in: settings.scrollView) else { return }
         settings.blockedRow.tap()
 
