@@ -59,7 +59,8 @@ import Testing
 
         struct Display: Decodable, Sendable {
             let shortBy: String?
-            let addButton: String?
+            let fundingLine: [String]
+            let slot: CollectionFundingSlot
             let topUp: String?
             let modalFee: String?
             let details: Details
@@ -139,6 +140,8 @@ import Testing
         #expect(Self.fixture.constants.minorDigits == Self.usd.maximumFractionDigits)
         // Half a cent: the boundary `dust-skipped` and `half-cent-not-dust` sit either side of.
         #expect(Self.fixture.constants.dustFloorMicros == 5_000)
+        #expect(Self.fixture.cases.allSatisfy { $0.display.fundingLine.count <= 2 })
+        #expect(Self.fixture.cases.allSatisfy { ($0.display.slot == .payButton) == ($0.expected.topUpMicros > 0) })
         let balances = Self.fixture.cases.flatMap(\.input.balances)
         #expect(balances.allSatisfy { ($0.kind == "dollars") == ($0.id == Self.dollars) })
     }
@@ -191,8 +194,7 @@ import Testing
         )
         let expected = vector.display
 
-        #expect(shown.shortBy == expected.shortBy)
-        #expect(shown.addButton == expected.addButton)
+        // `short_by`, `funding_line` and `slot` are `CollectionFundingLine`'s, asserted once it is built.
         #expect(shown.topUp == expected.topUp)
         #expect(shown.modalFee == expected.modalFee)
         #expect(shown.pay == .init(label: expected.details.pay.name, amount: expected.details.pay.amount))

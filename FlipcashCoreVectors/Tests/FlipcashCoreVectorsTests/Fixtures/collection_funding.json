@@ -42,8 +42,9 @@
         ]
       },
       "display": {
-        "short_by": "You’re $10.00 Short",
-        "add_button": "Add $10.00 and Pay $10.00",
+        "short_by": null,
+        "funding_line": [],
+        "slot": "pay_button",
         "top_up": "$10.00",
         "modal_fee": null,
         "details": {
@@ -110,8 +111,11 @@
         ]
       },
       "display": {
-        "short_by": "You’re $2.00 Short",
-        "add_button": "Add $5.00 and Pay $2.00",
+        "short_by": null,
+        "funding_line": [
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": null,
         "details": {
@@ -179,7 +183,8 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": null,
         "details": {
@@ -241,8 +246,11 @@
         ]
       },
       "display": {
-        "short_by": "You’re $4.00 Short",
-        "add_button": "Add $5.00 and Pay $10.00",
+        "short_by": "You’re $4.00 short",
+        "funding_line": [
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": null,
         "details": {
@@ -322,7 +330,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.02 of your Jeffy (~$0.02 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.02 of conversion fees",
         "details": {
@@ -406,7 +417,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $4.00 of your Dollars (no fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "no conversion fees",
         "details": {
@@ -480,8 +494,11 @@
         ]
       },
       "display": {
-        "short_by": "You’re $2.04 Short",
-        "add_button": "Add $5.00 and Pay $11.00",
+        "short_by": "You’re $2.04 short",
+        "funding_line": [
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": null,
         "details": {
@@ -574,8 +591,12 @@
         ]
       },
       "display": {
-        "short_by": "You’re $12.04 Short",
-        "add_button": "Add $12.04 and Pay $21.00",
+        "short_by": "You’re $12.04 short",
+        "funding_line": [
+          "Uses 2 other balances (~$0.04 in fees)",
+          "Apple Pay adds $12.04"
+        ],
+        "slot": "pay_button",
         "top_up": "$12.04",
         "modal_fee": "plus ~$0.04 of conversion fees",
         "details": {
@@ -1050,7 +1071,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses 29 other balances (~$0.10 in fees)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.10 of conversion fees",
         "details": {
@@ -1321,7 +1345,8 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": null,
         "details": {
@@ -1398,7 +1423,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.02 of your Jeffy (~$0.02 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.02 of conversion fees",
         "details": {
@@ -1474,8 +1502,11 @@
         ]
       },
       "display": {
-        "short_by": "You’re $0.01 Short",
-        "add_button": "Add $5.00 and Pay $10.00",
+        "short_by": "You’re $0.01 short",
+        "funding_line": [
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": null,
         "details": {
@@ -1532,8 +1563,9 @@
         ]
       },
       "display": {
-        "short_by": "You’re $5.00 Short",
-        "add_button": "Add $5.00 and Pay $5.00",
+        "short_by": null,
+        "funding_line": [],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": null,
         "details": {
@@ -1612,7 +1644,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $0.30 of your Jeffy (<$0.01 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus <$0.01 of conversion fees",
         "details": {
@@ -1696,7 +1731,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $4.00 of your Jeffy ($0.04 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus $0.04 of conversion fees",
         "details": {
@@ -1780,7 +1818,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $0.50 of your Jeffy (~$0.01 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.01 of conversion fees",
         "details": {
@@ -1878,7 +1919,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses 2 other balances (~$0.01 in fees)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.01 of conversion fees",
         "details": {
@@ -1976,7 +2020,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses 2 other balances (~$0.07 in fees)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.07 of conversion fees",
         "details": {
@@ -2045,8 +2092,9 @@
         ]
       },
       "display": {
-        "short_by": "You’re $7.50 Short",
-        "add_button": "Add $7.50 and Pay $7.50",
+        "short_by": null,
+        "funding_line": [],
+        "slot": "pay_button",
         "top_up": "$7.50",
         "modal_fee": "no conversion fees",
         "details": {
@@ -2111,7 +2159,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $4.00 of your Dollars (no fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "no conversion fees",
         "details": {
@@ -2188,7 +2239,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.02 of your Jeffy (~$0.02 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.02 of conversion fees",
         "details": {
@@ -2291,7 +2345,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses 3 other balances (~$0.01 in fees)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.01 of conversion fees",
         "details": {
@@ -2396,7 +2453,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses 2 other balances (~$0.03 in fees)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.03 of conversion fees",
         "details": {
@@ -2459,8 +2519,9 @@
         ]
       },
       "display": {
-        "short_by": "You’re $13.37 Short",
-        "add_button": "Add $13.37 and Pay $13.37",
+        "short_by": null,
+        "funding_line": [],
+        "slot": "pay_button",
         "top_up": "$13.37",
         "modal_fee": null,
         "details": {
@@ -2538,8 +2599,12 @@
         ]
       },
       "display": {
-        "short_by": "You’re $6.71 Short",
-        "add_button": "Add $6.71 and Pay $10.00",
+        "short_by": "You’re $6.71 short",
+        "funding_line": [
+          "Uses $3.32 of your Jeffy (~$0.03 fee)",
+          "Apple Pay adds $6.71"
+        ],
+        "slot": "pay_button",
         "top_up": "$6.71",
         "modal_fee": "plus ~$0.03 of conversion fees",
         "details": {
@@ -2617,8 +2682,12 @@
         ]
       },
       "display": {
-        "short_by": "You’re $2.08 Short",
-        "add_button": "Add $5.00 and Pay $10.00",
+        "short_by": "You’re $2.08 short",
+        "funding_line": [
+          "Uses $5.05 of your Jeffy (~$0.05 fee)",
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": "plus ~$0.05 of conversion fees",
         "details": {
@@ -2710,8 +2779,12 @@
         ]
       },
       "display": {
-        "short_by": "You’re $2.01 Short",
-        "add_button": "Add $5.00 and Pay $6.00",
+        "short_by": "You’re $2.01 short",
+        "funding_line": [
+          "Uses all your Dollars (no fee)",
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": "no conversion fees",
         "details": {
@@ -2796,7 +2869,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.05 of your Other (~$0.05 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.05 of conversion fees",
         "details": {
@@ -2880,7 +2956,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.00 of your Other (no fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "no conversion fees",
         "details": {
@@ -2976,7 +3055,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses 2 other balances (~$0.03 in fees)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.03 of conversion fees",
         "details": {
@@ -3067,7 +3149,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.53 of your Jeffy (~$0.03 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.03 of conversion fees",
         "details": {
@@ -3151,7 +3236,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.99 of your Jeffy (~$0.03 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.03 of conversion fees",
         "details": {
@@ -3242,7 +3330,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses $2.02 of your Jeffy (~$0.02 fee)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus ~$0.02 of conversion fees",
         "details": {
@@ -3325,8 +3416,12 @@
         ]
       },
       "display": {
-        "short_by": "You’re $7.04 Short",
-        "add_button": "Add $7.04 and Pay $10.00",
+        "short_by": "You’re $7.04 short",
+        "funding_line": [
+          "Uses $2.99 of your Jeffy (~$0.03 fee)",
+          "Apple Pay adds $7.04"
+        ],
+        "slot": "pay_button",
         "top_up": "$7.04",
         "modal_fee": "plus ~$0.03 of conversion fees",
         "details": {
@@ -3426,7 +3521,10 @@
       },
       "display": {
         "short_by": null,
-        "add_button": null,
+        "funding_line": [
+          "Uses 2 other balances (<$0.01 in fees)"
+        ],
+        "slot": "swipe_to_pay",
         "top_up": null,
         "modal_fee": "plus <$0.01 of conversion fees",
         "details": {
@@ -3509,8 +3607,11 @@
         ]
       },
       "display": {
-        "short_by": "You’re $2.00 Short",
-        "add_button": "Add $5.00 and Pay $2.00",
+        "short_by": null,
+        "funding_line": [
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
         "top_up": "$5.00",
         "modal_fee": "no conversion fees",
         "details": {
