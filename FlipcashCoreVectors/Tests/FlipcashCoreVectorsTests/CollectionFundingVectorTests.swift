@@ -133,7 +133,7 @@ import Testing
     /// vacuously.
     @Test("Fixture holds every case and display row")
     func fixtureCounts() {
-        #expect(Self.fixture.cases.count == 43)
+        #expect(Self.fixture.cases.count == 44)
         #expect(Self.fixture.feeDisplay.count == 13)
         #expect(Self.fixture.amountDisplay.count == 7)
         #expect(Set(Self.fixture.cases.map(\.name)).count == Self.fixture.cases.count)
