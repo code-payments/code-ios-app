@@ -176,8 +176,7 @@ private struct UserProfileContent: View {
             GeometryReader { proxy in
                 ScrollView {
                     header
-                        // As on Group Info, the avatar sits between the navigation buttons.
-                        .padding(.top, max(proxy.safeAreaInsets.top - 59, 0))
+                        .padding(.top, proxy.safeAreaInsets.top)
                         .padding(.bottom, 24)
                 }
                 .profilePinnedBackdropClearance(isActive: !hidesPinnedBar)
