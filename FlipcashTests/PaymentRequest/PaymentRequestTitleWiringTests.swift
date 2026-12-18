@@ -166,7 +166,7 @@ struct PaymentRequestTitleWiringTests {
             return
         }
         #expect(copy.title == "Can't Send Request")
-        #expect(copy != PaymentRequestCreateViewModel.genericError)
+        #expect(copy.subtitle == PaymentRequestCreateViewModel.genericError.subtitle)
     }
 
     @Test("collection(asking:) carries the text it is given and none by default")
@@ -217,7 +217,21 @@ struct PaymentRequestTitleWiringTests {
 
         #expect(request.text != nil)
         #expect(store.text(of: request)?.title == "Dinner")
-        #expect(store.previewTitle(of: request.id, in: chat) == "Dinner")
+    }
+
+    @Test("The chat list names a titled collection by its subject, as before: its title is never the preview title")
+    func titledCollectionPreviewTitleUnchanged() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let request = collectionRequest(text: try seal(as: me).sealRequestText(title: "Dinner", description: ""))
+        try database.upsertPaymentRequests([request])
+        let store = store(database, held: seal(as: other))
+
+        await store.hydrate(chat)
+
+        #expect(store.text(of: request)?.title == "Dinner")
+        #expect(store.previewTitle(of: request.id, in: chat) == nil)
+        #expect(store.collectionSubject(of: request.id, in: chat, copy: PaymentRequestCopy(displayCurrency: .usd, rates: [:])) != nil)
     }
 
     @Test("A chat holding only a sealed collection loads its seal on hydrate")

@@ -240,9 +240,9 @@ final class PaymentRequests {
             ? request.belongs(to: conversationID, sentBy: sender)
             : request.chatID == conversationID
         guard owned else { return nil }
-        guard let title = text(of: request)?.title else { return nil }
-        // An untitled collection (one sent before titles, or in a DM) is named by its subject instead.
-        return request.collection != nil && title.isEmpty ? nil : title
+        // A collection is named on the chat list by its subject, never its title.
+        guard request.collection == nil else { return nil }
+        return text(of: request)?.title
     }
 
     /// A collection's "<amount> each", or a DM's "<amount>", which names it on the chat list's

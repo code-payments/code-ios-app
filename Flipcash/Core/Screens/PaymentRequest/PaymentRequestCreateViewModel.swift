@@ -212,7 +212,7 @@ final class PaymentRequestCreateViewModel {
         case .invalidCurrency:
             return DialogCopy(title: "Can't Send Request", subtitle: "Requests aren't available in this currency yet.")
         case .textModerated:
-            return DialogCopy(title: "Can't Send Request", subtitle: "Try a different title.")
+            return DialogCopy(title: "Can't Send Request", subtitle: Self.genericError.subtitle)
         // The keypad holds a collection's amount to the currency's decimals and above zero, and a
         // collection has no deadline or shares, and its title is sealed for a group, so these are unexpected.
         case .chatNotSupported, .encryptionNotAllowed, .encryptionRequired, .invalidAmount, .invalidEndsAt, .invalidShares, .unknown, .rejected:

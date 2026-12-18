@@ -7,6 +7,7 @@
 
 import Testing
 import Foundation
+import SharedCore
 @testable import FlipcashCore
 
 @Suite("Notification preview of a payment request")
@@ -69,23 +70,25 @@ struct PaymentRequestPreviewTests {
         )
     }
 
-    @Test("A titled collection words the banner with its title and builds no split card")
-    func titledCollection() {
-        let titled = collectionRequest(text: .plaintext(title: "Dinner", description: ""))
+    @Test("A collection's banner stays today's \"sent request\" line, titled or not, and builds no split card")
+    func collectionBannerIgnoresTitle() throws {
+        let chat = ConversationID(data: Data(repeating: 1, count: 32))
+        let seal = ChatSeal(cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: chat, selfUserID: viewer)
+        let untitled = preview(collectionRequest(text: nil))
+        let plaintext = preview(collectionRequest(text: .plaintext(title: "Dinner", description: "")))
+        let sealedText = try seal.sealRequestText(title: "Dinner", description: "")
+        let sealed = PaymentRequestPreview(request: collectionRequest(text: sealedText), seal: seal, viewer: viewer, senderName: "Sam Rivera", copy: copy, now: now)
 
-        #expect(titled.text == .plaintext(title: "Dinner", description: ""))
-        #expect(preview(titled).body.hasPrefix("Sam sent request for Dinner"))
-        #expect(preview(titled).card == nil)
+        #expect(untitled.body == "Sam sent request")
+        #expect(plaintext.body == untitled.body)
+        #expect(sealed.body == untitled.body)
+        #expect(untitled.card == nil && plaintext.card == nil && sealed.card == nil)
     }
 
-    @Test("An untitled collection words the banner without a title and builds no split card")
-    func untitledCollection() {
-        let untitled = collectionRequest(text: nil)
-
-        #expect(untitled.text == nil)
-        #expect(preview(untitled).body.hasPrefix("Sam sent request"))
-        #expect(!preview(untitled).body.contains(" for "))
-        #expect(preview(untitled).card == nil)
+    @Test("A collection's title reads through the request's text accessor")
+    func collectionTextAccessor() {
+        #expect(collectionRequest(text: .plaintext(title: "Dinner", description: "")).text == .plaintext(title: "Dinner", description: ""))
+        #expect(collectionRequest(text: nil).text == nil)
     }
 
     @Test("Someone without a share sees the request's total")

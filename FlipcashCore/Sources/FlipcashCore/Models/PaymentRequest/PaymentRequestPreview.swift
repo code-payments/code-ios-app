@@ -53,7 +53,9 @@ public struct PaymentRequestPreview: Hashable, Sendable {
         now: Date
     ) {
         let currency = request.split?.currency ?? ""
-        let text = PaymentRequestText(request: request, seal: seal)
+        // A collection's banner stays "sent request" (it is named by its subject, never its title), so
+        // only a split's text is read here.
+        let text = request.split == nil ? nil : PaymentRequestText(request: request, seal: seal)
         let amount: String = request.share(for: viewer).map { copy.shareText($0, of: request) }
             ?? copy.viewerAmount(request.requestedNative, currency: currency)?.formattedDroppingZeroFraction()
             ?? ""
@@ -64,9 +66,7 @@ public struct PaymentRequestPreview: Hashable, Sendable {
         if !amount.isEmpty { line += " · \(amount)" }
 
         self.body = line
-        // A collection's card is its own (the expanded transcript draws it from the held request), so only
-        // a split builds one here.
-        self.card = request.split == nil ? nil : text.map { Card(request: request, title: $0.displayTitle, copy: copy, now: now) }
+        self.card = text.map { Card(request: request, title: $0.displayTitle, copy: copy, now: now) }
     }
 
     private typealias Card = ChatPaymentRequestContent.Card
