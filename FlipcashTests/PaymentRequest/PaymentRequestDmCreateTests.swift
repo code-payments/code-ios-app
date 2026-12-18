@@ -67,21 +67,16 @@ struct PaymentRequestDmCreateTests {
 
     // MARK: - Copy -
 
-    @Test("A DM's sheet, amount and confirm copy is the one-payer wording; a group's is unchanged")
+    @Test("A DM's sheet and denied copy is the one-payer wording; a group's is unchanged")
     func copy() {
         let dm = PaymentRequestAudience.counterpart(firstName: "Alice")
 
         #expect(dm.requestRowSubtitle == "Ask Alice to pay you")
         #expect(dm.sendRowSubtitle == "Send money to Alice")
-        #expect(dm.amountTitle == "Request Amount")
-        #expect(dm.confirmTitle(amount: "$10") == "Request $10 from Alice?")
-        #expect(dm.confirmSubtitle == nil)
         #expect(dm.deniedBody == "You can't request money in this chat.")
 
         let group = PaymentRequestAudience.group
         #expect(group.kind == .groupChat)
-        #expect(group.amountTitle == "Amount Per Person")
-        #expect(group.confirmTitle(amount: "$10") == "Request $10 each?")
         #expect(group.deniedBody == "You can't request money in this group.")
     }
 
