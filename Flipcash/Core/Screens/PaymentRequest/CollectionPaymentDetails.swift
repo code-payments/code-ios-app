@@ -20,17 +20,25 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
     }
 
     static let title = "Payment Details"
-    static let payHeading = "You’ll Pay"
     static let useHeading = "You’ll Use"
 
+    /// "Sam Gets": the heading over what `payee` receives.
+    static func payHeading(payee: String) -> String {
+        String(localized: "\(payee) Gets", comment: "Payment Details heading over the currency and amount the requester receives")
+    }
+
     /// The short state's lines when the balances can't cover the payment without adding Dollars:
-    /// "You’re $4.00 short", "Add $5.00 and Pay $10.00", and the Apple Pay minimum.
+    /// "You’re $4.00 short", "Add $5.00 and Pay $10.00", and the footer for a top-up at the rail's
+    /// minimum.
     struct TopUp: Equatable, Sendable {
         /// What the button adds, in the request currency's micros.
         let micros: Int64
-        let shortBy: String
+        /// "You’re $4.00 short", as `CollectionFundingLine` gives it; nil when nothing is held.
+        let shortBy: String?
         let button: String
-        let footnote: String
+        /// "Apple Pay adds $5.00, the least it can add. The other $1.00 stays in your Dollars.", only
+        /// when the top-up is the rail's minimum.
+        let footnote: String?
     }
 
     /// "plus ~$0.02 of conversion fees" or "no conversion fees", from the plan after any top-up
@@ -57,7 +65,7 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
     /// The paying currency's id.
     let payingCurrency: String
 
-    /// "You’ll Pay": the paying currency and the amount.
+    /// "Sam Gets": the paying currency and the amount.
     let pay: Line
 
     /// "You’ll Use": a line per leg, in the order the display gives.
@@ -83,9 +91,23 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
         return entries
     }
 
-    init(plan: CollectionFundingPlan, display: CollectionFundingDisplay, currency: CurrencyCode) {
+    /// - Parameters:
+    ///   - shortBy: the short line `CollectionFundingLine` gives for `plan`.
+    ///   - minimumTopUpMicros: the rail's minimum the plan was made with.
+    init(
+        plan: CollectionFundingPlan,
+        display: CollectionFundingDisplay,
+        currency: CurrencyCode,
+        shortBy: String?,
+        minimumTopUpMicros: Int64
+    ) {
         feeLine = display.modalFee
-        let topUp = plan.payableWithoutTopUp ? nil : Self.topUp(plan: plan, currency: currency)
+        let topUp = plan.payableWithoutTopUp ? nil : Self.topUp(
+            plan: plan,
+            currency: currency,
+            shortBy: shortBy,
+            minimumTopUpMicros: minimumTopUpMicros
+        )
         self.topUp = topUp
         requestTopUp = topUp.flatMap { Self.requestTopUp(plan: plan, topUp: $0, currency: currency) }
         payingCurrency = display.payCurrency
@@ -97,18 +119,39 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
     }
 
     /// The top-up strings in English, the short line as `CollectionFundingLine` gives it, built from
-    /// the plan's amounts so each sentence localizes whole. The shortfall rounds up to the minor unit.
-    private static func topUp(plan: CollectionFundingPlan, currency: CurrencyCode) -> TopUp {
-        let unit = Int64(pow(10.0, Double(6 - currency.maximumFractionDigits)))
-        let shortfall = (plan.shortfallMicros + unit - 1) / unit * unit
-        let short = CollectionFundingDisplay.amountText(micros: shortfall, currency: currency)
+    /// the plan's amounts so each sentence localizes whole.
+    private static func topUp(
+        plan: CollectionFundingPlan,
+        currency: CurrencyCode,
+        shortBy: String?,
+        minimumTopUpMicros: Int64
+    ) -> TopUp {
         let added = CollectionFundingDisplay.amountText(micros: plan.topUpMicros, currency: currency)
         let paid = CollectionFundingDisplay.amountText(micros: plan.amountMicros, currency: currency)
         return TopUp(
             micros: plan.topUpMicros,
-            shortBy: String(localized: "You’re \(short) short", comment: "Pay sheet: how much the viewer's balances fall short of a payment"),
+            shortBy: shortBy,
             button: String(localized: "Add \(added) and Pay \(paid)", comment: "Pay sheet button: add money with Apple Pay, then pay the request"),
-            footnote: String(localized: "The minimum you can add with Apple Pay is $5.", comment: "Pay sheet footnote under the add-and-pay button")
+            footnote: minimumFooter(plan: plan, currency: currency, minimumTopUpMicros: minimumTopUpMicros)
+        )
+    }
+
+    /// "Apple Pay adds $5.00, the least it can add. The other $2.10 stays in your Dollars." for a
+    /// top-up at the rail's minimum; the second sentence drops when the payment uses all of it.
+    /// `nil` for any other top-up.
+    static func minimumFooter(plan: CollectionFundingPlan, currency: CurrencyCode, minimumTopUpMicros: Int64) -> String? {
+        guard plan.topUpMicros > 0, plan.topUpMicros == minimumTopUpMicros else { return nil }
+        let rail = CollectionFundingLine.railName
+        let added = CollectionFundingDisplay.amountText(micros: plan.topUpMicros, currency: currency)
+        let used = plan.legs.reduce(Int64(0)) { $0 + ($1.dollarsSplit?.fromTopUpMicros ?? 0) }
+        let left = plan.topUpMicros - used
+        guard left > 0 else {
+            return String(localized: "\(rail) adds \(added), the least it can add.", comment: "Payment Details footer: the pay rail adds its minimum, all of which the payment uses")
+        }
+        let other = CollectionFundingDisplay.amountText(micros: left, currency: currency)
+        return String(
+            localized: "\(rail) adds \(added), the least it can add. The other \(other) stays in your \(CollectionFundingDisplay.dollarsName).",
+            comment: "Payment Details footer: the pay rail adds its minimum, and what the payment doesn't use stays in the Dollars balance"
         )
     }
 
@@ -245,9 +288,13 @@ struct CollectionPaymentInfoLine: View {
 struct CollectionPaymentDetailsView: View {
 
     let content: CollectionPaymentSheetContent
+    /// The requester's first name, for the "Sam Gets" heading.
+    let payee: String
     /// The icon for a currency id, when the wallet has one.
     let imageURL: (String) -> URL?
-    let onBack: () -> Void
+    /// What the back button does; `nil` draws no title row, as in the Pay tray, whose header has
+    /// the title and the back button.
+    let onBack: (() -> Void)?
 
     @State private var linesHeight: CGFloat = 0
 
@@ -270,21 +317,23 @@ struct CollectionPaymentDetailsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Self.sectionSpacing) {
-            HStack(spacing: 12) {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.textMain)
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(Color.fillControl))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back")
+            if let onBack {
+                HStack(spacing: 12) {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(Color.textMain)
+                            .frame(width: 44, height: 44)
+                            .background(Circle().fill(Color.fillControl))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
 
-                Text(CollectionPaymentSheetContent.title)
-                    .font(.appTextXL)
-                    .foregroundStyle(Color.textMain)
+                    Text(CollectionPaymentSheetContent.title)
+                        .font(.appTextXL)
+                        .foregroundStyle(Color.textMain)
+                }
             }
 
             // Short lists (5.3, 6.5) fit; a long one (9.3) grows the sheet to the cap and scrolls.
@@ -310,7 +359,7 @@ struct CollectionPaymentDetailsView: View {
 
     private var lines: some View {
         VStack(alignment: .leading, spacing: Self.sectionSpacing) {
-            section(CollectionPaymentSheetContent.payHeading, lines: [content.pay])
+            section(CollectionPaymentSheetContent.payHeading(payee: payee), lines: [content.pay])
             VStack(alignment: .leading, spacing: Self.rowSpacing) {
                 section(CollectionPaymentSheetContent.useHeading, lines: content.use)
 

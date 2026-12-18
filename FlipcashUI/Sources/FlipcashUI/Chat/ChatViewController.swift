@@ -949,7 +949,7 @@ public final class ChatViewController: UICollectionViewController {
             cell.onReactionBoost = { [weak self] in self?.onReactionBoost?(message.messageID) }
         case let cell as ChatPaymentRequestCell:
             cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData)
-            // Until the Pay tray is wired, Pay opens the request's details, whose Pay button works.
+            // Pay opens the Pay tray; a host that doesn't handle it opens the request's details.
             cell.onPay = { [weak self] id in (self?.onPaymentRequestPay ?? self?.onPaymentRequestTap)?(id) }
             cell.onRetry = { [weak self] id in self?.onRetry?(id) }
             cell.onReactionTap = { [weak self] emoji in self?.onReactionTap?(message.messageID, emoji) }

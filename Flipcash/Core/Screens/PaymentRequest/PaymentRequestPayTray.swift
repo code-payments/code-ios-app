@@ -5,6 +5,7 @@
 //  Copyright © 2026 Code Inc. All rights reserved.
 //
 
+import Foundation
 import FlipcashCore
 
 /// A page of the one Pay tray, for a group collection or a tip-DM request. Every next step is a page
@@ -74,12 +75,16 @@ struct PaymentRequestPayCurrencyRow: Hashable, Identifiable {
     let name: String
     /// The balance held, as "$82.10".
     let balance: String
-    /// What paying in this currency costs: "no fee", "~$0.51 fee" or "Apple Pay adds $7.90".
-    let cost: String
+    /// What paying in this currency costs: "no fee", "~$0.51 fee" or "Apple Pay adds $7.90"; `nil`
+    /// when no plan can be made in it, and the row then shows the balance alone.
+    let cost: String?
     let isSelected: Bool
 
     /// The row's second line: "$82.10 · no fee".
-    var detail: String { "\(balance) · \(cost)" }
+    var detail: String {
+        guard let cost else { return balance }
+        return "\(balance) · \(cost)"
+    }
 }
 
 /// What the Pay page draws.
@@ -98,4 +103,213 @@ struct PaymentRequestPayTrayContent: Hashable {
     /// The currency menu's rows; empty when the pill is hidden.
     let currencies: [PaymentRequestPayCurrencyRow]
     let slot: PaymentRequestPayTraySlot
+
+    /// The Pay page for a payment to `payee` of `amount`.
+    ///
+    /// - Parameters:
+    ///   - payee: the requester's first name, as "Sam".
+    ///   - amount: the request's amount, two decimals.
+    ///   - title: the request's title as typed; `nil` or empty for a DM or an untitled request.
+    ///   - funding: the funding plan and the inputs it was made from, for a group collection; `nil`
+    ///     while it loads, and for a payment the planner doesn't fund.
+    ///   - offersRail: whether the platform pay rail can add money here.
+    ///   - isOverLimit: whether the payment is over today's send limit before any swipe.
+    static func make(
+        payee: String,
+        amount: String,
+        title: String?,
+        funding: PaymentRequestPayFunding?,
+        offersRail: Bool,
+        isOverLimit: Bool
+    ) -> PaymentRequestPayTrayContent {
+        let titleNote: PaymentRequestPayTrayNote? = title.flatMap { $0.isEmpty ? nil : .title($0) }
+        let pill = funding.flatMap { $0.showsPill ? $0.name($0.plan.payingCurrency) : nil }
+        let currencies = pill == nil ? [] : (funding?.currencyRows ?? [])
+
+        func content(note: PaymentRequestPayTrayNote?, line: CollectionFundingLine?, slot: PaymentRequestPayTraySlot) -> Self {
+            Self(
+                title: payTitle(payee: payee),
+                amount: amount,
+                note: note,
+                pill: pill,
+                funding: line,
+                currencies: currencies,
+                slot: slot
+            )
+        }
+
+        if isOverLimit {
+            return content(note: .overLimit, line: nil, slot: .payAnotherWay)
+        }
+        guard let funding else {
+            return content(note: titleNote, line: nil, slot: .swipeToPay)
+        }
+        let line = funding.line
+        if funding.plan.topUpMicros > 0, !offersRail {
+            return content(note: line.shortBy.map(PaymentRequestPayTrayNote.short) ?? titleNote, line: nil, slot: .addMoney)
+        }
+        return content(note: titleNote, line: line.lines.isEmpty ? nil : line, slot: .init(line.slot))
+    }
+
+    /// "Pay Sam".
+    static func payTitle(payee: String) -> String {
+        String(localized: "Pay \(payee)")
+    }
+
+    /// The note's text: "For Dinner", "You’re $7.90 short" or "Over today’s limit".
+    static func noteText(_ note: PaymentRequestPayTrayNote) -> String {
+        switch note {
+        case .title(let title): String(localized: "For \(title)")
+        case .short(let short): short
+        case .overLimit:        String(localized: "Over today’s limit")
+        }
+    }
+}
+
+// MARK: - Funding -
+
+/// A collection's funding plan with the exact inputs it was made from: the balances (none left
+/// out), the rail's minimum and each currency's name. The funding line and the currency menu read
+/// these, so "Uses all your", ", the minimum" and the names agree with the plan.
+struct PaymentRequestPayFunding: Equatable {
+    let plan: CollectionFundingPlan
+    let balances: [CollectionFundingBalance]
+    let minimumTopUpMicros: Int64
+    let currency: CurrencyCode
+    /// The id of the Dollars currency.
+    let dollars: String
+    let names: [String: String]
+
+    /// The funding line under the amount.
+    var line: CollectionFundingLine {
+        CollectionFundingLine(
+            plan: plan,
+            balances: balances,
+            minimumTopUpMicros: minimumTopUpMicros,
+            currency: currency,
+            dollars: dollars,
+            names: names
+        )
+    }
+
+    /// The name of the currency `id`, as the funding line calls it.
+    func name(_ id: String) -> String {
+        names[id] ?? (id == dollars ? CollectionFundingDisplay.dollarsName : id)
+    }
+
+    /// Whether the pill shows: the viewer holds a currency other than Dollars, or pays in one.
+    var showsPill: Bool {
+        plan.payingCurrency != dollars || balances.contains { $0.id != dollars && $0.fiatMicros > 0 }
+    }
+
+    /// The currency menu's rows: Dollars, then each balance held, then the paying currency if it's
+    /// none of those, in the balances' order. A currency no plan can be made in has no cost, and
+    /// the other rows keep theirs.
+    var currencyRows: [PaymentRequestPayCurrencyRow] {
+        var ids = [dollars]
+        for balance in balances where balance.fiatMicros > 0 && !ids.contains(balance.id) {
+            ids.append(balance.id)
+        }
+        if !ids.contains(plan.payingCurrency) { ids.append(plan.payingCurrency) }
+        let held = Dictionary(balances.map { ($0.id, $0.fiatMicros) }, uniquingKeysWith: { first, _ in first })
+        return ids.map { id in
+            PaymentRequestPayCurrencyRow(
+                id: id,
+                name: name(id),
+                balance: CollectionFundingDisplay.amountText(micros: held[id, default: 0], currency: currency),
+                cost: cost(id),
+                isSelected: id == plan.payingCurrency
+            )
+        }
+    }
+
+    /// What paying in `id` costs, or `nil` when no plan can be made in it.
+    private func cost(_ id: String) -> String? {
+        let costs = try? CollectionFundingLine.menuCosts(
+            for: [id],
+            amountMicros: plan.amountMicros,
+            minimumTopUpMicros: minimumTopUpMicros,
+            dollars: dollars,
+            balances: balances,
+            currency: currency
+        )
+        return costs?[id]
+    }
+}
+
+// MARK: - Spoken Money -
+
+/// VoiceOver's words for the Pay tray's amounts. Only an exact-cent US dollar amount has a spoken
+/// form, as "7 dollars 90 cents"; any other amount keeps the text the screen shows.
+enum PaymentRequestPaySpoken {
+
+    /// "90 dollars", "7 dollars 90 cents", "51 cents" or "1 dollar 1 cent"; `nil` unless `micros`
+    /// is a whole number of US cents.
+    static func money(micros: Int64, currency: CurrencyCode) -> String? {
+        guard currency == .usd, micros >= 0, micros % 10_000 == 0 else { return nil }
+        let cents = micros / 10_000
+        let dollars = cents / 100
+        let rest = cents % 100
+        let dollarWords = dollars == 1 ? "1 dollar" : "\(dollars) dollars"
+        let centWords = rest == 1 ? "1 cent" : "\(rest) cents"
+        switch (dollars, rest) {
+        case (0, 0):  return "0 dollars"
+        case (0, _):  return centWords
+        case (_, 0):  return dollarWords
+        default:      return "\(dollarWords) \(centWords)"
+        }
+    }
+
+    /// "You're 7 dollars 90 cents short.", for the plan's shortfall rounded up to the cent; `nil`
+    /// when nothing is short, nothing is held, or the request isn't in US dollars.
+    static func short(_ funding: PaymentRequestPayFunding) -> String? {
+        guard funding.line.shortBy != nil, funding.currency == .usd else { return nil }
+        let cents = (funding.plan.shortfallMicros + 9_999) / 10_000
+        guard let words = money(micros: cents * 10_000, currency: .usd) else { return nil }
+        return "You're \(words) short."
+    }
+
+    /// The pay button's hint: "Adds 7 dollars 90 cents, then pays Sam 90 dollars."
+    static func payButtonHint(_ funding: PaymentRequestPayFunding, payee: String) -> String? {
+        guard let adds = money(micros: funding.plan.topUpMicros, currency: funding.currency),
+              let pays = money(micros: funding.plan.amountMicros, currency: funding.currency) else { return nil }
+        return "Adds \(adds), then pays \(payee) \(pays)."
+    }
+
+    /// The swipe's label: "Pay Sam 90 dollars in Dollars, plus about 51 cents in fees." The fee
+    /// clause is said only when the fee is a whole number of cents.
+    static func swipe(_ funding: PaymentRequestPayFunding, payee: String) -> String? {
+        guard let pays = money(micros: funding.plan.amountMicros, currency: funding.currency) else { return nil }
+        let base = "Pay \(payee) \(pays) in \(funding.name(funding.plan.payingCurrency))"
+        let fee = funding.plan.totalFeeMicros
+        guard fee > 0, let feeWords = money(micros: fee, currency: funding.currency) else { return "\(base)." }
+        return "\(base), plus about \(feeWords) in fees."
+    }
+}
+
+// MARK: - Phase -
+
+extension PaymentRequestPayTrayPage {
+
+    /// The page the payment's state puts on top of the tray's own path, or `nil` to show the path's
+    /// page. Paid wins over a running payment, which wins over a top-up still on its way, which
+    /// wins over a payment that failed after its top-up landed.
+    ///
+    /// - Parameters:
+    ///   - isPaid: the payment was paid while the tray was open.
+    ///   - isRunning: a swipe's payment, or "Paying Sam" after a top-up, is running.
+    ///   - topUpStillOnItsWay: the added amount, as "$5.00", when it hasn't arrived.
+    ///   - topUpSafe: the added amount, when it arrived but the payment after it failed.
+    static func phase(
+        isPaid: Bool,
+        isRunning: Bool,
+        topUpStillOnItsWay: String?,
+        topUpSafe: String?
+    ) -> PaymentRequestPayTrayPage? {
+        if isPaid { return .paid }
+        if isRunning { return .finishing }
+        if let topUpStillOnItsWay { return .topUpPending(topUp: topUpStillOnItsWay) }
+        if let topUpSafe { return .retry(topUp: topUpSafe, currencyName: CollectionFundingDisplay.dollarsName) }
+        return nil
+    }
 }
