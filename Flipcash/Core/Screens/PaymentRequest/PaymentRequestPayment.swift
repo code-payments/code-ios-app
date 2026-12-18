@@ -124,11 +124,12 @@ final class PaymentRequestPayment {
     private(set) var topUpStillOnItsWay: String?
     /// The added amount, as "$5.00", when its Dollars landed but the payment after them failed and
     /// the tray reads "Your $5.00 is safe in your Dollars"; nil otherwise. Set only when the Dollars
-    /// are known to be unspent: nothing converted them and the payment was never sent or refused.
+    /// are known to be unspent: nothing converted them and the server refused the payment from them.
+    /// A payment that stopped before it was sent (no rate, short funds) keeps its own dialog (R25).
     private(set) var topUpSafe: String?
 
-    /// Whether the last ``submitFundedCollection(afterTopUp:)`` failed in a way that left the Dollars
-    /// where they were, so ``topUpSafe`` may say so.
+    /// Whether the last ``submitFundedCollection(afterTopUp:)`` paid from the Dollars and the server
+    /// refused it, so the Dollars are where they were and ``topUpSafe`` may say so.
     @ObservationIgnored private var failureLeftDollarsUnspent = false
     /// How the last payment submission ended.
     @ObservationIgnored private var lastSubmission: Submission = .notSent
@@ -1123,8 +1124,8 @@ final class PaymentRequestPayment {
     /// landed; a plan still short then asks again rather than ordering more.
     private func submitFundedCollection(afterTopUp: Bool = false) async -> Outcome {
         if !afterTopUp { await clearLandedTopUp() }
-        // Until funding starts nothing has converted or been sent, so a failure leaves the Dollars.
-        failureLeftDollarsUnspent = true
+        // Only a refused payment from the Dollars sets this; every earlier stop shows its dialog.
+        failureLeftDollarsUnspent = false
         guard let request, let payable, let creator = request.creator,
               let intentID, let intentKey = try? PublicKey(intentID),
               let chatID = request.chatID,
@@ -1141,8 +1142,6 @@ final class PaymentRequestPayment {
             return .failed
         }
 
-        // A swap may move the Dollars from here on, so a failure claims nothing about where they are.
-        failureLeftDollarsUnspent = false
         let funding = await fundingExecutor.fund(requestID, currency: fiat.currency, plan: { self.fundingPlan(excluding: $0) })
         if let excluded = fundingExecutor.lastExclusion { rememberExclusion(excluded) }
         logger.info("Collection funding finished", metadata: [
@@ -1183,9 +1182,10 @@ final class PaymentRequestPayment {
         }
         selectedBalance = paying
         let outcome = await pay(fiat, as: payable, to: creator, in: chatID, intentKey: intentKey, from: paying, mayFund: false)
-        // Paying from Dollars converts nothing out of them, so they're still there when the payment
-        // was never sent or the server refused it. A payment whose answer never came may have landed.
-        failureLeftDollarsUnspent = paying.stored.mint == .usdf && lastSubmission != .unknown
+        // Paying from Dollars converts nothing out of them, so they're still there when the server
+        // refused the payment. One never sent failed locally and keeps its dialog (a missing rate is
+        // "Rate Unavailable", R25); one whose answer never came may have landed.
+        failureLeftDollarsUnspent = paying.stored.mint == .usdf && lastSubmission == .refused
         if outcome == .success {
             fundingStore.recordPaid(currency: paying.stored.mint.base58)
             fundingStore.clearSwapIDs(for: requestID)
@@ -1403,10 +1403,13 @@ final class PaymentRequestPayment {
     }
 
     /// Whether `error` is the server answering a submission with a refusal, so the payment didn't
-    /// land. A transport or stream error says nothing either way.
+    /// land. A transport or stream error says nothing either way, and neither does a duplicate
+    /// intent: the payment under that id may have landed.
     private static func isRefusal(_ error: any Error) -> Bool {
         switch error as? ErrorSubmitIntent {
-        case .denied?, .invalidIntent?, .signatureError?, .staleState?:
+        case .staleState(let reasons, _)?:
+            return !reasons.contains { $0.lowercased().contains("intent already exists") }
+        case .denied?, .invalidIntent?, .signatureError?:
             return true
         case .unknown?, .deviceTokenUnavailable?, .grpcStatus?, .grpcError?, nil:
             return false

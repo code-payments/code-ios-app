@@ -385,6 +385,8 @@ final class FakeRequestPayer: RequestedPaying, RecipientResolving {
     /// When set, a payment doesn't answer until ``answerHeldPayments()``, and ignores cancellation
     /// meanwhile, as a submission the server never answers does.
     var holdsPayments = false
+    /// Thrown by ``resolveUserID(_:)``, so the payment stops before anything is sent.
+    var resolveFailure: (any Error)?
     private var held: [CheckedContinuation<Void, Never>] = []
 
     func payRequestShare(
@@ -415,7 +417,8 @@ final class FakeRequestPayer: RequestedPaying, RecipientResolving {
     }
 
     func resolveUserID(_ userID: UserID) async throws -> PublicKey {
-        .mock
+        if let resolveFailure { throw resolveFailure }
+        return .mock
     }
 }
 
