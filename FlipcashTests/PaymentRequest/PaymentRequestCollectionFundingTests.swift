@@ -2060,7 +2060,7 @@ struct PaymentRequestCollectionFundingTests {
 
     // MARK: - What the tray claims after a top-up's payment fails
 
-    @Test("A payment from the landed Dollars the server refuses has the tray say they're safe")
+    @Test("R21: a payment from the landed Dollars the server refuses has the tray say they're safe, with no dialog over it")
     func refusedPaymentAfterTopUpSaysDollarsSafe() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
         f.topUpper.delivered = 5
@@ -2071,6 +2071,20 @@ struct PaymentRequestCollectionFundingTests {
         #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
 
         #expect(f.payment.topUpSafe == "$5.00")
+        #expect(f.container.session.dialogItem == nil)
+    }
+
+    @Test("Outside the tray, a refused payment from the landed Dollars keeps its dialog")
+    func refusedPaymentAfterTopUpOutsideTrayKeepsDialog() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem != nil)
     }
 
     @Test("A payment from the landed Dollars whose answer was lost claims nothing about them")

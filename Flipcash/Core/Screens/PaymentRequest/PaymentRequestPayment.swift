@@ -1033,13 +1033,19 @@ final class PaymentRequestPayment {
             if let asked = pickedCurrency?.base58, let plan = fundingPlan, plan.payingCurrency != asked {
                 return .short
             }
+            let dialogBefore = session.dialogItem?.id
             let outcome = await submitFundedCollection(afterTopUp: true)
             // Set before "Finishing Payment" ends, so the sheet never draws the swipe in between.
             if outcome == .success { hasPaidFromTopUp = true }
             // The Dollars stay in the balance, and the tray's swipe pays from them with no new order.
             // When a conversion may have moved them or the payment may have landed, the tray keeps
             // the Pay page under the failure's own dialog instead of claiming where they are.
-            if outcome == .failed, isInTray, failureLeftDollarsUnspent { topUpSafe = Self.topUpText(pending) }
+            if outcome == .failed, isInTray, failureLeftDollarsUnspent {
+                topUpSafe = Self.topUpText(pending)
+                // The retry page takes the place of the failure's dialog (R21). Nothing awaits
+                // between the dialog being set and here, so it never draws.
+                if session.dialogItem?.id != dialogBefore { session.dialogItem = nil }
+            }
             return outcome
         }
     }
