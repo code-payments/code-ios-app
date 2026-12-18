@@ -32,14 +32,13 @@ struct ChatMediaInFlightTests {
         let server = try LoopbackPhotoServer(holding: true)
         let port = try await server.start()
         defer { server.stop() }
-        let row = Self.row()
+        let (row, blobID) = Self.row()
         let cell = ChatMediaCell(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
 
         cell.configure(with: row, maxWidth: 240, localImage: nil, remote: ChatMediaLocation(url: Self.url(port, signature: "1"), caches: caches))
         await server.waitForRequests(1)
         cell.configure(with: row, maxWidth: 240, localImage: nil, remote: ChatMediaLocation(url: Self.url(port, signature: "2"), caches: caches))
-        server.release()
-        try await Self.untilLoaded(cell)
+        await Self.untilDownloadEnds(blobID, caches: caches, releasing: server)
 
         #expect(server.requestCount == 1)
         #expect(cell.imageView.image != nil)
@@ -50,41 +49,47 @@ struct ChatMediaInFlightTests {
         let server = try LoopbackPhotoServer(holding: true)
         let port = try await server.start()
         defer { server.stop() }
-        let row = Self.row()
+        let (row, blobID) = Self.row()
         let cell = ChatMediaCell(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
 
         cell.configure(with: row, maxWidth: 240, localImage: nil, remote: ChatMediaLocation(url: Self.url(port, signature: "1"), caches: caches))
         await server.waitForRequests(1)
         cell.configure(with: row, maxWidth: 240, localImage: nil, remote: nil)
-        server.release()
-        try await Self.untilLoaded(cell)
+        await Self.untilDownloadEnds(blobID, caches: caches, releasing: server)
 
         #expect(server.requestCount == 1)
         #expect(cell.imageView.image != nil)
     }
 
     /// A row of its own photo, so no cached copy from another test answers the load.
-    private static func row() -> ChatMessage {
+    private static func row() -> (message: ChatMessage, blobID: BlobID) {
+        let blobID = BlobID(data: Data(UUID().uuidString.utf8))
         let media = ChatMediaContent(
-            blobID: BlobID(data: Data(UUID().uuidString.utf8)),
+            blobID: blobID,
             width: 1,
             height: 1,
             blurhash: nil,
             caption: nil,
             isRedacted: false
         )
-        return ChatMessage(id: "1", content: .media(media), sender: .other, canReact: true)
+        return (ChatMessage(id: "1", content: .media(media), sender: .other, canReact: true), blobID)
     }
 
     private static func url(_ port: UInt16, signature: String) -> URL {
         URL(string: "http://127.0.0.1:\(port)/photo.png?Signature=\(signature)")!
     }
 
-    /// Kingfisher clears the view's task once its load finishes or is cancelled, so this returns
-    /// either way; the suite's time limit only catches a load that never ends.
-    private static func untilLoaded(_ cell: ChatMediaCell) async throws {
-        while cell.imageView.kf.taskIdentifier != nil {
-            try await Task.sleep(for: .milliseconds(10))
+    /// Releases the download and resumes once the cell's claim on `blobID` ends, landed or failed.
+    /// The cell releases the claim in its image load's completion, which runs after the image is
+    /// set, so the expectations after this see the outcome. The waiter registers before the release,
+    /// so the end cannot come first. With no claim held, the expectations report it.
+    private static func untilDownloadEnds(_ blobID: BlobID, caches: ChatMediaCaches, releasing server: LoopbackPhotoServer) async {
+        let key = ChatMediaImageSource.cacheKey(for: blobID)
+        await withCheckedContinuation { continuation in
+            if !caches.downloads.whenFinished(key, { continuation.resume() }) {
+                continuation.resume()
+            }
+            server.release()
         }
     }
 }
