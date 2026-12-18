@@ -430,7 +430,7 @@ struct ShareToChatsSheet: View {
         } action: {
             let items = shareItems()
             guard !items.isEmpty else { return }
-            if groupID != nil { Analytics.groupInviteShared(method: .share) }
+            if let groupID { Analytics.groupInviteShared(method: .share, chatID: groupID) }
             ShareSheet.present(activityItems: items) { _ in }
         }
         .disabled(!hasLink)
@@ -615,7 +615,7 @@ struct ShareToChatsSheet: View {
 
     private func copy() {
         guard let actionURL else { return }
-        if groupID != nil { Analytics.groupInviteShared(method: .theCopy) }
+        if let groupID { Analytics.groupInviteShared(method: .theCopy, chatID: groupID) }
         UIPasteboard.general.string = actionURL.absoluteString
         withAnimation(.easeInOut(duration: 0.15)) {
             didCopy = true

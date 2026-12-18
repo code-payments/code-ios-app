@@ -681,6 +681,7 @@ final class ConversationController {
 
     /// The chats marked unread on this device, wired by `SessionAuthenticator` like ``chatArchive``.
     @ObservationIgnored var chatMarkedUnread: (any ChatMarkedUnreadStore)?
+    @ObservationIgnored var lobbyRequests: LobbyRequests?
 
     @ObservationIgnored var chatDrafts: ChatDraftStore? {
         didSet { failedSends = chatDrafts.map(FailedSendDrafts.init(store:)) }
@@ -1817,6 +1818,12 @@ final class ConversationController {
     }
 
     private func applyGroupFeed(_ feed: FolderedFeed, requestedAt mark: UInt64) {
+        let priorMembership: [ConversationID: (wasMember: Bool, wasInLobby: Bool)] = Dictionary(
+            uniqueKeysWithValues: feed.conversations.map { conversation in
+                let existing = self.conversation(withID: conversation.id)
+                return (conversation.id, (existing.map(isMember(of:)) ?? false, existing?.inLobby == true))
+            }
+        )
         let groups: [Conversation]
         if feed.includesArchived {
             groups = feed.conversations + movingBetweenFolders(absentFrom: feed.conversations, since: mark) { $0.type == .group && store.isMember(of: $0) }
@@ -1837,6 +1844,15 @@ final class ConversationController {
             groups = feed.conversations
             mergeGroups(groups, requestedAt: mark, operation: "merge-group-inbox")
             reconcileHidden()
+        }
+        for group in feed.conversations where group.type == .group && store.isMember(of: group) {
+            let prior = priorMembership[group.id]
+            let wasMember = prior?.wasMember ?? false
+            guard !wasMember else { continue }
+            let hadPendingRequest = lobbyRequests?.consume(group.id) ?? false
+            if (prior?.wasInLobby == true) || hadPendingRequest {
+                emitApprovedGroupJoined(for: group)
+            }
         }
         resendUnsyncedReadPointers()
         // Same repair the DM feeds need: the store refuses a tombstone as a preview, so a chat whose
@@ -1940,11 +1956,15 @@ final class ConversationController {
 
     /// Joins a private group through an invite link. Throws ``ErrorJoinChat`` as the server
     /// answered; the group is seated only once the join is accepted.
-    func join(conversationID: ConversationID, invite: InviteJoinParameters) async throws {
-        seatJoined(try await membership.joinChat(owner: owner, conversationID: conversationID, invite: invite), in: conversationID)
+    @discardableResult
+    func join(conversationID: ConversationID, invite: InviteJoinParameters) async throws -> Conversation {
+        let conversation = try await membership.joinChat(owner: owner, conversationID: conversationID, invite: invite)
+        seatJoined(conversation, in: conversationID)
+        return conversation
     }
 
     private func seatJoined(_ conversation: Conversation, in conversationID: ConversationID) {
+        lobbyRequests?.consume(conversationID)
         store.apply(.metadataRefresh(conversation))
         store.setMembership(true, in: conversationID)
         persistConversation(conversation)
@@ -1983,9 +2003,16 @@ final class ConversationController {
             ])
             return nil
         }
+        let existing = self.conversation(withID: conversationID)
+        let wasMember = existing.map(isMember(of:)) ?? false
         let isAdmitted = conversation.members.contains { $0.userID == selfUserID }
-        if isAdmitted, self.conversation(withID: conversationID).map(isMember(of:)) != true {
+        if isAdmitted, !wasMember {
+            let hadPendingRequest = lobbyRequests?.consume(conversationID) ?? false
+            let wasInLobby = (existing?.inLobby == true) || hadPendingRequest
             seatCreatedGroup(conversation)
+            if wasInLobby {
+                emitApprovedGroupJoined(for: conversation)
+            }
         } else {
             hold(conversation)
         }
@@ -2063,6 +2090,10 @@ final class ConversationController {
             switch update.change {
             case .joined(let member, let chat):
                 guard member.userID == selfUserID else { continue }
+                let existing = self.conversation(withID: conversationID)
+                let wasMember = existing.map(isMember(of:)) ?? false
+                let hadPendingRequest = !wasMember && (lobbyRequests?.consume(conversationID) ?? false)
+                let wasInLobby = (existing?.inLobby == true) || hadPendingRequest
                 if var chat {
                     // `RosterUpdate.roster_summary` is authoritative for versioning; the summary
                     // embedded in the snapshot is never compared separately, so it is overwritten.
@@ -2072,6 +2103,12 @@ final class ConversationController {
                 }
                 store.setMembership(true, in: conversationID)
                 persistMembership(true, in: conversationID)
+                if wasInLobby, !wasMember {
+                    let resolved = self.conversation(withID: conversationID) ?? chat
+                    let memberCount = resolved?.rosterSummary.memberCount ?? update.rosterSummary.memberCount
+                    let admitter = resolved.flatMap { Self.admitterID(from: $0, selfUserID: selfUserID) }
+                    emitApprovedGroupJoined(conversationID: conversationID, memberCount: memberCount, approvedBy: admitter)
+                }
             case .left(let userID):
                 guard userID == selfUserID else { continue }
                 store.setMembership(false, in: conversationID)
@@ -2094,6 +2131,39 @@ final class ConversationController {
         persist(operation: "set-group-membership") {
             try database.setGroupMembership(isMember, for: conversationID)
         }
+    }
+
+    private func emitApprovedGroupJoined(for conversation: Conversation) {
+        emitApprovedGroupJoined(
+            conversationID: conversation.id,
+            memberCount: conversation.rosterSummary.memberCount,
+            approvedBy: Self.admitterID(from: conversation, selfUserID: selfUserID)
+        )
+    }
+
+    private func emitApprovedGroupJoined(conversationID: ConversationID, memberCount: UInt64, approvedBy: UserID?) {
+        let before = memberCount > 0 ? memberCount - 1 : 0
+        Analytics.groupJoined(
+            state: .success,
+            error: nil,
+            memberCount: before,
+            gated: false,
+            chatID: conversationID,
+            joinMethod: .approved,
+            source: nil,
+            inviterID: nil,
+            approvedBy: approvedBy
+        )
+    }
+
+    static func admitterID(from conversation: Conversation?, selfUserID: UserID) -> UserID? {
+        guard case .system(_, .userJoined(let userID, let admitter)) = conversation?.lastMessage?.content,
+              userID == selfUserID,
+              let admitter,
+              admitter != selfUserID else {
+            return nil
+        }
+        return admitter
     }
 
     // MARK: - Mute

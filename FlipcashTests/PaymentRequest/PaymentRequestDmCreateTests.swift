@@ -8,7 +8,7 @@ import Testing
 import FlipcashCore
 @testable import Flipcash
 
-@Suite("DM payment requests: where the sheet shows and what Send Request creates")
+@Suite("DM payment requests: where the sheet shows and what Send Request creates", .serialized)
 @MainActor
 struct PaymentRequestDmCreateTests {
 
@@ -250,5 +250,71 @@ struct PaymentRequestDmCreateTests {
     func payAnotherWayDraftsInTheDm() {
         #expect(PayAnotherWay.draftChat(for: dmRequest()) == .test(2))
         #expect(PayAnotherWay.draftChat(for: dmRequest(kind: .groupChat)) == nil)
+    }
+
+    // MARK: - Analytics -
+
+    @Test("DM payment request create fires Payment Request: Created with Payer Count 1, Chat DM and Request ID on success")
+    func dmCreateAnalytics() async throws {
+        let chat = ConversationID.test(2)
+        let requestID = PaymentRequestID(data: Data(repeating: 0x0F, count: 16))
+        let container = try SessionContainer.makeTest(holdings: [])
+        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1.0, currency: .usd)])
+
+        let store = PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
+            createCollection: { _, _, chatID, collection in
+                GroupPaymentRequest(
+                    id: requestID,
+                    creator: container.session.userID,
+                    createdAt: .now,
+                    status: .open,
+                    closedAt: nil,
+                    version: 1,
+                    kind: .dm,
+                    chatID: chatID,
+                    split: nil,
+                    collection: collection,
+                    payerSummary: .init(payerCount: 1, paidCount: 0, nativeAmountDue: 10, nativeAmountPaid: 0)
+                )
+            }
+        )
+        let model = PaymentRequestCreateViewModel(
+            ratesController: container.ratesController,
+            conversationController: container.conversationController,
+            requests: store,
+            conversationID: chat,
+            audience: .counterpart(firstName: "Alice")
+        )
+        model.enteredAmount = "10"
+
+        let success = await Analytics.recordingSendsAsync {
+            #expect(await model.sendCollection() == .sent)
+        }
+        let okEvent = try success.filter { $0.name == "Payment Request: Created" }.single
+        #expect(okEvent.name == "Payment Request: Created")
+        #expect(okEvent.properties["State"] as? String == "Success")
+        #expect(okEvent.properties["Payer Count"] as? Double == 1)
+        #expect(okEvent.properties["Request ID"] as? String == requestID.data.hexString())
+        #expect(okEvent.properties["Chat ID"] as? String == chat.data.hexString())
+        #expect(okEvent.properties["Chat"] as? String == "DM")
+
+        // Failure case omits Request ID.
+        let server = CreateServer()
+        server.failure = .denied
+        let failingModel = try createModel(server)
+        failingModel.enteredAmount = "10"
+        let failure = await Analytics.recordingSendsAsync {
+            _ = await failingModel.sendCollection()
+        }
+        let failEvent = try failure.single
+        #expect(failEvent.name == "Payment Request: Created")
+        #expect(failEvent.properties["State"] as? String == "Failure")
+        #expect(failEvent.properties["Payer Count"] as? Double == 1)
+        #expect(failEvent.properties["Request ID"] == nil)
+        #expect(failEvent.properties["Chat ID"] as? String == chat.data.hexString())
+        #expect(failEvent.properties["Chat"] as? String == "DM")
+        #expect(failEvent.properties["Error"] != nil)
     }
 }

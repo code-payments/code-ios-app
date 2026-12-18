@@ -83,17 +83,33 @@ final class LobbyRequests {
         do {
             let lobby = try await enterLobby(conversationID)
             set(lobby.enteredAt ?? .now, for: conversationID)
+            Analytics.groupJoinRequested(chatID: conversationID, error: nil)
             return .requested
         } catch ErrorEnterLobby.alreadyMember {
             set(nil, for: conversationID)
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.alreadyMember)
             return .alreadyMember
         } catch ErrorEnterLobby.lobbyFull {
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.lobbyFull)
             throw RequestError.lobbyFull
         } catch ErrorEnterLobby.tooManyLobbies {
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.tooManyLobbies)
             throw RequestError.tooManyLobbies
         } catch ErrorEnterLobby.banned {
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.banned)
             throw RequestError.banned
+        } catch {
+            Analytics.groupJoinRequested(chatID: conversationID, error: error)
+            throw error
         }
+    }
+
+    /// Consumes and clears a pending request for `conversationID`, returning true if one was present.
+    @discardableResult
+    func consume(_ conversationID: ConversationID) -> Bool {
+        guard requests[conversationID] != nil else { return false }
+        set(nil, for: conversationID)
+        return true
     }
 
     /// Withdraws the request to join `conversationID`.

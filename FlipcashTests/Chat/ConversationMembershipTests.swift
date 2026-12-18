@@ -12,7 +12,7 @@ import FlipcashStore
 /// Group membership as the controller derives it: from the group feed, from an explicit join or
 /// leave, and from a roster update naming the signed-in user.
 @MainActor
-@Suite("ConversationController group membership")
+@Suite("ConversationController group membership", .serialized)
 struct ConversationMembershipTests {
 
     private func makeController(
@@ -423,5 +423,153 @@ struct ConversationMembershipTests {
         let controller = makeController(MockConversations(), database: database)
 
         #expect(await controller.refreshRequestedGroup(.test(9)) == nil)
+    }
+
+    // MARK: - Approved join analytics
+
+    @Test("Approved lobby admission via refreshRequestedGroup fires Group: Joined once with Approved By")
+    func approvedJoinViaRefreshFiresOnce() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let host = UUID()
+        let mock = MockConversations()
+        let defaults = UserDefaults(suiteName: "approved-refresh-\(UUID())")!
+        let lobbyRequests = LobbyRequests(
+            defaults: defaults,
+            owner: KeyPair.generate()!.publicKey,
+            enterLobby: { id in
+                Lobby(conversation: Conversation(id: id, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: true, inLobby: true), enteredAt: .now)
+            },
+            leaveLobby: { _ in }
+        )
+        _ = try await lobbyRequests.request(.test(1))
+
+        var admitted = group(1, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 5)
+        admitted.isPrivate = true
+        admitted.lastMessage = ConversationMessage(
+            id: MessageID(value: 1),
+            senderID: nil,
+            content: .system(fallbackText: "Host added you", event: .userJoined(userID: me, admittedBy: host)),
+            date: .now,
+            unreadSeq: 1
+        )
+        mock.feed = [admitted]
+
+        let controller = makeController(mock, selfUserID: me, database: database)
+        controller.lobbyRequests = lobbyRequests
+
+        let first = await Analytics.recordingSendsAsync {
+            _ = await controller.refreshRequestedGroup(.test(1))
+        }
+        let event = try first.single
+        #expect(event.name == "Group: Joined")
+        #expect(event.properties["State"] as? String == "Success")
+        #expect(event.properties["Error"] == nil)
+        #expect(event.properties["Member Count"] as? Double == 4)
+        #expect(event.properties["Gated"] as? Bool == false)
+        #expect(event.properties["Chat ID"] as? String == ConversationID.test(1).data.hexString())
+        #expect(event.properties["Join Method"] as? String == "Approved")
+        #expect(event.properties["Source"] == nil)
+        #expect(event.properties["Inviter ID"] == nil)
+        #expect(event.properties["Approved By"] as? String == host.data.hexString())
+        #expect(lobbyRequests.requestedAt(.test(1)) == nil)
+
+        // A second refresh does not fire again.
+        let second = await Analytics.recordingSendsAsync {
+            _ = await controller.refreshRequestedGroup(.test(1))
+        }
+        #expect(second.isEmpty)
+    }
+
+    @Test("Approved lobby admission via roster stream fires Group: Joined once and omits self admitter")
+    func approvedJoinViaRosterStreamFiresOnce() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let host = UUID()
+        let mock = MockConversations()
+
+        var pending = group(2, memberCount: 3, version: 1)
+        pending.isPrivate = true
+        pending.inLobby = true
+        mock.feed = [pending]
+
+        let controller = makeController(mock, selfUserID: me, database: database)
+
+        var admitted = group(2, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 4, version: 2)
+        admitted.isPrivate = true
+        admitted.lastMessage = ConversationMessage(
+            id: MessageID(value: 2),
+            senderID: nil,
+            content: .system(fallbackText: "Host added you", event: .userJoined(userID: me, admittedBy: host)),
+            date: .now,
+            unreadSeq: 1
+        )
+
+        let sent = await Analytics.recordingSendsAsync {
+            controller.start()
+            do {
+                try await waitUntil { mock.streamOpened }
+                _ = await controller.refreshRequestedGroup(.test(2))
+                mock.emit(.rosterChanged(conversationID: .test(2), updates: [
+                    DecodedRosterUpdate(
+                        rosterSummary: ConversationRosterSummary(memberCount: 4, version: 2),
+                        change: .joined(member: ConversationMember(userID: me, displayName: "me"), chat: admitted)
+                    )
+                ]))
+                try await waitUntil { controller.joinedGroups.contains { $0.id == .test(2) } }
+                // A duplicate roster update does not fire Group: Joined a second time.
+                mock.emit(.rosterChanged(conversationID: .test(2), updates: [
+                    DecodedRosterUpdate(
+                        rosterSummary: ConversationRosterSummary(memberCount: 4, version: 3),
+                        change: .joined(member: ConversationMember(userID: me, displayName: "me"), chat: admitted)
+                    )
+                ]))
+                try await waitUntil { controller.conversation(withID: .test(2))?.rosterSummary.version == 3 }
+            } catch {
+                Issue.record(error)
+            }
+        }
+
+        let joinedEvents = sent.filter { $0.name == "Group: Joined" }
+        let event = try joinedEvents.single
+        #expect(event.properties["State"] as? String == "Success")
+        #expect(event.properties["Member Count"] as? Double == 3)
+        #expect(event.properties["Gated"] as? Bool == false)
+        #expect(event.properties["Chat ID"] as? String == ConversationID.test(2).data.hexString())
+        #expect(event.properties["Join Method"] as? String == "Approved")
+        #expect(event.properties["Approved By"] as? String == host.data.hexString())
+
+        // Self-admitter is ignored by helper.
+        var selfAdmitted = admitted
+        selfAdmitted.lastMessage = ConversationMessage(
+            id: MessageID(value: 3),
+            senderID: nil,
+            content: .system(fallbackText: "You joined", event: .userJoined(userID: me, admittedBy: me)),
+            date: .now,
+            unreadSeq: 3
+        )
+        #expect(ConversationController.admitterID(from: selfAdmitted, selfUserID: me) == nil)
+    }
+
+    @Test("Non-lobby roster join, community join, and seatCreatedGroup do not fire approved Group: Joined")
+    func nonLobbyJoinsDoNotFireApproved() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let mock = MockConversations()
+        mock.groupFeed = [group(3, memberCount: 2, version: 1)]
+        let controller = makeController(mock, selfUserID: me, database: database)
+
+        let sent = await Analytics.recordingSendsAsync {
+            do {
+                try await controller.join(conversationID: .test(3))
+            } catch {
+                Issue.record(error)
+            }
+            controller.seatCreatedGroup(group(4, memberCount: 1, version: 1))
+        }
+        #expect(sent.filter { $0.name == "Group: Joined" }.isEmpty)
     }
 }

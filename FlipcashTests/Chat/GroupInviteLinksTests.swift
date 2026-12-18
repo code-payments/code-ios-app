@@ -11,7 +11,7 @@ import FlipcashCore
 @testable import Flipcash
 
 @MainActor
-@Suite("A hosted group's invite links")
+@Suite("A hosted group's invite links", .serialized)
 struct GroupInviteLinksTests {
 
     private let group = ConversationID.test(1)
@@ -519,5 +519,44 @@ struct GroupInviteLinksTests {
         #expect(GroupReadyInvite.closesSheetAfterFailedLink(sharesPlainLink: false, opensManageInvites: false))
         #expect(!GroupReadyInvite.closesSheetAfterFailedLink(sharesPlainLink: true, opensManageInvites: false))
         #expect(!GroupReadyInvite.closesSheetAfterFailedLink(sharesPlainLink: false, opensManageInvites: true))
+    }
+
+    // MARK: - Analytics -
+
+    @Test("Creating an invite link carries Chat ID on success, RPC failure, and unusable invite")
+    func createInviteLinkAnalytics() async throws {
+        let server = Server()
+        server.createResults = [.success(.active), .failure(.tooManyInvites), .success(.revoked)]
+        let links = makeLinks(server)
+
+        let success = await Analytics.recordingSendsAsync {
+            do {
+                _ = try await links.create(expiry: .never, limit: .unlimited)
+            } catch {
+                Issue.record(error)
+            }
+        }
+        let okEvent = try success.single
+        #expect(okEvent.name == "Group: Invite Link Created")
+        #expect(okEvent.properties["State"] as? String == "Success")
+        #expect(okEvent.properties["Chat ID"] as? String == group.data.hexString())
+
+        let rpcFail = await Analytics.recordingSendsAsync {
+            _ = try? await links.create(expiry: .never, limit: .unlimited)
+        }
+        let failEvent = try rpcFail.single
+        #expect(failEvent.name == "Group: Invite Link Created")
+        #expect(failEvent.properties["State"] as? String == "Failure")
+        #expect(failEvent.properties["Error"] as? String == "TooManyInvites")
+        #expect(failEvent.properties["Chat ID"] as? String == group.data.hexString())
+
+        let unusable = await Analytics.recordingSendsAsync {
+            _ = try? await links.create(expiry: .never, limit: .unlimited)
+        }
+        let unusableEvent = try unusable.single
+        #expect(unusableEvent.name == "Group: Invite Link Created")
+        #expect(unusableEvent.properties["State"] as? String == "Failure")
+        #expect(unusableEvent.properties["Error"] as? String == "Network")
+        #expect(unusableEvent.properties["Chat ID"] as? String == group.data.hexString())
     }
 }

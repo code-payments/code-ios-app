@@ -256,12 +256,12 @@ private final class FakeBoostPayments: DirectSending, MultiSending, RecipientRes
         key(for: userID)
     }
 
-    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?) async throws {
+    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?, intentID: PublicKey?) async throws {
         if let failure { throw failure }
         singleSends.append((amount, destination))
     }
 
-    func sendMultiple(_ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)], verifiedState: VerifiedState, chat: ChatPaymentMetadata?) async throws {
+    func sendMultiple(_ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)], verifiedState: VerifiedState, chat: ChatPaymentMetadata?, intentID: PublicKey?) async throws {
         if let failure { throw failure }
         multiSends.append(payments)
     }

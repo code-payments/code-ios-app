@@ -200,10 +200,10 @@ final class NewPublicGroupModel {
                 rules: rules,
                 idempotencyKey: key
             )
-            Analytics.groupCreated(error: nil, rules: rules, hasPicture: blobID != nil)
+            Analytics.groupCreated(error: nil, rules: rules, hasPicture: blobID != nil, chatID: conversation.id, chat: .community)
             return conversation
         } catch {
-            Analytics.groupCreated(error: error, rules: rules, hasPicture: blobID != nil)
+            Analytics.groupCreated(error: error, rules: rules, hasPicture: blobID != nil, chatID: nil, chat: .community)
             throw error
         }
     }
@@ -233,9 +233,9 @@ final class NewPublicGroupModel {
                     pictureBlobID: blobID,
                     idempotencyKey: key
                 )
-                Analytics.groupCreated(error: nil, rules: nil, hasPicture: blobID != nil)
+                Analytics.groupCreated(error: nil, rules: nil, hasPicture: blobID != nil, chatID: conversation.id, chat: .privateGroup)
             } catch {
-                Analytics.groupCreated(error: error, rules: nil, hasPicture: blobID != nil)
+                Analytics.groupCreated(error: error, rules: nil, hasPicture: blobID != nil, chatID: nil, chat: .privateGroup)
                 throw error
             }
             pendingKeyConversation = conversation

@@ -267,7 +267,7 @@ final class GroupInviteLinks {
             // Only a transport failure is worth retrying with the same token; any answer from the
             // server is final for this secret.
             if error != .transportFailure { pendingSecret = nil }
-            Analytics.groupInviteLinkCreated(error: error)
+            Analytics.groupInviteLinkCreated(error: error, chatID: conversationID)
             throw error
         }
         pendingSecret = nil
@@ -276,14 +276,14 @@ final class GroupInviteLinks {
             logger.warning("CreateInvite returned an unusable invite", metadata: [
                 "status": "\(invite.status)",
             ])
-            Analytics.groupInviteLinkCreated(error: CreatedUnusable())
+            Analytics.groupInviteLinkCreated(error: CreatedUnusable(), chatID: conversationID)
             throw CreatedUnusable()
         }
 
         let entry = Entry(invite: invite, url: url)
         entries.removeAll { $0.id == entry.id }
         entries.insert(entry, at: 0)
-        Analytics.groupInviteLinkCreated(error: nil)
+        Analytics.groupInviteLinkCreated(error: nil, chatID: conversationID)
         return entry
     }
 

@@ -531,12 +531,20 @@ extension Analytics {
     }
 
     /// `StartChat` returned for a new group; `error` is nil on success.
-    static func groupCreated(error: Error?, rules: ConversationRules?, hasPicture: Bool) {
+    static func groupCreated(
+        error: Error?,
+        rules: ConversationRules?,
+        hasPicture: Bool,
+        chatID: ConversationID? = nil,
+        chat: ChatKind? = nil
+    ) {
         track(GroupEvents.shared.created(
             state: .from(error),
             error: error.map(chatResult),
             gateMint: rules.gateMint?.base58,
-            hasPicture: hasPicture
+            hasPicture: hasPicture,
+            chatId: chatID?.data.hexString(),
+            chat: chat
         ))
     }
 
@@ -551,8 +559,8 @@ extension Analytics {
     }
 
     /// The invite link left the app through the share sheet or the pasteboard.
-    static func groupInviteShared(method: GroupInviteMethod) {
-        track(GroupEvents.shared.inviteShared(method: method))
+    static func groupInviteShared(method: GroupInviteMethod, chatID: ConversationID? = nil) {
+        track(GroupEvents.shared.inviteShared(method: method, chatId: chatID?.data.hexString()))
     }
 
     /// The group card appeared.
@@ -581,13 +589,49 @@ extension Analytics {
 
     /// A join through a private Group invite came to `result`. A private Group has no token
     /// gate, so `Gated` is always false.
-    static func groupJoined(result: GroupInviteLanding.JoinResult, memberCount: UInt64) {
+    static func groupJoined(
+        result: GroupInviteLanding.JoinResult,
+        memberCount: UInt64,
+        chatID: ConversationID? = nil,
+        source: GroupInviteSource? = nil,
+        inviterID: UserID? = nil
+    ) {
         let error = result.analyticsError
         track(GroupEvents.shared.joined(
             state: error == nil ? .success : .failure,
             error: error,
             memberCount: Int32(clamping: memberCount),
-            gated: false
+            gated: false,
+            chatId: chatID?.data.hexString(),
+            joinMethod: .invite,
+            source: source,
+            inviterId: inviterID?.data.hexString(),
+            approvedBy: nil
+        ))
+    }
+
+    /// A join to a private Group — used for host-approved lobby admissions.
+    static func groupJoined(
+        state: EventState,
+        error: String?,
+        memberCount: UInt64,
+        gated: Bool,
+        chatID: ConversationID?,
+        joinMethod: JoinMethod?,
+        source: GroupInviteSource?,
+        inviterID: UserID?,
+        approvedBy: UserID?
+    ) {
+        track(GroupEvents.shared.joined(
+            state: state,
+            error: error,
+            memberCount: Int32(clamping: memberCount),
+            gated: gated,
+            chatId: chatID?.data.hexString(),
+            joinMethod: joinMethod,
+            source: source,
+            inviterId: inviterID?.data.hexString(),
+            approvedBy: approvedBy?.data.hexString()
         ))
     }
 
@@ -606,13 +650,26 @@ extension Analytics {
     }
 
     /// `CreateInvite` returned; `error` is nil on success.
-    static func groupInviteLinkCreated(error: Error?) {
-        track(GroupEvents.shared.inviteLinkCreated(state: .from(error), error: error.map(chatResult)))
+    static func groupInviteLinkCreated(error: Error?, chatID: ConversationID? = nil) {
+        track(GroupEvents.shared.inviteLinkCreated(
+            state: .from(error),
+            error: error.map(chatResult),
+            chatId: chatID?.data.hexString()
+        ))
     }
 
     /// `RevokeInvite` returned after the host confirmed; `error` is nil on success.
     static func groupInviteLinkRevoked(error: Error?) {
         track(GroupEvents.shared.inviteLinkRevoked(state: .from(error), error: error.map(chatResult)))
+    }
+
+    /// `EnterLobby` returned for a private group join request; `error` is nil on success.
+    static func groupJoinRequested(chatID: ConversationID, error: Error?) {
+        track(GroupEvents.shared.joinRequested(
+            state: .from(error),
+            error: error.map(chatResult),
+            chatId: chatID.data.hexString()
+        ))
     }
 
     /// `AdmitLobbyMember` returned; `error` is nil on success.
@@ -708,6 +765,16 @@ extension Analytics {
             switch error {
             case .denied:                                         "Denied"
             case .notFound:                                       "NotFound"
+            case .ok, .unknown, .transportFailure, .cancelled, .rejected: "Network"
+            }
+        case let error as ErrorEnterLobby:
+            switch error {
+            case .denied:                                         "Denied"
+            case .notFound:                                       "NotFound"
+            case .alreadyMember:                                  "AlreadyMember"
+            case .lobbyFull:                                      "LobbyFull"
+            case .tooManyLobbies:                                 "TooManyLobbies"
+            case .banned:                                         "Banned"
             case .ok, .unknown, .transportFailure, .cancelled, .rejected: "Network"
             }
         case let error as ErrorAdmitLobbyMember:
@@ -814,12 +881,18 @@ private extension Optional where Wrapped == ConversationType {
 
 extension Analytics {
     /// `JoinChat` returned for a join from a Community Chat's gate; `error` is nil on success.
-    static func communityChatJoined(error: Error?, memberCount: UInt64, gateMint: PublicKey?) {
+    static func communityChatJoined(
+        error: Error?,
+        memberCount: UInt64,
+        gateMint: PublicKey?,
+        chatID: ConversationID? = nil
+    ) {
         track(CommunityChatEvents.shared.joined(
             state: .from(error),
             error: error.map(chatResult),
             memberCount: Int32(clamping: memberCount),
-            gateMint: gateMint?.base58
+            gateMint: gateMint?.base58,
+            chatId: chatID?.data.hexString()
         ))
     }
 }
@@ -993,12 +1066,45 @@ extension Analytics {
 extension Analytics {
     /// `CreateRequest` returned, once per confirm. `amount` is the per-person amount and
     /// `payerCount` the people asked, the creator excluded. `error` is nil on success.
-    static func paymentRequestCreated(payerCount: Int, amount: FiatAmount, error: Error?) {
+    static func paymentRequestCreated(
+        payerCount: Int,
+        amount: FiatAmount,
+        error: Error?,
+        requestID: PaymentRequestID? = nil,
+        chatID: ConversationID? = nil,
+        chat: ChatKind? = nil
+    ) {
         track(
             PaymentRequestEvents.shared.created(
                 payerCount: Int32(clamping: payerCount),
                 state: .from(error),
                 amount: amount.analyticsAmount,
+                error: nil,
+                requestId: requestID?.data.hexString(),
+                chatId: chatID?.data.hexString(),
+                chat: chat
+            ),
+            error: error
+        )
+    }
+
+    /// A payer submitted a payment into a payment request, on success or failure.
+    static func paymentRequestPaid(
+        requestID: PaymentRequestID,
+        requesterID: UserID,
+        chatID: ConversationID,
+        chat: ChatKind,
+        exchangedFiat: ExchangedFiat,
+        error: Error?
+    ) {
+        track(
+            PaymentRequestEvents.shared.paid(
+                requestId: requestID.data.hexString(),
+                requesterId: requesterID.data.hexString(),
+                chatId: chatID.data.hexString(),
+                chat: chat,
+                state: .from(error),
+                amount: exchangedFiat.analyticsAmount,
                 error: nil
             ),
             error: error
@@ -1010,6 +1116,80 @@ extension Analytics {
         track(PaymentRequestEvents.shared.closed(state: .from(error), error: nil), error: error)
     }
 }
+
+// MARK: - Group Sends -
+
+extension Analytics {
+    /// A Group Send submitted to one or more members of a group, on success or failure.
+    static func groupSendSent(
+        recipientCount: Int,
+        groupSendID: PublicKey?,
+        chatID: ConversationID,
+        chat: ChatKind,
+        exchangedFiat: ExchangedFiat,
+        error: Error?
+    ) {
+        track(
+            GroupSendEvents.shared.sent(
+                recipientCount: Int32(clamping: recipientCount),
+                groupSendId: groupSendID?.data.hexString(),
+                chatId: chatID.data.hexString(),
+                chat: chat,
+                state: .from(error),
+                amount: exchangedFiat.analyticsAmount,
+                error: nil
+            ),
+            error: error
+        )
+    }
+
+    /// One row per person paid by a successful Group Send. Never sent on failure.
+    static func groupSendRecipientPaid(
+        recipientID: UserID,
+        groupSendID: PublicKey,
+        chatID: ConversationID,
+        exchangedFiat: ExchangedFiat
+    ) {
+        track(
+            GroupSendEvents.shared.recipientPaid(
+                recipientId: recipientID.data.hexString(),
+                groupSendId: groupSendID.data.hexString(),
+                chatId: chatID.data.hexString(),
+                amount: exchangedFiat.analyticsAmount
+            )
+        )
+    }
+}
+
+// MARK: - DM Sends -
+
+extension Analytics {
+    /// Someone sent money to the other person in a DM (or returned an opening payment with
+    /// `sendBack: true`), on success or failure.
+    static func dmSendSent(
+        recipientID: UserID,
+        chatID: ConversationID,
+        sendBack: Bool,
+        exchangedFiat: ExchangedFiat,
+        error: Error?,
+        alreadyReturned: Bool = false
+    ) {
+        track(
+            DMSendEvents.shared.sent(
+                recipientId: recipientID.data.hexString(),
+                chatId: chatID.data.hexString(),
+                sendBack: sendBack,
+                state: alreadyReturned ? .failure : .from(error),
+                amount: exchangedFiat.analyticsAmount,
+                error: alreadyReturned ? "Already Returned" : nil
+            ),
+            error: alreadyReturned ? nil : error
+        )
+    }
+}
+
+// Kotlin/Native enum entries are immutable singletons.
+extension GroupInviteSource: @retroactive @unchecked Sendable {}
 
 // MARK: - Token Transactions -
 

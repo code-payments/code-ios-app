@@ -478,10 +478,11 @@ struct DeepLinkAction {
         case .groupInvite(let secret):
             if let container = sessionAuthenticator.loggedInContainer {
                 Analytics.deeplinkRouted(kind: kind)
-                if let source = origin.groupInviteSource {
+                let source = origin.groupInviteSource
+                if let source {
                     Analytics.groupInviteFollowed(source: source)
                 }
-                container.appRouter.navigate(to: .groupInvite(secret))
+                container.appRouter.navigate(to: .groupInvite(secret, source: source))
             }
 
         case .chatSendCash(let conversationID):

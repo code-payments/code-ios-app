@@ -11,7 +11,7 @@ import FlipcashCore
 @testable import Flipcash
 
 @MainActor
-@Suite("Private group join requests")
+@Suite("Private group join requests", .serialized)
 struct LobbyRequestsTests {
 
     private let owner = KeyPair.generate()!.publicKey
@@ -138,6 +138,95 @@ struct LobbyRequestsTests {
         requests.reconcile(with: group(id, inLobby: true), now: now)
 
         #expect(requests.requestedAt(id) == now)
+    }
+
+    // MARK: - Analytics -
+
+    @Test("Requesting to join fires Group: Join Requested with Chat ID on success")
+    func requestAnalyticsSuccess() async throws {
+        let id = ConversationID.test(11)
+        let requests = makeRequests(defaults: makeDefaults(), enter: { [self] id in
+            Lobby(conversation: group(id, inLobby: true), enteredAt: .now)
+        })
+
+        let sent = await Analytics.recordingSendsAsync {
+            do {
+                _ = try await requests.request(id)
+            } catch {
+                Issue.record(error)
+            }
+        }
+
+        let event = try sent.single
+        #expect(event.name == "Group: Join Requested")
+        #expect(event.properties["State"] as? String == "Success")
+        #expect(event.properties["Error"] == nil)
+        #expect(event.properties["Chat ID"] as? String == id.data.hexString())
+    }
+
+    @Test("AlreadyMember reports Group: Join Requested failure with Error AlreadyMember")
+    func requestAnalyticsAlreadyMember() async throws {
+        let id = ConversationID.test(12)
+        let requests = makeRequests(defaults: makeDefaults(), enter: { _ in throw ErrorEnterLobby.alreadyMember })
+
+        let sent = await Analytics.recordingSendsAsync {
+            do {
+                let outcome = try await requests.request(id)
+                #expect(outcome == .alreadyMember)
+            } catch {
+                Issue.record(error)
+            }
+        }
+
+        let event = try sent.single
+        #expect(event.name == "Group: Join Requested")
+        #expect(event.properties["State"] as? String == "Failure")
+        #expect(event.properties["Error"] as? String == "AlreadyMember")
+        #expect(event.properties["Chat ID"] as? String == id.data.hexString())
+    }
+
+    @Test("Failed requests report Group: Join Requested with their proto result name", arguments: [
+        (ErrorEnterLobby.lobbyFull, "LobbyFull"),
+        (.tooManyLobbies, "TooManyLobbies"),
+        (.banned, "Banned"),
+        (.denied, "Denied"),
+        (.notFound, "NotFound"),
+        (.transportFailure, "Network"),
+    ])
+    func requestAnalyticsFailures(server: ErrorEnterLobby, expectedError: String) async throws {
+        let id = ConversationID.test(13)
+        let requests = makeRequests(defaults: makeDefaults(), enter: { _ in throw server })
+
+        let sent = await Analytics.recordingSendsAsync {
+            _ = try? await requests.request(id)
+        }
+
+        let event = try sent.single
+        #expect(event.name == "Group: Join Requested")
+        #expect(event.properties["State"] as? String == "Failure")
+        #expect(event.properties["Error"] as? String == expectedError)
+        #expect(event.properties["Chat ID"] as? String == id.data.hexString())
+    }
+
+    @Test("Cancelling a request fires no Group: Join Requested event")
+    func cancelEmitsNoAnalytics() async throws {
+        let id = ConversationID.test(14)
+        let requests = makeRequests(
+            defaults: makeDefaults(),
+            enter: { [self] id in Lobby(conversation: group(id, inLobby: true), enteredAt: .now) },
+            leave: { _ in }
+        )
+        _ = try await requests.request(id)
+
+        let sent = await Analytics.recordingSendsAsync {
+            do {
+                try await requests.cancel(id)
+            } catch {
+                Issue.record(error)
+            }
+        }
+
+        #expect(sent.isEmpty)
     }
 }
 
