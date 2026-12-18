@@ -3678,7 +3678,8 @@ final class ConversationController {
         caption: String?,
         followedBy followingText: (text: String, linkPreview: MessageLinkPreview)? = nil,
         to conversationID: ConversationID,
-        repliedTo: MessageID? = nil
+        repliedTo: MessageID? = nil,
+        requiresSeal: Bool = false
     ) async -> Bool {
         let assertion = BackgroundTimeAssertion(assertions: backgroundTasks)
         assertion.begin()
@@ -3692,7 +3693,7 @@ final class ConversationController {
         }
 
         let sends = ChatMediaSendPlan.mediaMessages(chips: chips, caption: caption, replyTo: repliedTo).map { message in
-            (message: message, clientMessageID: insertPendingMedia(message, into: conversationID))
+            (message: message, clientMessageID: insertPendingMedia(message, into: conversationID, requiresSeal: requiresSeal))
         }
         // Inserted with the photos so it sits after them, and delivered after them so it lands there.
         let textMessageID = followingText.map {
@@ -3756,7 +3757,7 @@ final class ConversationController {
         UUID(uuidString: messageID).flatMap { pendingMediaChips[$0]?.progress }
     }
 
-    private func insertPendingMedia(_ message: ChatMediaSendPlan.MediaMessage<ComposerChip>, into conversationID: ConversationID) -> UUID {
+    private func insertPendingMedia(_ message: ChatMediaSendPlan.MediaMessage<ComposerChip>, into conversationID: ConversationID, requiresSeal: Bool) -> UUID {
         let clientMessageID = UUID()
         let chip = message.chip
         let createdAt = Date.now
@@ -3768,7 +3769,7 @@ final class ConversationController {
         store.insertPending(pending, anchoredTo: anchor, into: conversationID)
         receiptSettle.hold(clientMessageID.uuidString)
         pendingMediaChips[clientMessageID] = chip
-        keepOnDisk(chip, clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: message.caption, repliedTo: message.replyTo)
+        keepOnDisk(chip, clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: message.caption, repliedTo: message.replyTo, requiresSeal: requiresSeal)
         return clientMessageID
     }
 
@@ -3809,14 +3810,31 @@ final class ConversationController {
         conversationID: ConversationID,
         createdAt: Date,
         caption: String?,
-        repliedTo: MessageID?
+        repliedTo: MessageID?,
+        requiresSeal: Bool
     ) {
         guard let pendingMedia else { return }
-        pendingMedia.add(.init(clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: caption, replyTo: repliedTo))
+        pendingMedia.add(.init(clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: caption, replyTo: repliedTo, requiresSeal: requiresSeal ? true : nil))
         chip.persist(
             onEncoded: { [weak pendingMedia] data in pendingMedia?.writeImage(data, for: clientMessageID) },
             onStored: { [weak pendingMedia] photo in pendingMedia?.setStored(photo, for: clientMessageID) }
         )
+    }
+
+    /// The uploader a restored send goes through: the chat's own, and for an entry that requires a
+    /// seal, one whose seal throws instead of coming back empty, so the photo never uploads plain.
+    private static func restoredUploader(
+        for entry: PendingMediaStore.Entry,
+        from uploaderFor: (ConversationID) -> ChatMediaUploader
+    ) -> ChatMediaUploader {
+        var uploader = uploaderFor(entry.chatID)
+        guard entry.requiresSeal == true else { return uploader }
+        let seal = uploader.seal
+        uploader.seal = {
+            guard let sealed = try await seal() else { throw RestoredPhotoSealMissing() }
+            return sealed
+        }
+        return uploader
     }
 
     /// Puts the photo sends a killed app left behind back in their transcripts: a send whose bytes
@@ -3839,7 +3857,7 @@ final class ConversationController {
             }
 
             let chip = ComposerChip(image: image)
-            chip.restore(encoded: jpeg, stored: entry.stored, uploader: uploaderFor(conversationID))
+            chip.restore(encoded: jpeg, stored: entry.stored, uploader: Self.restoredUploader(for: entry, from: uploaderFor))
             let status: SendStatus = entry.stored == nil ? .failed : .sending
             let row = pendingMediaRow(
                 chip: chip, caption: entry.caption, repliedTo: entry.replyTo,
@@ -3861,7 +3879,8 @@ final class ConversationController {
         guard !resuming.isEmpty else { return }
         Task { [weak self] in
             for send in resuming {
-                guard let self, let uploader = self.restoredPhotoUploader?(send.entry.chatID) else { return }
+                guard let self, let uploaderFor = self.restoredPhotoUploader else { return }
+                let uploader = Self.restoredUploader(for: send.entry, from: uploaderFor)
                 let assertion = BackgroundTimeAssertion(assertions: self.backgroundTasks)
                 assertion.begin()
                 send.chip.startUpload(using: uploader)
@@ -4208,3 +4227,6 @@ extension ConversationController {
         Task { await messageAccepted() }
     }
 }
+
+/// A restored photo that requires a seal found its chat without one.
+private nonisolated struct RestoredPhotoSealMissing: Error {}

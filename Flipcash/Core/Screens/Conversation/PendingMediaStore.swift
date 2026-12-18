@@ -30,8 +30,11 @@ final class PendingMediaStore {
         var replyTo: MessageID?
         /// The photo once its bytes are stored; nil while the encoded JPEG is the only thing held.
         var stored: UploadedPhoto?
+        /// True for a photo that may upload only with a seal, as a pending DM's first photos do; nil
+        /// for every other photo and in entries written before this field existed.
+        var requiresSeal: Bool?
 
-        init(clientMessageID: UUID, conversationID: ConversationID, createdAt: Date, caption: String?, replyTo: MessageID?, stored: UploadedPhoto? = nil) {
+        init(clientMessageID: UUID, conversationID: ConversationID, createdAt: Date, caption: String?, replyTo: MessageID?, stored: UploadedPhoto? = nil, requiresSeal: Bool? = nil) {
             self.clientMessageID = clientMessageID
             self.conversationID = conversationID.data
             self.createdAt = createdAt
@@ -39,6 +42,7 @@ final class PendingMediaStore {
             self.caption = caption
             self.replyTo = replyTo
             self.stored = stored
+            self.requiresSeal = requiresSeal
         }
 
         /// The chat the photo is being sent to.

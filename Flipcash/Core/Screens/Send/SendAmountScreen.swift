@@ -77,7 +77,7 @@ private struct SendAmountScreenContent: View {
                     switch await viewModel.sendAction() {
                     case .success:
                         didSucceed = true
-                    case .recipientNotFound:
+                    case .recipientNotFound, .unconfirmed:
                         router.dismissSheet()
                         throw SendDismissed()
                     case .failed:

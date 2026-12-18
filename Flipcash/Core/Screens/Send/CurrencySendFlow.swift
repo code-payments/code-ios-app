@@ -405,7 +405,7 @@ private struct CurrencySendConfirmSheet: View {
                     switch await target.sendAction() {
                     case .success:
                         didSucceed = true
-                    case .recipientNotFound, .failed:
+                    case .recipientNotFound, .failed, .unconfirmed:
                         isSending = false
                         throw CurrencySendDismissed()
                     }

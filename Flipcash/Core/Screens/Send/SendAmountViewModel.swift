@@ -19,6 +19,9 @@ final class SendAmountViewModel {
         case success
         case recipientNotFound
         case failed
+        /// The payment that opened a pending DM went out but its result never came back, so it may
+        /// have moved money. The sheet closes without a retry and the DM shows what happened.
+        case unconfirmed
     }
 
     enum Error: Swift.Error {
@@ -40,6 +43,8 @@ final class SendAmountViewModel {
     @ObservationIgnored let poster: any ChatMessagePosting
     @ObservationIgnored let target: SendTarget
     @ObservationIgnored private let flipClient: FlipClient
+    /// Opens a pending DM on the final confirmation of its first payment.
+    @ObservationIgnored private let pendingDMOpener: PendingDMOpener
     @ObservationIgnored private let amountValidator = AmountValidator()
 
     /// The tip recipient's profile, which carries the fee they charge to open a
@@ -75,6 +80,9 @@ final class SendAmountViewModel {
     /// False for a contact send and for a thread that already exists.
     var opensTipDM: Bool {
         guard case .tip(let recipient) = target else { return false }
+        // A pending private-group DM opens free through `StartChat` before the payment, so the
+        // payment is a plain send whether or not the feed has loaded.
+        guard recipient.pendingStart == nil else { return false }
         // A tip DM's id is derived locally, so the feed holding it is what says the chat is real.
         return conversationController.conversation(
             withID: .tipDm(between: session.userID, and: recipient.userID)
@@ -197,7 +205,8 @@ final class SendAmountViewModel {
         sender: (any DirectSending)? = nil,
         resolver: (any RecipientResolving)? = nil,
         cashLinkSender: (any CashLinkSending)? = nil,
-        poster: (any ChatMessagePosting)? = nil
+        poster: (any ChatMessagePosting)? = nil,
+        dmStarter: (any DMStarting)? = nil
     ) {
         let session          = sessionContainer.session
         let ratesController  = sessionContainer.ratesController
@@ -207,6 +216,13 @@ final class SendAmountViewModel {
         self.ratesController = ratesController
         self.conversationController = sessionContainer.conversationController
         self.flipClient      = sessionContainer.flipClient
+        self.pendingDMOpener = PendingDMOpener(
+            session: session,
+            conversationController: sessionContainer.conversationController,
+            blocklist: sessionContainer.blocklistController,
+            rosters: sessionContainer.groupRosters,
+            starter: dmStarter ?? SessionDMStarter(session: session, flipClient: sessionContainer.flipClient)
+        )
         self.sender          = sender ?? session
         self.resolver        = resolver ?? session
         self.cashLinkSender  = cashLinkSender ?? session
@@ -443,6 +459,17 @@ final class SendAmountViewModel {
                 return await sendCashLink(amount: amountToSend, verifiedState: pinnedState, into: conversationID)
             }
 
+            // A pending DM opens only now, after every check has passed and the user confirmed.
+            // Nothing awaits between the recheck and the send below.
+            var pendingAttempt: PendingDMAttempt?
+            if case .tip(let tipRecipient) = target, let pendingStart = tipRecipient.pendingStart {
+                guard await openPendingDM(with: tipRecipient, start: pendingStart) else {
+                    showSendError()
+                    return .failed
+                }
+                pendingAttempt = pendingStart.attempt
+            }
+
             // Every tip-DM payment submits here, the opening one included; `chat`
             // is the single source for whether this reports as a tip, so the
             // wire `action` and the analytics event never drift apart.
@@ -461,6 +488,7 @@ final class SendAmountViewModel {
                 } else {
                     Analytics.sentCash(exchangedFiat: amountToSend, context: .direct, error: nil)
                 }
+                pendingAttempt?.recordCash(.sent)
                 return .success
             } catch {
                 if isTip {
@@ -468,10 +496,48 @@ final class SendAmountViewModel {
                 } else {
                     Analytics.sentCash(exchangedFiat: amountToSend, context: .direct, error: error)
                 }
+                // A pending DM's payment may have gone out before the error, so it gets no retry
+                // under a fresh intent and no failure prompt; the DM it opened shows the result.
+                // One stopped before submitting stays editable.
+                if let pendingAttempt, !Self.stoppedBeforeSubmitting(error) {
+                    pendingAttempt.recordCash(.unconfirmed)
+                    logger.warning("Pending DM payment unconfirmed: the DM shows the result", metadata: [
+                        "error": "\(error)",
+                    ])
+                    return .unconfirmed
+                }
                 showSendError()
                 return .failed
             }
         }
+    }
+
+    /// Whether `error` stopped a payment before it was submitted, so nothing can have moved.
+    private static func stoppedBeforeSubmitting(_ error: Swift.Error) -> Bool {
+        switch error as? Session.Error {
+        case .verifiedStateStale?, .vmMetadataMissing?: true
+        default: false
+        }
+    }
+
+    /// Opens the DM a pending DM's first payment posts into, then rechecks it right before the
+    /// payment goes: account, block state, a visible DM, and for a DM started now, both memberships.
+    /// False, logged, when any of it fails.
+    private func openPendingDM(with recipient: TipRecipient, start: PendingDMPaymentStart) async -> Bool {
+        guard let opened = await pendingDMOpener.open(
+            recipient: recipient.userID,
+            rosterProof: start.rosterProof,
+            owner: start.ownerUserID,
+            idempotencyKey: start.idempotencyKey,
+            attempt: start.attempt
+        ) else { return false }
+        guard pendingDMOpener.isReady(opened, recipient: recipient.userID, owner: start.ownerUserID) else {
+            logger.info("Pending DM payment stopped: the DM isn't ready", metadata: [
+                "chatID": "\(opened.id)",
+            ])
+            return false
+        }
+        return true
     }
 
     /// Funds a cash link, then posts its bare URL into the group, where it renders as a cash card.

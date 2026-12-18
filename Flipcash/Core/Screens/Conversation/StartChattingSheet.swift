@@ -118,7 +118,7 @@ private struct StartChattingSheetContent: View {
                     case .success:
                         didSucceed = true
                         onSuccess()
-                    case .recipientNotFound:
+                    case .recipientNotFound, .unconfirmed:
                         dismiss()
                         throw StartChattingDismissed()
                     case .failed:
