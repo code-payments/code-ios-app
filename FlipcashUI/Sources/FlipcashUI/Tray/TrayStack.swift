@@ -377,8 +377,9 @@ struct TrayStepIdentity<Step: Hashable>: Hashable {
 }
 
 extension EnvironmentValues {
-    /// Whether the presented tray can be dismissed; set by `.tray(…)`.
-    @Entry var trayIsDismissable = true
+    /// Whether the presented tray can be dismissed; set by `.tray(…)`. A tray's content can turn it
+    /// off for a step that must not be closed, which also hides the root step's X.
+    @Entry public var trayIsDismissable = true
 
     /// Whether the root step shows its X even beside a secondary action; set by `.tray(item:…)`
     /// for an item that asks for it.

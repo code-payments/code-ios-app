@@ -265,6 +265,17 @@ struct PaymentRequestPayTrayTests {
         #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: nil) == nil)
     }
 
+    @Test("R18/R19: the ring holds the tray open through Paying and Paid, and no other page does")
+    func ringHoldsTray() {
+        typealias Page = PaymentRequestPayTrayPage
+        // Paid with the payment no longer running still holds: the X must not flash in the 500 ms hold.
+        let paid = Page.phase(isPaid: true, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: nil)
+        #expect(paid?.holdsTray == true)
+        #expect(Page.finishing.holdsTray)
+        let open: [Page] = [.pay, .paymentDetails, .addMoney, .topUpPending(topUp: "$5.00"), .retry(topUp: "$5.00", currencyName: "Dollars")]
+        #expect(open.allSatisfy { !$0.holdsTray })
+    }
+
     // MARK: - Add Money
 
     @Test("R17: the shortfall rounds up to the currency's minor unit", arguments: [

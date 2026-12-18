@@ -47,14 +47,19 @@ struct PaymentRequestPayTrayView: View {
 
     private var isPaid: Bool { model.paidBySwipe || payment.hasPaidFromTopUp }
 
-    /// The page on screen: what the payment's state puts on top, else the tray's own path.
-    private var shown: PaymentRequestPayTrayPage {
+    /// The page the payment's state puts on top of the tray's own path, if any.
+    private var phase: PaymentRequestPayTrayPage? {
         PaymentRequestPayTrayPage.phase(
             isPaid: isPaid,
             isRunning: payment.isRunning,
             topUpStillOnItsWay: payment.topUpStillOnItsWay,
             topUpSafe: payment.topUpSafe
-        ) ?? model.flow.current
+        )
+    }
+
+    /// The page on screen: what the payment's state puts on top, else the tray's own path.
+    private var shown: PaymentRequestPayTrayPage {
+        phase ?? model.flow.current
     }
 
     private var funding: PaymentRequestPayFunding? { payment.payFunding }
@@ -78,6 +83,18 @@ struct PaymentRequestPayTrayView: View {
             actions: { _ in actions(for: shown) },
             page: { _ in page(for: shown) }
         )
+        // A phase taking the page resizes the tray and crossfades the pages, as a pushed page does.
+        .animation(.spring(duration: 0.35, bounce: 0), value: shown)
+        // "Paying Sam" and "Paid" show no X, even after the payment stops running.
+        .transformEnvironment(\.trayIsDismissable) { dismissable in
+            if shown.holdsTray { dismissable = false }
+        }
+        // A phase takes over from whatever page is open, so Pay is the only page under it and the
+        // header has no back control.
+        .onChange(of: phase != nil) { _, taken in
+            guard taken else { return }
+            while model.flow.canGoBack { model.flow.back() }
+        }
         // A top-up an earlier attempt ordered is waited on and paid from as the tray opens, with no
         // second order; it also ends a "Paying" the tray opened on when there's nothing to pick up.
         .task {
@@ -95,7 +112,7 @@ struct PaymentRequestPayTrayView: View {
             guard !Task.isCancelled else { return }
             dismiss()
         }
-        .interactiveDismissDisabled(payment.blocksDismiss || payment.isRunning)
+        .interactiveDismissDisabled(payment.blocksDismiss || payment.isRunning || shown.holdsTray)
     }
 
     // MARK: - Pages -
@@ -118,19 +135,15 @@ struct PaymentRequestPayTrayView: View {
             }
         case .addMoney:
             addMoneyPage
-        case .finishing:
+        case .finishing, .paid:
+            // One branch for both, so the ring keeps its identity: it closes green and the check
+            // springs in place, rather than a new ring replacing the spinning one.
+            let isPaid = page == .paid
             TrayPage(
-                title: String(localized: "Paying \(payeeName)"),
-                message: String(localized: "Usually a few seconds")
+                title: isPaid ? String(localized: "Paid") : String(localized: "Paying \(payeeName)"),
+                message: isPaid ? String(localized: "Payment sent") : String(localized: "Usually a few seconds")
             ) {
-                PaymentRequestPayRing(userID: payeeID, member: payee, isPaid: false)
-            }
-        case .paid:
-            TrayPage(
-                title: String(localized: "Paid"),
-                message: String(localized: "Payment sent")
-            ) {
-                PaymentRequestPayRing(userID: payeeID, member: payee, isPaid: true)
+                PaymentRequestPayRing(userID: payeeID, member: payee, isPaid: isPaid)
             }
         case .topUpPending(let topUp):
             TrayPage(

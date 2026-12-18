@@ -309,4 +309,13 @@ extension PaymentRequestPayTrayPage {
         if let topUpSafe { return .retry(topUp: topUpSafe, currencyName: CollectionFundingDisplay.dollarsName) }
         return nil
     }
+
+    /// Whether this page holds the tray open: "Paying Sam" and "Paid" show no X and can't be
+    /// swiped away, from the ring's first frame until the tray closes into the ticket.
+    var holdsTray: Bool {
+        switch self {
+        case .finishing, .paid: true
+        case .pay, .paymentDetails, .addMoney, .topUpPending, .retry: false
+        }
+    }
 }
