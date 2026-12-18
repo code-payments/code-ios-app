@@ -85,20 +85,43 @@ struct LobbyRequestsTests {
         #expect(requests.requestedAt(id) == nil)
     }
 
-    @Test("Cancel leaves the lobby and forgets the request")
+    @Test("Already a member leaves an existing pending request intact so the follow-up refresh can consume it")
+    func alreadyMemberPreservesPendingRequest() async throws {
+        let id = ConversationID.test(44)
+        let entered = Date(timeIntervalSince1970: 4_000)
+        var calls = 0
+        let requests = makeRequests(defaults: makeDefaults(), enter: { [self] id in
+            calls += 1
+            if calls == 1 {
+                return Lobby(conversation: group(id, inLobby: true), enteredAt: entered)
+            }
+            throw ErrorEnterLobby.alreadyMember
+        })
+        _ = try await requests.request(id)
+
+        let outcome = try await requests.request(id)
+
+        #expect(outcome == .alreadyMember)
+        #expect(requests.requestedAt(id) == entered)
+    }
+
+    @Test("Cancel leaves the lobby, notifies onCancel, and forgets the request")
     func cancelForgets() async throws {
         let id = ConversationID.test(5)
         var left: [ConversationID] = []
+        var cancelled: [ConversationID] = []
         let requests = makeRequests(
             defaults: makeDefaults(),
             enter: { [self] id in Lobby(conversation: group(id, inLobby: true), enteredAt: .now) },
             leave: { left.append($0) }
         )
+        requests.onCancel = { cancelled.append($0) }
         _ = try await requests.request(id)
 
         try await requests.cancel(id)
 
         #expect(left == [id])
+        #expect(cancelled == [id])
         #expect(requests.requestedAt(id) == nil)
     }
 

@@ -228,20 +228,20 @@ final class GroupInviteLinks {
     /// Joins a request already in flight.
     @discardableResult
     func createFirstLink() async throws -> Entry {
-        try await makeCurrent()
+        try await makeCurrent(trackAnalytics: false)
     }
 
     /// The request that makes the current link, shared by everyone who asks while it runs.
-    private func makeCurrent() async throws -> Entry {
+    private func makeCurrent(trackAnalytics: Bool = true) async throws -> Entry {
         if let creatingCurrent {
             return try await creatingCurrent.value
         }
         let task = Task { [self] in
             do {
-                return try await create(expiry: .never, limit: .unlimited)
+                return try await create(expiry: .never, limit: .unlimited, trackAnalytics: trackAnalytics)
             } catch is CreatedUnusable {
                 // Only a retry can come back non-ACTIVE; that secret is spent, so start over once.
-                return try await create(expiry: .never, limit: .unlimited)
+                return try await create(expiry: .never, limit: .unlimited, trackAnalytics: trackAnalytics)
             }
         }
         creatingCurrent = task
@@ -253,7 +253,7 @@ final class GroupInviteLinks {
 
     /// Makes an invite, which becomes ``current``. Throws ``ErrorCreateInvite`` from the server.
     @discardableResult
-    func create(expiry: Expiry, limit: UseLimit) async throws -> Entry {
+    func create(expiry: Expiry, limit: UseLimit, trackAnalytics: Bool = true) async throws -> Entry {
         isCreating = true
         defer { isCreating = false }
 
@@ -267,7 +267,9 @@ final class GroupInviteLinks {
             // Only a transport failure is worth retrying with the same token; any answer from the
             // server is final for this secret.
             if error != .transportFailure { pendingSecret = nil }
-            Analytics.groupInviteLinkCreated(error: error, chatID: conversationID)
+            if trackAnalytics {
+                Analytics.groupInviteLinkCreated(error: error, chatID: conversationID)
+            }
             throw error
         }
         pendingSecret = nil
@@ -276,14 +278,18 @@ final class GroupInviteLinks {
             logger.warning("CreateInvite returned an unusable invite", metadata: [
                 "status": "\(invite.status)",
             ])
-            Analytics.groupInviteLinkCreated(error: CreatedUnusable(), chatID: conversationID)
+            if trackAnalytics {
+                Analytics.groupInviteLinkCreated(error: CreatedUnusable(), chatID: conversationID)
+            }
             throw CreatedUnusable()
         }
 
         let entry = Entry(invite: invite, url: url)
         entries.removeAll { $0.id == entry.id }
         entries.insert(entry, at: 0)
-        Analytics.groupInviteLinkCreated(error: nil, chatID: conversationID)
+        if trackAnalytics {
+            Analytics.groupInviteLinkCreated(error: nil, chatID: conversationID)
+        }
         return entry
     }
 

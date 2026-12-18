@@ -47,6 +47,8 @@ final class LobbyRequests {
     @ObservationIgnored private let leaveLobby: LeaveLobby
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let key: String
+    /// Called after a request is successfully cancelled so held conversation state can drop `inLobby`.
+    @ObservationIgnored var onCancel: (@MainActor (ConversationID) -> Void)?
 
     /// Loads the owner's requests. Unreadable data is treated as none: the next refresh of a group's
     /// profile reads its `in_lobby` from the server anyway.
@@ -86,7 +88,6 @@ final class LobbyRequests {
             Analytics.groupJoinRequested(chatID: conversationID, error: nil)
             return .requested
         } catch ErrorEnterLobby.alreadyMember {
-            set(nil, for: conversationID)
             Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.alreadyMember)
             return .alreadyMember
         } catch ErrorEnterLobby.lobbyFull {
@@ -116,6 +117,7 @@ final class LobbyRequests {
     func cancel(_ conversationID: ConversationID) async throws {
         try await leaveLobby(conversationID)
         set(nil, for: conversationID)
+        onCancel?(conversationID)
     }
 
     /// Settles a request against the server's copy of the group: one that no longer has the user in

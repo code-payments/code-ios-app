@@ -559,4 +559,35 @@ struct GroupInviteLinksTests {
         #expect(unusableEvent.properties["Error"] as? String == "Network")
         #expect(unusableEvent.properties["Chat ID"] as? String == group.data.hexString())
     }
+
+    @Test("Background createFirstLink emits no Group: Invite Link Created while currentLink still emits it")
+    func createFirstLinkEmitsNoAnalytics() async throws {
+        let server = Server()
+        server.createResults = [.success(.active), .failure(.denied), .success(.active)]
+        let links = makeLinks(server)
+
+        let autoSuccess = await Analytics.recordingSendsAsync {
+            _ = try? await links.createFirstLink()
+        }
+        #expect(autoSuccess.filter { $0.name == "Group: Invite Link Created" }.isEmpty)
+
+        // Failed background auto-create emits nothing too.
+        let failingLinks = makeLinks(server)
+        let autoFailure = await Analytics.recordingSendsAsync {
+            _ = try? await failingLinks.createFirstLink()
+        }
+        #expect(autoFailure.filter { $0.name == "Group: Invite Link Created" }.isEmpty)
+
+        // User-triggered currentLink() when none exists still emits Group: Invite Link Created.
+        let userTriggered = await Analytics.recordingSendsAsync {
+            do {
+                _ = try await failingLinks.currentLink()
+            } catch {
+                Issue.record(error)
+            }
+        }
+        let event = try userTriggered.filter { $0.name == "Group: Invite Link Created" }.single
+        #expect(event.properties["State"] as? String == "Success")
+        #expect(event.properties["Chat ID"] as? String == group.data.hexString())
+    }
 }

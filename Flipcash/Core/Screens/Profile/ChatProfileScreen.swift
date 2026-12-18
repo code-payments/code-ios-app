@@ -847,7 +847,9 @@ struct ChatProfileScreen: View {
             case .requested:
                 break
             case .alreadyMember:
-                _ = await conversationController.refreshRequestedGroup(conversationID)
+                if let fresh = await conversationController.refreshRequestedGroup(conversationID) {
+                    sessionContainer.lobbyRequests.reconcile(with: fresh)
+                }
             }
         } catch let error as LobbyRequests.RequestError {
             dialogItem = .info(

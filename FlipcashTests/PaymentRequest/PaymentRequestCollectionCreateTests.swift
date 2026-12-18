@@ -100,7 +100,7 @@ struct PaymentRequestCollectionCreateTests {
         }
         #expect(empty.isEmpty)
 
-        // Success fires with Request ID, Chat ID, Chat Private Group and Payer Count 0.
+        // Success fires with Request ID, Chat ID, Chat Private Group, Payer Count 0, and omits amount.
         model.enteredAmount = "12"
         let success = await Analytics.recordingSendsAsync {
             #expect(await model.sendCollection() == .sent)
@@ -109,11 +109,15 @@ struct PaymentRequestCollectionCreateTests {
         #expect(okEvent.name == "Payment Request: Created")
         #expect(okEvent.properties["State"] as? String == "Success")
         #expect(okEvent.properties["Payer Count"] as? Double == 0)
+        #expect(okEvent.properties["Fiat"] == nil)
+        #expect(okEvent.properties["Currency"] == nil)
+        #expect(okEvent.properties["USDC"] == nil)
+        #expect(okEvent.properties["Quarks"] == nil)
         #expect(okEvent.properties["Request ID"] as? String == requestID.data.hexString())
         #expect(okEvent.properties["Chat ID"] as? String == chat.data.hexString())
         #expect(okEvent.properties["Chat"] as? String == "Private Group")
 
-        // Failure omits Request ID and includes Error.
+        // Failure omits Request ID and amount, and includes Error.
         shouldFail = true
         model.enteredAmount = "15"
         let failure = await Analytics.recordingSendsAsync {
@@ -123,6 +127,10 @@ struct PaymentRequestCollectionCreateTests {
         #expect(failEvent.name == "Payment Request: Created")
         #expect(failEvent.properties["State"] as? String == "Failure")
         #expect(failEvent.properties["Payer Count"] as? Double == 0)
+        #expect(failEvent.properties["Fiat"] == nil)
+        #expect(failEvent.properties["Currency"] == nil)
+        #expect(failEvent.properties["USDC"] == nil)
+        #expect(failEvent.properties["Quarks"] == nil)
         #expect(failEvent.properties["Request ID"] == nil)
         #expect(failEvent.properties["Chat ID"] as? String == chat.data.hexString())
         #expect(failEvent.properties["Chat"] as? String == "Private Group")

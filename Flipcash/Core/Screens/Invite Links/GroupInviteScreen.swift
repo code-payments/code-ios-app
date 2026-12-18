@@ -320,6 +320,9 @@ struct GroupInviteScreen: View {
         defer { isRequesting = false }
         do {
             if case .alreadyMember = try await sessionContainer.lobbyRequests.request(id) {
+                if let fresh = await conversationController.refreshRequestedGroup(id) {
+                    sessionContainer.lobbyRequests.reconcile(with: fresh)
+                }
                 openChat(id)
             }
         } catch let error as LobbyRequests.RequestError {

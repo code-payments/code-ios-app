@@ -105,6 +105,11 @@ final class PaymentRequestCreateViewModel {
         isSending = true
         defer { isSending = false }
 
+        let analyticsAmount: FiatAmount? = switch audience {
+        case .group:       nil
+        case .counterpart: amount
+        }
+
         let request: GroupPaymentRequest
         if let created {
             request = created
@@ -114,7 +119,7 @@ final class PaymentRequestCreateViewModel {
                 created = request
                 Analytics.paymentRequestCreated(
                     payerCount: payerCount,
-                    amount: amount,
+                    amount: analyticsAmount,
                     error: nil,
                     requestID: request.id,
                     chatID: conversationID,
@@ -123,7 +128,7 @@ final class PaymentRequestCreateViewModel {
             } catch let error as ErrorCreatePaymentRequest {
                 Analytics.paymentRequestCreated(
                     payerCount: payerCount,
-                    amount: amount,
+                    amount: analyticsAmount,
                     error: error,
                     requestID: nil,
                     chatID: conversationID,
@@ -133,7 +138,7 @@ final class PaymentRequestCreateViewModel {
             } catch {
                 Analytics.paymentRequestCreated(
                     payerCount: payerCount,
-                    amount: amount,
+                    amount: analyticsAmount,
                     error: error,
                     requestID: nil,
                     chatID: conversationID,

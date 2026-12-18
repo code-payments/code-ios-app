@@ -296,11 +296,15 @@ struct PaymentRequestDmCreateTests {
         #expect(okEvent.name == "Payment Request: Created")
         #expect(okEvent.properties["State"] as? String == "Success")
         #expect(okEvent.properties["Payer Count"] as? Double == 1)
+        #expect(okEvent.properties["Fiat"] as? Double == 10)
+        #expect(okEvent.properties["Currency"] as? String == "usd")
+        #expect(okEvent.properties["USDC"] as? Double == 10)
+        #expect(okEvent.properties["Quarks"] as? Double == 10_000_000)
         #expect(okEvent.properties["Request ID"] as? String == requestID.data.hexString())
         #expect(okEvent.properties["Chat ID"] as? String == chat.data.hexString())
         #expect(okEvent.properties["Chat"] as? String == "DM")
 
-        // Failure case omits Request ID.
+        // Failure case omits Request ID but still carries the DM request's total amount.
         let server = CreateServer()
         server.failure = .denied
         let failingModel = try createModel(server)
@@ -312,6 +316,10 @@ struct PaymentRequestDmCreateTests {
         #expect(failEvent.name == "Payment Request: Created")
         #expect(failEvent.properties["State"] as? String == "Failure")
         #expect(failEvent.properties["Payer Count"] as? Double == 1)
+        #expect(failEvent.properties["Fiat"] as? Double == 10)
+        #expect(failEvent.properties["Currency"] as? String == "usd")
+        #expect(failEvent.properties["USDC"] as? Double == 10)
+        #expect(failEvent.properties["Quarks"] as? Double == 10_000_000)
         #expect(failEvent.properties["Request ID"] == nil)
         #expect(failEvent.properties["Chat ID"] as? String == chat.data.hexString())
         #expect(failEvent.properties["Chat"] as? String == "DM")

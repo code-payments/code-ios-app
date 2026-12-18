@@ -572,4 +572,260 @@ struct ConversationMembershipTests {
         }
         #expect(sent.filter { $0.name == "Group: Joined" }.isEmpty)
     }
+
+    @Test("Stream .joined during an in-flight invite join does not emit Approved and failed invite keeps pending request")
+    func inFlightInviteJoinSuppressesApproved() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let inviter = UUID()
+        let mock = MockConversations()
+
+        let defaults = UserDefaults(suiteName: "inflight-invite-\(UUID())")!
+        let lobbyRequests = LobbyRequests(
+            defaults: defaults,
+            owner: KeyPair.generate()!.publicKey,
+            enterLobby: { id in
+                Lobby(conversation: Conversation(id: id, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: true, inLobby: true), enteredAt: .now)
+            },
+            leaveLobby: { _ in }
+        )
+        _ = try await lobbyRequests.request(.test(5))
+
+        var pending = group(5, memberCount: 3, version: 1)
+        pending.isPrivate = true
+        pending.inLobby = true
+        mock.feed = [pending]
+
+        let controller = makeController(mock, selfUserID: me, database: database)
+        controller.lobbyRequests = lobbyRequests
+        controller.start()
+        try await waitUntil { mock.streamOpened }
+        _ = await controller.refreshRequestedGroup(.test(5))
+
+        var joinedViaInvite = group(5, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 4, version: 2)
+        joinedViaInvite.isPrivate = true
+        joinedViaInvite.lastMessage = ConversationMessage(
+            id: MessageID(value: 5),
+            senderID: nil,
+            content: .system(fallbackText: "You joined with invite", event: .userJoinedViaInvite(userID: me, invitedBy: inviter)),
+            date: .now,
+            unreadSeq: 1
+        )
+
+        @MainActor
+        final class JoinGate {
+            var started = false
+            var continuation: CheckedContinuation<Conversation, Error>?
+        }
+
+        let gate = JoinGate()
+        mock.joinChatHandler = { _ in
+            try await withCheckedThrowingContinuation { continuation in
+                Task { @MainActor in
+                    gate.started = true
+                    gate.continuation = continuation
+                }
+            }
+        }
+
+        let invite = InviteJoinParameters(
+            token: InviteToken(data: Data(repeating: 1, count: 32)),
+            secretEnvelope: InviteSecretEnvelope(scheme: 1, nonce: Data([1]), ciphertext: Data([2]))
+        )
+
+        let sent = await Analytics.recordingSendsAsync {
+            let joinTask = Task {
+                try await controller.join(conversationID: .test(5), invite: invite)
+            }
+            do {
+                try await waitUntil { gate.started }
+                mock.emit(.rosterChanged(conversationID: .test(5), updates: [
+                    DecodedRosterUpdate(
+                        rosterSummary: ConversationRosterSummary(memberCount: 4, version: 2),
+                        change: .joined(member: ConversationMember(userID: me, displayName: "me"), chat: joinedViaInvite)
+                    )
+                ]))
+                try await waitUntil { controller.joinedGroups.contains { $0.id == .test(5) } }
+                // Pending request was not consumed by the stream event while invite join was in flight.
+                #expect(lobbyRequests.requestedAt(.test(5)) != nil)
+
+                gate.continuation?.resume(returning: joinedViaInvite)
+                _ = try await joinTask.value
+            } catch {
+                Issue.record(error)
+            }
+        }
+
+        #expect(sent.filter { $0.name == "Group: Joined" }.isEmpty)
+        // Settled invite join consumed the pending request via seatJoined.
+        #expect(lobbyRequests.requestedAt(.test(5)) == nil)
+
+        // A failed invite join leaves a pending lobby request intact even if a group feed arrives mid-flight.
+        _ = try await lobbyRequests.request(.test(6))
+        var group6 = group(6, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 3, version: 1)
+        group6.isPrivate = true
+        mock.groupFeed = [group6]
+        let failGate = JoinGate()
+        mock.joinChatHandler = { _ in
+            try await withCheckedThrowingContinuation { continuation in
+                Task { @MainActor in
+                    failGate.started = true
+                    failGate.continuation = continuation
+                }
+            }
+        }
+        let failTask = Task {
+            try await controller.join(conversationID: .test(6), invite: invite)
+        }
+        try await waitUntil { failGate.started }
+        await controller.loadGroupFeed()
+        #expect(lobbyRequests.requestedAt(.test(6)) != nil)
+        failGate.continuation?.resume(throwing: ErrorJoinChat.inviteExpired)
+        _ = try? await failTask.value
+        #expect(lobbyRequests.requestedAt(.test(6)) != nil)
+
+        // Even outside an in-flight invite join, a .userJoinedViaInvite lastMessage or non-private
+        // group never emits Approved.
+        _ = try await lobbyRequests.request(.test(10))
+        var crossDeviceInvite = group(10, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 3, version: 1)
+        crossDeviceInvite.isPrivate = true
+        crossDeviceInvite.lastMessage = ConversationMessage(
+            id: MessageID(value: 10),
+            senderID: nil,
+            content: .system(fallbackText: "You joined with invite", event: .userJoinedViaInvite(userID: me, invitedBy: inviter)),
+            date: .now,
+            unreadSeq: 1
+        )
+        _ = try await lobbyRequests.request(.test(11))
+        let publicGroup = group(11, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 3, version: 1)
+        mock.groupFeed = [crossDeviceInvite, publicGroup]
+        let guarded = await Analytics.recordingSendsAsync {
+            await controller.loadGroupFeed()
+        }
+        #expect(guarded.filter { $0.name == "Group: Joined" }.isEmpty)
+    }
+
+    @Test("AlreadyMember from enterLobby followed by refreshRequestedGroup emits Approved Group: Joined once")
+    func alreadyMemberFollowedByRefreshEmitsApproved() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let host = UUID()
+        let mock = MockConversations()
+        let defaults = UserDefaults(suiteName: "already-member-\(UUID())")!
+        var enterCalls = 0
+        let lobbyRequests = LobbyRequests(
+            defaults: defaults,
+            owner: KeyPair.generate()!.publicKey,
+            enterLobby: { id in
+                enterCalls += 1
+                if enterCalls == 1 {
+                    return Lobby(conversation: Conversation(id: id, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: true, inLobby: true), enteredAt: .now)
+                }
+                throw ErrorEnterLobby.alreadyMember
+            },
+            leaveLobby: { _ in }
+        )
+        _ = try await lobbyRequests.request(.test(7))
+
+        var admitted = group(7, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 6)
+        admitted.isPrivate = true
+        admitted.lastMessage = ConversationMessage(
+            id: MessageID(value: 7),
+            senderID: nil,
+            content: .system(fallbackText: "Host added you", event: .userJoined(userID: me, admittedBy: host)),
+            date: .now,
+            unreadSeq: 1
+        )
+        mock.feed = [admitted]
+
+        let controller = makeController(mock, selfUserID: me, database: database)
+        controller.lobbyRequests = lobbyRequests
+
+        let outcome = try await lobbyRequests.request(.test(7))
+        #expect(outcome == .alreadyMember)
+        #expect(lobbyRequests.requestedAt(.test(7)) != nil)
+
+        let sent = await Analytics.recordingSendsAsync {
+            _ = await controller.refreshRequestedGroup(.test(7))
+        }
+        let event = try sent.filter { $0.name == "Group: Joined" }.single
+        #expect(event.properties["Join Method"] as? String == "Approved")
+        #expect(event.properties["Approved By"] as? String == host.data.hexString())
+        #expect(lobbyRequests.requestedAt(.test(7)) == nil)
+    }
+
+    @Test("Cancelling a lobby request clears held inLobby so a later join emits no Approved Group: Joined")
+    func cancelClearsHeldInLobby() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let mock = MockConversations()
+        let defaults = UserDefaults(suiteName: "cancel-clears-\(UUID())")!
+        let lobbyRequests = LobbyRequests(
+            defaults: defaults,
+            owner: KeyPair.generate()!.publicKey,
+            enterLobby: { id in
+                Lobby(conversation: Conversation(id: id, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: true, inLobby: true), enteredAt: .now)
+            },
+            leaveLobby: { _ in }
+        )
+        _ = try await lobbyRequests.request(.test(8))
+
+        var pending = group(8, memberCount: 3, version: 1)
+        pending.isPrivate = true
+        pending.inLobby = true
+        mock.feed = [pending]
+
+        let controller = makeController(mock, selfUserID: me, database: database)
+        controller.lobbyRequests = lobbyRequests
+        _ = await controller.refreshRequestedGroup(.test(8))
+        #expect(controller.conversation(withID: .test(8))?.inLobby == true)
+
+        try await lobbyRequests.cancel(.test(8))
+        #expect(controller.conversation(withID: .test(8))?.inLobby == false)
+
+        var laterJoined = group(8, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 4, version: 2)
+        laterJoined.isPrivate = true
+        mock.groupFeed = [laterJoined]
+
+        let sent = await Analytics.recordingSendsAsync {
+            await controller.loadGroupFeed()
+        }
+        #expect(sent.filter { $0.name == "Group: Joined" }.isEmpty)
+    }
+
+    @Test("Duplicate group IDs in a feed do not crash and emit Approved Group: Joined once")
+    func duplicateGroupFeedIDsEmitOnce() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let mock = MockConversations()
+        let defaults = UserDefaults(suiteName: "dup-feed-\(UUID())")!
+        let lobbyRequests = LobbyRequests(
+            defaults: defaults,
+            owner: KeyPair.generate()!.publicKey,
+            enterLobby: { id in
+                Lobby(conversation: Conversation(id: id, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: true, inLobby: true), enteredAt: .now)
+            },
+            leaveLobby: { _ in }
+        )
+        _ = try await lobbyRequests.request(.test(9))
+
+        var admitted = group(9, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 4, version: 1)
+        admitted.isPrivate = true
+        mock.groupFeed = [admitted]
+        mock.archivedGroupFeed = [admitted]
+
+        let controller = makeController(mock, selfUserID: me, database: database)
+        controller.lobbyRequests = lobbyRequests
+
+        let sent = await Analytics.recordingSendsAsync {
+            await controller.loadGroupFeed()
+        }
+        let event = try sent.filter { $0.name == "Group: Joined" }.single
+        #expect(event.properties["Join Method"] as? String == "Approved")
+        #expect(event.properties["Chat ID"] as? String == ConversationID.test(9).data.hexString())
+    }
 }

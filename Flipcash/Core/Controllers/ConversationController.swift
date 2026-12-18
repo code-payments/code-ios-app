@@ -681,7 +681,18 @@ final class ConversationController {
 
     /// The chats marked unread on this device, wired by `SessionAuthenticator` like ``chatArchive``.
     @ObservationIgnored var chatMarkedUnread: (any ChatMarkedUnreadStore)?
-    @ObservationIgnored var lobbyRequests: LobbyRequests?
+    @ObservationIgnored var lobbyRequests: LobbyRequests? {
+        didSet {
+            oldValue?.onCancel = nil
+            lobbyRequests?.onCancel = { [weak self] conversationID in
+                self?.clearLobbyState(for: conversationID)
+            }
+        }
+    }
+    /// Private groups with an invite-link `JoinChat` RPC currently in flight, so a concurrent
+    /// roster/feed/refresh admission does not consume the pending lobby request or emit an
+    /// approved join before the invite join settles.
+    @ObservationIgnored private var inviteJoinsInFlight: Set<ConversationID> = []
 
     @ObservationIgnored var chatDrafts: ChatDraftStore? {
         didSet { failedSends = chatDrafts.map(FailedSendDrafts.init(store:)) }
@@ -1819,10 +1830,11 @@ final class ConversationController {
 
     private func applyGroupFeed(_ feed: FolderedFeed, requestedAt mark: UInt64) {
         let priorMembership: [ConversationID: (wasMember: Bool, wasInLobby: Bool)] = Dictionary(
-            uniqueKeysWithValues: feed.conversations.map { conversation in
+            feed.conversations.map { conversation in
                 let existing = self.conversation(withID: conversation.id)
                 return (conversation.id, (existing.map(isMember(of:)) ?? false, existing?.inLobby == true))
-            }
+            },
+            uniquingKeysWith: { first, _ in first }
         )
         let groups: [Conversation]
         if feed.includesArchived {
@@ -1845,7 +1857,10 @@ final class ConversationController {
             mergeGroups(groups, requestedAt: mark, operation: "merge-group-inbox")
             reconcileHidden()
         }
+        var emitted: Set<ConversationID> = []
         for group in feed.conversations where group.type == .group && store.isMember(of: group) {
+            guard !inviteJoinsInFlight.contains(group.id) else { continue }
+            guard emitted.insert(group.id).inserted else { continue }
             let prior = priorMembership[group.id]
             let wasMember = prior?.wasMember ?? false
             guard !wasMember else { continue }
@@ -1958,6 +1973,8 @@ final class ConversationController {
     /// answered; the group is seated only once the join is accepted.
     @discardableResult
     func join(conversationID: ConversationID, invite: InviteJoinParameters) async throws -> Conversation {
+        inviteJoinsInFlight.insert(conversationID)
+        defer { inviteJoinsInFlight.remove(conversationID) }
         let conversation = try await membership.joinChat(owner: owner, conversationID: conversationID, invite: invite)
         seatJoined(conversation, in: conversationID)
         return conversation
@@ -2007,16 +2024,29 @@ final class ConversationController {
         let wasMember = existing.map(isMember(of:)) ?? false
         let isAdmitted = conversation.members.contains { $0.userID == selfUserID }
         if isAdmitted, !wasMember {
-            let hadPendingRequest = lobbyRequests?.consume(conversationID) ?? false
-            let wasInLobby = (existing?.inLobby == true) || hadPendingRequest
-            seatCreatedGroup(conversation)
-            if wasInLobby {
-                emitApprovedGroupJoined(for: conversation)
+            if inviteJoinsInFlight.contains(conversationID) {
+                seatCreatedGroup(conversation)
+            } else {
+                let hadPendingRequest = lobbyRequests?.consume(conversationID) ?? false
+                let wasInLobby = (existing?.inLobby == true) || hadPendingRequest
+                seatCreatedGroup(conversation)
+                if wasInLobby {
+                    emitApprovedGroupJoined(for: conversation)
+                }
             }
         } else {
             hold(conversation)
+            if !conversation.inLobby {
+                store.clearInLobby(in: conversationID)
+            }
         }
         return conversation
+    }
+
+    /// Clears the held `inLobby` flag for a conversation whose join request was withdrawn, so a
+    /// subsequent join does not look like an approved lobby admission.
+    func clearLobbyState(for conversationID: ConversationID) {
+        store.clearInLobby(in: conversationID)
     }
 
     /// Seats the metadata `EditChat` returns for a chat the signed-in user just edited, so its
@@ -2092,7 +2122,8 @@ final class ConversationController {
                 guard member.userID == selfUserID else { continue }
                 let existing = self.conversation(withID: conversationID)
                 let wasMember = existing.map(isMember(of:)) ?? false
-                let hadPendingRequest = !wasMember && (lobbyRequests?.consume(conversationID) ?? false)
+                let inFlightInvite = inviteJoinsInFlight.contains(conversationID)
+                let hadPendingRequest = !wasMember && !inFlightInvite && (lobbyRequests?.consume(conversationID) ?? false)
                 let wasInLobby = (existing?.inLobby == true) || hadPendingRequest
                 if var chat {
                     // `RosterUpdate.roster_summary` is authoritative for versioning; the summary
@@ -2103,8 +2134,13 @@ final class ConversationController {
                 }
                 store.setMembership(true, in: conversationID)
                 persistMembership(true, in: conversationID)
-                if wasInLobby, !wasMember {
+                if !inFlightInvite, wasInLobby, !wasMember {
                     let resolved = self.conversation(withID: conversationID) ?? chat
+                    if let resolved {
+                        guard resolved.isPrivate,
+                              !Self.joinedViaInvite(resolved, selfUserID: selfUserID),
+                              !Self.joinedViaInvite(chat, selfUserID: selfUserID) else { continue }
+                    }
                     let memberCount = resolved?.rosterSummary.memberCount ?? update.rosterSummary.memberCount
                     let admitter = resolved.flatMap { Self.admitterID(from: $0, selfUserID: selfUserID) }
                     emitApprovedGroupJoined(conversationID: conversationID, memberCount: memberCount, approvedBy: admitter)
@@ -2134,6 +2170,7 @@ final class ConversationController {
     }
 
     private func emitApprovedGroupJoined(for conversation: Conversation) {
+        guard conversation.isPrivate, !Self.joinedViaInvite(conversation, selfUserID: selfUserID) else { return }
         emitApprovedGroupJoined(
             conversationID: conversation.id,
             memberCount: conversation.rosterSummary.memberCount,
@@ -2154,6 +2191,13 @@ final class ConversationController {
             inviterID: nil,
             approvedBy: approvedBy
         )
+    }
+
+    static func joinedViaInvite(_ conversation: Conversation?, selfUserID: UserID) -> Bool {
+        guard case .system(_, .userJoinedViaInvite(let userID, _)) = conversation?.lastMessage?.content else {
+            return false
+        }
+        return userID == selfUserID
     }
 
     static func admitterID(from conversation: Conversation?, selfUserID: UserID) -> UserID? {

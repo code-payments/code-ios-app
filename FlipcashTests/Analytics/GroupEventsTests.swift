@@ -308,33 +308,37 @@ struct GroupEventsTests {
 
     // MARK: - Group & DM money events -
 
-    @Test("Payment Request: Created carries Request ID, Chat ID and Chat", arguments: [
+    @Test("Payment Request: Created carries Request ID, Chat ID, Chat, and amount only when fixed total", arguments: [
         (ChatKind.dm, "DM"),
         (.privateGroup, "Private Group"),
         (.community, "Community"),
     ])
     func paymentRequestCreated(_ chat: ChatKind, _ expectedChat: String) throws {
+        let isDM = chat == .dm
         let sent = Analytics.recordingSends {
             Analytics.paymentRequestCreated(
-                payerCount: chat == .dm ? 1 : 0,
-                amount: .usd(10),
+                payerCount: isDM ? 1 : 0,
+                amount: isDM ? .usd(10) : nil,
                 error: nil,
                 requestID: Self.requestID,
                 chatID: Self.chatID,
                 chat: chat
             )
         }
-        try expectEvent(sent, "Payment Request: Created", [
-            "Payer Count": .number(chat == .dm ? 1 : 0),
+        var expected: [String: Value] = [
+            "Payer Count": .number(isDM ? 1 : 0),
             "State": .text("Success"),
-            "Fiat": .number(10),
-            "Currency": .text("usd"),
-            "USDC": .number(10),
-            "Quarks": .number(10_000_000),
             "Request ID": .text(Self.requestID.data.hexString()),
             "Chat ID": .text(Self.chatID.data.hexString()),
             "Chat": .text(expectedChat),
-        ])
+        ]
+        if isDM {
+            expected["Fiat"] = .number(10)
+            expected["Currency"] = .text("usd")
+            expected["USDC"] = .number(10)
+            expected["Quarks"] = .number(10_000_000)
+        }
+        try expectEvent(sent, "Payment Request: Created", expected)
     }
 
     @Test("Payment Request: Paid carries Request ID, Requester ID, Chat ID, Chat and amount")

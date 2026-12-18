@@ -1064,11 +1064,13 @@ extension Analytics {
 // MARK: - Payment Requests -
 
 extension Analytics {
-    /// `CreateRequest` returned, once per confirm. `amount` is the per-person amount and
-    /// `payerCount` the people asked, the creator excluded. `error` is nil on success.
+    /// `CreateRequest` returned, once per confirm. `amount` is the request's total (omitted for
+    /// open group collections, which have no fixed total), and `payerCount` is the people asked,
+    /// the creator excluded: 0 for a group collection, 1 for a DM request. `error` is nil on
+    /// success.
     static func paymentRequestCreated(
         payerCount: Int,
-        amount: FiatAmount,
+        amount: FiatAmount?,
         error: Error?,
         requestID: PaymentRequestID? = nil,
         chatID: ConversationID? = nil,
@@ -1078,7 +1080,7 @@ extension Analytics {
             PaymentRequestEvents.shared.created(
                 payerCount: Int32(clamping: payerCount),
                 state: .from(error),
-                amount: amount.analyticsAmount,
+                amount: amount?.analyticsAmount,
                 error: nil,
                 requestId: requestID?.data.hexString(),
                 chatId: chatID?.data.hexString(),
