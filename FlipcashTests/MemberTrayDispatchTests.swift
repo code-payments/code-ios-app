@@ -49,7 +49,7 @@ struct MemberTrayDispatchTests {
     @Test("T21: Message in a confirmed private group opens an empty composer proved by that group")
     func message_privateGroup_pendingDM() {
         let result = step(.message(recipientName: "Verify B"), capsule: .startChat(rosterProof: groupID))
-        #expect(result == .startChat(PendingDM(recipient: member, recipientName: "Verify B", rosterProof: groupID, draft: "")))
+        #expect(result == .startChat(PendingDM(recipient: member, recipientName: "Verify B", rosterProof: groupID, draft: "", source: .memberTray)))
         guard case .startChat(let dm) = result else {
             Issue.record("Expected a pending DM")
             return
@@ -114,7 +114,7 @@ struct MemberTrayDispatchTests {
         let other = UserID()
         #expect(step(.viewProfile, userID: other) == .viewProfile(other))
         let result = step(.message(recipientName: "Other"), userID: other, capsule: .startChat(rosterProof: groupID))
-        #expect(result == .startChat(PendingDM(recipient: other, recipientName: "Other", rosterProof: groupID, draft: "")))
+        #expect(result == .startChat(PendingDM(recipient: other, recipientName: "Other", rosterProof: groupID, draft: "", source: .memberTray)))
         #expect(step(.report, userID: other) == .report(other))
     }
 
