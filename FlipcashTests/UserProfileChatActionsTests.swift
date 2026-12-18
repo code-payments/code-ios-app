@@ -49,6 +49,15 @@ struct UserProfileChatActionsTests {
         #expect(!UserProfileOrigin.transaction.returnsToExistingDM)
     }
 
+    @Test("Mute targets an existing DM only while the person is unblocked")
+    func muteTarget() {
+        let id = ConversationID.test(1)
+        #expect(UserProfileViewModel.muteTarget(isBlocked: false, dmID: id) == id)
+        #expect(UserProfileViewModel.muteTarget(isBlocked: false, dmID: nil) == nil)
+        #expect(UserProfileViewModel.muteTarget(isBlocked: true, dmID: id) == nil)
+        #expect(UserProfileViewModel.muteTarget(isBlocked: true, dmID: nil) == nil)
+    }
+
     // MARK: - Destinations -
 
     @Test("The origin is part of the profile destination's identity but not its log keys")

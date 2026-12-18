@@ -9,7 +9,7 @@ import FlipcashCore
 @testable import Flipcash
 
 @MainActor
-@Suite("Profile completeness and featured-groups section")
+@Suite("Profile completeness and favorites")
 struct ProfileCompletenessTests {
 
     private static func picture() -> ProfilePicture {
@@ -43,22 +43,6 @@ struct ProfileCompletenessTests {
     @Test("Photo, cover and bio complete the profile without a username")
     func complete() {
         #expect(Self.profile(photo: true, cover: true, bio: "hi", username: nil).isComplete)
-    }
-
-    @Test("Own profile shows the section with no groups; others hide it")
-    func visibility() {
-        #expect(FeaturedGroupsSection.isVisible(groupCount: 0, showsEmptyState: true))
-        #expect(FeaturedGroupsSection.isVisible(groupCount: 2, showsEmptyState: true))
-        #expect(!FeaturedGroupsSection.isVisible(groupCount: 0, showsEmptyState: false))
-        #expect(FeaturedGroupsSection.title == "Favorite Community Chats")
-        #expect(FeaturedGroupsSection.emptyText == "None yet")
-    }
-
-    @Test("Own profile says None yet only once favorites are known empty")
-    func ownEmptyState() {
-        #expect(FeaturedGroupsSection.ownProfileShowsEmptyState(hasUsername: false, isLoaded: false))
-        #expect(!FeaturedGroupsSection.ownProfileShowsEmptyState(hasUsername: true, isLoaded: false))
-        #expect(FeaturedGroupsSection.ownProfileShowsEmptyState(hasUsername: true, isLoaded: true))
     }
 
     @Test("Favorites count as loaded only after a read or a save")

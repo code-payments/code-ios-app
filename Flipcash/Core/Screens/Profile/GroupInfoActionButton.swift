@@ -30,6 +30,13 @@ nonisolated enum GroupInfoMuteButtonState: Equatable {
         }
     }
 
+    /// A visible tip DM can open the tray without viewer state. Group Info waits for it.
+    init?(tapping conversation: Conversation?, now: Date) {
+        guard let conversation, !conversation.isHidden,
+              conversation.type == .tipDm || conversation.viewerState != nil else { return nil }
+        self.init(conversation.viewerState?.mute, now: now)
+    }
+
     /// Whether a tap unmutes rather than opening the duration tray.
     var isMuted: Bool {
         switch self {
@@ -69,6 +76,8 @@ struct GroupInfoActionButton: View {
     let title: String
     let icon: Image
     var isTinted = false
+    /// Person profiles let the label grow within the available width.
+    var wrapsLabel = false
     let action: () -> Void
 
     var body: some View {
@@ -84,19 +93,17 @@ struct GroupInfoActionButton: View {
                 ZStack {
                     Text(title)
                         .font(.default(size: 14, weight: .medium))
-                        .lineLimit(1)
-                        // A deadline label is wider than the column; it overhangs rather than
-                        // pushing the next button along.
-                        .fixedSize()
+                        .lineLimit(wrapsLabel ? nil : 1)
+                        .fixedSize(horizontal: !wrapsLabel, vertical: true)
                         // A new title is a new view, so it fades in over the old one where it
                         // stands instead of the one label sliding between two widths.
                         .id(title)
                         .transition(.opacity)
                 }
-                .frame(width: Metrics.columnWidth)
+                .frame(width: wrapsLabel ? nil : Metrics.columnWidth)
             }
             .foregroundStyle(isTinted ? Color.warning : Color.textMain)
-            .frame(width: Metrics.columnWidth)
+            .frame(minWidth: Metrics.columnWidth, maxWidth: wrapsLabel ? nil : Metrics.columnWidth)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -135,10 +142,12 @@ private struct ActionGlass: ViewModifier {
 }
 
 /// The page's Mute button: opens the duration tray while the chat is audible, and unmutes in one
-/// tap while it is muted. Sends nothing until the viewer's state has loaded.
+/// tap while it is muted.
 struct GroupInfoMuteButton: View {
 
     let conversationID: ConversationID
+    /// Allows the deadline to wrap on a person profile.
+    var wrapsLabel = false
     /// Opens the shipped duration tray.
     let onMute: () -> Void
 
@@ -168,6 +177,7 @@ struct GroupInfoMuteButton: View {
             title: state.title,
             icon: Image.icon(.bell2Off),
             isTinted: state.isMuted,
+            wrapsLabel: wrapsLabel,
             action: tap
         )
         .disabled(isUnmuting)
@@ -187,8 +197,9 @@ struct GroupInfoMuteButton: View {
     }
 
     private func tap() {
-        guard conversation?.viewerState != nil, !isUnmuting else { return }
-        now = .now
+        let instant = Date.now
+        guard !isUnmuting, let state = GroupInfoMuteButtonState(tapping: conversation, now: instant) else { return }
+        now = instant
         if state.isMuted {
             Task { await unmute() }
         } else {

@@ -16,8 +16,7 @@ enum E2eeNoticeKind {
     case privateGroup
 }
 
-/// What end-to-end encryption does and doesn't cover in a chat, opened from the profile footer's
-/// Learn More (nodes 10416:1533 and 10557:1412).
+/// Explains what end-to-end encryption covers for the selected chat.
 struct E2eeLearnMoreSheet: View {
 
     let kind: E2eeNoticeKind
@@ -128,57 +127,6 @@ struct E2eeLearnMoreSheet: View {
     }
 }
 
-/// The encryption notice pinned under a chat's profile (nodes 10557:1304 and 10557:1643): a lock
-/// and one line, with Learn More opening ``E2eeLearnMoreSheet``.
-/// Figma's Central lock for an encrypted chat; the SF open lock for a public group, which Central lacks.
-private struct E2eeLockGlyph: View {
-    let kind: E2eeNoticeKind
-    let size: CGFloat
-
-    var body: some View {
-        switch kind {
-        case .dm, .privateGroup:
-            Image.icon(.lock).iconSize(size * 1.2)
-        case .group:
-            Image(systemName: "lock.open.fill").font(.system(size: size, weight: .semibold))
-        }
-    }
-}
-
-struct E2eeFooter: View {
-
-    let kind: E2eeNoticeKind
-
-    @State private var isShowingSheet = false
-
-    var body: some View {
-        Button {
-            isShowingSheet = true
-        } label: {
-            VStack(spacing: 4) {
-                HStack(spacing: 5) {
-                    E2eeLockGlyph(kind: kind, size: 14)
-                        .foregroundStyle(Color.e2eeMuted)
-                    Text(kind == .group ? "Public groups are not end-to-end encrypted" : "Messages are end-to-end encrypted")
-                        .font(.default(size: 13, weight: .medium))
-                        .foregroundStyle(Color.e2eeFooterText)
-                }
-                Text("Learn More")
-                    .font(.default(size: 13, weight: .bold))
-                    .foregroundStyle(Color.textMain)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("e2ee-footer-\(kind)")
-        .tray(isPresented: $isShowingSheet) {
-            E2eeLearnMoreSheet(kind: kind, isPresented: $isShowingSheet)
-        }
-    }
-}
-
 private extension Color {
     /// The sheet's section headings.
     static let e2eeHeading = Color(light: .black.opacity(0.6), dark: .white.opacity(0.45))
@@ -186,8 +134,6 @@ private extension Color {
     static let e2eeItem = Color(light: .black.opacity(0.9), dark: .white.opacity(0.9))
     /// The encrypted bullet: the success fill in dark, a green that holds 3:1 on a light card in light.
     static let e2eeEncrypted = Color(light: Color(r: 14, g: 120, b: 66), dark: .success)
-    /// The not-encrypted bullet and the footer's lock.
+    /// The not-encrypted bullet.
     static let e2eeMuted = Color(light: .black.opacity(0.5), dark: .white.opacity(0.5))
-    /// The footer's line under a chat's profile.
-    static let e2eeFooterText = Color(light: Color(r: 109, g: 109, b: 114), dark: Color(r: 143, g: 143, b: 148))
 }
