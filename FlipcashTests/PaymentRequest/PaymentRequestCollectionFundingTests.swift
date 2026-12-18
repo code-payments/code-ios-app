@@ -507,6 +507,33 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.payment.payingBalance?.stored.quarks == 0)
     }
 
+    @Test("The Pay tray gets the plan with the balances, minimum and names it was made from")
+    func payFundingInputs() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: Self.plentyOfJeffy, lastPaid: .jeffy)
+
+        let funding = try #require(f.payment.payFunding)
+        #expect(funding.plan == f.payment.fundingPlan)
+        #expect(Set(funding.balances.map(\.id)) == [PublicKey.usdf.base58, PublicKey.jeffy.base58])
+        #expect(funding.minimumTopUpMicros == 5_000_000)
+        #expect(funding.dollars == PublicKey.usdf.base58)
+        #expect(funding.names[PublicKey.jeffy.base58] == Self.jeffyMint.name)
+        #expect(funding.name(funding.plan.payingCurrency) == Self.jeffyMint.name)
+        #expect(!funding.line.lines.contains { $0.contains(PublicKey.jeffy.base58) })
+    }
+
+    @Test("The Pay tray names a paying currency with no balance row from its stored metadata")
+    func payFundingNamesFromMetadata() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)), amount: 10, dollars: 100_000_000, jeffy: nil,
+            lastPaid: .jeffy, storesJeffyMetadata: true
+        )
+
+        let funding = try #require(f.payment.payFunding)
+        #expect(funding.plan.payingCurrency == PublicKey.jeffy.base58)
+        #expect(funding.name(PublicKey.jeffy.base58) == Self.jeffyMint.name)
+        #expect(funding.currencyRows.map(\.name).contains(Self.jeffyMint.name))
+    }
+
     @Test("Changing currency reruns the plan and starts no swap")
     func pickRerunsPlan() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 100_000_000, jeffy: 0)
@@ -2594,7 +2621,7 @@ struct PaymentRequestCollectionFundingTests {
         #expect(button == .init(
             micros: 5_000_000,
             title: "Add $5.00 and Pay $2.00",
-            footnote: "The minimum you can add with Apple Pay is $5."
+            footnote: "Apple Pay adds $5.00, the least it can add. The other $3.00 stays in your Dollars."
         ))
         #expect(await tapTopUp(f, flow, micros: button.micros) == .paid(.success))
 
@@ -2683,8 +2710,11 @@ struct PaymentRequestCollectionFundingTests {
         let flow = PaymentRequestPayFlow()
 
         #expect(await tapTopUp(f, flow, micros: 10_000_000) == .paid(.failed))
-        #expect(f.container.session.dialogItem?.title == "Money Still on Its Way")
-        #expect(f.container.session.dialogItem?.subtitle == "The money you added hasn’t arrived yet. Try again shortly and you won’t be charged again.")
+        // The tap opened the Pay tray as it finished, so the tray's page says the money is on its
+        // way in place of the dialog.
+        #expect(f.payment.isInTray)
+        #expect(f.payment.topUpStillOnItsWay == "$10.00")
+        #expect(f.container.session.dialogItem == nil)
         #expect(f.fundingStore.pendingTopUp(for: requestID)?.authorized == true)
         // The Dollars haven't landed, so the button still adds the money.
         #expect(flow.inPlaceTopUp(for: requestID)?.micros == 10_000_000)

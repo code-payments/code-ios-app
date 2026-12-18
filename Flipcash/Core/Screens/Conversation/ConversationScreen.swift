@@ -110,6 +110,8 @@ struct ConversationScreen: View {
     @State private var groupSendDetails: GroupSendDetails?
     /// The payment request whose details sheet is open.
     @State private var paymentRequestDetails: PaymentRequestSelection?
+    /// Pays a request from its ticket's Pay button, in the Pay tray.
+    @State private var ticketPayFlow = PaymentRequestPayFlow()
     /// The pin bar's measured height, reserved at the transcript's top; 0 while hidden.
     @State private var pinBarHeight: CGFloat = 0
     /// The pinned list sheet and the jump a row asks for.
@@ -534,6 +536,9 @@ struct ConversationScreen: View {
             onPaymentRequestTap: { data in
                 afterKeyboardLowered { paymentRequestDetails = PaymentRequestSelection(id: PaymentRequestID(data: data)) }
             },
+            onPaymentRequestPay: { data in
+                afterKeyboardLowered { payFromTicket(PaymentRequestID(data: data)) }
+            },
             onSendBack: { id in afterKeyboardLowered { tapSendBack(id) } },
             onOpenURL: openLink,
             onMentionTap: openMention,
@@ -791,6 +796,7 @@ struct ConversationScreen: View {
             didOpenRequest = true
             paymentRequestDetails = PaymentRequestSelection(id: openRequest)
         }
+        .paymentRequestPaySheet(ticketPayFlow)
         .fullScreenCover(item: $paymentRequestDetails) { selection in
             PaymentRequestDetailsScreen(requestID: selection.id, draftInChat: { chatID, text in
                 // Only into this chat, and only into an empty composer, as a stored draft would be.
@@ -1086,6 +1092,38 @@ struct ConversationScreen: View {
                 mediaURLResolver: pinnedList.mediaURLResolver,
                 onSelect: { pinnedList.pendingJump = $0 }
             )
+        }
+    }
+
+    /// A ticket's Pay: opens the Pay tray for the viewer's share, or the dialog preparing it ends on.
+    private func payFromTicket(_ requestID: PaymentRequestID) {
+        ticketPayFlow.payAnotherWay = { payAnotherWay(for: requestID) }
+        Task { await ticketPayFlow.payFromTicket(requestID, sessionContainer: sessionContainer, router: router) }
+    }
+
+    /// Pay Another Way from the Pay tray: a DM request drafts in this chat's composer, where the
+    /// viewer already is (R31); a group's opens the requester's DM with the draft. `nil` when the
+    /// request lacks a creator, a chat or a fixed amount.
+    private func payAnotherWay(for requestID: PaymentRequestID) -> (() -> Void)? {
+        let requests = sessionContainer.paymentRequests
+        guard let request = requests.request(requestID), let creator = request.creator, let chatID = request.chatID else { return nil }
+        let member = sessionContainer.groupRosters
+            .members(for: chatID, creator: creator)
+            .first { $0.userID == creator }
+            ?? conversationController.conversation(withID: chatID)?.members.first { $0.userID == creator }
+        guard let dm = PayAnotherWay.dm(for: request, recipientName: PayAnotherWay.recipientName(of: member)) else { return nil }
+        return {
+            if let draftChat = PayAnotherWay.draftChat(for: request) {
+                // Only into this chat, and only into an empty composer, as a stored draft would be.
+                guard draftChat == conversationID else { return }
+                composer.restore(ChatDraft(text: dm.draft))
+                return
+            }
+            router.push(PayAnotherWay.destination(
+                for: dm,
+                existingDM: conversationController.tipDMID(withUserID: dm.recipient),
+                drafts: sessionContainer.chatDrafts
+            ))
         }
     }
 
