@@ -15,6 +15,27 @@ struct GroupInfoMuteButtonTests {
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    @Test("A visible tip DM without viewer state opens the tray, but a muted DM unmutes")
+    func tipDMTap() {
+        var dm = Conversation(id: .test(1), members: [], lastMessage: nil, lastActivity: now, type: .tipDm)
+        #expect(GroupInfoMuteButtonState(tapping: dm, now: now) == .unmuted)
+
+        dm.viewerState = ConversationViewerState(mute: .forever)
+        #expect(GroupInfoMuteButtonState(tapping: dm, now: now) == .mutedAlways)
+        dm.isHidden = true
+        #expect(GroupInfoMuteButtonState(tapping: dm, now: now) == nil)
+    }
+
+    @Test("A missing conversation or a group still loading viewer state ignores a tap")
+    func unavailableTap() {
+        var group = Conversation(id: .test(2), members: [], lastMessage: nil, lastActivity: now, type: .group)
+        #expect(GroupInfoMuteButtonState(tapping: nil, now: now) == nil)
+        #expect(GroupInfoMuteButtonState(tapping: group, now: now) == nil)
+
+        group.viewerState = ConversationViewerState()
+        #expect(GroupInfoMuteButtonState(tapping: group, now: now) == .unmuted)
+    }
+
     @Test("No mute reads Mute, and a tap opens the tray")
     func unmuted() {
         let state = GroupInfoMuteButtonState(nil, now: now)

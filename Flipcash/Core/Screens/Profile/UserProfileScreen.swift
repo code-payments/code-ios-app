@@ -298,11 +298,11 @@ private struct UserProfileContent: View {
 
             actionLayout {
                 if let muteTarget {
-                    GroupInfoMuteButton(conversationID: muteTarget) {
+                    GroupInfoMuteButton(conversationID: muteTarget, wrapsLabel: true) {
                         isPickingMuteDuration = true
                     }
                 }
-                GroupInfoActionButton(title: "Share", icon: Image.icon(.shareOs)) {
+                GroupInfoActionButton(title: "Share", icon: Image.icon(.shareOs), wrapsLabel: true) {
                     isShowingShare = true
                 }
                 .accessibilityLabel("Share profile")
@@ -316,7 +316,7 @@ private struct UserProfileContent: View {
         .frame(maxWidth: .infinity)
     }
 
-    // The one-line deadline can extend beyond its column and into Share at accessibility sizes.
+    // At accessibility sizes the deadline can use the full width above Share.
     private var actionLayout: AnyLayout {
         let gap = GroupInfoActionButton.Metrics.columnGap
         return dynamicTypeSize.isAccessibilitySize
