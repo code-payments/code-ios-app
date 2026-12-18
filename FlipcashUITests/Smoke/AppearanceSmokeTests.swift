@@ -5,7 +5,7 @@
 
 import XCTest
 
-/// Drives Settings › Appearance: the segments, a preview with the tray open, Save, a close that
+/// Drives Advanced › Appearance: the segments, a preview with the tray open, Save, a close that
 /// drops the preview, each override, a relaunch, a logout and login, and System going back to
 /// whatever the OS draws.
 ///
@@ -29,7 +29,8 @@ final class AppearanceSmokeTests: BaseUITestCase {
         let settings = SettingsUIScreen(app: app)
 
         assertMainScreenReached()
-        settings.open(from: self)
+        settings.openProfile(from: self)
+        settings.enterAdvanced(from: self)
         scrollUpToAndTap(settings.appearanceRow, in: settings.scrollView)
 
         let picker = settings.appearancePicker
@@ -73,12 +74,15 @@ final class AppearanceSmokeTests: BaseUITestCase {
         app.launchArguments = ["-AppleLocale", "en_US", "-AppleLanguages", "(en)"]
         app.launch()
         assertMainScreenReached(timeout: 60)
-        settings.open(from: self)
+        settings.openProfile(from: self)
+        settings.enterAdvanced(from: self)
         XCTAssertTrue(settings.appearanceRow.waitForExistence(timeout: 10))
-        assertDrawn(.dark, "Settings after a relaunch with Dark stored (OS draws \(osDrawn))")
+        assertDrawn(.dark, "Advanced after a relaunch with Dark stored (OS draws \(osDrawn))")
 
         // Log out and back in: the choice belongs to the device, not the session.
-        scrollUpToAndTap(app.buttons["Log Out"], in: settings.scrollView)
+        settings.returnToProfile(from: self)
+        settings.enterAccount(from: self)
+        scrollUpToAndTap(settings.logOutRow, in: settings.scrollView)
         let dialog = app.otherElements["Are You Sure You Want To Log Out?"]
         XCTAssertTrue(dialog.waitForExistence(timeout: 30), "Expected the logout confirmation")
         assertDrawn(.dark, "The logout dialog with Dark stored (OS draws \(osDrawn))")
@@ -86,9 +90,10 @@ final class AppearanceSmokeTests: BaseUITestCase {
         XCTAssertTrue(app.buttons["Log In"].waitForExistence(timeout: 30), "Expected the intro screen after logout")
         try loginTestAccount()
         assertMainScreenReached(timeout: 60)
-        settings.open(from: self)
+        settings.openProfile(from: self)
+        settings.enterAdvanced(from: self)
         XCTAssertTrue(settings.appearanceRow.waitForExistence(timeout: 10))
-        assertDrawn(.dark, "Settings after logging back in with Dark stored (OS draws \(osDrawn))")
+        assertDrawn(.dark, "Advanced after logging back in with Dark stored (OS draws \(osDrawn))")
 
         scrollUpToAndTap(settings.appearanceRow, in: settings.scrollView)
         XCTAssertTrue(picker.waitForExistence(timeout: 10))

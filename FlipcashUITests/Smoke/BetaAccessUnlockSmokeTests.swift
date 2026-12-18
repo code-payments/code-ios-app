@@ -5,18 +5,14 @@
 
 import XCTest
 
-/// Smoke test for the version footer's beta-access easter egg and the one row
-/// it reveals: You › Advanced › Switch Accounts.
-///
-/// The unlock is the only way into the account switcher, and it is silent for
-/// its first seven taps, so a regression in either half reads as "Switch
-/// Accounts is gone". This drives both.
+/// Ten taps on the My Profile version card reveal Switch Accounts in Account
+/// and Contracts in Advanced.
 ///
 /// **State.** Beta access is stored in the keychain and outlives a launch;
 /// `nukeForUITesting` does not clear it. The starting state is therefore
 /// whatever the last run left behind — including a run that failed halfway
 /// through the toggle — so the test locks it first and locks it again at the
-/// end, and leaves the simulator as it found it.
+/// end.
 ///
 /// **Prerequisites:** the `FLIPCASH_UI_TEST_ACCESS_KEY` account only needs to be
 /// loggable in.
@@ -29,7 +25,7 @@ final class BetaAccessUnlockSmokeTests: BaseUITestCase {
         let settings = SettingsUIScreen(app: app)
 
         assertMainScreenReached()
-        settings.open(from: self)
+        settings.openProfile(from: self)
         lockBetaAccessIfUnlocked(settings)
 
         settings.tapVersionFooter(10, from: self)
@@ -38,20 +34,23 @@ final class BetaAccessUnlockSmokeTests: BaseUITestCase {
             "Expected the tenth tap to say beta access is unlocked"
         )
 
+        settings.enterAccount(from: self)
         XCTAssertTrue(
             settings.switchAccountsRow.waitForExistence(timeout: 10),
-            "Expected Switch Accounts on Settings once beta access is unlocked"
+            "Expected Switch Accounts in Account once beta access is unlocked"
         )
 
+        settings.returnToProfile(from: self)
         settings.tapVersionFooter(10, from: self)
         XCTAssertTrue(
             settings.versionToast("Beta features are hidden again").waitForExistence(timeout: 5),
             "Expected ten more taps to lock beta access again"
         )
 
+        settings.enterAccount(from: self)
         XCTAssertTrue(
             settings.accessKeyRow.waitForExistence(timeout: 10),
-            "Expected Settings to be on screen"
+            "Expected Account to be on screen"
         )
         XCTAssertFalse(
             settings.switchAccountsRow.exists,
@@ -59,14 +58,12 @@ final class BetaAccessUnlockSmokeTests: BaseUITestCase {
         )
     }
 
-    /// Beta Features is reached from Settings, one level past what the unlock
-    /// test above visits. Confirms the Contracts section — new rows this repo
-    /// didn't have before — renders once developer access is on.
+    /// Advanced › Contracts opens the contract versions in Beta Features.
     func testBetaFeatures_showsContractVersionsAfterUnlock() throws {
         let settings = SettingsUIScreen(app: app)
 
         assertMainScreenReached()
-        settings.open(from: self)
+        settings.openProfile(from: self)
         lockBetaAccessIfUnlocked(settings)
 
         settings.tapVersionFooter(10, from: self)
@@ -75,7 +72,9 @@ final class BetaAccessUnlockSmokeTests: BaseUITestCase {
             "Expected the tenth tap to say beta access is unlocked"
         )
 
-        scrollUpToAndTap(app.buttons["Beta Features"], in: settings.scrollView)
+        settings.enterAdvanced(from: self)
+        scrollUpToAndTap(settings.contractsRow, in: settings.scrollView)
+        XCTAssertTrue(app.navigationBars["Beta Features"].waitForExistence(timeout: 10))
 
         // The rows sit below the flag toggles and the Account section, so they
         // only enter the accessibility tree once scrolled near the screen. Match
@@ -93,6 +92,8 @@ final class BetaAccessUnlockSmokeTests: BaseUITestCase {
         XCTAssertTrue(flipcash2Row.exists)
 
         waitAndTap(app.navigationBars["Beta Features"].buttons.firstMatch)
+        XCTAssertTrue(settings.appearanceRow.waitForExistence(timeout: 10), "Expected Advanced")
+        settings.returnToProfile(from: self)
         settings.tapVersionFooter(10, from: self)
         XCTAssertTrue(
             settings.versionToast("Beta features are hidden again").waitForExistence(timeout: 5),
@@ -107,7 +108,9 @@ final class BetaAccessUnlockSmokeTests: BaseUITestCase {
     /// itself says nothing until it is tapped, and a tap is the thing under
     /// test.
     private func lockBetaAccessIfUnlocked(_ settings: SettingsUIScreen) {
+        settings.enterAccount(from: self)
         let isUnlocked = settings.switchAccountsRow.waitForExistence(timeout: 5)
+        settings.returnToProfile(from: self)
         guard isUnlocked else { return }
 
         settings.tapVersionFooter(10, from: self)

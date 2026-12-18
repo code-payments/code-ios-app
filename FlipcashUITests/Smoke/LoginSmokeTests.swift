@@ -24,11 +24,10 @@ final class LoginSmokeTests: BaseUITestCase {
         // Verify we're on the main screen
         assertMainScreenReached()
 
-        // Settings is behind the gear on You: Money → profile → gear → Log Out.
-        // Log Out sits near the foot of the list, so scroll it into view.
-        SettingsUIScreen(app: app).openYouTab(from: self)
-        waitAndTap(app.buttons["you-settings"])
-        scrollUpToAndTap(app.buttons["Log Out"], in: app.scrollViews.firstMatch)
+        let settings = SettingsUIScreen(app: app)
+        settings.openProfile(from: self)
+        settings.enterAccount(from: self)
+        scrollUpToAndTap(settings.logOutRow, in: settings.scrollView)
 
         // Confirmation dialog — scoped to the dialog container
         let dialog = app.otherElements["Are You Sure You Want To Log Out?"]

@@ -5,20 +5,8 @@
 
 import XCTest
 
-/// Covers the display name and the tip card it earns: a freshly registered
-/// account lands on the You tab with a card it can share, and the name behind
-/// that card can be changed from Edit Profile.
-///
-/// This replaces the old profile-creation walkthrough (Tips intro → name →
-/// photo → tipcard), which has no subject left. The name step is mandatory
-/// during onboarding now, so no account ever reaches the app without one — the
-/// You tab's "Start Receiving Tips" prompt and the Chats tab's intro are both
-/// unreachable — and the photo step has no caller: `ProfileNameScreen` goes
-/// straight from the name to the card because the card omits the photo.
-///
-/// It registers a new account rather than using the standing one: the card's
-/// first appearance is only observable on an account that has just been made,
-/// and renaming a shared account would leave it renamed.
+/// A freshly registered account can share its profile and change its display name.
+/// Use a fresh account so the rename never changes the standing account.
 @MainActor
 final class DisplayNameSmokeTests: BaseUITestCase {
 
@@ -38,18 +26,18 @@ final class DisplayNameSmokeTests: BaseUITestCase {
         createFreshAccount()
 
         // MARK: The profile is there, with its actions.
-        settings.openYouTab(from: self)
+        settings.openProfile(from: self)
         XCTAssertTrue(
             app.buttons["you-share"].waitForExistence(timeout: 30),
             "Expected the profile's Share menu on a named account. On screen: [\(visibleText())]"
         )
         XCTAssertTrue(
-            app.staticTexts["profile-name"].exists,
+            app.staticTexts["Test User"].exists,
             "Expected the profile header's name, not the name-less setup prompt"
         )
         XCTAssertTrue(
-            app.buttons["you-edit-profile"].exists,
-            "Expected the Edit Profile button under the stats"
+            settings.editProfileButton.exists,
+            "Expected the Edit Profile button on My Profile"
         )
 
         // MARK: Change the name from Edit Profile.
@@ -83,7 +71,8 @@ final class DisplayNameSmokeTests: BaseUITestCase {
             "Save must stay disabled while the name is empty. Field: [\((field.value as? String) ?? "")]"
         )
 
-        field.typeText("Renamed \(Int.random(in: 1_000...9_999))")
+        let newName = "Renamed \(Int.random(in: 1_000...9_999))"
+        field.typeText(newName)
         XCTAssertTrue(save.isEnabled, "Save must enable once the name is valid and changed")
         save.tap()
 
@@ -110,14 +99,13 @@ final class DisplayNameSmokeTests: BaseUITestCase {
         )
 
         // MARK: The profile survives the rename.
-        // Unwind the last screen by hand: the tab bar stays hidden while the
-        // You tab has a stack, so there is no You button to tap back to.
-        // Edit Profile is one push from the root; a second tap would land on the gear.
-        waitAndTap(app.navigationBars.buttons.firstMatch)
-        assertMainScreenReached(timeout: 30, "Expected the You tab root after backing out of Edit Profile")
+        settings.returnToProfile(from: self)
+        XCTAssertTrue(app.staticTexts[newName].waitForExistence(timeout: 30), "Expected the saved name on My Profile")
         XCTAssertTrue(
             app.buttons["you-share"].waitForExistence(timeout: 30),
-            "Expected the profile still on the You tab after renaming"
+            "Expected Share on My Profile after renaming"
         )
+        waitAndTap(app.navigationBars.buttons.firstMatch)
+        assertMainScreenReached(timeout: 30, "Expected Money after backing out of My Profile")
     }
 }
