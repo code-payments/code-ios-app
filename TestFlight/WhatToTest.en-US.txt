@@ -1,5 +1,17 @@
 What to test in this build
 
+New in this release — verify each end to end:
+• Request money from the other person in a direct message
+• Choose Light, Dark, or System appearance for Flipcash in Settings without changing your device theme
+• Send cash or photos as your first direct message to someone from a private group
+• Simplified your profile and reorganized Settings from the Money tab
+• Simplified Group Info and Invite People for private groups
+• Added Mute and Share directly on other people's profiles
+• Tapping a member from a group message, mention, or Group Info now opens one consistent member sheet
+• Links in chat open straight away without a confirmation prompt
+• Group chats highlight immediately when tapped, including in search results
+• The message bar in a new direct message now matches a regular chat before the first message is sent
+
 Baseline — always verify these core money flows:
 • Claim a Cash Link on an empty account, then buy a currency with the received balance
 • Add money to your balance (Phantom or Coinbase)
