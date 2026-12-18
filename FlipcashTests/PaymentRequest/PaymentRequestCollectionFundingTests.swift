@@ -1196,6 +1196,37 @@ struct PaymentRequestCollectionFundingTests {
         #expect(topUp.container.session.dialogItem == nil)
     }
 
+    /// A state of the collection the Request screen's Pay is tapped on.
+    enum DetailsPayState: String, CaseIterable, CustomTestStringConvertible {
+        case ready, shortWithRail, shortNoRail, overLimit
+        var testDescription: String { rawValue }
+    }
+
+    /// The Request screen's Pay runs ``PaymentRequestPayFlow/payFromTicket`` (R23), so it opens the
+    /// Pay tray wherever the ticket's does: never "Transaction Limit Reached", never an Apple Pay
+    /// top-up straight from the button. Select Payment Method no longer exists to be shown.
+    @Test("R23: the Request screen's Pay opens the Pay tray, with no dialog and no money added", arguments: DetailsPayState.allCases)
+    func requestScreenPayOpensTray(_ state: DetailsPayState) async throws {
+        let server = Server(intentResult: .success(intentID))
+        let f: Fixture
+        switch state {
+        case .ready:         f = try await fixture(server, amount: 10, dollars: 20_000_000, jeffy: nil)
+        case .shortWithRail: f = try await fixture(server, amount: 10, dollars: nil, jeffy: nil, onrampOffered: true)
+        case .shortNoRail:   f = try await fixture(server, amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        case .overLimit:     f = try await fixture(server, amount: 10, dollars: nil, jeffy: nil, sendLimit: 8)
+        }
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.payFromTicket(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.isInTray)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
     @Test("M5: a request inside the send limit still offers the deposit")
     func insideSendLimitStillOffersDeposit() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 10)

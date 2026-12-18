@@ -527,7 +527,7 @@ final class PaymentRequestPayment {
         }
     }
 
-    /// The deposit Select Payment Method offers for `quote`, or `nil` when it offers none.
+    /// The deposit the Pay tray's Add Money offers for `quote`, or `nil` when it offers none.
     ///
     /// An unavailable quote, one whose rate the app doesn't hold or can't use, still offers the
     /// Deposit USDC row, so the payer isn't left without an action. That deposit has no amount, so

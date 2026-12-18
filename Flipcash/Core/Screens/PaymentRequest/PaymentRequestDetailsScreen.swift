@@ -19,7 +19,6 @@ struct PaymentRequestDetailsScreen: View {
     @Environment(ConversationController.self) private var conversationController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(VerificationCoordinator.self) private var verificationCoordinator
 
     let requestID: PaymentRequestID
     /// Whether the screen is pushed onto an existing navigation stack, which then supplies the back
@@ -36,14 +35,6 @@ struct PaymentRequestDetailsScreen: View {
     @State private var hasPaymentIntent = false
     @State private var payFlow = PaymentRequestPayFlow()
     @State private var isUpdating = false
-    @State private var verificationViewModel: OnrampVerification?
-    /// The Select Payment Method tray, opened when Pay finds the balances short and Apple Pay isn't
-    /// offered (1.2).
-    @State private var paymentMethods: PaymentMethodOffer?
-    /// The tray's row, acted on once the tray is gone.
-    @State private var chosenMethod: ChosenPaymentMethod?
-    /// The Deposit USDC screen pushed from the tray (1.3).
-    @State private var requestDeposit: RequestDeposit?
 
     var body: some View {
         Group {
@@ -75,26 +66,12 @@ struct PaymentRequestDetailsScreen: View {
         .task(id: requestID) {
             // Wherever the send limit stops the payment, its dialog offers the requester's DM.
             payFlow.payAnotherWay = {
-                payAnotherWayDM.map { dm in { chosenMethod = .payAnotherWay(dm); actOnChosenMethod() } }
+                payAnotherWayDM.map { dm in { openPayAnotherWay(dm) } }
             }
             await payFlow.attach(requestID, sessionContainer: sessionContainer)
         }
         .dialog(item: $dialogItem)
-        .sheet(item: $verificationViewModel.cancellingOnDismiss()) { viewModel in
-            VerifyInfoScreen(viewModel: viewModel)
-        }
         .paymentRequestPaySheet(payFlow)
-        .tray(item: $paymentMethods, onDismiss: actOnChosenMethod) { offer in
-            SelectPaymentMethodSheet(
-                balanceLine: offer.deposit.suggestion?.balanceLine(currency: offer.deposit.currency),
-                requesterName: offer.anotherWay?.recipientName
-            ) { choice in
-                switch choice {
-                case .deposit: chosenMethod = .deposit(offer.deposit)
-                case .payAnotherWay: chosenMethod = offer.anotherWay.map { .payAnotherWay($0) }
-                }
-            }
-        }
     }
 
     private var screen: some View {
@@ -113,11 +90,6 @@ struct PaymentRequestDetailsScreen: View {
             }
         }
         .background(Color.backgroundMain)
-        .navigationDestination(item: $requestDeposit) { deposit in
-            UsdcDepositScreen.owner(sessionContainer, deposit: deposit) { held in
-                await payFlow.payment?.refreshedDepositQuote(after: held)
-            }
-        }
         .depositReceiptHost(sessionContainer.depositWait)
         .navigationTitle("Request")
         .navigationBarTitleDisplayMode(.inline)
@@ -183,25 +155,14 @@ struct PaymentRequestDetailsScreen: View {
                 }
             }
             if let payTitle = content.payTitle {
-                let topUp = payFlow.inPlaceTopUp(for: requestID)
-                let isBusy = payFlow.isPreparing || payFlow.isToppingUp
-                VStack(spacing: 16) {
-                    Button {
-                        pay(topUp: topUp)
-                    } label: {
-                        ButtonStateLabel(topUp?.title ?? payTitle, state: isBusy ? .loading : .normal)
-                    }
-                    .buttonStyle(.filled)
-                    .disabled(isBusy)
-                    // A top-up opens Apple Pay straight from this button, so it is told apart from Pay.
-                    .accessibilityIdentifier(topUp == nil ? "payment-request-pay-button" : "payment-request-topup-button")
-                    if let footnote = topUp?.footnote {
-                        Text(footnote)
-                            .font(.appTextSmall)
-                            .foregroundStyle(Color.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
+                Button {
+                    pay()
+                } label: {
+                    ButtonStateLabel(payTitle, state: payFlow.isPreparing ? .loading : .normal)
                 }
+                .buttonStyle(.filled)
+                .disabled(payFlow.isPreparing)
+                .accessibilityIdentifier("payment-request-pay-button")
                 .padding(.horizontal, 20)
                 .bottomEdgePadding()
             }
@@ -339,57 +300,36 @@ struct PaymentRequestDetailsScreen: View {
         }
     }
 
-    /// Refetches for the intent ID right before the swipe sheet, as the spec requires. When no
-    /// balance funds a collection, `topUp` is what the button showed, and the tap adds that with
-    /// Apple Pay and pays, with no sheet.
-    private func pay(topUp: CollectionPaymentSheetContent.RequestTopUp?) {
-        guard !payFlow.isToppingUp else { return }
+    /// Pay opens what the chat ticket's Pay opens: the Pay tray for a collection, in every state it
+    /// draws (short, over the send limit), and the swipe sheet for a Split share (R23, R28).
+    private func pay() {
         Task {
-            let result = await payFlow.payFromRequestScreen(
-                requestID,
-                topUp: topUp,
-                sessionContainer: sessionContainer,
-                router: router,
-                verified: { await verificationCoordinator.verified(for: session, bind: { verificationViewModel = $0 }) },
-                refreshed: { await refresh() }
-            )
-            guard case .prepared(let preparation) = result else { return }
-            switch preparation {
-            // The flow showed the limit dialog, with Pay Another Way when a DM can open.
-            case .ready, .noBalance, .fundedByTopUp, .overLimit:
-                break
-            case .needsDeposit(let deposit):
-                paymentMethods = PaymentMethodOffer(deposit: deposit, anotherWay: payAnotherWayDM)
+            switch await payFlow.payFromTicket(requestID, sessionContainer: sessionContainer, router: router) {
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
+            case .ready, .noBalance, .needsDeposit, .fundedByTopUp, .overLimit:
+                break
             }
         }
     }
 
-    /// Runs the Select Payment Method row once its tray has closed, so a push never races the
-    /// tray's dismissal.
-    private func actOnChosenMethod() {
-        guard let chosen = chosenMethod else { return }
-        chosenMethod = nil
-        switch chosen {
-        case .deposit(let deposit):
-            requestDeposit = deposit
-        case .payAnotherWay(let dm):
-            if let request = sessionContainer.paymentRequests.request(requestID),
-               let chatID = PayAnotherWay.draftChat(for: request) {
-                // A DM request: the viewer is already in the DM, so nothing is pushed or started.
-                draftInChat?(chatID, dm.draft)
-                dismiss()
-                return
-            }
-            router.push(PayAnotherWay.destination(
-                for: dm,
-                existingDM: conversationController.tipDMID(withUserID: dm.recipient),
-                drafts: sessionContainer.chatDrafts
-            ))
-            // Presented over the chat, the request steps aside so the DM pushed beneath it shows.
-            if !isPushed { dismiss() }
+    /// Pay Another Way from the Pay tray: a DM request drafts in the chat beneath, where the viewer
+    /// already is; a group's pushes the requester's DM with the draft.
+    private func openPayAnotherWay(_ dm: PendingDM) {
+        if let request = sessionContainer.paymentRequests.request(requestID),
+           let chatID = PayAnotherWay.draftChat(for: request) {
+            // A DM request: the viewer is already in the DM, so nothing is pushed or started.
+            draftInChat?(chatID, dm.draft)
+            dismiss()
+            return
         }
+        router.push(PayAnotherWay.destination(
+            for: dm,
+            existingDM: conversationController.tipDMID(withUserID: dm.recipient),
+            drafts: sessionContainer.chatDrafts
+        ))
+        // Presented over the chat, the request steps aside so the DM pushed beneath it shows.
+        if !isPushed { dismiss() }
     }
 
     private func presentCloseOptions() {
@@ -739,7 +679,7 @@ final class PaymentRequestPayFlow {
         isPaying = true
     }
 
-    /// The ticket's Pay button: prepares as ``start`` does, then opens the Pay tray for a
+    /// The Pay button on the chat ticket and on the Request screen: prepares as ``start`` does, then opens the Pay tray for a
     /// collection even when no balance funds it or the balances fall short, since the tray's own
     /// slot then adds the money (Apple Pay) or offers Add Money. Over the known send limit the tray
     /// opens on its over-limit state in place of "Transaction Limit Reached" (R22). Failures the
@@ -1060,9 +1000,9 @@ private final class VerificationGateResult {
     }
 }
 
-// MARK: - Select Payment Method -
+// MARK: - Request deposit -
 
-/// A deposit offered from Select Payment Method, in the request's currency at the wire rate the
+/// A deposit offered from the Pay tray's Add Money, in the request's currency at the wire rate the
 /// suggestion used. The rate is the server's double, never a `Rate`, whose equality and coding drop
 /// it, so the wait that restates the deposit reads the same figure the card showed.
 struct RequestDeposit: Hashable {
@@ -1070,18 +1010,4 @@ struct RequestDeposit: Hashable {
     let suggestion: UsdcDepositSuggestion?
     let currency: CurrencyCode
     let usdRate: Double
-}
-
-/// The Select Payment Method tray's content; a fresh identity per Pay tap.
-private struct PaymentMethodOffer: Identifiable {
-    let id = UUID()
-    let deposit: RequestDeposit
-    /// The DM Pay Another Way opens, or `nil` to leave the row out.
-    let anotherWay: PendingDM?
-}
-
-/// The Select Payment Method row tapped.
-private enum ChosenPaymentMethod {
-    case deposit(RequestDeposit)
-    case payAnotherWay(PendingDM)
 }

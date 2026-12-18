@@ -130,6 +130,43 @@ struct PaymentRequestPaymentNoBalanceTests {
         #expect(container.session.dialogItem?.title == "Request Closed")
     }
 
+    @Test("R28: a Split's Pay from the Request screen still shows No Balance Yet when nothing is held")
+    func requestScreenPay_splitNoBalance_keepsDialog() async throws {
+        let container = try SessionContainer.makeTest(holdings: [])
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.payFromTicket(
+            requestID,
+            sessionContainer: container,
+            router: AppRouter(),
+            requests: store(status: .open, for: container)
+        )
+
+        #expect(result == .noBalance)
+        #expect(flow.isPaying == false)
+        #expect(container.session.dialogItem?.title == "No Balance Yet")
+    }
+
+    @Test("R28: a Split's Pay from the Request screen opens the swipe sheet, not the Pay tray")
+    func requestScreenPay_split_opensSwipeSheet() async throws {
+        let container = try SessionContainer.makeTest(holdings: [
+            SessionContainer.Holding(mint: .usdf, quarks: 100_000_000_000),
+        ])
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.payFromTicket(
+            requestID,
+            sessionContainer: container,
+            router: AppRouter(),
+            requests: store(status: .open, for: container)
+        )
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(flow.payment?.isInTray == false)
+        #expect(container.session.dialogItem == nil)
+    }
+
     @Test("Submitting with no selected balance shows insufficient funds, not Couldn't Send")
     func submit_nilSelectedBalance_showsInsufficientFunds() async throws {
         let container = try SessionContainer.makeTest(holdings: [])
