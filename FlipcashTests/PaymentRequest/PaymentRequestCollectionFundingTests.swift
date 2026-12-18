@@ -2024,6 +2024,88 @@ struct PaymentRequestCollectionFundingTests {
         #expect(server.intentReads == 2)
     }
 
+    // MARK: - What the tray claims after a top-up's payment fails
+
+    @Test("A payment from the landed Dollars the server refuses has the tray say they're safe")
+    func refusedPaymentAfterTopUpSaysDollarsSafe() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == "$5.00")
+    }
+
+    @Test("A payment from the landed Dollars whose answer was lost claims nothing about them")
+    func unansweredPaymentAfterTopUpClaimsNothing() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = URLError(.networkConnectionLost)
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Couldn't Send")
+    }
+
+    @Test("A payment from the landed Dollars that times out may have landed, so the tray claims nothing")
+    func timedOutPaymentAfterTopUpClaimsNothing() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil,
+            submissionTimeout: .milliseconds(200)
+        )
+        f.topUpper.delivered = 5
+        f.payer.holdsPayments = true
+        defer { f.payer.answerHeldPayments() }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payer.payments.count == 1)
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Payment Not Confirmed")
+    }
+
+    enum ConvertedFailure: CaseIterable {
+        /// The conversion out of the Dollars is still settling.
+        case conversionPending
+        /// The conversion landed and the server refused the payment in the picked currency.
+        case paymentRefused
+    }
+
+    @Test("A top-up whose Dollars were converted into the picked currency never says they're safe in Dollars",
+          arguments: ConvertedFailure.allCases)
+    func convertedTopUpClaimsNothing(_ failure: ConvertedFailure) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 6, dollars: 2_500_000, jeffy: Self.jeffyNearADollarFifty)
+        await priceJeffy(f)
+        f.swapper.balancesAfterStart = [.usdf: 0, .jeffy: Self.plentyOfJeffy]
+        f.topUpper.whileOrdering = { f.topUpper.delivered = f.fundingStore.pendingTopUp(for: requestID)?.amountUSD }
+        switch failure {
+        case .conversionPending: f.swapper.waitResult = .submitting
+        case .paymentRefused: f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+        }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        try pick(.jeffy, in: f)
+        let plan = try #require(f.payment.fundingPlan)
+        try #require(plan.topUpMicros > 0)
+        #expect(await f.payment.addAndPay(topUpMicros: plan.topUpMicros) == .failed)
+
+        #expect(f.swapper.submitted.map(\.swap.source) == [.usdf])
+        #expect(f.payment.topUpSafe == nil)
+        switch failure {
+        case .conversionPending: #expect(f.container.session.dialogItem?.title == "Conversion Pending")
+        case .paymentRefused: #expect(f.container.session.dialogItem?.title == "Couldn't Send")
+        }
+    }
+
     @Test("A short delivery replans from the balance seen and asks before any further top-up")
     func shortDeliveryAsksAgain() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 12, dollars: nil, jeffy: nil)

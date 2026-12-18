@@ -123,8 +123,15 @@ final class PaymentRequestPayment {
     /// of the "Money Still on Its Way" dialog; nil otherwise.
     private(set) var topUpStillOnItsWay: String?
     /// The added amount, as "$5.00", when its Dollars landed but the payment after them failed and
-    /// the tray reads "Your $5.00 is safe in your Dollars"; nil otherwise.
+    /// the tray reads "Your $5.00 is safe in your Dollars"; nil otherwise. Set only when the Dollars
+    /// are known to be unspent: nothing converted them and the payment was never sent or refused.
     private(set) var topUpSafe: String?
+
+    /// Whether the last ``submitFundedCollection(afterTopUp:)`` failed in a way that left the Dollars
+    /// where they were, so ``topUpSafe`` may say so.
+    @ObservationIgnored private var failureLeftDollarsUnspent = false
+    /// How the last payment submission ended.
+    @ObservationIgnored private var lastSubmission: Submission = .notSent
 
     /// Whether a swipe's payment, or "Finishing Payment" after a top-up, is running: the tray shows
     /// "Paying Sam" then.
@@ -1030,7 +1037,9 @@ final class PaymentRequestPayment {
             // Set before "Finishing Payment" ends, so the sheet never draws the swipe in between.
             if outcome == .success { hasPaidFromTopUp = true }
             // The Dollars stay in the balance, and the tray's swipe pays from them with no new order.
-            if outcome == .failed, isInTray { topUpSafe = Self.topUpText(pending) }
+            // When a conversion may have moved them or the payment may have landed, the tray keeps
+            // the Pay page under the failure's own dialog instead of claiming where they are.
+            if outcome == .failed, isInTray, failureLeftDollarsUnspent { topUpSafe = Self.topUpText(pending) }
             return outcome
         }
     }
@@ -1108,6 +1117,8 @@ final class PaymentRequestPayment {
     /// landed; a plan still short then asks again rather than ordering more.
     private func submitFundedCollection(afterTopUp: Bool = false) async -> Outcome {
         if !afterTopUp { await clearLandedTopUp() }
+        // Until funding starts nothing has converted or been sent, so a failure leaves the Dollars.
+        failureLeftDollarsUnspent = true
         guard let request, let payable, let creator = request.creator,
               let intentID, let intentKey = try? PublicKey(intentID),
               let chatID = request.chatID,
@@ -1124,6 +1135,8 @@ final class PaymentRequestPayment {
             return .failed
         }
 
+        // A swap may move the Dollars from here on, so a failure claims nothing about where they are.
+        failureLeftDollarsUnspent = false
         let funding = await fundingExecutor.fund(requestID, currency: fiat.currency, plan: { self.fundingPlan(excluding: $0) })
         if let excluded = fundingExecutor.lastExclusion { rememberExclusion(excluded) }
         logger.info("Collection funding finished", metadata: [
@@ -1164,6 +1177,9 @@ final class PaymentRequestPayment {
         }
         selectedBalance = paying
         let outcome = await pay(fiat, as: payable, to: creator, in: chatID, intentKey: intentKey, from: paying, mayFund: false)
+        // Paying from Dollars converts nothing out of them, so they're still there when the payment
+        // was never sent or the server refused it. A payment whose answer never came may have landed.
+        failureLeftDollarsUnspent = paying.stored.mint == .usdf && lastSubmission != .unknown
         if outcome == .success {
             fundingStore.recordPaid(currency: paying.stored.mint.base58)
             fundingStore.clearSwapIDs(for: requestID)
@@ -1224,6 +1240,7 @@ final class PaymentRequestPayment {
         from selectedBalance: ExchangedBalance,
         mayFund: Bool
     ) async -> Outcome {
+        lastSubmission = .notSent
         let mint = selectedBalance.stored.mint
         guard let (amount, pin) = await price(fiat, mint: mint) else {
             ErrorReporting.captureError(
@@ -1278,6 +1295,8 @@ final class PaymentRequestPayment {
             return .failed
         }
 
+        // From here the payment may reach the server; only a typed refusal says it didn't land.
+        lastSubmission = .unknown
         do {
             let payer = self.payer
             let requestID = self.requestID
@@ -1340,6 +1359,7 @@ final class PaymentRequestPayment {
             // A refusal because the request ended reads as "Request Closed", not a send failure.
             _ = try? await requests.refreshDetails(requestID)
             if isOpen {
+                if Self.isRefusal(error) { lastSubmission = .refused }
                 showSendError()
             } else {
                 self.intentID = nil
@@ -1363,6 +1383,28 @@ final class PaymentRequestPayment {
             return .community
         }
         return .privateGroup
+    }
+
+    /// How the last ``pay(_:as:to:in:intentKey:from:mayFund:)`` left its submission.
+    private enum Submission {
+        /// It stopped before anything was sent.
+        case notSent
+        /// The server answered and refused it.
+        case refused
+        /// It was sent and may have landed: no answer came, the answer wasn't a refusal, or the
+        /// request closed around it.
+        case unknown
+    }
+
+    /// Whether `error` is the server answering a submission with a refusal, so the payment didn't
+    /// land. A transport or stream error says nothing either way.
+    private static func isRefusal(_ error: any Error) -> Bool {
+        switch error as? ErrorSubmitIntent {
+        case .denied?, .invalidIntent?, .signatureError?, .staleState?:
+            return true
+        case .unknown?, .deviceTokenUnavailable?, .grpcStatus?, .grpcError?, nil:
+            return false
+        }
     }
 
     /// Whether `priced` pays `fiat` to within half its currency's smallest unit.
