@@ -1,10 +1,10 @@
 {
-  "updated": "2026-12-17T15:59:32Z",
+  "updated": "2026-12-18T14:44:42Z",
   "production": {
     "version": "2026.10.4",
     "priority": 0
   },
   "testflight": {
-    "build": 627
+    "build": 628
   }
 }
