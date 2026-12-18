@@ -7,7 +7,7 @@ import FlipcashCore
 
 /// An entry in another user's overflow menu.
 nonisolated enum ProfileMenuItem: Equatable {
-    case mute
+    case encryption
     case report
     case block
     case unblock
@@ -18,11 +18,11 @@ nonisolated enum ProfileMenuItem: Equatable {
     /// The entry's label.
     var title: String {
         switch self {
-        case .mute:    return "Mute Notifications"
-        case .report:  return "Report"
-        case .block:   return "Block"
-        case .unblock: return "Unblock"
-        case .silence: return "Restrict"
+        case .encryption:      return "Encryption"
+        case .report:          return "Report"
+        case .block:           return "Block"
+        case .unblock:         return "Unblock"
+        case .silence:         return "Restrict"
         case .removeFromGroup: return "Remove from Group"
         }
     }
@@ -30,11 +30,11 @@ nonisolated enum ProfileMenuItem: Equatable {
     /// The SF Symbol drawn beside the label.
     var systemImage: String {
         switch self {
-        case .mute:    return "bell.slash"
-        case .report:  return "exclamationmark.bubble"
-        case .block:   return "nosign"
-        case .unblock: return "checkmark.circle"
-        case .silence: return "mic.slash"
+        case .encryption:      return "lock"
+        case .report:          return "exclamationmark.bubble"
+        case .block:           return "nosign"
+        case .unblock:         return "checkmark.circle"
+        case .silence:         return "mic.slash"
         case .removeFromGroup: return "person.badge.minus"
         }
     }
@@ -43,7 +43,7 @@ nonisolated enum ProfileMenuItem: Equatable {
     var isDestructive: Bool {
         switch self {
         case .report, .block, .removeFromGroup: return true
-        case .mute, .unblock, .silence:      return false
+        case .encryption, .unblock, .silence:   return false
         }
     }
 }
@@ -51,13 +51,11 @@ nonisolated enum ProfileMenuItem: Equatable {
 /// The entries of another user's overflow menu.
 nonisolated enum ProfileMenuItems {
 
-    /// Mute needs a DM to silence and is hidden while blocked, since the DM is hidden too.
-    static func resolve(isBlocked: Bool, hasDM: Bool) -> [ProfileMenuItem] {
+    /// Offers Encryption only for an unblocked DM whose messages are encrypted.
+    static func resolve(isBlocked: Bool, dm: Conversation?) -> [ProfileMenuItem] {
         if isBlocked { return [.report, .unblock] }
-        var items: [ProfileMenuItem] = []
-        if hasDM { items.append(.mute) }
-        items.append(contentsOf: [.report, .block])
-        return items
+        if let dm, E2eePolicy.shouldEncrypt(dm) { return [.encryption, .report, .block] }
+        return [.report, .block]
     }
 
     /// The host's section for a profile opened from a group: Silence when the viewer can silence,
@@ -73,10 +71,10 @@ nonisolated enum ProfileMenuItems {
 }
 
 extension ProfileMenuItem {
-    /// The shared catalogue's action for this entry, or nil for the group-moderation entries it doesn't cover.
+    /// The shared catalogue's action for this entry, or nil for entries outside the catalogue.
     var analyticsAction: SharedCoreKit.ProfileMenuAction? {
         switch self {
-        case .mute:            .mute
+        case .encryption:      nil
         case .report:          .report
         case .block:           .block
         case .unblock:         .unblock

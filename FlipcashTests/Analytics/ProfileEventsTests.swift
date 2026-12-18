@@ -59,8 +59,7 @@ struct ProfileEventsTests {
     }
 
     @Test("Profile: Menu Action carries the action", arguments: [
-        (ProfileMenuItem.mute, "Mute"),
-        (.report, "Report"),
+        (ProfileMenuItem.report, "Report"),
         (.block, "Block"),
         (.unblock, "Unblock"),
     ])
@@ -69,8 +68,8 @@ struct ProfileEventsTests {
         try expectEvent(sent, "Profile: Menu Action", ["Action": value])
     }
 
-    @Test("Group moderation entries send no Menu Action", arguments: [ProfileMenuItem.silence, .removeFromGroup])
-    func moderationEntriesSendNothing(item: ProfileMenuItem) {
+    @Test("Encryption and group moderation send no Menu Action", arguments: [ProfileMenuItem.encryption, .silence, .removeFromGroup])
+    func uncataloguedEntriesSendNothing(item: ProfileMenuItem) {
         #expect(item.analyticsAction == nil)
         let sent = Analytics.recordingSends { Analytics.profileMenuAction(for: item) }
         #expect(sent.isEmpty)

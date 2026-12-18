@@ -6,15 +6,10 @@
 //
 
 import SwiftUI
-import UIKit
 import FlipcashCore
 import FlipcashUI
 
-/// Another user's Flipcash profile: the shared header and stats, a ⋯ menu carrying the actions the
-/// viewer has over the person, and one pinned button that starts, opens, or restores the chat.
-///
-/// Reached from a tip DM's title, from a face in a group transcript, and from a person link. All land
-/// here because all are the same question — who is this — so Block works on the person either way.
+/// Shows another person's identity, chat controls and profile menu.
 struct UserProfileScreen: View {
     let userID: UserID
     let origin: UserProfileOrigin
@@ -47,6 +42,7 @@ private struct UserProfileContent: View {
 
     @Environment(AppRouter.self) private var router
     @Environment(SessionContainer.self) private var sessionContainer
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(RatesController.self) private var ratesController
     @Environment(ConversationController.self) private var conversationController
     @Environment(BlocklistController.self) private var blocklistController
@@ -60,6 +56,7 @@ private struct UserProfileContent: View {
     @State private var model: UserProfileViewModel
     @State private var dialogItem: DialogItem?
     @State private var isPickingMuteDuration = false
+    @State private var isShowingE2ee = false
     @State private var isReporting = false
     @State private var silenceTarget: ModerationTarget?
     /// Whether the group's host actions apply, answered alongside the profile load.
@@ -90,7 +87,13 @@ private struct UserProfileContent: View {
 
     private var isBlocked: Bool { blocklistController.isBlocked(model.userID) }
 
-    private var dmID: ConversationID? { conversationController.tipDMID(withUserID: model.userID) }
+    private var dm: Conversation? { conversationController.tipDM(withUserID: model.userID) }
+
+    private var dmID: ConversationID? { dm?.id }
+
+    private var muteTarget: ConversationID? {
+        UserProfileViewModel.muteTarget(isBlocked: isBlocked, dmID: dmID)
+    }
 
     private var fee: FiatAmount? {
         let currency = ratesController.balanceCurrency
@@ -107,7 +110,6 @@ private struct UserProfileContent: View {
     }
 
     /// Whether the bottom bar gives way because Open Chat would only go back to the DM underneath.
-    /// The encryption line then ends the scroll instead.
     private var hidesPinnedBar: Bool {
         guard origin.returnsToExistingDM else { return false }
         switch pinnedAction {
@@ -120,7 +122,7 @@ private struct UserProfileContent: View {
 
     private var menuItems: [ProfileMenuItem] {
         guard !isSelf else { return [] }
-        return ProfileMenuItems.resolve(isBlocked: isBlocked, hasDM: dmID != nil)
+        return ProfileMenuItems.resolve(isBlocked: isBlocked, dm: dm)
     }
 
     /// The group this profile was opened from, when the viewer can moderate it.
@@ -171,60 +173,22 @@ private struct UserProfileContent: View {
 
     var body: some View {
         Background(color: .backgroundMain) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ProfileHeaderView(
-                        cover: .user(model.userID, picture: model.coverPicture),
-                        title: model.displayName,
-                        subtitle: model.handle,
-                        bodyText: model.bio,
-                        avatar: {
-                            ProfileHeaderAvatar(
-                                id: model.userID.uuidString,
-                                displayName: model.displayName,
-                                imageData: model.imageData,
-                                blurhash: model.blurhash
-                            )
-                        },
-                        bannerControls: { EmptyView() },
-                        coverAccessory: { statusBadges },
-                        rowActions: {
-                            shareButton
-                        },
-                        underSubtitle: { EmptyView() }
-                    )
-
-                    ProfileStatsCard(minimumToChat: fee, joinedAt: model.joinedAt)
-                        .padding(.top, 20)
-
-                    FeaturedGroupsSection(groups: model.featuredGroups) { id in
-                        if let group = model.featuredGroups.first(where: { $0.id == id }) {
-                            conversationController.hold(group)
-                        }
-                        router.push(.chatProfile(id, origin: .featuredGroup))
-                    }
-                    .padding(.top, 20)
-
-                    if hidesPinnedBar, showsE2eeFooter {
-                        // Holds the encryption line at the bottom of the screen when the content
-                        // is short.
-                        Spacer(minLength: 24)
-                        E2eeFooter(kind: .dm)
-                            .padding(.horizontal, ProfileHeaderMetrics.inset)
-                    }
+            GeometryReader { proxy in
+                ScrollView {
+                    header
+                        // As on Group Info, the avatar sits between the navigation buttons.
+                        .padding(.top, max(proxy.safeAreaInsets.top - 59, 0))
+                        .padding(.bottom, 24)
                 }
-                .frame(minHeight: max(scrollFit.visibleHeight - 24, 0), alignment: .top)
-                .padding(.bottom, 24)
+                .profilePinnedBackdropClearance(isActive: !hidesPinnedBar)
+                .profileScrollFit($scrollFit)
+                .scrollIndicators(.hidden)
+                .ignoresSafeArea(edges: .top)
+                .hidesTopScrollEdge(untilOffset: 8)
+                .hidesBottomScrollEdge(hidesPinnedBar && !scrollFit.fadesBottom)
             }
-            .profilePinnedBackdropClearance(isActive: !hidesPinnedBar)
-            .profileScrollFit($scrollFit)
-            .scrollIndicators(.hidden)
-            // The banner runs under the status bar.
-            .ignoresSafeArea(edges: .top)
-            // The blur only belongs once the banner has scrolled up under the bar.
-            .hidesTopScrollEdge(untilOffset: ProfileCoverBanner<EmptyView>.height / 2)
-            .profileCoverBar(hasPhoto: model.coverPicture != nil)
         }
+        .toolbarTitleDisplayMode(.inline)
         // On iOS 26 the pinned button joins the bottom scroll edge effect, so content fades under it.
         .scrollEdgeBar(.bottom) {
             pinnedButton
@@ -233,11 +197,11 @@ private struct UserProfileContent: View {
                 // Toasts rise above the button rather than covering it.
                 .toastClearance(toasts)
         }
-        // The system bar carries back and the overflow menu, and the soft edge the banner scrolls under.
         .toolbar {
-            if !menuItems.isEmpty || !moderationItems.isEmpty {
+            let items = menuItems
+            if !items.isEmpty || !moderationItems.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    overflowMenu
+                    overflowMenu(items)
                 }
             }
         }
@@ -257,9 +221,12 @@ private struct UserProfileContent: View {
         .dialog(item: $dialogItem)
         .silenceUserSheet($silenceTarget)
         .tray(isPresented: $isPickingMuteDuration) {
-            if let dmID {
-                MuteChatSheet(conversationID: dmID, isPresented: $isPickingMuteDuration)
+            if let muteTarget {
+                MuteChatSheet(conversationID: muteTarget, isPresented: $isPickingMuteDuration)
             }
+        }
+        .tray(isPresented: $isShowingE2ee) {
+            E2eeLearnMoreSheet(kind: .dm, isPresented: $isShowingE2ee)
         }
         .fullScreenCover(isPresented: $isReporting) {
             NavigationStack {
@@ -299,37 +266,72 @@ private struct UserProfileContent: View {
         }
         .task {
             await model.loadProfile()
-            await model.loadFeaturedGroups()
-            let full = await conversationController.fullConversations(for: model.featuredGroups)
-            model.fillCovers(full)
         }
     }
 
-    // MARK: - Status badges -
+    // MARK: - Identity and actions -
 
-    /// Blocked and muted are separate settings, so each gets its own badge. They sit on the cover,
-    /// whose height is fixed, so one coming or going never moves the bio below.
-    private var statusBadges: some View {
-        HStack(spacing: 8) {
-            if isBlocked {
-                ProfileStatusChip(systemImage: "nosign", text: "Blocked", tint: ProfileStatusChip.warningTint, fill: .warningSecondary)
-                    // The mute chip gives up width first, falling back to plain "Muted".
-                    .fixedSize()
-                    .accessibilityIdentifier("profile-blocked-badge")
+    private var header: some View {
+        VStack(spacing: 0) {
+            ContactAvatarView(
+                id: model.userID.uuidString,
+                displayName: model.name ?? model.username?.value ?? model.displayName,
+                imageData: model.imageData,
+                blurhash: model.blurhash,
+                size: 88
+            )
+            .accessibilityHidden(true)
+
+            Text(model.displayName)
+                .font(.appDisplaySmall)
+                .foregroundStyle(Color.textMain)
+                .padding(.top, 14)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("profile-name")
+
+            if let handle = model.handle {
+                Text(handle)
+                    .font(.appTextSmall)
+                    .foregroundStyle(Color.textSecondary)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("profile-handle")
             }
-            if let dmID {
-                ChatMuteStatusLabel(conversationID: dmID, reservesSpace: false)
+
+            actionLayout {
+                if let muteTarget {
+                    GroupInfoMuteButton(conversationID: muteTarget) {
+                        isPickingMuteDuration = true
+                    }
+                }
+                GroupInfoActionButton(title: "Share", icon: Image.icon(.shareOs)) {
+                    isShowingShare = true
+                }
+                .accessibilityLabel("Share profile")
+                .accessibilityInputLabels(["Share"])
+                .accessibilityIdentifier("profile-share")
             }
+            .padding(.top, 36)
         }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, ListRowMetrics.margin)
+        .frame(maxWidth: .infinity)
     }
 
-    // MARK: - Banner controls -
+    // The one-line deadline can extend beyond its column and into Share at accessibility sizes.
+    private var actionLayout: AnyLayout {
+        let gap = GroupInfoActionButton.Metrics.columnGap
+        return dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: gap))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: gap))
+    }
 
-    private var overflowMenu: some View {
+    // MARK: - More -
+
+    private func overflowMenu(_ items: [ProfileMenuItem]) -> some View {
         Menu {
-            ForEach(Array(menuItems.enumerated()), id: \.element.title) { index, item in
+            ForEach(Array(items.enumerated()), id: \.element.title) { index, item in
                 // A divider wherever the red entries start or stop, so they sit apart.
-                if index > 0, menuItems[index - 1].isDestructive != item.isDestructive {
+                if index > 0, items[index - 1].isDestructive != item.isDestructive {
                     Divider()
                 }
                 Button(role: item.isDestructive ? .destructive : nil) {
@@ -362,19 +364,11 @@ private struct UserProfileContent: View {
         .accessibilityIdentifier("profile-overflow")
     }
 
-    private var shareButton: some View {
-        ProfileActionCircle(image: Image.icon(.shareOs)) {
-            isShowingShare = true
-        }
-        .accessibilityLabel("Share profile")
-        .accessibilityIdentifier("profile-share")
-    }
-
     private func perform(_ item: ProfileMenuItem) {
         Analytics.profileMenuAction(for: item)
         switch item {
-        case .mute:
-            isPickingMuteDuration = true
+        case .encryption:
+            isShowingE2ee = true
         case .report:
             isReporting = true
         case .block:
@@ -404,20 +398,12 @@ private struct UserProfileContent: View {
             // Nothing to pin, but content that scrolls still fades out under the home indicator.
             Color.clear.frame(height: 0)
         } else if let title = pinnedAction.title {
-            VStack(spacing: 8) {
-                if showsE2eeFooter {
-                    E2eeFooter(kind: .dm)
-                }
-
-                Button(title, action: tapPinned)
-                    .buttonStyle(.filled)
-                    .accessibilityIdentifier("profile-pinned-action")
-            }
-            .padding(.horizontal, ProfileHeaderMetrics.inset)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-        } else if showsE2eeFooter {
-            E2eeFooter(kind: .dm)
+            Button(title, action: tapPinned)
+                .buttonStyle(.filled)
+                .accessibilityIdentifier("profile-pinned-action")
+                .padding(.horizontal, ProfileHeaderMetrics.inset)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
         }
     }
 
@@ -451,14 +437,6 @@ private struct UserProfileContent: View {
         }
         session.dialogItem = dialog
         return false
-    }
-
-    /// Only a DM that will actually be encrypted claims to be — see ``E2eePolicy``.
-    private var showsE2eeFooter: Bool {
-        guard let dmID, let conversation = conversationController.conversation(withID: dmID) else {
-            return false
-        }
-        return E2eePolicy.shouldEncrypt(conversation)
     }
 
     private func blockDialog() -> DialogItem {
@@ -553,13 +531,12 @@ final class UserProfileViewModel {
 
     private(set) var username: Username?
     private(set) var blurhash: String?
-    private(set) var bio: String?
-    private(set) var coverPicture: ProfilePicture?
-    private(set) var customization: TipCardCustomization?
-    private(set) var joinedAt: Date?
     private(set) var minDmChatInitFee: FiatAmount?
-    /// The public groups this person features, in their order.
-    private(set) var featuredGroups: [Conversation] = []
+
+    /// Returns the DM the viewer can mute, excluding a blocked chat still in the feed.
+    static func muteTarget(isBlocked: Bool, dmID: ConversationID?) -> ConversationID? {
+        isBlocked ? nil : dmID
+    }
 
     /// What to call this person: their name when they have one, their handle
     /// when they don't. A handle is public and stable, so it beats the generic
@@ -609,9 +586,7 @@ final class UserProfileViewModel {
         self.blurhash = seed.blurhash
     }
 
-    /// Fetches the profile for a fresh name, join date, and avatar. Seeds from
-    /// the shared profile cache first for instant display, then caches the
-    /// freshly fetched profile. A profile that arrived fetched stops at the cache.
+    /// Seeds the identity and chat fee from the cache, refreshing profiles that arrived unfetched.
     func loadProfile() async {
         if let cached = session.cachedUserProfile(for: userID) {
             apply(cached)
@@ -624,35 +599,14 @@ final class UserProfileViewModel {
         await profileAvatars.load(userID: userID, picture: profile.profilePicture)
     }
 
-    /// Reads the groups this person features, once their handle is known. A failure leaves the
-    /// section hidden; the rest of the profile stands.
-    func loadFeaturedGroups() async {
-        guard let username else { return }
-        do {
-            featuredGroups = try await flipClient.getFeaturedGroups(owner: owner, username: username)
-        } catch {
-            guard !Task.isCancelled else { return }
-            ErrorReporting.captureError(error, reason: "Failed to load featured groups")
-        }
-    }
-
-    /// Swaps in the full rows that carry each group's cover, keeping any group without one.
-    func fillCovers(_ full: [ConversationID: Conversation]) {
-        featuredGroups = featuredGroups.map { full[$0.id] ?? $0 }
-    }
-
     private func apply(_ profile: Profile) {
         if let name = profile.displayName, !name.isEmpty { self.name = name }
         if let username = profile.username { self.username = username }
         if blurhash == nil { blurhash = profile.profilePicture?.thumbnailBlurhash }
-        bio = profile.bio
-        coverPicture = profile.coverPicture
-        customization = profile.tipCardCustomization
-        if let joinedAt = profile.joinedAt { self.joinedAt = joinedAt }
         minDmChatInitFee = profile.minDmChatInitFee
     }
 
-    /// Lifts the block; the badge and pinned button follow the blocklist. A failure says so.
+    /// Lifts the block or shows the viewer why unblocking failed.
     func unblock() async {
         do {
             try await blocklistController.unblock(userID: userID)
