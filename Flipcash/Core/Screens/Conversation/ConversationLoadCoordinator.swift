@@ -396,9 +396,17 @@ final class ConversationLoadCoordinator {
                 )
                 paymentRequestCards[message.id.value] = state
                 // A ticket needs the paid payers' faces and whether the viewer paid, which only a
-                // details read returns.
+                // details read returns. The id is held while the read runs so a re-map doesn't start
+                // a second one, and let go if no payers page came back (the request read threw, or
+                // the payers read failed, which refreshDetails logs and swallows) so the next re-map
+                // tries again.
                 if request?.collection != nil, readTicketPayers.insert(id).inserted {
-                    Task { _ = try? await paymentRequests.refreshDetails(id) }
+                    Task { [weak self] in
+                        _ = try? await paymentRequests.refreshDetails(id)
+                        if paymentRequests.payers.paidPayers(of: id) == nil {
+                            self?.readTicketPayers.remove(id)
+                        }
+                    }
                 }
                 if state == .loading, paymentRequests.request(id) == nil {
                     Task { await paymentRequests.fetchIfMissing(id, in: conversationID) }
