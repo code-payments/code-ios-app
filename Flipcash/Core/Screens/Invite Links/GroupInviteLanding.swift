@@ -88,10 +88,11 @@ struct GroupInviteLanding {
     struct Service {
         typealias GetInvite = @MainActor @Sendable (InviteToken) async throws -> (conversation: Conversation, status: Invite.Status)
         typealias GetRoster = @MainActor @Sendable (ConversationID, InviteToken) async throws -> FlipClient.RosterPage
-        typealias Join = @MainActor @Sendable (ConversationID, InviteJoinParameters) async throws -> Void
+        typealias Join = @MainActor @Sendable (ConversationID, InviteJoinParameters) async throws -> Conversation?
         typealias IsMember = @MainActor @Sendable (ConversationID) -> Bool
 
         let owner: KeyPair
+        let selfUserID: UserID
         let getInvite: GetInvite
         let getRoster: GetRoster
         let join: Join
@@ -135,28 +136,40 @@ struct GroupInviteLanding {
     /// Joins through the link and sends `Group: Joined` once with what it came to. `memberCount`
     /// is the group's count before the join.
     @MainActor
-    func join(_ secret: InviteLinkSecret, conversationID: ConversationID, memberCount: UInt64) async -> JoinResult {
-        let result = await joinResult(secret, conversationID: conversationID)
-        Analytics.groupJoined(result: result, memberCount: memberCount)
+    func join(
+        _ secret: InviteLinkSecret,
+        conversationID: ConversationID,
+        memberCount: UInt64,
+        source: GroupInviteSource? = nil
+    ) async -> JoinResult {
+        let (result, inviterID) = await joinOutcome(secret, conversationID: conversationID)
+        Analytics.groupJoined(
+            result: result,
+            memberCount: memberCount,
+            chatID: conversationID,
+            source: source,
+            inviterID: inviterID
+        )
         return result
     }
 
     @MainActor
-    private func joinResult(_ secret: InviteLinkSecret, conversationID: ConversationID) async -> JoinResult {
+    private func joinOutcome(_ secret: InviteLinkSecret, conversationID: ConversationID) async -> (JoinResult, UserID?) {
         guard let parameters = try? secret.joinParameters(owner: service.owner, conversationID: conversationID) else {
-            return .failed
+            return (.failed, nil)
         }
         do {
-            try await service.join(conversationID, parameters)
-            return .joined(conversationID)
+            let conversation = try await service.join(conversationID, parameters)
+            let inviterID = Self.inviterID(from: conversation, selfUserID: service.selfUserID)
+            return (.joined(conversationID), inviterID)
         } catch let error as ErrorJoinChat {
             switch error {
-            case .inviteExhausted: return .dead(.exhausted)
-            case .inviteExpired:   return .dead(.expired)
-            case .inviteRevoked:   return .dead(.revoked)
-            case .inviteNotFound:  return .notFound
-            case .notFound:        return .groupGone
-            case .banned:          return .banned
+            case .inviteExhausted: return (.dead(.exhausted), nil)
+            case .inviteExpired:   return (.dead(.expired), nil)
+            case .inviteRevoked:   return (.dead(.revoked), nil)
+            case .inviteNotFound:  return (.notFound, nil)
+            case .notFound:        return (.groupGone, nil)
+            case .banned:          return (.banned, nil)
             case .denied, .rulesNotSatisfied:
                 // Points to a client bug (see `refused`). The chat id is the only identifier
                 // logged, never the link or its secret.
@@ -164,13 +177,21 @@ struct GroupInviteLanding {
                     "error": "\(error)",
                     "conversationID": "\(conversationID)",
                 ])
-                return .refused
+                return (.refused, nil)
             case .ok, .unknown, .transportFailure, .cancelled, .rejected:
-                return .failed
+                return (.failed, nil)
             }
         } catch {
-            return .failed
+            return (.failed, nil)
         }
+    }
+
+    static func inviterID(from conversation: Conversation?, selfUserID: UserID) -> UserID? {
+        guard case .system(_, .userJoinedViaInvite(let userID, let inviter)) = conversation?.lastMessage?.content,
+              userID == selfUserID else {
+            return nil
+        }
+        return inviter
     }
 
     static func deadReason(_ status: Invite.Status) -> DeadReason? {

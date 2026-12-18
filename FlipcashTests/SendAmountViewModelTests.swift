@@ -10,7 +10,7 @@ import FlipcashAPI
 @testable import Flipcash
 
 @MainActor
-@Suite("SendAmountViewModel")
+@Suite("SendAmountViewModel", .serialized)
 struct SendAmountViewModelTests {
 
     // MARK: - Helpers
@@ -1207,5 +1207,85 @@ struct SendAmountViewModelTests {
         // The live floor is now the regional preset, which is what the sheet used to show.
         #expect(viewModel.tipMinimum == .usd(1))
         #expect(viewModel.displayedTipMinimum == .usd(2))
+    }
+
+    // MARK: - DM Send: Sent analytics
+
+    @Test("DM send emits both Sent Cash (Direct) and DM Send: Sent (Send Back false) on success and failure")
+    func dmSendEmitsAnalytics() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let recipientID = UUID()
+        let expectedChatID = ConversationID.tipDm(between: container.session.userID, and: recipientID)
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in }
+
+        let viewModel = Self.makeTipViewModel(
+            container: container,
+            recipientID: recipientID,
+            origin: .chat,
+            mock: mock
+        )
+        viewModel.enteredAmount = "5"
+
+        let success = await Analytics.recordingSendsAsync {
+            #expect(await viewModel.sendAction() == .success)
+        }
+        let sentCash = try success.filter { $0.name == "Sent Cash" }.single
+        #expect(sentCash.properties["Context"] as? String == "Direct")
+        #expect(sentCash.properties["State"] as? String == "Success")
+
+        let dmSend = try success.filter { $0.name == "DM Send: Sent" }.single
+        #expect(dmSend.properties["Recipient ID"] as? String == recipientID.data.hexString())
+        #expect(dmSend.properties["Chat ID"] as? String == expectedChatID.data.hexString())
+        #expect(dmSend.properties["Send Back"] as? Bool == false)
+        #expect(dmSend.properties["State"] as? String == "Success")
+        #expect(dmSend.properties["Fiat"] as? Double == 5)
+        #expect(dmSend.properties["Error"] == nil)
+
+        mock.sendHandler = { _, _, _ in throw URLError(.timedOut) }
+        let failure = await Analytics.recordingSendsAsync {
+            #expect(await viewModel.sendAction() == .failed)
+        }
+        #expect(failure.filter { $0.name == "Sent Cash" }.count == 1)
+        let failDM = try failure.filter { $0.name == "DM Send: Sent" }.single
+        #expect(failDM.properties["State"] as? String == "Failure")
+        #expect(failDM.properties["Send Back"] as? Bool == false)
+        #expect(failDM.properties["Error"] != nil)
+    }
+
+    @Test("Tipcard tip and phone contact send do not emit DM Send: Sent")
+    func nonDmSendsDoNotEmitDmSend() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let recipientID = UUID()
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.resolveContactHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in }
+
+        let tipcardVM = Self.makeTipViewModel(
+            container: container,
+            recipientID: recipientID,
+            origin: .tipcard,
+            mock: mock
+        )
+        tipcardVM.enteredAmount = "2"
+        let tipEvents = await Analytics.recordingSendsAsync {
+            #expect(await tipcardVM.sendAction() == .success)
+        }
+        #expect(tipEvents.map(\.name) == ["Sent Tip"])
+
+        let contactVM = SendAmountViewModel(
+            sessionContainer: container,
+            target: .contact(Self.makeContact()),
+            mint: .usdf,
+            sender: mock,
+            resolver: mock
+        )
+        contactVM.enteredAmount = "2"
+        let contactEvents = await Analytics.recordingSendsAsync {
+            #expect(await contactVM.sendAction() == .success)
+        }
+        #expect(contactEvents.map(\.name) == ["Sent Cash"])
     }
 }

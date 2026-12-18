@@ -1286,8 +1286,8 @@ class Session {
     /// The recipient's vault is derived from `recipientOwner` + mint +
     /// VM time-authority and carried alongside `recipientOwner` so the
     /// server recognises a Code-managed destination.
-    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to recipientOwner: PublicKey, chat: ChatPaymentMetadata?) async throws {
-        try await submitDirect(amount: amount, verifiedState: verifiedState, to: recipientOwner, chat: chat, intentID: nil)
+    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to recipientOwner: PublicKey, chat: ChatPaymentMetadata?, intentID: PublicKey? = nil) async throws {
+        try await submitDirect(amount: amount, verifiedState: verifiedState, to: recipientOwner, chat: chat, intentID: intentID, intentIDIsSensitive: false)
     }
 
     /// Pays the viewer's share of a payment request to its creator under the server-issued
@@ -1299,7 +1299,8 @@ class Session {
             verifiedState: verifiedState,
             to: creatorOwner,
             chat: .requestedPayment(chatID: chatID, paymentRequestID: paymentRequestID),
-            intentID: intentID
+            intentID: intentID,
+            intentIDIsSensitive: true
         )
     }
 
@@ -1312,7 +1313,8 @@ class Session {
             verifiedState: verifiedState,
             to: senderOwner,
             chat: .returnPayment(chatID: chatID, messageID: messageID),
-            intentID: intentID
+            intentID: intentID,
+            intentIDIsSensitive: true
         )
     }
 
@@ -1322,7 +1324,7 @@ class Session {
         try await flipClient.getCashMessageReturnStatus(owner: ownerKeyPair, conversationID: conversationID, messageID: messageID)
     }
 
-    private func submitDirect(amount: ExchangedFiat, verifiedState: VerifiedState, to recipientOwner: PublicKey, chat: ChatPaymentMetadata?, intentID: PublicKey?) async throws {
+    private func submitDirect(amount: ExchangedFiat, verifiedState: VerifiedState, to recipientOwner: PublicKey, chat: ChatPaymentMetadata?, intentID: PublicKey?, intentIDIsSensitive: Bool) async throws {
         try assertFresh(verifiedState, operation: "send", currency: amount.nativeAmount.currency, mint: amount.mint)
 
         let mint = amount.mint
@@ -1337,7 +1339,7 @@ class Session {
         ).vault.publicKey
 
         let rendezvous = intentID ?? PublicKey.generate()!
-        let tracesRendezvous = intentID == nil
+        let tracesRendezvous = !intentIDIsSensitive
 
         logger.info("Sending direct transfer", metadata: [
             "amount": "\(amount.nativeAmount.formatted())",
@@ -1347,8 +1349,6 @@ class Session {
             "rendezvous": "\(Self.rendezvousLogValue(rendezvous, serverIssued: !tracesRendezvous))",
             "hasChatMetadata": "\(chat != nil)",
         ])
-
-        let intentIDIsSensitive = !tracesRendezvous
 
         do {
             if let submitTransferOverride {
@@ -1431,7 +1431,7 @@ class Session {
     }
 
     /// Pays two or more resolved recipients in one intent, every amount priced from `verifiedState`.
-    func sendMultiple(_ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)], verifiedState: VerifiedState, chat: ChatPaymentMetadata?) async throws {
+    func sendMultiple(_ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)], verifiedState: VerifiedState, chat: ChatPaymentMetadata?, intentID: PublicKey? = nil) async throws {
         guard let first = payments.first else { return }
         let mint = first.amount.mint
         try assertFresh(verifiedState, operation: "sendMultiple", currency: first.amount.nativeAmount.currency, mint: mint)
@@ -1448,7 +1448,7 @@ class Session {
             )
         }
 
-        let rendezvous = PublicKey.generate()!
+        let rendezvous = intentID ?? PublicKey.generate()!
 
         logger.info("Sending multi-recipient transfer", metadata: [
             "recipients": "\(payments.count)",

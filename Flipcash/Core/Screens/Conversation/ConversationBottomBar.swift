@@ -27,6 +27,12 @@ import FlipcashUI
     let overKeyboard = AttachOverKeyboard()
     /// Where the attach surface was last opened, for the log line when it closes.
     @ObservationIgnored private(set) var attachHost: AttachHost = .bar
+    /// The composer's `$` in the global coordinate space while it is on screen, `.zero` otherwise:
+    /// where the money menu opens from. Ignored, so the bar moving never redraws the screen.
+    @ObservationIgnored var cashButtonFrame: CGRect = .zero
+    /// Whether the money menu is standing in for the composer's `$`, which hides so it can't show
+    /// through the menu's glass.
+    var hidesCashButton = false
 
     /// What the attach surface is showing.
     var attachSurfacePhase: AttachSurfacePhase {
@@ -459,15 +465,19 @@ struct ConversationBottomBar: View {
                 // stood past the join distance and dissolved in place under the widening field.
                 let side = BarMetrics.contentHeight
                 let tucked = side * 0.4
+                // The money menu draws its own `$` glass in this one's place; this one tucks away
+                // under it so its edge can't show past the menu's as the menu lifts off.
+                let budIsOut = cashIsShown && !model.hidesCashButton
                 Color.clear
                     .frame(width: cashIsShown ? side : 0, height: side)
                     .padding(.leading, cashIsShown ? Self.leadingSpacing : 0)
                     .overlay(alignment: .trailing) {
                         Color.clear
-                            .frame(width: cashIsShown ? side : tucked, height: cashIsShown ? side : tucked)
+                            .frame(width: budIsOut ? side : tucked, height: budIsOut ? side : tucked)
                             .composerGlass(in: Circle(), id: "cash", namespace: composerGlassNamespace, isInteractive: rowTakesTouches)
                             // Centred in the field's rounded end, clear of its edge.
-                            .padding(.trailing, cashIsShown ? 0 : (side - tucked) / 2)
+                            .padding(.trailing, budIsOut ? 0 : (side - tucked) / 2)
+                            .offset(x: cashIsShown && !budIsOut ? -(side + Self.leadingSpacing) : 0)
                     }
             }
         }
@@ -510,6 +520,9 @@ struct ConversationBottomBar: View {
                 .zIndex(1)
                 if leadingControl == .cash, cashIsShown {
                     ComposerCashButton(symbol: symbol, action: onSendCash)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.cashButtonFrame = $0 }
+                        .onDisappear { model.cashButtonFrame = .zero }
+                        .opacity(model.hidesCashButton ? 0 : 1)
                         // Rides the glass out of the field's trailing end and back into it, never
                         // seen inside the field: it shows once the bud is out and goes as it leaves.
                         .transition(.asymmetric(

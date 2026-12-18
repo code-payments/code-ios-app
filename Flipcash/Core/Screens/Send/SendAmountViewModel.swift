@@ -487,6 +487,15 @@ final class SendAmountViewModel {
                     Analytics.transfer(event: .sentTip, exchangedFiat: amountToSend, grabTime: nil, successful: true, error: nil)
                 } else {
                     Analytics.sentCash(exchangedFiat: amountToSend, context: .direct, error: nil)
+                    if case .tip(let tipRecipient) = target, let chat {
+                        Analytics.dmSendSent(
+                            recipientID: tipRecipient.userID,
+                            chatID: chat.chatID,
+                            sendBack: false,
+                            exchangedFiat: amountToSend,
+                            error: nil
+                        )
+                    }
                 }
                 pendingAttempt?.recordCash(.sent)
                 return .success
@@ -495,6 +504,15 @@ final class SendAmountViewModel {
                     Analytics.transfer(event: .sentTip, exchangedFiat: amountToSend, grabTime: nil, successful: false, error: error)
                 } else {
                     Analytics.sentCash(exchangedFiat: amountToSend, context: .direct, error: error)
+                    if case .tip(let tipRecipient) = target, let chat {
+                        Analytics.dmSendSent(
+                            recipientID: tipRecipient.userID,
+                            chatID: chat.chatID,
+                            sendBack: false,
+                            exchangedFiat: amountToSend,
+                            error: error
+                        )
+                    }
                 }
                 // A pending DM's payment may have gone out before the error, so it gets no retry
                 // under a fresh intent and no failure prompt; the DM it opened shows the result.

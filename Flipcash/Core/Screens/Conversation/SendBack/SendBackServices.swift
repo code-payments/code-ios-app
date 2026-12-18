@@ -107,21 +107,25 @@ final class LiveSendBackPresenter: SendBackPresenting {
     }
 }
 
-/// Send Back's analytics: `Send Back: Tapped`, and `Sent Cash` with the `Send Back` context.
+/// Send Back's analytics: `Send Back: Tapped`, `Sent Cash` with the `Send Back` context,
+/// and `DM Send: Sent` with `Send Back: true`.
 @MainActor
 final class LiveSendBackAnalytics: SendBackAnalytics {
     func tapped(hasBalance: Bool) {
         Analytics.sendBackTapped(hasBalance: hasBalance)
     }
 
-    func sent(_ outcome: SendBackOutcome, amount: ExchangedFiat) {
+    func sent(_ outcome: SendBackOutcome, amount: ExchangedFiat, recipientID: UserID, chatID: ConversationID) {
         switch outcome {
         case .success:
             Analytics.sentCashBack(exchangedFiat: amount, error: nil)
+            Analytics.dmSendSent(recipientID: recipientID, chatID: chatID, sendBack: true, exchangedFiat: amount, error: nil)
         case .alreadyReturned:
             Analytics.sentCashBack(exchangedFiat: amount, error: nil, alreadyReturned: true)
+            Analytics.dmSendSent(recipientID: recipientID, chatID: chatID, sendBack: true, exchangedFiat: amount, error: nil, alreadyReturned: true)
         case .failed(let error):
             Analytics.sentCashBack(exchangedFiat: amount, error: error)
+            Analytics.dmSendSent(recipientID: recipientID, chatID: chatID, sendBack: true, exchangedFiat: amount, error: error)
         }
     }
 }

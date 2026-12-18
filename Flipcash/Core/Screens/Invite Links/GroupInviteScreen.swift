@@ -19,6 +19,8 @@ struct GroupInviteScreen: View {
 
     /// Held for the screen's life only; nil for a link whose fragment holds none.
     let secret: InviteLinkSecret?
+    /// Where the invite was opened from, carried into `Group: Joined`.
+    let source: GroupInviteSource?
 
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(ConversationController.self) private var conversationController
@@ -295,7 +297,7 @@ struct GroupInviteScreen: View {
         guard let secret, !isJoining, case .preview(let conversation, _, _) = phase else { return }
         isJoining = true
         defer { isJoining = false }
-        let result = await landing.join(secret, conversationID: id, memberCount: memberCount)
+        let result = await landing.join(secret, conversationID: id, memberCount: memberCount, source: source)
         if let alert = result.alert {
             let item = DialogItem.error(title: alert.title, subtitle: alert.subtitle)
             dialogItem = alert.popsPreview ? item.onDismiss { router.popTopmost() } : item
@@ -318,6 +320,9 @@ struct GroupInviteScreen: View {
         defer { isRequesting = false }
         do {
             if case .alreadyMember = try await sessionContainer.lobbyRequests.request(id) {
+                if let fresh = await conversationController.refreshRequestedGroup(id) {
+                    sessionContainer.lobbyRequests.reconcile(with: fresh)
+                }
                 openChat(id)
             }
         } catch let error as LobbyRequests.RequestError {

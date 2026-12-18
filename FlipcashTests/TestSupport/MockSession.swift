@@ -176,18 +176,20 @@ final class MockSession:
         let verifiedState: VerifiedState
         let destination: PublicKey
         let chat: ChatPaymentMetadata?
+        let intentID: PublicKey?
     }
 
     var sendHandler: (@MainActor (ExchangedFiat, VerifiedState, PublicKey) async throws -> Void)?
 
     private(set) var sendCalls: [SendCall] = []
 
-    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?) async throws {
+    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?, intentID: PublicKey?) async throws {
         sendCalls.append(SendCall(
             amount: amount,
             verifiedState: verifiedState,
             destination: destination,
-            chat: chat
+            chat: chat,
+            intentID: intentID
         ))
         guard let handler = sendHandler else {
             throw MockSessionError.unimplemented(method: "send")

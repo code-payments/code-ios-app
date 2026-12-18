@@ -285,7 +285,7 @@ struct GroupCardScreen: View {
             return
         }
 
-        Analytics.groupInviteShared(method: .download)
+        Analytics.groupInviteShared(method: .download, chatID: card.id)
         ShareSheet.present(activityItems: [file]) { _ in
             GroupCardExport.discard(file)
         }

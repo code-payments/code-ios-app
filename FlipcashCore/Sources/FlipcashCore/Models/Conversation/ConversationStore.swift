@@ -790,6 +790,13 @@ public struct ConversationStore: Sendable {
         conversations[index].viewerState = nil
     }
 
+    /// Clears the held lobby flag when the signed-in user withdraws a pending join request or the
+    /// server reports they are no longer waiting in the lobby.
+    public mutating func clearInLobby(in conversationID: ConversationID) {
+        guard let index = position(of: conversationID) else { return }
+        conversations[index].inLobby = false
+    }
+
     private mutating func upsert(_ conversation: Conversation) {
         var conversation = keepingViewerState(keepingPinSummary(keepingCoverPicture(keepingNewerActivity(keepingSelfReadPointer(seated(conversation))))))
         if let index = position(of: conversation.id) {

@@ -281,8 +281,8 @@ struct DestinationView: View {
             GroupMembersScreen(conversationID: conversationID)
                 .id(conversationID)
 
-        case .groupInvite(let secret):
-            GroupInviteScreen(secret: secret)
+        case .groupInvite(let secret, let source):
+            GroupInviteScreen(secret: secret, source: source)
 
         case .silencedMembers(let conversationID):
             RestrictedUsersScreen(conversationID: conversationID, list: .silenced)

@@ -27,13 +27,13 @@ protocol SendBackServicing: AnyObject {
     func returnPayment(amount: ExchangedFiat, verifiedState: VerifiedState, to senderOwner: PublicKey, chatID: ConversationID, messageID: MessageID, intentID: PublicKey) async throws
 }
 
-/// What Send Back reports to analytics. Never carries the intent, chat or message id.
+/// What Send Back reports to analytics. Never carries the intent or message id.
 @MainActor
 protocol SendBackAnalytics: AnyObject {
     /// `Send Back: Tapped`, after the balance check and before the sheet or modal.
     func tapped(hasBalance: Bool)
-    /// `Sent Cash` with the `Send Back` context, once per swipe.
-    func sent(_ outcome: SendBackOutcome, amount: ExchangedFiat)
+    /// `Sent Cash` with the `Send Back` context, and `DM Send: Sent` with `Send Back: true`, once per swipe.
+    func sent(_ outcome: SendBackOutcome, amount: ExchangedFiat, recipientID: UserID, chatID: ConversationID)
 }
 
 /// How a swiped return ended, as `Sent Cash` reports it.
@@ -231,14 +231,14 @@ final class SendBackController {
             switch await fetchStatus(messageID, updatingRow: false) {
             case .returned:
                 states[messageID] = .sentBack
-                analytics.sent(.alreadyReturned, amount: amount)
+                analytics.sent(.alreadyReturned, amount: amount, recipientID: offer.senderID, chatID: offer.conversationID)
                 return
             default:
                 break
             }
         }
         guard let intentID = intentIDs[messageID] else {
-            fail(messageID, amount: amount, error: SendBackError.intentUnavailable)
+            fail(offer, amount: amount, error: SendBackError.intentUnavailable)
             return
         }
 
@@ -257,9 +257,9 @@ final class SendBackController {
             // 4. A failure that the server already counts as returned is a success to the viewer.
             if await fetchStatus(messageID, updatingRow: false) == .returned {
                 states[messageID] = .sentBack
-                analytics.sent(.alreadyReturned, amount: amount)
+                analytics.sent(.alreadyReturned, amount: amount, recipientID: offer.senderID, chatID: offer.conversationID)
             } else {
-                fail(messageID, amount: amount, error: error)
+                fail(offer, amount: amount, error: error)
             }
             return
         }
@@ -267,12 +267,12 @@ final class SendBackController {
         // 3. The return message arrives through the stream; the row moves now.
         intentIDs[messageID] = nil
         states[messageID] = .sentBack
-        analytics.sent(.success, amount: amount)
+        analytics.sent(.success, amount: amount, recipientID: offer.senderID, chatID: offer.conversationID)
     }
 
-    private func fail(_ messageID: MessageID, amount: ExchangedFiat, error: Error) {
-        states[messageID] = .available
-        analytics.sent(.failed(error), amount: amount)
+    private func fail(_ offer: SendBackOffer, amount: ExchangedFiat, error: Error) {
+        states[offer.messageID] = .available
+        analytics.sent(.failed(error), amount: amount, recipientID: offer.senderID, chatID: offer.conversationID)
         presenter.showSendBackError()
     }
 }

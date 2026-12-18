@@ -9,7 +9,7 @@ import FlipcashCore
 @testable import Flipcash
 
 @MainActor
-@Suite("PaymentRequestPayment for a collection")
+@Suite("PaymentRequestPayment for a collection", .serialized)
 struct PaymentRequestCollectionPaymentTests {
 
     private let requestID = PaymentRequestID(data: Data([3]))
@@ -296,6 +296,75 @@ struct PaymentRequestCollectionPaymentTests {
         let forms = [issued.hexString(), issued.base64EncodedString(), try PublicKey(issued).base58]
         let leaked = LogStore.shared.recentEntries().filter { line in forms.contains { line.contains($0) } }
         #expect(leaked.isEmpty)
+    }
+
+    // MARK: - Analytics -
+
+    @Test("Paying a group collection emits both Sent Cash and Payment Request: Paid")
+    func submit_groupCollectionEmitsAnalytics() async throws {
+        let server = Server(intentResult: .success(intentID))
+        let (payment, requests, _, _) = try await payment(server, amount: 10, kind: .groupChat)
+        let creator = try #require(requests.request(requestID)?.creator)
+        #expect(await payment.prepare() == .ready)
+
+        let sent = await Analytics.recordingSendsAsync {
+            #expect(await payment.submit() == .success)
+        }
+
+        let sentCash = try sent.filter { $0.name == "Sent Cash" }.single
+        #expect(sentCash.properties["Context"] as? String == "Payment Request")
+        #expect(sentCash.properties["State"] as? String == "Success")
+
+        let paid = try sent.filter { $0.name == "Payment Request: Paid" }.single
+        #expect(paid.properties["Request ID"] as? String == requestID.data.hexString())
+        #expect(paid.properties["Requester ID"] as? String == creator.data.hexString())
+        #expect(paid.properties["Chat ID"] as? String == chat.data.hexString())
+        #expect(paid.properties["Chat"] as? String == "Private Group")
+        #expect(paid.properties["State"] as? String == "Success")
+        #expect(paid.properties["Fiat"] as? Double == 10)
+        #expect(paid.properties["Error"] == nil)
+    }
+
+    @Test("Paying a DM collection emits Payment Request: Paid with Chat DM, and failures emit Failure")
+    func submit_dmAndFailureEmitAnalytics() async throws {
+        let server = Server(intentResult: .success(intentID))
+        let (payment, requests, payer, _) = try await payment(server, amount: 10, kind: .dm)
+        let creator = try #require(requests.request(requestID)?.creator)
+        #expect(await payment.prepare() == .ready)
+
+        payer.failure = URLError(.timedOut)
+        let failed = await Analytics.recordingSendsAsync {
+            #expect(await payment.submit() == .failed)
+        }
+        let failPaid = try failed.filter { $0.name == "Payment Request: Paid" }.single
+        #expect(failPaid.properties["Request ID"] as? String == requestID.data.hexString())
+        #expect(failPaid.properties["Requester ID"] as? String == creator.data.hexString())
+        #expect(failPaid.properties["Chat ID"] as? String == chat.data.hexString())
+        #expect(failPaid.properties["Chat"] as? String == "DM")
+        #expect(failPaid.properties["State"] as? String == "Failure")
+        #expect(failPaid.properties["Error"] != nil)
+        #expect(failed.filter { $0.name == "Sent Cash" }.count == 1)
+
+        payer.failure = nil
+        let succeeded = await Analytics.recordingSendsAsync {
+            #expect(await payment.submit() == .success)
+        }
+        let okPaid = try succeeded.filter { $0.name == "Payment Request: Paid" }.single
+        #expect(okPaid.properties["Chat"] as? String == "DM")
+        #expect(okPaid.properties["State"] as? String == "Success")
+        #expect(succeeded.filter { $0.name == "Sent Cash" }.count == 1)
+    }
+
+    @Test("Pre-submission guard failure emits neither Sent Cash nor Payment Request: Paid")
+    func submit_insufficientFundsEmitsNoAnalytics() async throws {
+        let server = Server(intentResult: .success(intentID))
+        let (payment, _, _, _) = try await payment(server, amount: 500, kind: .groupChat)
+        #expect(await payment.prepare() == .ready)
+
+        let sent = await Analytics.recordingSendsAsync {
+            #expect(await payment.submit() == .short)
+        }
+        #expect(sent.isEmpty)
     }
 }
 

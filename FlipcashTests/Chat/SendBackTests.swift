@@ -221,8 +221,12 @@ private final class FakeServices: SendBackServicing {
 private final class FakeAnalytics: SendBackAnalytics {
     var taps: [Bool] = []
     var sent: [String] = []
+    var sentRecipients: [UserID] = []
+    var sentChats: [ConversationID] = []
     func tapped(hasBalance: Bool) { taps.append(hasBalance) }
-    func sent(_ outcome: SendBackOutcome, amount: ExchangedFiat) {
+    func sent(_ outcome: SendBackOutcome, amount: ExchangedFiat, recipientID: UserID, chatID: ConversationID) {
+        sentRecipients.append(recipientID)
+        sentChats.append(chatID)
         switch outcome {
         case .success: sent.append("success")
         case .alreadyReturned: sent.append("alreadyReturned")
@@ -492,7 +496,7 @@ struct SendBackPrivacyTests {
 // MARK: - Analytics -
 
 @MainActor
-@Suite("Send Back analytics")
+@Suite("Send Back analytics", .serialized)
 struct SendBackAnalyticsTests {
 
     private let analytics = LiveSendBackAnalytics()
@@ -507,31 +511,50 @@ struct SendBackAnalyticsTests {
         #expect(sent.map { $0.properties["Has Balance"] as? Bool } == [true, false])
     }
 
-    @Test("13/14/15: Sent Cash reports the Send Back context, its State and Error, and no Recipient Count")
+    @Test("13/14/15: Send Back reports both Sent Cash (Send Back context) and DM Send: Sent (Send Back true)")
     func sentCash() throws {
         let sent = Analytics.recordingSends {
-            analytics.sent(.success, amount: five)
-            analytics.sent(.alreadyReturned, amount: five)
-            analytics.sent(.failed(Boom()), amount: five)
+            analytics.sent(.success, amount: five, recipientID: alex, chatID: chat)
+            analytics.sent(.alreadyReturned, amount: five, recipientID: alex, chatID: chat)
+            analytics.sent(.failed(Boom()), amount: five, recipientID: alex, chatID: chat)
         }
-        #expect(sent.map(\.name) == ["Sent Cash", "Sent Cash", "Sent Cash"])
-        #expect(sent.allSatisfy { $0.properties["Context"] as? String == "Send Back" })
-        #expect(sent.allSatisfy { $0.properties["Recipient Count"] == nil })
-        #expect(sent.map { $0.properties["State"] as? String } == ["Success", "Failure", "Failure"])
-        #expect(sent[0].properties["Error"] == nil)
-        #expect(sent[1].properties["Error"] as? String == "Already Returned")
-        let error = try #require(sent[2].properties["Error"] as? String)
+        let sentCashEvents = sent.filter { $0.name == "Sent Cash" }
+        #expect(sentCashEvents.count == 3)
+        #expect(sentCashEvents.allSatisfy { $0.properties["Context"] as? String == "Send Back" })
+        #expect(sentCashEvents.allSatisfy { $0.properties["Recipient Count"] == nil })
+        #expect(sentCashEvents.map { $0.properties["State"] as? String } == ["Success", "Failure", "Failure"])
+        #expect(sentCashEvents[0].properties["Error"] == nil)
+        #expect(sentCashEvents[1].properties["Error"] as? String == "Already Returned")
+        let error = try #require(sentCashEvents[2].properties["Error"] as? String)
         #expect(error.contains("Boom"))
+
+        let dmSendEvents = sent.filter { $0.name == "DM Send: Sent" }
+        #expect(dmSendEvents.count == 3)
+        #expect(dmSendEvents.allSatisfy { $0.properties["Recipient ID"] as? String == alex.data.hexString() })
+        #expect(dmSendEvents.allSatisfy { $0.properties["Chat ID"] as? String == chat.data.hexString() })
+        #expect(dmSendEvents.allSatisfy { $0.properties["Send Back"] as? Bool == true })
+        #expect(dmSendEvents.map { $0.properties["State"] as? String } == ["Success", "Failure", "Failure"])
+        #expect(dmSendEvents[0].properties["Error"] == nil)
+        #expect(dmSendEvents[1].properties["Error"] as? String == "Already Returned")
+        let dmError = try #require(dmSendEvents[2].properties["Error"] as? String)
+        #expect(dmError.contains("Boom"))
     }
 
-    @Test("18: no Send Back event carries an intent, chat or message id")
+    @Test("18: no Send Back event carries an intent id, and Sent Cash carries no chat id")
     func noIDs() {
         let sent = Analytics.recordingSends {
             analytics.tapped(hasBalance: true)
-            analytics.sent(.success, amount: five)
+            analytics.sent(.success, amount: five, recipientID: alex, chatID: chat)
         }
-        let values = sent.flatMap(\.properties.values).map { "\($0)" }
-        #expect(!values.contains { $0.contains(FakeServices.intent.base58) })
-        #expect(!values.contains { $0.contains(chat.description) })
+        let allValues = sent.flatMap(\.properties.values).map { "\($0)" }
+        #expect(!allValues.contains { $0.contains(FakeServices.intent.base58) })
+        #expect(!allValues.contains { $0.contains(FakeServices.intent.data.hexString()) })
+
+        let nonDmValues = sent
+            .filter { $0.name != "DM Send: Sent" }
+            .flatMap(\.properties.values)
+            .map { "\($0)" }
+        #expect(!nonDmValues.contains { $0.contains(chat.description) })
+        #expect(!nonDmValues.contains { $0.contains(chat.data.hexString()) })
     }
 }

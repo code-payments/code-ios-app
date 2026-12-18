@@ -26,6 +26,8 @@ extension AppFont {
     public static let appBarButton         = AppFont.default(size: 18, weight: .bold)
 
     public static let appTextXL            = AppFont.default(size: 22, weight: .bold)
+    /// A menu row's title, such as the money menu's Request and Send.
+    public static let appTextMenu          = AppFont.default(size: 22, weight: .medium)
     public static let appTextLarge         = AppFont.default(size: 20, weight: .bold)
     public static let appTextMedium        = AppFont.default(size: 16, weight: .bold)
     public static let appTextSmall         = AppFont.default(size: 14, weight: .bold)
@@ -55,6 +57,7 @@ extension UIFont {
     public static var appBarButton:         UIFont { AppFont.appBarButton.uiFont }
 
     public static var appTextXL:            UIFont { AppFont.appTextXL.uiFont }
+    public static var appTextMenu:          UIFont { AppFont.appTextMenu.uiFont }
     public static var appTextLarge:         UIFont { AppFont.appTextLarge.uiFont }
     public static var appTextMedium:        UIFont { AppFont.appTextMedium.uiFont }
     public static var appTextSmall:         UIFont { AppFont.appTextSmall.uiFont }

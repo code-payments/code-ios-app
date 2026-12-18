@@ -132,6 +132,11 @@ final class PaymentRequestCreateViewModel {
         isSending = true
         defer { isSending = false }
 
+        let analyticsAmount: FiatAmount? = switch audience {
+        case .group:       nil
+        case .counterpart: amount
+        }
+
         let request: GroupPaymentRequest
         if let created {
             request = created
@@ -144,9 +149,33 @@ final class PaymentRequestCreateViewModel {
             do {
                 request = try await requests.create(idempotencyKey: idempotencyKey, kind: audience.kind, in: conversationID, collection: Self.collection(asking: amount, text: text))
                 created = request
+                Analytics.paymentRequestCreated(
+                    payerCount: payerCount,
+                    amount: analyticsAmount,
+                    error: nil,
+                    requestID: request.id,
+                    chatID: conversationID,
+                    chat: chatKind
+                )
             } catch let error as ErrorCreatePaymentRequest {
+                Analytics.paymentRequestCreated(
+                    payerCount: payerCount,
+                    amount: analyticsAmount,
+                    error: error,
+                    requestID: nil,
+                    chatID: conversationID,
+                    chat: chatKind
+                )
                 return .failed(alert(for: error))
             } catch {
+                Analytics.paymentRequestCreated(
+                    payerCount: payerCount,
+                    amount: analyticsAmount,
+                    error: error,
+                    requestID: nil,
+                    chatID: conversationID,
+                    chat: chatKind
+                )
                 ErrorReporting.captureError(error, reason: "Failed to create payment request")
                 return .failed(Self.genericError)
             }
@@ -203,6 +232,25 @@ final class PaymentRequestCreateViewModel {
         keyedTitle = nil
         sealedTitle = nil
         created = nil
+    }
+
+    private var payerCount: Int {
+        switch audience {
+        case .group:       0
+        case .counterpart: 1
+        }
+    }
+
+    private var chatKind: ChatKind {
+        switch audience {
+        case .counterpart:
+            return .dm
+        case .group:
+            if let conversation = conversationController.conversation(withID: conversationID), !conversation.isPrivate {
+                return .community
+            }
+            return .privateGroup
+        }
     }
 
     private func alert(for error: ErrorCreatePaymentRequest) -> DialogCopy {
