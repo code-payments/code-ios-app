@@ -260,13 +260,10 @@ enum PaymentRequestPaySpoken {
         }
     }
 
-    /// "You're 7 dollars 90 cents short.", for the plan's shortfall rounded up to the cent; `nil`
-    /// when nothing is short, nothing is held, or the request isn't in US dollars.
+    /// "You’re 7 dollars 90 cents short.", for the plan's shortfall rounded up to the cent; `nil`
+    /// when nothing is short or nothing is held. Outside US dollars it reads the shown amount.
     static func short(_ funding: PaymentRequestPayFunding) -> String? {
-        guard funding.line.shortBy != nil, funding.currency == .usd else { return nil }
-        let cents = (funding.plan.shortfallMicros + 9_999) / 10_000
-        guard let words = money(micros: cents * 10_000, currency: .usd) else { return nil }
-        return "You're \(words) short."
+        funding.line.shortSpoken
     }
 
     /// The pay button's hint: "Adds 7 dollars 90 cents, then pays Sam 90 dollars."

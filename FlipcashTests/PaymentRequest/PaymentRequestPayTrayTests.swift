@@ -218,7 +218,7 @@ struct PaymentRequestPayTrayTests {
     func spokenShortAndHint() throws {
         let funding = try Self.funding(balances: [(Self.dollars, "Dollars", 6_000_000, 0)])
 
-        #expect(PaymentRequestPaySpoken.short(funding) == "You're 4 dollars short.")
+        #expect(PaymentRequestPaySpoken.short(funding) == "You’re 4 dollars short.")
         #expect(PaymentRequestPaySpoken.payButtonHint(funding, payee: "Sam") == "Adds 5 dollars, then pays Sam 10 dollars.")
     }
 
@@ -228,7 +228,7 @@ struct PaymentRequestPayTrayTests {
         let funding = try Self.funding(balances: [(Self.dollars, "Dollars", 7_895_000, 0)])
 
         #expect(funding.line.shortBy == "You’re $2.11 short")
-        #expect(PaymentRequestPaySpoken.short(funding) == "You're 2 dollars 11 cents short.")
+        #expect(PaymentRequestPaySpoken.short(funding) == "You’re 2 dollars 11 cents short.")
     }
 
     @Test("Nothing held has no short line to speak")

@@ -60,6 +60,8 @@ import Testing
         struct Display: Decodable, Sendable {
             let shortBy: String?
             let fundingLine: [String]
+            let fundingSpoken: String
+            let shortSpoken: String?
             let slot: CollectionFundingSlot
             let topUp: String?
             let modalFee: String?
@@ -206,6 +208,8 @@ import Testing
         #expect(line.lines == expected.fundingLine)
         #expect(line.slot == expected.slot)
         #expect(line.shortBy == expected.shortBy)
+        #expect(line.accessibilityLabel == expected.fundingSpoken)
+        #expect(line.shortSpoken == expected.shortSpoken)
         #expect(shown.topUp == expected.topUp)
         #expect(shown.modalFee == expected.modalFee)
         #expect(shown.pay == .init(label: expected.details.pay.name, amount: expected.details.pay.amount))

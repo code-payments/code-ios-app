@@ -38,6 +38,7 @@ struct CollectionFundingLineTests {
         topUp: Int64 = 0,
         minimum: Int64 = 5_000_000,
         held: [String: Int64] = [:],
+        currency: CurrencyCode = .usd,
         legs: [CollectionFundingPlan.Leg]
     ) -> CollectionFundingLine {
         let plan = CollectionFundingPlan(
@@ -51,7 +52,7 @@ struct CollectionFundingLineTests {
         let balances = legs.map { leg in
             CollectionFundingBalance(id: leg.source, fiatMicros: held[leg.source] ?? leg.dollarsSplit?.fromBalanceMicros ?? leg.soldMicros, sellFeeBps: 0)
         }
-        return CollectionFundingLine(plan: plan, balances: balances, minimumTopUpMicros: minimum, currency: .usd, dollars: dollars, names: names)
+        return CollectionFundingLine(plan: plan, balances: balances, minimumTopUpMicros: minimum, currency: currency, dollars: dollars, names: names)
     }
 
     // MARK: - Funding line -
@@ -76,7 +77,8 @@ struct CollectionFundingLineTests {
         #expect(under.lines == ["Uses all your Jeffy (~$0.03 fee)", "Apple Pay adds $5.00, the minimum"])
         #expect(under.slot == .payButton)
         #expect(under.shortBy == "You’re $2.04 short")
-        #expect(under.accessibilityLabel == "Uses all your Jeffy, ~$0.03 fee. Apple Pay adds $5.00, the minimum.")
+        #expect(under.accessibilityLabel == "Uses all your Jeffy, fee of about 3 cents. Apple Pay adds 5 dollars, the minimum.")
+        #expect(under.shortSpoken == "You’re 2 dollars 4 cents short.")
 
         // $0.005 stays: rounds half-up to $0.01.
         #expect(line(heldJeffy: 2_995_000).lines.first == "Uses $2.99 of your Jeffy (~$0.03 fee)")
@@ -95,7 +97,8 @@ struct CollectionFundingLineTests {
         #expect(line.lines == ["Uses $2.99 of your Jeffy (~$0.03 fee)"])
         #expect(line.slot == .swipeToPay)
         #expect(line.shortBy == nil)
-        #expect(line.accessibilityLabel == "Uses $2.99 of your Jeffy, ~$0.03 fee.")
+        #expect(line.accessibilityLabel == "Uses 2 dollars 99 cents of your Jeffy, fee of about 3 cents.")
+        #expect(line.shortSpoken == nil)
     }
 
     @Test("Several balances at no fee read \"no fees\"")
@@ -222,7 +225,41 @@ struct CollectionFundingLineTests {
         )
 
         #expect(line.shortBy == "You’re $2.04 short")
+        #expect(line.shortSpoken == "You’re 2 dollars 4 cents short.")
         #expect(line.lines == ["Apple Pay adds $6.00"])
+    }
+
+    // MARK: - Spoken -
+
+    @Test("US cents are spelled out, dropping a zero part")
+    func spokenMoney() {
+        #expect(CollectionFundingLine.spokenMoney(cents: 0) == "0 cents")
+        #expect(CollectionFundingLine.spokenMoney(cents: 1) == "1 cent")
+        #expect(CollectionFundingLine.spokenMoney(cents: 100) == "1 dollar")
+        #expect(CollectionFundingLine.spokenMoney(cents: 101) == "1 dollar 1 cent")
+        #expect(CollectionFundingLine.spokenMoney(cents: 125_000) == "1,250 dollars")
+    }
+
+    @Test("Another currency says the line as shown, with \"~\" as \"about\" and \"<\" as \"less than\"")
+    func spokenFallsBackOutsideUSD() {
+        let line = Self.line(
+            amount: 11_000_000,
+            shortfall: 2_040_000,
+            topUp: 5_000_000,
+            held: [Self.dollars: 6_000_000, "jeffy": 2_990_000],
+            currency: .eur,
+            legs: [
+                Self.leg(Self.dollars, sold: 8_040_000),
+                Self.leg("jeffy", sold: 2_990_000, fee: 29_900),
+            ]
+        )
+
+        #expect(line.lines == ["Uses all your Jeffy (~€0.03 fee)", "Apple Pay adds €5.00, the minimum"])
+        #expect(line.accessibilityLabel == "Uses all your Jeffy, about €0.03 fee. Apple Pay adds €5.00, the minimum.")
+        #expect(line.shortSpoken == "You’re €2.04 short.")
+
+        let tiny = Self.line(amount: 5_000_000, currency: .eur, legs: [Self.leg("jeffy", sold: 5_000_000, fee: 4_000)])
+        #expect(tiny.accessibilityLabel == "Uses €5.00 of your Jeffy, less than €0.01 fee.")
     }
 
     // MARK: - Currency menu -

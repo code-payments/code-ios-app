@@ -23,9 +23,9 @@ public enum CollectionFundingSlot: String, Hashable, Sendable, Decodable {
 /// The en-US strings the Pay tray draws under the amount for a funding plan: the funding line, the
 /// slot, and the red short note.
 ///
-/// Matches `collection_funding.json`'s `display.funding_line`, `display.slot` and
-/// `display.short_by`. Amounts round half-up to the minor unit, except the short note's, which
-/// rounds up.
+/// Matches `collection_funding.json`'s `display.funding_line`, `display.slot`, `display.short_by`,
+/// `display.funding_spoken` and `display.short_spoken`. Amounts round half-up to the minor unit,
+/// except the short note's, which rounds up.
 public struct CollectionFundingLine: Hashable, Sendable {
 
     /// The rail's name on this platform, as "{rail} adds $5.00, the minimum" reads it.
@@ -42,15 +42,20 @@ public struct CollectionFundingLine: Hashable, Sendable {
     /// when nothing is held, since the request's note then stays.
     public let shortBy: String?
 
-    /// The funding line as one VoiceOver element, as "Uses $7.90 of your Dollars, no fee."; empty
-    /// when ``lines`` is.
+    /// The funding line as one VoiceOver element, as "Uses 7 dollars 90 cents of your Dollars, no
+    /// fee."; empty when ``lines`` is. Only US dollars are spelled out: another currency reads the
+    /// line as shown, "~" said as "about " and "<" as "less than ".
     public let accessibilityLabel: String
 
-    public init(lines: [String], slot: CollectionFundingSlot, shortBy: String?, accessibilityLabel: String) {
+    /// ``shortBy`` for VoiceOver, as "You’re 7 dollars 90 cents short."; `nil` when ``shortBy`` is.
+    public let shortSpoken: String?
+
+    public init(lines: [String], slot: CollectionFundingSlot, shortBy: String?, accessibilityLabel: String, shortSpoken: String? = nil) {
         self.lines = lines
         self.slot = slot
         self.shortBy = shortBy
         self.accessibilityLabel = accessibilityLabel
+        self.shortSpoken = shortSpoken
     }
 
     /// The strings for `plan`, whose amounts are in `currency`.
@@ -78,6 +83,20 @@ public struct CollectionFundingLine: Hashable, Sendable {
         }
 
         let digits = currency.maximumFractionDigits
+        let spellsOut = currency == .usd && digits == 2
+        // What VoiceOver says for an amount: spelled out in US dollars, else the shown text.
+        func said(_ micros: Int64) -> String {
+            spellsOut ? Self.spokenMoney(cents: roundedMinorUnits(micros, minorDigits: digits)) : money(micros)
+        }
+        // A US fee's amount spelled out, as "about 10 cents"; `nil` for no fee.
+        func saidFee(_ feeMicros: Int64) -> String? {
+            switch CollectionFundingFeeKind(feeMicros: feeMicros, conversion: true, minorDigits: digits) {
+            case .none, .zero: return nil
+            case .underMinorUnit: return "less than 1 cent"
+            case .exact(let minorUnits): return Self.spokenMoney(cents: minorUnits)
+            case .approximate(let minorUnits): return "about " + Self.spokenMoney(cents: minorUnits)
+            }
+        }
         let toppedUp = plan.topUpMicros > 0
         let nothingHeld = plan.shortfallMicros == plan.amountMicros
         let held = Dictionary(balances.map { ($0.id, $0.fiatMicros) }, uniquingKeysWith: { first, _ in first })
@@ -105,38 +124,73 @@ public struct CollectionFundingLine: Hashable, Sendable {
         var spoken: [String] = []
         if used.count == 1, let only = used.first {
             let fee = Self.feeWords(feeMicros: only.feeMicros, plural: false, currency: currency)
-            let uses = toppedUp && only.drained ? "Uses all your \(only.name)" : "Uses \(money(only.micros)) of your \(only.name)"
+            let all = toppedUp && only.drained
+            let uses = all ? "Uses all your \(only.name)" : "Uses \(money(only.micros)) of your \(only.name)"
             lines.append("\(uses) (\(fee))")
-            spoken.append("\(uses), \(fee).")
+            if spellsOut {
+                let saidUses = all ? uses : "Uses \(said(only.micros)) of your \(only.name)"
+                spoken.append("\(saidUses), \(saidFee(only.feeMicros).map { "fee of \($0)" } ?? "no fee").")
+            } else {
+                spoken.append(Self.sayingSymbols("\(uses), \(fee)."))
+            }
         } else if used.count > 1 {
-            let fee = Self.feeWords(feeMicros: used.reduce(0) { $0 + $1.feeMicros }, plural: true, currency: currency)
+            let feeMicros = used.reduce(0) { $0 + $1.feeMicros }
+            let fee = Self.feeWords(feeMicros: feeMicros, plural: true, currency: currency)
             let uses = "Uses \(used.count) other balances"
             lines.append("\(uses) (\(fee))")
-            spoken.append("\(uses), \(fee).")
+            spoken.append(spellsOut
+                ? "\(uses), \(saidFee(feeMicros).map { "\($0) in fees" } ?? "no fees")."
+                : Self.sayingSymbols("\(uses), \(fee)."))
         }
 
         // Nothing held and the rail adds exactly the payment: the pay button says it all.
         if toppedUp && !(nothingHeld && plan.topUpMicros == plan.amountMicros) {
             let minimum = plan.topUpMicros == minimumTopUpMicros ? ", the minimum" : ""
-            let adds = "\(Self.railName) adds \(money(plan.topUpMicros))\(minimum)"
-            lines.append(adds)
-            spoken.append("\(adds).")
+            lines.append("\(Self.railName) adds \(money(plan.topUpMicros))\(minimum)")
+            spoken.append("\(Self.railName) adds \(said(plan.topUpMicros))\(minimum).")
         }
 
         let shortBy: String?
+        let shortSpoken: String?
         if toppedUp && !nothingHeld {
             let short = ceilMicros(plan.shortfallMicros, toMinorDigits: digits)
             shortBy = "You’re \(money(short)) short"
+            shortSpoken = "You’re \(said(short)) short."
         } else {
             shortBy = nil
+            shortSpoken = nil
         }
 
         self.init(
             lines: lines,
             slot: toppedUp ? .payButton : .swipeToPay,
             shortBy: shortBy,
-            accessibilityLabel: spoken.joined(separator: " ")
+            accessibilityLabel: spoken.joined(separator: " "),
+            shortSpoken: shortSpoken
         )
+    }
+
+    // MARK: - Spoken -
+
+    /// US cents spelled out for VoiceOver: "7 dollars 90 cents", "1 dollar", "51 cents",
+    /// "1,250 dollars"; a zero part is dropped, and "0 cents" is said only for zero.
+    public static func spokenMoney(cents: Int64) -> String {
+        let dollars = cents / 100
+        let rest = cents % 100
+        var parts: [String] = []
+        if dollars != 0 {
+            parts.append(dollars == 1 ? "1 dollar" : "\(dollars.formatted(.number.locale(Locale(identifier: "en_US")))) dollars")
+        }
+        if rest != 0 {
+            parts.append(rest == 1 ? "1 cent" : "\(rest) cents")
+        }
+        return parts.isEmpty ? "0 cents" : parts.joined(separator: " ")
+    }
+
+    /// Shown text as VoiceOver should say it when it isn't spelled out: "~" as "about " and "<" as
+    /// "less than ".
+    static func sayingSymbols(_ text: String) -> String {
+        text.replacingOccurrences(of: "~", with: "about ").replacingOccurrences(of: "<", with: "less than ")
     }
 
     // MARK: - Currency Menu -
