@@ -5,6 +5,7 @@
 
 import Foundation
 import Observation
+import os
 import FlipcashCore
 
 private let logger = Logger(label: "flipcash.pay-another-way")
@@ -27,7 +28,7 @@ enum PayAnotherWay {
               case .fixed(let fixed)? = collection.paymentAmount,
               let currency = try? CurrencyCode(currencyCode: collection.currency) else { return nil }
         let amount = FiatAmount(value: Decimal(fixed.nativeAmount), currency: currency)
-        return PendingDM(recipient: recipient, recipientName: recipientName, rosterProof: rosterProof, draft: draft(amount: amount))
+        return PendingDM(recipient: recipient, recipientName: recipientName, rosterProof: rosterProof, draft: draft(amount: amount), source: .paymentRequest)
     }
 
     /// The chat Pay Another Way drafts into for `request` without opening another: the request's own
@@ -68,6 +69,16 @@ nonisolated struct PendingDM: Hashable {
     /// The private group both belong to, which `StartChat` takes as proof.
     let rosterProof: ConversationID
     let draft: String
+    /// The entry that opened it. Only the member tray's lets cash or photos be the first content.
+    var source: Source = .paymentRequest
+
+    /// The entry a pending DM was opened from.
+    enum Source: Hashable {
+        /// A member's tray in a private group.
+        case memberTray
+        /// Pay Another Way on a payment request.
+        case paymentRequest
+    }
 }
 
 /// Starts a DM on behalf of the signed-in owner; the seam ``PendingDMStart`` is tested through.
@@ -115,6 +126,9 @@ final class PendingDMStart {
     /// Minted once, so a retry after a lost response returns the DM the first try created.
     @ObservationIgnored let idempotencyKey = UUID()
 
+    /// What this entry's first sends have done so far, shared with every Send Cash it opens.
+    @ObservationIgnored let attempt = PendingDMAttempt()
+
     nonisolated init(dm: PendingDM) {
         self.dm = dm
     }
@@ -123,6 +137,7 @@ final class PendingDMStart {
     func start(using starter: some DMStarting) async -> Conversation? {
         guard state != .starting else { return nil }
         state = .starting
+        attempt.markStartRequested()
         do {
             let conversation = try await starter.startDM(
                 recipient: dm.recipient,
@@ -139,5 +154,65 @@ final class PendingDMStart {
             state = .failed
             return nil
         }
+    }
+
+    /// Runs a first send other than text, such as photos, under this start's state: `body` opens the
+    /// DM and posts, and returns the DM it posted into, or nil when it didn't. Returns nil without
+    /// running when a try is already running.
+    func run(_ body: @MainActor () async -> ConversationID?) async -> ConversationID? {
+        guard state != .starting else { return nil }
+        state = .starting
+        let posted = await body()
+        state = posted == nil ? .failed : .idle
+        return posted
+    }
+}
+
+/// What one pending DM's first sends have done: whether any of them sent `StartChat`, and how a Send
+/// Cash from it ended. Shared by the composer's sends and every send amount sheet the entry opens,
+/// so a DM that turns up after a start of its own is never taken for one that was already there.
+nonisolated final class PendingDMAttempt: Hashable, Sendable {
+
+    /// How a Send Cash from the pending DM ended, once its final swipe ran.
+    enum CashOutcome: Equatable, Sendable {
+        /// The transfer went.
+        case sent
+        /// The send failed after the transfer may have gone; only the DM's transcript can tell.
+        case unconfirmed
+    }
+
+    private struct State {
+        var startRequested = false
+        var cashOutcome: CashOutcome?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init() {}
+
+    /// Whether a `StartChat` was sent for this entry, whether or not its response arrived.
+    var startRequested: Bool {
+        state.withLock { $0.startRequested }
+    }
+
+    /// How the entry's Send Cash ended; nil while none reached its transfer.
+    var cashOutcome: CashOutcome? {
+        state.withLock { $0.cashOutcome }
+    }
+
+    /// Records that a `StartChat` is about to go out; called before the request is sent.
+    func markStartRequested() {
+        state.withLock { $0.startRequested = true }
+    }
+
+    /// Records how the entry's Send Cash ended.
+    func recordCash(_ outcome: CashOutcome) {
+        state.withLock { $0.cashOutcome = outcome }
+    }
+
+    static func == (lhs: PendingDMAttempt, rhs: PendingDMAttempt) -> Bool { lhs === rhs }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
     }
 }

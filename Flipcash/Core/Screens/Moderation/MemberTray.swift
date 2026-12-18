@@ -367,7 +367,7 @@ enum MemberTrayStep: Equatable {
             case .openChat(let dmID):
                 return .openChat(dmID)
             case .startChat(let rosterProof):
-                return .startChat(PendingDM(recipient: userID, recipientName: recipientName, rosterProof: rosterProof, draft: ""))
+                return .startChat(PendingDM(recipient: userID, recipientName: recipientName, rosterProof: rosterProof, draft: "", source: .memberTray))
             case .viewProfile:
                 return .nothing
             }

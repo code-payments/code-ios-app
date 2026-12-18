@@ -1155,7 +1155,7 @@ struct ConversationComposer: View {
     /// How long the send arrow waits for `$` to merge into the field's trailing end.
     static let cashJoinDelay: TimeInterval = 0.16
     /// The text's and chips' inset from the field's leading edge.
-    private static let leadingInset: CGFloat = 14
+    static let leadingInset: CGFloat = 14
     /// The draft's type, shared by the field, the hidden measure of its one-line width, and the
     /// pending DM's composer so the swap to the started DM keeps the text in place.
     static let draftFont: AppFont = .default(size: 17, weight: .regular)

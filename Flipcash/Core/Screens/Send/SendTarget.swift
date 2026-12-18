@@ -28,17 +28,39 @@ nonisolated struct TipRecipient: Hashable, Sendable {
     /// The surface this payment is being sent from — reported to the server,
     /// and the only thing that makes it a tip rather than a send.
     let origin: TipOrigin
+    /// Set when no DM exists yet and a shared private group opens it free: the payment starts the
+    /// DM at its final confirmation instead of paying the recipient's fee.
+    let pendingStart: PendingDMPaymentStart?
 
     // A hand-written init rather than the synthesized memberwise one: a `let`
     // with an inline default loses its parameter entirely (the default becomes
     // fixed, unoverridable), so the default has to live here instead to stay
     // both immutable and omittable by the fixtures that don't supply one.
-    init(userID: UserID, displayName: String, username: Username? = nil, origin: TipOrigin) {
+    init(
+        userID: UserID,
+        displayName: String,
+        username: Username? = nil,
+        origin: TipOrigin,
+        pendingStart: PendingDMPaymentStart? = nil
+    ) {
         self.userID = userID
         self.displayName = displayName
         self.username = username
         self.origin = origin
+        self.pendingStart = pendingStart
     }
+}
+
+/// What a payment needs to open a DM with `StartChat` before it sends: the private group proving
+/// both are members, the key every attempt reuses, the account the start was offered to, and the
+/// pending DM's shared attempt.
+nonisolated struct PendingDMPaymentStart: Hashable, Sendable {
+    let rosterProof: ConversationID
+    let idempotencyKey: UUID
+    /// The signed-in user when the start was offered; a different account at confirmation refuses it.
+    let ownerUserID: UserID
+    /// The pending DM's attempt, which the payment reads before it opens the DM and records its end in.
+    let attempt: PendingDMAttempt
 }
 
 extension SendTarget {

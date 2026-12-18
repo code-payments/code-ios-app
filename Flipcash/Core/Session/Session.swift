@@ -439,7 +439,12 @@ class Session {
         ratesController.startStreaming(mints: mints)
     }
     
+    /// Whether ``prepareForLogout()`` has run, so work still holding this session must not send
+    /// on its behalf.
+    @ObservationIgnored private(set) var isLoggedOut = false
+
     func prepareForLogout() {
+        isLoggedOut = true
         ratesController.prepareForLogout()
     }
     
