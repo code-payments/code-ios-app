@@ -250,40 +250,6 @@ struct CollectionPaySheetPager: Layout {
     }
 }
 
-/// Clips `CollectionPaySheetPager`'s sides, so the page off to one side doesn't show. Its top and
-/// bottom stay open: Payment Details' list draws into the sheet's bottom inset, as a scroll view
-/// that reaches the safe area does, and clipping there cuts off its last line.
-nonisolated struct CollectionPaySheetSides: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path(rect.insetBy(dx: 0, dy: -rect.height))
-    }
-}
-
-/// A pay sheet line that ends in the info affordance and opens Payment Details when tapped
-/// anywhere: the fee line, and the short line in `font` and `color`. The ⓘ draws the same size on both.
-struct CollectionPaymentInfoLine: View {
-
-    let text: String
-    var font: AppFont = .appTextCaption
-    var color: Color = .textSecondary
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Text(text)
-                    .font(font)
-                Image.system(.info)
-                    .font(.appTextCaption)
-            }
-            .foregroundStyle(color)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(text), Payment Details")
-    }
-}
-
 /// Payment Details (frames 5.3, 6.5, 9.3): what the payment pays and what it sells to get there.
 struct CollectionPaymentDetailsView: View {
 
