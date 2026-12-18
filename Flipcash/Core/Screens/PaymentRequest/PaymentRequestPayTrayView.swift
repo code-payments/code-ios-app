@@ -30,6 +30,7 @@ struct PaymentRequestPayTrayView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(Session.self) private var session
+    @Environment(SessionContainer.self) private var sessionContainer
     @Environment(VerificationCoordinator.self) private var verificationCoordinator
 
     let payment: PaymentRequestPayment
@@ -44,6 +45,8 @@ struct PaymentRequestPayTrayView: View {
 
     @State private var model = PaymentRequestPayTrayModel()
     @State private var verificationViewModel: OnrampVerification?
+    /// The request's Deposit USDC screen, opened from Add Money over the tray.
+    @State private var deposit: PaymentRequestTrayDeposit?
 
     private var isPaid: Bool { model.paidBySwipe || payment.hasPaidFromTopUp }
 
@@ -102,6 +105,15 @@ struct PaymentRequestPayTrayView: View {
         }
         .sheet(item: $verificationViewModel.cancellingOnDismiss()) { vm in
             VerifyInfoScreen(viewModel: vm)
+        }
+        // Today's Deposit USDC screen for the request, with its shortfall quote, requote and
+        // receipt; its back and Put in Wallet return to the tray as it was left (R17).
+        .sheet(item: $deposit) { opened in
+            NavigationStack {
+                UsdcDepositScreen.owner(sessionContainer, deposit: opened.deposit) { [payment] held in
+                    await payment.refreshedDepositQuote(after: held)
+                }
+            }
         }
         .sensoryFeedback(.success, trigger: isPaid) { _, paid in paid }
         .sensoryFeedback(.error, trigger: payment.topUpSafe) { _, safe in safe != nil }
@@ -277,7 +289,7 @@ struct PaymentRequestPayTrayView: View {
                     subtitle: String(localized: "From a wallet or exchange"),
                     icon: .arrowDown
                 ) {
-                    payment.depositMint = .usdf
+                    openDeposit()
                 }
                 if let anotherWay {
                     TrayOptionRow(
@@ -337,6 +349,19 @@ struct PaymentRequestPayTrayView: View {
         }
     }
 
+    /// Deposit USDC on Add Money: quotes the shortfall as the Request screen's deposit does and opens
+    /// that screen over the tray. With no deposit to offer, the currency's own deposit screen opens.
+    private func openDeposit() {
+        Task {
+            let quote = await payment.depositQuote()
+            if let offer = payment.depositOffer(for: quote) {
+                deposit = PaymentRequestTrayDeposit(deposit: offer)
+            } else {
+                payment.depositMint = .usdf
+            }
+        }
+    }
+
     /// Try Again on "still on its way": checks for the top-up again and never orders a second.
     private func tryAgain() {
         payment.clearTopUpNotices()
@@ -367,6 +392,12 @@ struct PaymentRequestPayTrayView: View {
         guard micros > 0 else { return 0 }
         return (micros + unit - 1) / unit * unit
     }
+}
+
+/// The request deposit the tray's Add Money opened; a fresh identity per tap.
+private struct PaymentRequestTrayDeposit: Identifiable {
+    let id = UUID()
+    let deposit: RequestDeposit
 }
 
 /// A swipe whose payment didn't go through; the swipe resets.
