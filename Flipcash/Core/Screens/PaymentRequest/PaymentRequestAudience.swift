@@ -8,7 +8,7 @@
 import Foundation
 import FlipcashCore
 
-/// Who a new request asks to pay: the members of a private group, or the other member of a tip DM. It picks the create call's `kind` and the copy of the money-actions sheet and the Request flow.
+/// Who a new request asks to pay: the members of a private group, or the other member of a tip DM. It picks the create call's `kind` and the copy of the money-actions sheet and the Request tray.
 enum PaymentRequestAudience: Hashable {
     /// The members of a private group.
     case group
@@ -50,29 +50,6 @@ enum PaymentRequestAudience: Hashable {
         switch self {
         case .group:                      "Send money to someone in the group, or multiple people"
         case .counterpart(let firstName): "Send money to \(firstName)"
-        }
-    }
-
-    var amountTitle: String {
-        switch self {
-        case .group:       "Amount Per Person"
-        case .counterpart: "Request Amount"
-        }
-    }
-
-    /// The confirm's title for `amount`, already formatted.
-    func confirmTitle(amount: String) -> String {
-        switch self {
-        case .group:                      "Request \(amount) each?"
-        case .counterpart(let firstName): "Request \(amount) from \(firstName)?"
-        }
-    }
-
-    /// The confirm's subtitle; a DM's confirm has none.
-    var confirmSubtitle: String? {
-        switch self {
-        case .group:       "You will receive and hold the money collected"
-        case .counterpart: nil
         }
     }
 

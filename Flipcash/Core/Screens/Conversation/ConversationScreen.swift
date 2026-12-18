@@ -825,9 +825,9 @@ struct ConversationScreen: View {
                 requestMoney: { pendingMoneyAction = .request }
             )
         }
-        .fullScreenCover(isPresented: $isShowingRequestMoney) {
+        .tray(isPresented: $isShowingRequestMoney) {
             if let conversationID {
-                PaymentRequestFlow(conversationID: conversationID, audience: dmRequestAudience ?? .group)
+                PaymentRequestCreateTray(conversationID: conversationID, audience: dmRequestAudience ?? .group)
                     .holdsAccessKeyBackupPrompt()
             }
         }
