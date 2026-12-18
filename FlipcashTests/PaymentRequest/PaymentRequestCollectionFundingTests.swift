@@ -1162,6 +1162,40 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.topUpper.orders.isEmpty)
     }
 
+    @Test("R22: over the known limit, the ticket's Pay opens the tray on its over-limit state with no dialog", arguments: [true, false])
+    func overLimitFromTicketOpensTray(onrampOffered: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: onrampOffered, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.payFromTicket(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.isInTray)
+        #expect(f.payment.exceedsKnownSendLimit)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("The ticket's Pay opens the tray where the Request screen would offer a deposit or add in place")
+    func ticketOpensTrayWhenShort() async throws {
+        // Apple Pay off: the Request screen would offer Select Payment Method's deposit.
+        let deposit = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 10)
+        let depositFlow = PaymentRequestPayFlow()
+        #expect(await depositFlow.payFromTicket(requestID, sessionContainer: deposit.container, router: AppRouter(), payment: deposit.payment) == .ready)
+        #expect(depositFlow.isPaying)
+        #expect(deposit.payment.isInTray)
+
+        // Apple Pay on and nothing held: the Request screen's button would add the money in place.
+        let topUp = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, sendLimit: nil)
+        let topUpFlow = PaymentRequestPayFlow()
+        #expect(await topUpFlow.payFromTicket(requestID, sessionContainer: topUp.container, router: AppRouter(), payment: topUp.payment) == .ready)
+        #expect(topUpFlow.isPaying)
+        #expect(topUp.topUpper.orders.isEmpty)
+        #expect(topUp.container.session.dialogItem == nil)
+    }
+
     @Test("M5: a request inside the send limit still offers the deposit")
     func insideSendLimitStillOffersDeposit() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 10)

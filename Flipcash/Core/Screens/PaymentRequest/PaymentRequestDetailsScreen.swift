@@ -590,15 +590,18 @@ final class PaymentRequestPayFlow {
     /// ``PaymentRequestPayment/Preparation/fundedByTopUp``, for the Request screen's button to add
     /// the money and pay; one the balances can't cover with Apple Pay off returns
     /// ``PaymentRequestPayment/Preparation/needsDeposit(_:)`` for the Request screen to offer a USDC
-    /// deposit; a closed request still reads "Request Closed". `requests` replaces the
-    /// session's store and `payment` the payment the flow would build, for tests.
+    /// deposit; a closed request still reads "Request Closed". A request money can't be added for
+    /// because it passes the known send limit shows "Transaction Limit Reached" unless
+    /// `showsSendLimit` is false, for the Pay tray, which draws that state itself. `requests`
+    /// replaces the session's store and `payment` the payment the flow would build, for tests.
     @discardableResult
     func start(
         _ requestID: PaymentRequestID,
         sessionContainer: SessionContainer,
         router: AppRouter,
         requests: PaymentRequests? = nil,
-        payment injected: PaymentRequestPayment? = nil
+        payment injected: PaymentRequestPayment? = nil,
+        showsSendLimit: Bool = true
     ) async -> PaymentRequestPayment.Preparation {
         guard !isPreparing, !isToppingUp else { return .failed }
         isPreparing = true
@@ -606,7 +609,7 @@ final class PaymentRequestPayFlow {
         let payment = payment(for: requestID, sessionContainer: sessionContainer, requests: requests, injected: injected)
         let preparation = await payment.prepare()
         guard preparation == .ready else { return preparation }
-        return await present(payment, sessionContainer: sessionContainer, router: router)
+        return await present(payment, sessionContainer: sessionContainer, router: router, showsSendLimit: showsSendLimit)
     }
 
     /// The Request screen's button for a collection no balance funds, which showed adding
@@ -691,7 +694,12 @@ final class PaymentRequestPayFlow {
     /// Opens the sheet for a payable share, or the "No Balance Yet" dialog when there's nothing to
     /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1),
     /// and nor does one the balances can't cover while Apple Pay is off, which asks for a deposit (1.2).
-    private func present(_ payment: PaymentRequestPayment, sessionContainer: SessionContainer, router: AppRouter) async -> PaymentRequestPayment.Preparation {
+    private func present(
+        _ payment: PaymentRequestPayment,
+        sessionContainer: SessionContainer,
+        router: AppRouter,
+        showsSendLimit: Bool = true
+    ) async -> PaymentRequestPayment.Preparation {
         // A top-up an earlier visit ordered is on its way while the balance may still read short.
         // With Apple Pay off the Request button can't pick it up in place, so the sheet opens to
         // resume it, ahead of any deposit offer that would fund the request a second time.
@@ -705,7 +713,7 @@ final class PaymentRequestPayFlow {
             let funds = deposit != nil || payment.fundingSheet?.requestTopUp != nil
             // Money added for a request over the known send limit could never pay it, so none is offered.
             if funds, payment.exceedsKnownSendLimit {
-                payment.showSendLimit()
+                if showsSendLimit { payment.showSendLimit() }
                 return .overLimit
             }
             if let deposit { return .needsDeposit(deposit) }
@@ -733,9 +741,10 @@ final class PaymentRequestPayFlow {
 
     /// The ticket's Pay button: prepares as ``start`` does, then opens the Pay tray for a
     /// collection even when no balance funds it or the balances fall short, since the tray's own
-    /// slot then adds the money (Apple Pay) or offers Add Money. The send limit and undrawn failures
-    /// keep the dialogs ``start`` shows. `requests` and `payment` replace the session's store and
-    /// the payment the flow would build, for tests.
+    /// slot then adds the money (Apple Pay) or offers Add Money. Over the known send limit the tray
+    /// opens on its over-limit state in place of "Transaction Limit Reached" (R22). Failures the
+    /// tray doesn't draw keep the dialogs ``start`` shows. `requests` and `payment` replace the
+    /// session's store and the payment the flow would build, for tests.
     @discardableResult
     func payFromTicket(
         _ requestID: PaymentRequestID,
@@ -744,13 +753,20 @@ final class PaymentRequestPayFlow {
         requests: PaymentRequests? = nil,
         payment injected: PaymentRequestPayment? = nil
     ) async -> PaymentRequestPayment.Preparation {
-        let preparation = await start(requestID, sessionContainer: sessionContainer, router: router, requests: requests, payment: injected)
+        let preparation = await start(
+            requestID,
+            sessionContainer: sessionContainer,
+            router: router,
+            requests: requests,
+            payment: injected,
+            showsSendLimit: false
+        )
         switch preparation {
-        case .needsDeposit, .fundedByTopUp:
+        case .needsDeposit, .fundedByTopUp, .overLimit:
             guard let payment, payment.requestID == requestID, !isPaying else { return preparation }
             openSheet(payment)
             return .ready
-        case .ready, .nothingToPay, .closed, .failed, .noBalance, .overLimit:
+        case .ready, .nothingToPay, .closed, .failed, .noBalance:
             return preparation
         }
     }
