@@ -219,7 +219,12 @@ final class PaymentRequests {
                 viewerPayer: payers.viewerPayer(of: id, viewer: viewer),
                 now: now
             )
-            return ChatPaymentRequestContent.Card(collection: request, copy: copy, now: now, ticket: ticket).map { .card($0) } ?? .unsupported
+            guard let card = ChatPaymentRequestContent.Card(collection: request, copy: copy, now: now, ticket: ticket) else { return .unsupported }
+            // A group ticket's title is sealed like a split's: it draws redacted until the seal opens.
+            if request.kind != .dm, case .encrypted = request.text, seals[conversationID] == nil {
+                return .awaitingSeal(card, placeholderTitle: PaymentRequestText.placeholderTitle(for: request) ?? PaymentRequestText.placeholderFiller)
+            }
+            return .card(card)
         }
         if case .encrypted = request.split?.text, seals[conversationID] == nil {
             // Only the title is sealed: the amounts and the deadline are the request's own fields.

@@ -27,7 +27,7 @@ struct PaymentRequestTicketStateTests {
         var version: UInt64 = 1
     }
 
-    private func collection(_ server: Server) -> GroupPaymentRequest {
+    private func collection(_ server: Server, text: GroupPaymentRequest.Text? = nil) -> GroupPaymentRequest {
         GroupPaymentRequest(
             id: requestID,
             creator: creator,
@@ -37,7 +37,7 @@ struct PaymentRequestTicketStateTests {
             version: server.version,
             chatID: chat,
             split: nil,
-            collection: .init(text: nil, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: 46.60))),
+            collection: .init(text: text, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: 46.60))),
             payerSummary: .init(payerCount: 3, paidCount: server.paidCount, nativeAmountDue: 0, nativeAmountPaid: 46.60 * Double(server.paidCount))
         )
     }
@@ -97,5 +97,34 @@ struct PaymentRequestTicketStateTests {
         server.paidCount = 2
         store.ingest([collection(server)])
         #expect(try ticket(store).status.text == "2 paid")
+    }
+
+    @Test("R26: a sealed group ticket draws its title redacted, sized to the ciphertext, until the chat's seal opens")
+    func sealedTitleAwaitsSeal() throws {
+        let server = Server()
+        let store = store(server)
+        let sealed = collection(server, text: .encrypted(scheme: 1, nonce: Data(repeating: 1, count: 24), ciphertext: Data(repeating: 2, count: 40)))
+        store.ingest([sealed])
+        guard case .awaitingSeal(let card, let placeholderTitle) = store.cardState(
+            for: requestID, in: chat, sentBy: creator, copy: copy, now: now, viewer: viewer, requesterFirstName: "Sam"
+        ) else {
+            Issue.record("expected the ticket to wait for the seal")
+            return
+        }
+        #expect(card.ticket?.title == nil)
+        #expect(placeholderTitle == PaymentRequestText.placeholderTitle(for: sealed))
+    }
+
+    @Test("R26: an opened group title reads on the ticket and as the details' title")
+    func openedTitleReadsOnTicketAndDetails() throws {
+        let server = Server()
+        let store = store(server)
+        let titled = collection(server, text: .plaintext(title: "Lift tickets", description: ""))
+        store.ingest([titled])
+        #expect(try ticket(store).title == "Lift tickets")
+        let details = try #require(PaymentRequestDetailsContent.reading(
+            titled, in: store, viewer: viewer, hasPaymentIntent: false, copy: copy, now: now
+        ) { _ in "Sam" })
+        #expect(details.title == "Lift tickets")
     }
 }

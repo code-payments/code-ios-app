@@ -28,7 +28,7 @@ public struct PaymentRequestCard: View {
 
     public var body: some View {
         if let ticket = content?.ticket {
-            PaymentRequestTicketView(ticket: ticket, onPay: onPay)
+            PaymentRequestTicketView(ticket: ticket, placeholderTitle: placeholderTitle, onPay: onPay)
         } else {
             card
         }
@@ -133,6 +133,7 @@ public struct PaymentRequestTicketView: View {
 
     let ticket: PaymentRequestTicket
     let fill: Color
+    let placeholderTitle: String?
     let onPay: (() -> Void)?
 
     /// The money card's fill in the transcript.
@@ -147,10 +148,12 @@ public struct PaymentRequestTicketView: View {
     @State private var perforationY: CGFloat = 0
 
     /// `onPay` is called by the Pay button; `nil` draws the button without hit testing, so a tap
-    /// falls through to the host's tap on the whole ticket.
-    public init(ticket: PaymentRequestTicket, fill: Color = Self.transcriptFill, onPay: (() -> Void)? = nil) {
+    /// falls through to the host's tap on the whole ticket. A `placeholderTitle` marks the title as
+    /// still sealed: it draws redacted at that size and is never spoken.
+    public init(ticket: PaymentRequestTicket, fill: Color = Self.transcriptFill, placeholderTitle: String? = nil, onPay: (() -> Void)? = nil) {
         self.ticket = ticket
         self.fill = fill
+        self.placeholderTitle = placeholderTitle
         self.onPay = onPay
     }
 
@@ -187,11 +190,12 @@ public struct PaymentRequestTicketView: View {
                 .font(.appDisplaySmall)
                 .foregroundStyle(ticket.headline == .closed ? Color.success : Color.textMain)
                 .contentTransition(.numericText())
-            if let title = ticket.title {
+            if let title = ticket.title ?? placeholderTitle {
                 Text(title)
                     .font(AppFont.default(size: 17, weight: .semibold))
                     .foregroundStyle(Color.textMain)
                     .lineLimit(2)
+                    .redacted(reason: ticket.title == nil ? .placeholder : [])
             }
             Text(ticket.from)
                 .font(.appTextCaption)
