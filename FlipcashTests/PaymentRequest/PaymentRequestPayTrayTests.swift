@@ -222,6 +222,15 @@ struct PaymentRequestPayTrayTests {
         #expect(PaymentRequestPaySpoken.payButtonHint(funding, payee: "Sam") == "Adds 5 dollars, then pays Sam 10 dollars.")
     }
 
+    @Test("A shortfall below a cent is spoken as the cent amount the short line shows")
+    func spokenShortMatchesShownCents() throws {
+        // $10.00 against $7.895: the short line rounds the $2.105 shortfall up to $2.11.
+        let funding = try Self.funding(balances: [(Self.dollars, "Dollars", 7_895_000, 0)])
+
+        #expect(funding.line.shortBy == "You’re $2.11 short")
+        #expect(PaymentRequestPaySpoken.short(funding) == "You're 2 dollars 11 cents short.")
+    }
+
     @Test("Nothing held has no short line to speak")
     func spokenShortNothingHeld() throws {
         #expect(PaymentRequestPaySpoken.short(try Self.funding(balances: [])) == nil)

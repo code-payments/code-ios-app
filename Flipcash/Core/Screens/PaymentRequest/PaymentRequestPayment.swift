@@ -1006,6 +1006,8 @@ final class PaymentRequestPayment {
         if pickedCurrency == nil, let recorded = pending.payingCurrency {
             pickedCurrency = try? PublicKey(base58: recorded)
         }
+        // A notice from an earlier attempt never outlives this one.
+        clearTopUpNotices()
         isFinishing = true
         defer { isFinishing = false }
         finishing()

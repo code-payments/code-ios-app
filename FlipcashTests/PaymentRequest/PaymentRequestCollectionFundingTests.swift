@@ -2721,6 +2721,8 @@ struct PaymentRequestCollectionFundingTests {
 
         f.topUpper.delivered = 10
         #expect(await tapTopUp(f, flow, micros: 10_000_000) == .paid(.success))
+        // The next attempt cleared the notice, so it never covers the paid page.
+        #expect(f.payment.topUpStillOnItsWay == nil)
 
         #expect(f.topUpper.orders.count == 1)
         #expect(f.payer.payments.count == 1)
