@@ -83,6 +83,8 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
     var onReactionAdd: (() -> Void)?
     /// Called when the viewer taps the leading "$" to pay for a reaction.
     var onReactionBoost: (() -> Void)?
+    /// Called with the request's id when the viewer taps a ticket's Pay button.
+    var onPay: ((Data) -> Void)?
 
     /// Scopes the row's touch target to the card, not the full-width cell.
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -105,9 +107,13 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
 
         let radius = ChatStyle.cardRadius
         // A money card keeps every corner round inside a run: it is its own object, not a bubble.
+        // A ticket draws its own notched fill, so its chrome is bare: the mask and the attention
+        // flash stay.
+        let isTicket = request.card?.ticket != nil
         card.apply(
             fill: ChatStyle.cardFill,
             radii: RectangleCornerRadii(topLeading: radius, bottomLeading: radius, bottomTrailing: radius, topTrailing: radius),
+            bare: isTicket,
             identity: message.id
         )
         reactionRow.layoutWidth = width
@@ -118,10 +124,15 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
         // A reconfigure in place (a grouping or reaction change) keeps the card it drew.
         if shown != request {
             shown = request
+            let requestID = request.requestID
             content.configuration = UIHostingConfiguration {
-                PaymentRequestCard(content: request.card, placeholderTitle: request.placeholderTitle)
+                PaymentRequestCard(
+                    content: request.card,
+                    placeholderTitle: request.placeholderTitle,
+                    onPay: { [weak self] in self?.onPay?(requestID) }
+                )
             }
-                .margins(.all, Self.padding)
+                .margins(.all, isTicket ? 0 : Self.padding)
             accessibilityTraits.insert(.button)
         }
         fitContent(toWidth: width)

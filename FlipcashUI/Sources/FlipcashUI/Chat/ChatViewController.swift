@@ -54,6 +54,9 @@ public final class ChatViewController: UICollectionViewController {
     /// Called when the user taps a payment request card; the argument is the request's id bytes. The
     /// owner opens the request's details.
     public var onPaymentRequestTap: ((Data) -> Void)?
+    /// Called with a request's id when the viewer taps Pay on its ticket; `nil` opens its details,
+    /// as ``onPaymentRequestTap`` does.
+    public var onPaymentRequestPay: ((Data) -> Void)?
 
     /// Called when the receiver taps Send Back on a cash card; the argument is the message's id.
     public var onSendBack: ((String) -> Void)?
@@ -946,6 +949,8 @@ public final class ChatViewController: UICollectionViewController {
             cell.onReactionBoost = { [weak self] in self?.onReactionBoost?(message.messageID) }
         case let cell as ChatPaymentRequestCell:
             cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData)
+            // Until the Pay tray is wired, Pay opens the request's details, whose Pay button works.
+            cell.onPay = { [weak self] id in (self?.onPaymentRequestPay ?? self?.onPaymentRequestTap)?(id) }
             cell.onRetry = { [weak self] id in self?.onRetry?(id) }
             cell.onReactionTap = { [weak self] emoji in self?.onReactionTap?(message.messageID, emoji) }
             cell.onReactionLongPress = { [weak self] emoji in self?.onReactionLongPress?(message.messageID, emoji) }

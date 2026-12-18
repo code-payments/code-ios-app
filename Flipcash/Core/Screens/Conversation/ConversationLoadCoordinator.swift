@@ -70,6 +70,9 @@ final class ConversationLoadCoordinator {
     /// When this transcript opened; paid-share messages after it refetch their request once.
     @ObservationIgnored private let openedAt: Date = .now
     @ObservationIgnored private var refetchedPayments: Set<UInt64> = []
+    /// Collections whose ticket has read the request and its paid payers once this open, for the
+    /// faces and the viewer's own part.
+    @ObservationIgnored private var readTicketPayers: Set<PaymentRequestID> = []
 
     /// Fire a beat after the deadline, not on it. The window boundary is inclusive, so a timer that
     /// landed exactly on `date + window` would still resolve the capability as granted and then
@@ -378,8 +381,25 @@ final class ConversationLoadCoordinator {
                     paymentRequestCards[message.id.value] = .unsupported
                     continue
                 }
-                let state = paymentRequests.cardState(for: id, in: conversationID, sentBy: message.senderID, copy: copy, now: capabilityClock)
+                let request = paymentRequests.request(id)
+                let requesterName = request?.creator
+                    .flatMap { $0 == controller.selfUserID ? nil : senderName(for: $0) }
+                    .flatMap { $0.split(separator: " ").first.map(String.init) } ?? ""
+                let state = paymentRequests.cardState(
+                    for: id,
+                    in: conversationID,
+                    sentBy: message.senderID,
+                    copy: copy,
+                    now: capabilityClock,
+                    viewer: controller.selfUserID,
+                    requesterFirstName: requesterName
+                )
                 paymentRequestCards[message.id.value] = state
+                // A ticket needs the paid payers' faces and whether the viewer paid, which only a
+                // details read returns.
+                if request?.collection != nil, readTicketPayers.insert(id).inserted {
+                    Task { _ = try? await paymentRequests.refreshDetails(id) }
+                }
                 if state == .loading, paymentRequests.request(id) == nil {
                     Task { await paymentRequests.fetchIfMissing(id, in: conversationID) }
                 }

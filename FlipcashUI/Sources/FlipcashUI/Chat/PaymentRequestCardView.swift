@@ -8,7 +8,7 @@
 import SwiftUI
 import FlipcashCore
 
-/// The request card: "Request", the title, the progress line and bar, and the status line. `nil`
+/// The request card for a split: "Request", the title, the progress line and bar, and the status line. `nil`
 /// content draws the frame with placeholder lines while the request loads. A `placeholderTitle`
 /// marks the title as still sealed: the title line alone draws redacted, sized to it, so the card
 /// keeps its height and its other lines when the title arrives.
@@ -16,13 +16,26 @@ public struct PaymentRequestCard: View {
 
     let content: ChatPaymentRequestContent.Card?
     let placeholderTitle: String?
+    let onPay: (() -> Void)?
 
-    public init(content: ChatPaymentRequestContent.Card?, placeholderTitle: String? = nil) {
+    /// A card whose content carries a ticket draws as a ``PaymentRequestTicketView``, whose Pay
+    /// button calls `onPay`; a split keeps this card.
+    public init(content: ChatPaymentRequestContent.Card?, placeholderTitle: String? = nil, onPay: (() -> Void)? = nil) {
         self.content = content
         self.placeholderTitle = placeholderTitle
+        self.onPay = onPay
     }
 
     public var body: some View {
+        if let ticket = content?.ticket {
+            PaymentRequestTicketView(ticket: ticket, onPay: onPay)
+        } else {
+            card
+        }
+    }
+
+    @ViewBuilder
+    private var card: some View {
         // A collection has no total, so its card leads with what's been paid and its amount each
         // is the quiet line.
         let isCollection = content.map { $0.fraction == nil } ?? false
@@ -106,3 +119,279 @@ public struct PaymentRequestProgressBar: View {
         .accessibilityHidden(true)
     }
 }
+
+// MARK: - Ticket -
+
+/// The ticket card for a collection in a private group or a tip DM: one fill with two real notches
+/// cut out at a perforation. Above it the "Request" label, the amount (or "Closed" in green), the
+/// title and the From line; below it who has paid, then Pay, the viewer's payment or the requester's
+/// total. VoiceOver reads it as one element, with Pay as its action.
+///
+/// The ticket draws its own fill, so a host lays it on no background of its own: the chat cell
+/// draws its bubble bare, and the creation tray passes its row fill.
+public struct PaymentRequestTicketView: View {
+
+    let ticket: PaymentRequestTicket
+    let fill: Color
+    let onPay: (() -> Void)?
+
+    /// The money card's fill in the transcript.
+    public static let transcriptFill = Color(uiColor: ChatStyle.cardFill)
+
+    /// The notch's radius, and the inset of everything from the ticket's edges.
+    static let notchRadius: CGFloat = 10
+    static let padding: CGFloat = 16
+    /// The most paid faces drawn before the count carries the rest.
+    static let maxFaces = 5
+
+    @State private var perforationY: CGFloat = 0
+
+    /// `onPay` is called by the Pay button; `nil` draws the button without hit testing, so a tap
+    /// falls through to the host's tap on the whole ticket.
+    public init(ticket: PaymentRequestTicket, fill: Color = Self.transcriptFill, onPay: (() -> Void)? = nil) {
+        self.ticket = ticket
+        self.fill = fill
+        self.onPay = onPay
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            head
+                .padding(Self.padding)
+                // The notches' centres sit on the perforation's line, just under the head.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height + 0.5 } action: { perforationY = $0 }
+            Perforation()
+                .padding(.horizontal, Self.notchRadius + 6)
+            foot
+                .padding(Self.padding)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            TicketShape(perforationY: perforationY, notchRadius: Self.notchRadius, cornerRadius: ChatStyle.cardRadius)
+                .fill(fill)
+        }
+        .contentShape(TicketShape(perforationY: perforationY, notchRadius: Self.notchRadius, cornerRadius: ChatStyle.cardRadius))
+        .requestMotion(value: ticket)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ticket.spokenText)
+        .accessibilityAddTraits(.isButton)
+        .modifier(PayAction(ticket: ticket, onPay: onPay))
+    }
+
+    private var head: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(PaymentRequestTicket.label)
+                .font(.appTextSmall)
+                .foregroundStyle(Color.textSecondary)
+            Text(ticket.headline.text)
+                .font(.appDisplaySmall)
+                .foregroundStyle(ticket.headline == .closed ? Color.success : Color.textMain)
+                .contentTransition(.numericText())
+            if let title = ticket.title {
+                Text(title)
+                    .font(AppFont.default(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.textMain)
+                    .lineLimit(2)
+            }
+            Text(ticket.from)
+                .font(.appTextCaption)
+                .foregroundStyle(Color.textSecondary)
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var foot: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
+                    PaidFaces(userIDs: Array(paidPayers.prefix(Self.maxFaces)))
+                }
+                Text(ticket.status.text)
+                    .font(.appTextSmall)
+                    .foregroundStyle(Color.textSecondary)
+                    .contentTransition(.numericText())
+            }
+            action
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var action: some View {
+        switch ticket.action {
+        case .pay(let label):
+            Button(label) { onPay?() }
+                .buttonStyle(.filledCompact)
+                .allowsHitTesting(onPay != nil)
+                .accessibilityIdentifier("payment-request-ticket-pay")
+        case .paid(let amount, let paidOn):
+            let isOpen = ticket.headline != .closed
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(isOpen ? Color.success : Color.textSecondary)
+                Text((["You paid \(amount)", paidOn].compactMap { $0 }).joined(separator: " · "))
+                    .foregroundStyle(isOpen ? Color.textMain : Color.textSecondary)
+            }
+            .font(.appTextMedium)
+        case .collected(let total):
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Collected")
+                    .font(.appTextSmall)
+                    .foregroundStyle(Color.textSecondary)
+                Text(total)
+                    .font(.appTextLarge)
+                    .foregroundStyle(Color.textMain)
+                    .contentTransition(.numericText())
+            }
+        case .none:
+            EmptyView()
+        }
+    }
+}
+
+/// Gives VoiceOver the ticket's Pay as a named action, since the ticket reads as one element.
+private struct PayAction: ViewModifier {
+    let ticket: PaymentRequestTicket
+    let onPay: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if case .pay(let label) = ticket.action, let onPay {
+            content.accessibilityAction(named: Text(label), onPay)
+        } else {
+            content
+        }
+    }
+}
+
+/// The paid members' faces, overlapping, each with a small success check.
+private struct PaidFaces: View {
+    let userIDs: [UserID]
+    static let size: CGFloat = 24
+
+    var body: some View {
+        HStack(spacing: -6) {
+            ForEach(userIDs, id: \.self) { userID in
+                ContactAvatarView(id: userID.uuidString, displayName: "", size: Self.size)
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.success)
+                            .background(Circle().fill(Color.backgroundMain).padding(1))
+                            .offset(x: 2, y: 2)
+                    }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The dashed line between a ticket's head and foot.
+private struct Perforation: View {
+    var body: some View {
+        Line()
+            .stroke(Color.textSecondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+
+    private nonisolated struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            }
+        }
+    }
+}
+
+/// A rounded rectangle with a semicircle cut from each side at `perforationY`.
+nonisolated struct TicketShape: Shape {
+    var perforationY: CGFloat
+    let notchRadius: CGFloat
+    let cornerRadius: CGFloat
+
+    var animatableData: CGFloat {
+        get { perforationY }
+        set { perforationY = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let body = Path(roundedRect: rect, cornerRadius: cornerRadius, style: .continuous)
+        guard perforationY > 0 else { return body }
+        let y = rect.minY + perforationY
+        var notches = Path()
+        for x in [rect.minX, rect.maxX] {
+            notches.addEllipse(in: CGRect(x: x - notchRadius, y: y - notchRadius, width: notchRadius * 2, height: notchRadius * 2))
+        }
+        return body.subtracting(notches)
+    }
+}
+
+// MARK: - Previews -
+
+#if DEBUG
+private enum TicketPreview {
+    static let payers = [UUID(), UUID()]
+
+    static func group(_ headline: PaymentRequestTicket.Headline = .amount("$46.60 each"), title: String? = "Lift tickets", from: String = "From Sam · anyone in the group", paid: [UserID] = [], action: PaymentRequestTicket.Action) -> PaymentRequestTicket {
+        PaymentRequestTicket(audience: .group, headline: headline, title: title, from: from, status: .group(paidCount: paid.count, paidPayers: paid), action: action)
+    }
+
+    static func dm(_ headline: PaymentRequestTicket.Headline = .amount("$46.60"), from: String = "From Sam", isPaid: Bool = false, action: PaymentRequestTicket.Action) -> PaymentRequestTicket {
+        PaymentRequestTicket(audience: .dm, headline: headline, title: nil, from: from, status: .dm(isPaid: isPaid), action: action)
+    }
+
+    static func pair(_ group: PaymentRequestTicket, _ dm: PaymentRequestTicket) -> some View {
+        VStack(spacing: 24) {
+            PaymentRequestTicketView(ticket: group, onPay: {}).frame(width: 280)
+            PaymentRequestTicketView(ticket: dm, onPay: {}).frame(width: 280)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.backgroundMain)
+    }
+}
+
+#Preview("Owe") {
+    TicketPreview.pair(
+        TicketPreview.group(paid: [TicketPreview.payers[0]], action: .pay(label: "Pay $46.60")),
+        TicketPreview.dm(action: .pay(label: "Pay $46.60"))
+    )
+}
+
+#Preview("Paid") {
+    TicketPreview.pair(
+        TicketPreview.group(paid: TicketPreview.payers, action: .paid(amount: "$46.60", paidOn: nil)),
+        TicketPreview.dm(isPaid: true, action: .paid(amount: "$46.60", paidOn: nil))
+    )
+}
+
+#Preview("Own") {
+    TicketPreview.pair(
+        TicketPreview.group(from: "From you · anyone in the group", paid: TicketPreview.payers, action: .collected(total: "$93.20")),
+        TicketPreview.dm(from: "From you", isPaid: true, action: .none)
+    )
+}
+
+#Preview("Landed") {
+    TicketPreview.pair(
+        TicketPreview.group(from: "From you · anyone in the group", action: .collected(total: "$0.00")),
+        TicketPreview.dm(from: "From you", action: .none)
+    )
+}
+
+#Preview("Closed") {
+    TicketPreview.pair(
+        TicketPreview.group(.closed, paid: [TicketPreview.payers[0]], action: .paid(amount: "$46.60", paidOn: nil)),
+        TicketPreview.dm(.closed, action: .none)
+    )
+}
+
+#Preview("Untitled") {
+    TicketPreview.pair(
+        TicketPreview.group(title: nil, action: .pay(label: "Pay $46.60")),
+        TicketPreview.dm(action: .pay(label: "Pay $46.60"))
+    )
+}
+#endif

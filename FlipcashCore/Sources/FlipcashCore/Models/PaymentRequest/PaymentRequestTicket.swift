@@ -43,7 +43,7 @@ public struct PaymentRequestTicket: Hashable, Sendable, Codable {
 
     /// The line under the perforation that says who has paid.
     public enum Status: Hashable, Sendable, Codable {
-        /// A group's count, with the faces of `paidPayers`, each with a check: "Nobody’s paid yet"
+        /// A group's count, with the faces of `paidPayers`, each with a check: "Nobody's paid yet"
         /// when none has, else "2 paid".
         case group(paidCount: Int, paidPayers: [UserID])
         /// A DM's status: "Not paid yet", then "Paid".
@@ -88,16 +88,109 @@ extension PaymentRequestCopy {
 
     /// The ticket `viewer` sees for `request`, from `requesterFirstName`, the opened `title`,
     /// the payers who have paid (`paidPayers`) and the viewer's own payer row (`viewerPayer`);
-    /// `nil` for a split, which keeps the old card.
+    /// `nil` for a split, which keeps the old card. A request past its end at `now` reads as Closed.
+    ///
+    /// `viewerPayer` is what the caller knows of the viewer in a group: their paid row, an unpaid row
+    /// when the server says they haven't paid, or `nil` when it hasn't said yet. While it is `nil`
+    /// the ticket offers no Pay button, so a viewer who paid is never asked twice. In a DM the
+    /// viewer is the one payer, and the payer summary settles it.
     public func ticket(
         _ request: GroupPaymentRequest,
         viewer: UserID?,
         requesterFirstName: String,
         title: String?,
         paidPayers: [GroupPaymentRequest.Payer],
-        viewerPayer: GroupPaymentRequest.Payer?
+        viewerPayer: GroupPaymentRequest.Payer?,
+        now: Date = .now
     ) -> PaymentRequestTicket? {
-        // Interface stub: slice 3 words the group and DM readings.
-        nil
+        guard request.collection != nil, let amount = collectionAmount(request) else { return nil }
+
+        let amountText = amount.formatted(minimumFractionDigits: 2)
+        let isCreator = viewer != nil && viewer == request.creator
+        let isOpen = request.effectiveStatus(at: now) == .open
+        let paidCount = request.payerSummary?.paidCount ?? paidPayers.count
+        let audience: PaymentRequestTicket.Audience = request.kind == .dm ? .dm : .group
+        let isDmPaid = audience == .dm && paidCount >= 1
+
+        let headline: PaymentRequestTicket.Headline
+        if !isOpen {
+            headline = .closed
+        } else {
+            headline = .amount(audience == .group ? "\(amountText) each" : amountText)
+        }
+
+        let who = isCreator ? "you" : requesterFirstName
+        let from = audience == .group ? "From \(who) · anyone in the group" : "From \(who)"
+
+        let status: PaymentRequestTicket.Status
+        switch audience {
+        case .group: status = .group(paidCount: paidCount, paidPayers: paidPayers.compactMap(\.userID))
+        case .dm:    status = .dm(isPaid: isDmPaid)
+        }
+
+        // The viewer paid when their own row says so; in a DM the viewer is the one payer, so a
+        // paid summary is enough.
+        let viewerHasPaid = viewerPayer?.isPaid == true || (!isCreator && isDmPaid)
+
+        let action: PaymentRequestTicket.Action
+        if viewer == nil {
+            // With no viewer the ticket can't tell the requester from a payer, so it offers nothing.
+            action = .none
+        } else if isCreator {
+            switch audience {
+            case .group:
+                let total = viewerAmount(Decimal(request.payerSummary?.nativeAmountPaid ?? 0), currency: request.collection?.currency ?? "")
+                action = .collected(total: total?.formatted(minimumFractionDigits: 2) ?? "")
+            case .dm:
+                action = .none
+            }
+        } else if viewerHasPaid {
+            // The request's own amount, not what the row recorded (spec inconsistency 1).
+            action = .paid(amount: amountText, paidOn: nil)
+        } else if isOpen && (audience == .dm ? request.payerSummary != nil : viewerPayer != nil) {
+            action = .pay(label: "Pay \(amountText)")
+        } else {
+            action = .none
+        }
+
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return PaymentRequestTicket(
+            audience: audience,
+            headline: headline,
+            title: audience == .dm || trimmedTitle?.isEmpty != false ? nil : trimmedTitle,
+            from: from,
+            status: status,
+            action: action
+        )
+    }
+}
+
+extension PaymentRequestTicket.Status {
+
+    /// The status as drawn: "Nobody's paid yet" or "2 paid" in a group; "Not paid yet" or "Paid"
+    /// in a DM.
+    public var text: String {
+        switch self {
+        case .group(let paidCount, _): paidCount == 0 ? "Nobody's paid yet" : "\(paidCount) paid"
+        case .dm(let isPaid):          isPaid ? "Paid" : "Not paid yet"
+        }
+    }
+}
+
+extension PaymentRequestTicket {
+
+    /// What VoiceOver reads for the ticket, top to bottom, as one sentence list:
+    /// "Request, $46.60 each, Dinner, From Sam · anyone in the group, 1 paid, Pay $46.60".
+    public var spokenText: String {
+        let actionText: String
+        switch action {
+        case .pay(let label):              actionText = label
+        case .paid(let amount, let paidOn): actionText = ["You paid \(amount)", paidOn].compactMap { $0 }.joined(separator: ", ")
+        case .collected(let total):        actionText = "Collected \(total)"
+        case .none:                        actionText = ""
+        }
+        return [Self.label, headline.text, title ?? "", from, status.text, actionText]
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
     }
 }
