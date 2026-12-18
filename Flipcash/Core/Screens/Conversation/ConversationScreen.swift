@@ -2204,10 +2204,10 @@ struct ConversationScreen: View {
             defer { isJoiningChat = false }
             do {
                 try await conversationController.join(conversationID: conversationID)
-                Analytics.communityChatJoined(error: nil, memberCount: memberCount, gateMint: gateMint)
+                Analytics.communityChatJoined(error: nil, memberCount: memberCount, gateMint: gateMint, chatID: conversationID)
                 await loadTranscript(for: conversationID)
             } catch {
-                Analytics.communityChatJoined(error: error, memberCount: memberCount, gateMint: gateMint)
+                Analytics.communityChatJoined(error: error, memberCount: memberCount, gateMint: gateMint, chatID: conversationID)
                 let banned: Bool = { if case ErrorJoinChat.banned = error { return true } else { return false } }()
                 session.dialogItem = DialogItem.alert(
                     title: banned ? GroupModerationCopy.bannedTitle : "Couldn't Join Chat",

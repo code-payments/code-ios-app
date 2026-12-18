@@ -18,6 +18,15 @@ struct GroupEventsTests {
     }
 
     private static let jeffy = "54ggcQ23uen5b9QXMAns99MQNTKn7iyzq4wvCW6e8r25"
+    private static let chatID = ConversationID(data: Data(repeating: 0x0A, count: 32))
+    private static let userID = UserID(uuidString: "01234567-89AB-CDEF-0123-456789ABCDEF")!
+    private static let requestID = PaymentRequestID(data: Data(repeating: 0x0B, count: 16))
+    private static let groupSendID = PublicKey.testMint(index: 12)
+    private static let fiveUSD = ExchangedFiat.compute(
+        onChainAmount: TokenAmount(quarks: 5_000_000, mint: .usdf),
+        rate: Rate(fx: 1, currency: .usd),
+        supplyQuarks: nil
+    )
 
     private static let jeffyGate = ConversationRules(listener: [
         .minimumBalance(MinimumBalanceRequirement(amount: .usd(10), mints: [.jeffy])),
@@ -34,27 +43,30 @@ struct GroupEventsTests {
         try expectEvent(sent, "Group: New Opened", ["Type": .text(expected)])
     }
 
-    @Test("Group: Created carries the gate mint and picture on success")
+    @Test("Group: Created carries the gate mint, picture, Chat ID and Chat on success")
     func createdSuccess() throws {
         let sent = Analytics.recordingSends {
-            Analytics.groupCreated(error: nil, rules: Self.jeffyGate, hasPicture: true)
+            Analytics.groupCreated(error: nil, rules: Self.jeffyGate, hasPicture: true, chatID: Self.chatID, chat: .community)
         }
         try expectEvent(sent, "Group: Created", [
             "State": .text("Success"),
             "Gate Mint": .text(Self.jeffy),
             "Has Picture": .flag(true),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Chat": .text("Community"),
         ])
     }
 
-    @Test("A failed Group: Created carries the proto result name")
+    @Test("A failed Group: Created carries the proto result name and omits Chat ID")
     func createdFailure() throws {
         let sent = Analytics.recordingSends {
-            Analytics.groupCreated(error: ErrorStartChat.rulesNotSatisfied, rules: nil, hasPicture: false)
+            Analytics.groupCreated(error: ErrorStartChat.rulesNotSatisfied, rules: nil, hasPicture: false, chatID: nil, chat: .privateGroup)
         }
         try expectEvent(sent, "Group: Created", [
             "State": .text("Failure"),
             "Error": .text("RulesNotSatisfied"),
             "Has Picture": .flag(false),
+            "Chat": .text("Private Group"),
         ])
     }
 
@@ -83,14 +95,17 @@ struct GroupEventsTests {
         ])
     }
 
-    @Test("Group: Invite Shared carries its method", arguments: [
+    @Test("Group: Invite Shared carries its method and Chat ID", arguments: [
         (GroupInviteMethod.share, "Share"),
         (.theCopy, "Copy"),
         (.download, "Download"),
     ])
     func inviteShared(_ method: GroupInviteMethod, _ expected: String) throws {
-        let sent = Analytics.recordingSends { Analytics.groupInviteShared(method: method) }
-        try expectEvent(sent, "Group: Invite Shared", ["Method": .text(expected)])
+        let sent = Analytics.recordingSends { Analytics.groupInviteShared(method: method, chatID: Self.chatID) }
+        try expectEvent(sent, "Group: Invite Shared", [
+            "Method": .text(expected),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+        ])
     }
 
     @Test("Group: Invite Followed carries its source", arguments: [
@@ -127,14 +142,51 @@ struct GroupEventsTests {
         try expectEvent(sent, "Group: Gate Funding Tapped", ["Method": .text(expected)])
     }
 
-    @Test("A private Group: Joined that went through carries member count and Gated false")
+    @Test("A private Group: Joined through an invite carries Chat ID, Join Method, Source, Inviter ID and Gated false")
     func joined() throws {
-        let joined = GroupInviteLanding.JoinResult.joined(ConversationID(data: Data(repeating: 7, count: 32)))
-        let sent = Analytics.recordingSends { Analytics.groupJoined(result: joined, memberCount: 3) }
+        let joined = GroupInviteLanding.JoinResult.joined(Self.chatID)
+        let sent = Analytics.recordingSends {
+            Analytics.groupJoined(
+                result: joined,
+                memberCount: 3,
+                chatID: Self.chatID,
+                source: .link,
+                inviterID: Self.userID
+            )
+        }
         try expectEvent(sent, "Group: Joined", [
             "State": .text("Success"),
             "Member Count": .number(3),
             "Gated": .flag(false),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Join Method": .text("Invite"),
+            "Source": .text("Link"),
+            "Inviter ID": .text(Self.userID.data.hexString()),
+        ])
+    }
+
+    @Test("An approved Group: Joined carries Join Method Approved and Approved By")
+    func joinedApproved() throws {
+        let sent = Analytics.recordingSends {
+            Analytics.groupJoined(
+                state: .success,
+                error: nil,
+                memberCount: 6,
+                gated: false,
+                chatID: Self.chatID,
+                joinMethod: .approved,
+                source: nil,
+                inviterID: nil,
+                approvedBy: Self.userID
+            )
+        }
+        try expectEvent(sent, "Group: Joined", [
+            "State": .text("Success"),
+            "Member Count": .number(6),
+            "Gated": .flag(false),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Join Method": .text("Approved"),
+            "Approved By": .text(Self.userID.data.hexString()),
         ])
     }
 
@@ -149,12 +201,46 @@ struct GroupEventsTests {
         (.failed, "Failed"),
     ])
     func joinedFailure(_ result: GroupInviteLanding.JoinResult, _ expected: String) throws {
-        let sent = Analytics.recordingSends { Analytics.groupJoined(result: result, memberCount: 4) }
+        let sent = Analytics.recordingSends {
+            Analytics.groupJoined(result: result, memberCount: 4, chatID: Self.chatID, source: .qr)
+        }
         try expectEvent(sent, "Group: Joined", [
             "State": .text("Failure"),
             "Error": .text(expected),
             "Member Count": .number(4),
             "Gated": .flag(false),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Join Method": .text("Invite"),
+            "Source": .text("QR"),
+        ])
+    }
+
+    @Test("Group: Join Requested carries Chat ID, State and Error")
+    func joinRequested() throws {
+        let ok = Analytics.recordingSends { Analytics.groupJoinRequested(chatID: Self.chatID, error: nil) }
+        try expectEvent(ok, "Group: Join Requested", [
+            "State": .text("Success"),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+        ])
+
+        let alreadyMember = Analytics.recordingSends {
+            Analytics.groupJoinRequested(chatID: Self.chatID, error: ErrorEnterLobby.alreadyMember)
+        }
+        try expectEvent(alreadyMember, "Group: Join Requested", [
+            "State": .text("Failure"),
+            "Error": .text("AlreadyMember"),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+        ])
+    }
+
+    @Test("Group: Invite Link Created carries Chat ID")
+    func inviteLinkCreated() throws {
+        let sent = Analytics.recordingSends {
+            Analytics.groupInviteLinkCreated(error: nil, chatID: Self.chatID)
+        }
+        try expectEvent(sent, "Group: Invite Link Created", [
+            "State": .text("Success"),
+            "Chat ID": .text(Self.chatID.data.hexString()),
         ])
     }
 
@@ -178,30 +264,32 @@ struct GroupEventsTests {
 
     // MARK: - Community Chat -
 
-    @Test("Community Chat: Joined carries member count and the gate's mint")
+    @Test("Community Chat: Joined carries member count, Chat ID and the gate's mint")
     func communityChatJoined() throws {
         let rules: ConversationRules? = Self.jeffyGate
         let sent = Analytics.recordingSends {
-            Analytics.communityChatJoined(error: nil, memberCount: 12, gateMint: rules.gateMint)
+            Analytics.communityChatJoined(error: nil, memberCount: 12, gateMint: rules.gateMint, chatID: Self.chatID)
         }
         try expectEvent(sent, "Community Chat: Joined", [
             "State": .text("Success"),
             "Member Count": .number(12),
             "Gate Mint": .text(Self.jeffy),
+            "Chat ID": .text(Self.chatID.data.hexString()),
         ])
     }
 
-    @Test("A failed Community Chat: Joined carries the proto result name")
+    @Test("A failed Community Chat: Joined carries the proto result name and Chat ID")
     func communityChatJoinedFailure() throws {
         let rules: ConversationRules? = Self.jeffyGate
         let sent = Analytics.recordingSends {
-            Analytics.communityChatJoined(error: ErrorJoinChat.rulesNotSatisfied, memberCount: 3, gateMint: rules.gateMint)
+            Analytics.communityChatJoined(error: ErrorJoinChat.rulesNotSatisfied, memberCount: 3, gateMint: rules.gateMint, chatID: Self.chatID)
         }
         try expectEvent(sent, "Community Chat: Joined", [
             "State": .text("Failure"),
             "Error": .text("RulesNotSatisfied"),
             "Member Count": .number(3),
             "Gate Mint": .text(Self.jeffy),
+            "Chat ID": .text(Self.chatID.data.hexString()),
         ])
     }
 
@@ -209,11 +297,170 @@ struct GroupEventsTests {
     func communityChatJoinedUngated() throws {
         let rules: ConversationRules? = nil
         let sent = Analytics.recordingSends {
-            Analytics.communityChatJoined(error: nil, memberCount: 2, gateMint: rules.gateMint)
+            Analytics.communityChatJoined(error: nil, memberCount: 2, gateMint: rules.gateMint, chatID: Self.chatID)
         }
         try expectEvent(sent, "Community Chat: Joined", [
             "State": .text("Success"),
             "Member Count": .number(2),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+        ])
+    }
+
+    // MARK: - Group & DM money events -
+
+    @Test("Payment Request: Created carries Request ID, Chat ID, Chat, and amount only when fixed total", arguments: [
+        (ChatKind.dm, "DM"),
+        (.privateGroup, "Private Group"),
+        (.community, "Community"),
+    ])
+    func paymentRequestCreated(_ chat: ChatKind, _ expectedChat: String) throws {
+        let isDM = chat == .dm
+        let sent = Analytics.recordingSends {
+            Analytics.paymentRequestCreated(
+                payerCount: isDM ? 1 : 0,
+                amount: isDM ? .usd(10) : nil,
+                error: nil,
+                requestID: Self.requestID,
+                chatID: Self.chatID,
+                chat: chat
+            )
+        }
+        var expected: [String: Value] = [
+            "Payer Count": .number(isDM ? 1 : 0),
+            "State": .text("Success"),
+            "Request ID": .text(Self.requestID.data.hexString()),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Chat": .text(expectedChat),
+        ]
+        if isDM {
+            expected["Fiat"] = .number(10)
+            expected["Currency"] = .text("usd")
+            expected["USDC"] = .number(10)
+            expected["Quarks"] = .number(10_000_000)
+        }
+        try expectEvent(sent, "Payment Request: Created", expected)
+    }
+
+    @Test("Payment Request: Paid carries Request ID, Requester ID, Chat ID, Chat and amount")
+    func paymentRequestPaid() throws {
+        let sent = Analytics.recordingSends {
+            Analytics.paymentRequestPaid(
+                requestID: Self.requestID,
+                requesterID: Self.userID,
+                chatID: Self.chatID,
+                chat: .privateGroup,
+                exchangedFiat: Self.fiveUSD,
+                error: nil
+            )
+        }
+        try expectEvent(sent, "Payment Request: Paid", [
+            "Request ID": .text(Self.requestID.data.hexString()),
+            "Requester ID": .text(Self.userID.data.hexString()),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Chat": .text("Private Group"),
+            "State": .text("Success"),
+            "Fiat": .number(5),
+            "Currency": .text("usd"),
+            "USDC": .number(5),
+            "Quarks": .number(5_000_000),
+            "Exchange Rate": .number(1),
+            "Mint": .text(PublicKey.usdf.base58),
+        ])
+    }
+
+    @Test("Group Send: Sent and Recipient Paid carry Group Send ID, Chat ID and amounts")
+    func groupSendEvents() throws {
+        let sent = Analytics.recordingSends {
+            Analytics.groupSendSent(
+                recipientCount: 2,
+                groupSendID: Self.groupSendID,
+                chatID: Self.chatID,
+                chat: .privateGroup,
+                exchangedFiat: Self.fiveUSD,
+                error: nil
+            )
+        }
+        try expectEvent(sent, "Group Send: Sent", [
+            "Recipient Count": .number(2),
+            "Group Send ID": .text(Self.groupSendID.data.hexString()),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Chat": .text("Private Group"),
+            "State": .text("Success"),
+            "Fiat": .number(5),
+            "Currency": .text("usd"),
+            "USDC": .number(5),
+            "Quarks": .number(5_000_000),
+            "Exchange Rate": .number(1),
+            "Mint": .text(PublicKey.usdf.base58),
+        ])
+
+        let paid = Analytics.recordingSends {
+            Analytics.groupSendRecipientPaid(
+                recipientID: Self.userID,
+                groupSendID: Self.groupSendID,
+                chatID: Self.chatID,
+                exchangedFiat: Self.fiveUSD
+            )
+        }
+        try expectEvent(paid, "Group Send: Recipient Paid", [
+            "Recipient ID": .text(Self.userID.data.hexString()),
+            "Group Send ID": .text(Self.groupSendID.data.hexString()),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Fiat": .number(5),
+            "Currency": .text("usd"),
+            "USDC": .number(5),
+            "Quarks": .number(5_000_000),
+            "Exchange Rate": .number(1),
+            "Mint": .text(PublicKey.usdf.base58),
+        ])
+    }
+
+    @Test("DM Send: Sent carries Recipient ID, Chat ID, Send Back and Already Returned")
+    func dmSendSent() throws {
+        let direct = Analytics.recordingSends {
+            Analytics.dmSendSent(
+                recipientID: Self.userID,
+                chatID: Self.chatID,
+                sendBack: false,
+                exchangedFiat: Self.fiveUSD,
+                error: nil
+            )
+        }
+        try expectEvent(direct, "DM Send: Sent", [
+            "Recipient ID": .text(Self.userID.data.hexString()),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Send Back": .flag(false),
+            "State": .text("Success"),
+            "Fiat": .number(5),
+            "Currency": .text("usd"),
+            "USDC": .number(5),
+            "Quarks": .number(5_000_000),
+            "Exchange Rate": .number(1),
+            "Mint": .text(PublicKey.usdf.base58),
+        ])
+
+        let returned = Analytics.recordingSends {
+            Analytics.dmSendSent(
+                recipientID: Self.userID,
+                chatID: Self.chatID,
+                sendBack: true,
+                exchangedFiat: Self.fiveUSD,
+                error: nil,
+                alreadyReturned: true
+            )
+        }
+        try expectEvent(returned, "DM Send: Sent", [
+            "Recipient ID": .text(Self.userID.data.hexString()),
+            "Chat ID": .text(Self.chatID.data.hexString()),
+            "Send Back": .flag(true),
+            "State": .text("Failure"),
+            "Error": .text("Already Returned"),
+            "Fiat": .number(5),
+            "Currency": .text("usd"),
+            "USDC": .number(5),
+            "Quarks": .number(5_000_000),
+            "Exchange Rate": .number(1),
+            "Mint": .text(PublicKey.usdf.base58),
         ])
     }
 
@@ -255,6 +502,12 @@ struct GroupEventsTests {
         (ErrorJoinChat.notFound, "NotFound"),
         (ErrorLeaveChat.denied, "Denied"),
         (ErrorMuteChat.notFound, "NotFound"),
+        (ErrorEnterLobby.denied, "Denied"),
+        (ErrorEnterLobby.notFound, "NotFound"),
+        (ErrorEnterLobby.alreadyMember, "AlreadyMember"),
+        (ErrorEnterLobby.lobbyFull, "LobbyFull"),
+        (ErrorEnterLobby.tooManyLobbies, "TooManyLobbies"),
+        (ErrorEnterLobby.banned, "Banned"),
     ])
     func chatResult(_ error: Error, _ expected: String) {
         #expect(Analytics.chatResult(error) == expected)
@@ -262,6 +515,7 @@ struct GroupEventsTests {
 
     @Test("A failure the server didn't answer with a result reports Network", arguments: [
         ErrorJoinChat.transportFailure as Error,
+        ErrorEnterLobby.transportFailure,
         ErrorLeaveChat.cancelled,
         ErrorStartChat.rejected,
         ErrorEditChat.unknown,
@@ -330,8 +584,9 @@ struct GroupEventsTests {
 extension GroupField: @retroactive @unchecked Sendable {}
 extension GroupInviteSheetSource: @retroactive @unchecked Sendable {}
 extension GroupInviteMethod: @retroactive @unchecked Sendable {}
-extension GroupInviteSource: @retroactive @unchecked Sendable {}
 extension GroupAccess: @retroactive @unchecked Sendable {}
 extension GroupGateFunding: @retroactive @unchecked Sendable {}
 extension MuteDuration: @retroactive @unchecked Sendable {}
 extension GroupType: @retroactive @unchecked Sendable {}
+extension ChatKind: @retroactive @unchecked Sendable {}
+extension JoinMethod: @retroactive @unchecked Sendable {}

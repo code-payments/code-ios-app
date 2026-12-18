@@ -47,6 +47,8 @@ final class LobbyRequests {
     @ObservationIgnored private let leaveLobby: LeaveLobby
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let key: String
+    /// Called after a request is successfully cancelled so held conversation state can drop `inLobby`.
+    @ObservationIgnored var onCancel: (@MainActor (ConversationID) -> Void)?
 
     /// Loads the owner's requests. Unreadable data is treated as none: the next refresh of a group's
     /// profile reads its `in_lobby` from the server anyway.
@@ -83,23 +85,39 @@ final class LobbyRequests {
         do {
             let lobby = try await enterLobby(conversationID)
             set(lobby.enteredAt ?? .now, for: conversationID)
+            Analytics.groupJoinRequested(chatID: conversationID, error: nil)
             return .requested
         } catch ErrorEnterLobby.alreadyMember {
-            set(nil, for: conversationID)
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.alreadyMember)
             return .alreadyMember
         } catch ErrorEnterLobby.lobbyFull {
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.lobbyFull)
             throw RequestError.lobbyFull
         } catch ErrorEnterLobby.tooManyLobbies {
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.tooManyLobbies)
             throw RequestError.tooManyLobbies
         } catch ErrorEnterLobby.banned {
+            Analytics.groupJoinRequested(chatID: conversationID, error: ErrorEnterLobby.banned)
             throw RequestError.banned
+        } catch {
+            Analytics.groupJoinRequested(chatID: conversationID, error: error)
+            throw error
         }
+    }
+
+    /// Consumes and clears a pending request for `conversationID`, returning true if one was present.
+    @discardableResult
+    func consume(_ conversationID: ConversationID) -> Bool {
+        guard requests[conversationID] != nil else { return false }
+        set(nil, for: conversationID)
+        return true
     }
 
     /// Withdraws the request to join `conversationID`.
     func cancel(_ conversationID: ConversationID) async throws {
         try await leaveLobby(conversationID)
         set(nil, for: conversationID)
+        onCancel?(conversationID)
     }
 
     /// Settles a request against the server's copy of the group: one that no longer has the user in

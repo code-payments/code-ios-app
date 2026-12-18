@@ -11,7 +11,7 @@ import FlipcashCore
 import FlipcashStore
 
 @MainActor
-@Suite("New public group form")
+@Suite("New public group form", .serialized)
 struct NewPublicGroupModelTests {
 
     // MARK: - Doubles -
@@ -552,6 +552,77 @@ struct NewPublicGroupModelTests {
         #expect(creator.startPrivateChatCalls.count == 2)
         #expect(creator.startPrivateChatCalls[0].key == creator.startPrivateChatCalls[1].key)
         #expect(creator.storeGroupKeyCalls.count == 1)
+    }
+
+    // MARK: - Analytics -
+
+    @Test("Creating a community chat fires Group: Created with Chat ID and Chat Community")
+    func publicCreateAnalytics() async throws {
+        let model = filledModel()
+        let creator = SpyCreator()
+
+        let success = await Analytics.recordingSendsAsync {
+            do {
+                _ = try await model.create(using: creator)
+            } catch {
+                Issue.record(error)
+            }
+        }
+        let okEvent = try success.single
+        #expect(okEvent.name == "Group: Created")
+        #expect(okEvent.properties["State"] as? String == "Success")
+        #expect(okEvent.properties["Chat ID"] as? String == ConversationID.test(7).data.hexString())
+        #expect(okEvent.properties["Chat"] as? String == "Community")
+
+        let failingModel = filledModel()
+        creator.nextStartChatError = ErrorStartChat.denied
+        let failure = await Analytics.recordingSendsAsync {
+            _ = try? await failingModel.create(using: creator)
+        }
+        let failEvent = try failure.single
+        #expect(failEvent.name == "Group: Created")
+        #expect(failEvent.properties["State"] as? String == "Failure")
+        #expect(failEvent.properties["Error"] as? String == "Denied")
+        #expect(failEvent.properties["Chat ID"] == nil)
+        #expect(failEvent.properties["Chat"] as? String == "Community")
+    }
+
+    @Test("Creating a private group fires Group: Created with Chat ID and Chat Private Group, once across key retries")
+    func privateCreateAnalytics() async throws {
+        let model = privateModel()
+        let creator = SpyCreator()
+        creator.storeGroupKeyFailures = NewPublicGroupModel.keyAttempts
+
+        let first = await Analytics.recordingSendsAsync {
+            _ = try? await model.create(using: creator)
+        }
+        let okEvent = try first.single
+        #expect(okEvent.name == "Group: Created")
+        #expect(okEvent.properties["State"] as? String == "Success")
+        #expect(okEvent.properties["Chat ID"] as? String == ConversationID.test(9).data.hexString())
+        #expect(okEvent.properties["Chat"] as? String == "Private Group")
+
+        // Retrying the key step does not re-emit Group: Created.
+        let retry = await Analytics.recordingSendsAsync {
+            do {
+                _ = try await model.create(using: creator)
+            } catch {
+                Issue.record(error)
+            }
+        }
+        #expect(retry.isEmpty)
+
+        let failingModel = privateModel()
+        creator.nextStartPrivateChatError = ErrorStartChat.rulesNotSatisfied
+        let failure = await Analytics.recordingSendsAsync {
+            _ = try? await failingModel.create(using: creator)
+        }
+        let failEvent = try failure.single
+        #expect(failEvent.name == "Group: Created")
+        #expect(failEvent.properties["State"] as? String == "Failure")
+        #expect(failEvent.properties["Error"] as? String == "RulesNotSatisfied")
+        #expect(failEvent.properties["Chat ID"] == nil)
+        #expect(failEvent.properties["Chat"] as? String == "Private Group")
     }
 }
 

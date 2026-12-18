@@ -152,6 +152,7 @@ struct InviteLinksScreen: View {
     }
 
     private func shareGroupLink() {
+        Analytics.groupInviteShared(method: .share, chatID: conversationID)
         ShareSheet.present(activityItems: [GroupInviteShareItem(url: .groupChatInvite(for: conversationID), title: groupName)]) { _ in }
     }
 

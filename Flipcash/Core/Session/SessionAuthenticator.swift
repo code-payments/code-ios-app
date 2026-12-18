@@ -1077,6 +1077,7 @@ final class SessionContainer {
         conversationController.chatDrafts = chatDrafts
         conversationController.chatArchive = chatArchive
         conversationController.chatMarkedUnread = chatMarkedUnread
+        conversationController.lobbyRequests = lobbyRequests
         // Same owner-scoped placement as the drafts; a photo whose send a kill interrupted comes back
         // through `start()`, which needs the uploader to finish it.
         conversationController.pendingMedia = PendingMediaStore(
@@ -1177,6 +1178,7 @@ final class SessionContainer {
 
         self.inviteLanding = GroupInviteLanding(service: .init(
             owner: session.ownerKeyPair,
+            selfUserID: session.userID,
             getInvite: { [flipClient, owner = session.ownerKeyPair] token in
                 try await flipClient.getInvite(owner: owner, token: token)
             },

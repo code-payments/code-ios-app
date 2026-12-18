@@ -234,9 +234,10 @@ final class GroupSendViewModel {
             return .failed
         }
 
+        let recipients = selection
         let payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)]
         do {
-            let owners = try await RecipientBatch.resolveOwners(selection) { @MainActor [self] in
+            let owners = try await RecipientBatch.resolveOwners(recipients) { @MainActor [self] in
                 try await self.resolver.resolveUserID($0)
             }
             payments = zip(amounts, owners).map { (amount: $0, recipientOwner: $1) }
@@ -245,17 +246,49 @@ final class GroupSendViewModel {
             return .failed
         }
 
+        let chatKind: ChatKind = {
+            if let conversation = conversationController.conversation(withID: conversationID), !conversation.isPrivate {
+                return .community
+            }
+            return .privateGroup
+        }()
+
+        let groupSendID = PublicKey.generate()!
         let chat = ChatPaymentMetadata.groupPayment(chatID: conversationID)
         do {
             if payments.count == 1, let payment = payments.first {
-                try await sender.send(amount: payment.amount, verifiedState: pin, to: payment.recipientOwner, chat: chat)
+                try await sender.send(amount: payment.amount, verifiedState: pin, to: payment.recipientOwner, chat: chat, intentID: groupSendID)
             } else {
-                try await multiSender.sendMultiple(payments, verifiedState: pin, chat: chat)
+                try await multiSender.sendMultiple(payments, verifiedState: pin, chat: chat, intentID: groupSendID)
             }
             Analytics.sentCash(exchangedFiat: paid, context: .groupSend, recipientCount: payments.count, error: nil)
+            Analytics.groupSendSent(
+                recipientCount: payments.count,
+                groupSendID: groupSendID,
+                chatID: conversationID,
+                chat: chatKind,
+                exchangedFiat: paid,
+                error: nil
+            )
+            for (recipientID, eachAmount) in zip(recipients, amounts) {
+                Analytics.groupSendRecipientPaid(
+                    recipientID: recipientID,
+                    groupSendID: groupSendID,
+                    chatID: conversationID,
+                    exchangedFiat: eachAmount
+                )
+            }
             return .success
         } catch {
             Analytics.sentCash(exchangedFiat: paid, context: .groupSend, recipientCount: payments.count, error: error)
+            Analytics.groupSendSent(
+                recipientCount: payments.count,
+                groupSendID: nil,
+                chatID: conversationID,
+                chat: chatKind,
+                exchangedFiat: paid,
+                error: error
+            )
             if !(error is CancellationError) {
                 showSendError()
             }

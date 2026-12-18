@@ -151,8 +151,20 @@ protocol DirectSending: AnyObject {
         amount: ExchangedFiat,
         verifiedState: VerifiedState,
         to destination: PublicKey,
-        chat: ChatPaymentMetadata?
+        chat: ChatPaymentMetadata?,
+        intentID: PublicKey?
     ) async throws
+}
+
+extension DirectSending {
+    func send(
+        amount: ExchangedFiat,
+        verifiedState: VerifiedState,
+        to destination: PublicKey,
+        chat: ChatPaymentMetadata?
+    ) async throws {
+        try await send(amount: amount, verifiedState: verifiedState, to: destination, chat: chat, intentID: nil)
+    }
 }
 
 /// One payment to several resolved recipients in a single intent.
@@ -161,8 +173,19 @@ protocol MultiSending: AnyObject {
     func sendMultiple(
         _ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)],
         verifiedState: VerifiedState,
-        chat: ChatPaymentMetadata?
+        chat: ChatPaymentMetadata?,
+        intentID: PublicKey?
     ) async throws
+}
+
+extension MultiSending {
+    func sendMultiple(
+        _ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)],
+        verifiedState: VerifiedState,
+        chat: ChatPaymentMetadata?
+    ) async throws {
+        try await sendMultiple(payments, verifiedState: verifiedState, chat: chat, intentID: nil)
+    }
 }
 
 // MARK: - Cash links

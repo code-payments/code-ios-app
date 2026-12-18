@@ -58,6 +58,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private let lock = NSLock()
 
     private var _getChatHandler: (@Sendable (ConversationID) async throws -> Conversation)?
+    private var _joinChatHandler: (@Sendable (ConversationID) async throws -> Conversation)?
     private var _feed: [Conversation] = []
     private var _groupFeed: [Conversation] = []
     private var _joined: [ConversationID] = []
@@ -563,6 +564,12 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
         return conversation
     }
 
+    /// Overrides `joinChat` for tests that pause or script a join mid-flight.
+    var joinChatHandler: (@Sendable (ConversationID) async throws -> Conversation)? {
+        get { lock.withLock { _joinChatHandler } }
+        set { lock.withLock { _joinChatHandler = newValue } }
+    }
+
     func joinChat(owner: KeyPair, conversationID: ConversationID, invite: InviteJoinParameters) async throws -> Conversation {
         try await joinChat(owner: owner, conversationID: conversationID)
     }
@@ -573,6 +580,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     /// knows has nothing to return, which is what the real RPC's `NOT_FOUND` becomes here.
     func joinChat(owner: KeyPair, conversationID: ConversationID) async throws -> Conversation {
         lock.withLock { _joined.append(conversationID) }
+        if let joinChatHandler { return try await joinChatHandler(conversationID) }
         if let joinError { throw joinError }
         guard let conversation = (groupFeed + feed).first(where: { $0.id == conversationID }) else {
             throw ErrorJoinChat.notFound

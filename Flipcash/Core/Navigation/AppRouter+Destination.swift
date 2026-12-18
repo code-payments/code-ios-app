@@ -185,7 +185,7 @@ extension AppRouter {
         case groupMembers(ConversationID)
         /// The group an invite link admits to, previewed before joining; nil for a link that holds
         /// no usable secret. The secret prints redacted, and ``payload`` never carries it.
-        case groupInvite(InviteLinkSecret?)
+        case groupInvite(InviteLinkSecret?, source: GroupInviteSource? = nil)
         /// The members the host silenced in a group, with Unsilence on each row.
         case silencedMembers(ConversationID)
         /// The members the host removed from a group, with Unban on each row.

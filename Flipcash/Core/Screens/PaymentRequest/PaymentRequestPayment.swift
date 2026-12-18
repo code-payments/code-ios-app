@@ -123,6 +123,7 @@ final class PaymentRequestPayment {
     var blocksDismiss: Bool { isSubmitting || topUpRun != nil || isPickingUp }
 
     @ObservationIgnored private let requests: PaymentRequests
+    @ObservationIgnored private let conversationController: ConversationController
     @ObservationIgnored private let session: Session
     @ObservationIgnored private let ratesController: RatesController
     @ObservationIgnored private let accessKeyBackup: AccessKeyBackupCoordinator
@@ -159,6 +160,7 @@ final class PaymentRequestPayment {
         let fundingStore = fundingStore ?? sessionContainer.collectionFunding
         self.requestID = requestID
         self.requests = requests ?? sessionContainer.paymentRequests
+        self.conversationController = sessionContainer.conversationController
         self.session = session
         self.ratesController = sessionContainer.ratesController
         self.accessKeyBackup = sessionContainer.accessKeyBackup
@@ -1216,6 +1218,14 @@ final class PaymentRequestPayment {
             }
             self.intentID = nil
             Analytics.sentCash(exchangedFiat: amount, context: .paymentRequest, error: nil)
+            Analytics.paymentRequestPaid(
+                requestID: requestID,
+                requesterID: creator,
+                chatID: chatID,
+                chat: chatKind(for: chatID),
+                exchangedFiat: amount,
+                error: nil
+            )
             _ = try? await requests.refreshDetails(requestID)
             return .success
         } catch is CancellationError where !Task.isCancelled {
@@ -1227,6 +1237,14 @@ final class PaymentRequestPayment {
                 metadata: ["requestID": "\(requestID)"]
             )
             Analytics.sentCash(exchangedFiat: amount, context: .paymentRequest, error: error)
+            Analytics.paymentRequestPaid(
+                requestID: requestID,
+                requesterID: creator,
+                chatID: chatID,
+                chat: chatKind(for: chatID),
+                exchangedFiat: amount,
+                error: error
+            )
             needsRefetch = true
             showPaymentNotConfirmed()
             // The sheet unlocks as this returns; the refetch doesn't hold it.
@@ -1234,6 +1252,14 @@ final class PaymentRequestPayment {
             return .failed
         } catch {
             Analytics.sentCash(exchangedFiat: amount, context: .paymentRequest, error: error)
+            Analytics.paymentRequestPaid(
+                requestID: requestID,
+                requesterID: creator,
+                chatID: chatID,
+                chat: chatKind(for: chatID),
+                exchangedFiat: amount,
+                error: error
+            )
             needsRefetch = true
             guard !(error is CancellationError) else { return .failed }
             // A refusal because the request ended reads as "Request Closed", not a send failure.
@@ -1251,6 +1277,17 @@ final class PaymentRequestPayment {
     /// A payment submission the server didn't answer within ``submissionTimeout``.
     private enum SubmissionError: Error {
         case unanswered
+    }
+
+    private func chatKind(for chatID: ConversationID) -> ChatKind {
+        let kind = sheetSnapshot?.request.kind ?? request?.kind
+        if kind == .dm {
+            return .dm
+        }
+        if let conversation = conversationController.conversation(withID: chatID), !conversation.isPrivate {
+            return .community
+        }
+        return .privateGroup
     }
 
     /// Whether `priced` pays `fiat` to within half its currency's smallest unit.

@@ -11,7 +11,7 @@ import FlipcashCore
 @testable import Flipcash
 
 @MainActor
-@Suite("GroupSendViewModel")
+@Suite("GroupSendViewModel", .serialized)
 struct GroupSendViewModelTests {
 
     private static let groupID = ConversationID(data: Data(repeating: 0x0B, count: 32))
@@ -182,6 +182,90 @@ struct GroupSendViewModelTests {
         #expect(viewModel.selection == [a, c])
     }
 
+    // MARK: - Analytics
+
+    @Test("Multi-recipient group send emits Sent Cash, Group Send: Sent with intent ID, and one Recipient Paid per member")
+    func multiRecipientAnalytics() async throws {
+        let (viewModel, payments) = try await make(total: "2")
+        let picked = [UUID(), UUID(), UUID()]
+        picked.forEach(viewModel.toggle)
+
+        let sent = await Analytics.recordingSendsAsync {
+            #expect(await viewModel.submit() == .success)
+        }
+
+        let intentID = try #require(payments.intentIDs.first ?? nil)
+        let sentCash = try sent.filter { $0.name == "Sent Cash" }.single
+        #expect(sentCash.properties["Context"] as? String == "Group Send")
+        #expect(sentCash.properties["Recipient Count"] as? Double == 3)
+        #expect(sentCash.properties["State"] as? String == "Success")
+
+        let groupSent = try sent.filter { $0.name == "Group Send: Sent" }.single
+        #expect(groupSent.properties["Recipient Count"] as? Double == 3)
+        #expect(groupSent.properties["Group Send ID"] as? String == intentID.data.hexString())
+        #expect(groupSent.properties["Chat ID"] as? String == Self.groupID.data.hexString())
+        #expect(groupSent.properties["Chat"] as? String == "Private Group")
+        #expect(groupSent.properties["State"] as? String == "Success")
+        #expect(groupSent.properties["Fiat"] as? Double == 6)
+
+        let paidRows = sent.filter { $0.name == "Group Send: Recipient Paid" }
+        #expect(paidRows.count == 3)
+        #expect(paidRows.map { $0.properties["Recipient ID"] as? String } == picked.map { $0.data.hexString() })
+        #expect(paidRows.allSatisfy { $0.properties["Group Send ID"] as? String == intentID.data.hexString() })
+        #expect(paidRows.allSatisfy { $0.properties["Chat ID"] as? String == Self.groupID.data.hexString() })
+        #expect(paidRows.allSatisfy { $0.properties["Fiat"] as? Double == 2 })
+    }
+
+    @Test("Single-recipient group send passes Group Send ID as intentID and emits one Recipient Paid")
+    func singleRecipientAnalytics() async throws {
+        let (viewModel, payments) = try await make(total: "5")
+        let alice = UUID()
+        viewModel.toggle(alice)
+
+        let sent = await Analytics.recordingSendsAsync {
+            #expect(await viewModel.submit() == .success)
+        }
+
+        let intentID = try #require(payments.intentIDs.first ?? nil)
+        let groupSent = try sent.filter { $0.name == "Group Send: Sent" }.single
+        #expect(groupSent.properties["Recipient Count"] as? Double == 1)
+        #expect(groupSent.properties["Group Send ID"] as? String == intentID.data.hexString())
+        let paid = try sent.filter { $0.name == "Group Send: Recipient Paid" }.single
+        #expect(paid.properties["Recipient ID"] as? String == alice.data.hexString())
+        #expect(paid.properties["Group Send ID"] as? String == intentID.data.hexString())
+        #expect(paid.properties["Fiat"] as? Double == 5)
+    }
+
+    @Test("Failed group send omits Group Send ID and emits no Recipient Paid")
+    func failedGroupSendAnalytics() async throws {
+        let (viewModel, payments) = try await make(total: "2")
+        payments.sendError = URLError(.networkConnectionLost)
+        let picked = [UUID(), UUID()]
+        picked.forEach(viewModel.toggle)
+
+        let sent = await Analytics.recordingSendsAsync {
+            #expect(await viewModel.submit() == .failed)
+        }
+
+        #expect(sent.filter { $0.name == "Sent Cash" }.count == 1)
+        let groupSent = try sent.filter { $0.name == "Group Send: Sent" }.single
+        #expect(groupSent.properties["State"] as? String == "Failure")
+        #expect(groupSent.properties["Group Send ID"] == nil)
+        #expect(groupSent.properties["Error"] != nil)
+        #expect(sent.filter { $0.name == "Group Send: Recipient Paid" }.isEmpty)
+    }
+
+    @Test("Pre-submission guard failure emits no group send analytics")
+    func guardFailureEmitsNoAnalytics() async throws {
+        let (viewModel, _) = try await make(total: "101")
+        viewModel.toggle(UUID())
+
+        let sent = await Analytics.recordingSendsAsync {
+            #expect(await viewModel.submit() == .failed)
+        }
+        #expect(sent.isEmpty)
+    }
+
     // MARK: - Helpers
 
     private func make(total: String) async throws -> (GroupSendViewModel, FakeGroupPayments) {
@@ -206,6 +290,8 @@ private final class FakeGroupPayments: DirectSending, MultiSending, RecipientRes
     private(set) var singleSends: [(amount: ExchangedFiat, recipientOwner: PublicKey)] = []
     private(set) var multiSends: [[(amount: ExchangedFiat, recipientOwner: PublicKey)]] = []
     private(set) var chats: [ChatPaymentMetadata?] = []
+    private(set) var intentIDs: [PublicKey?] = []
+    var sendError: Error?
     private var keys: [UserID: PublicKey] = [:]
 
     /// The chat of every send tagged as a group payment.
@@ -231,12 +317,16 @@ private final class FakeGroupPayments: DirectSending, MultiSending, RecipientRes
         key(for: userID)
     }
 
-    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?) async throws {
+    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?, intentID: PublicKey?) async throws {
+        intentIDs.append(intentID)
+        if let sendError { throw sendError }
         singleSends.append((amount, destination))
         chats.append(chat)
     }
 
-    func sendMultiple(_ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)], verifiedState: VerifiedState, chat: ChatPaymentMetadata?) async throws {
+    func sendMultiple(_ payments: [(amount: ExchangedFiat, recipientOwner: PublicKey)], verifiedState: VerifiedState, chat: ChatPaymentMetadata?, intentID: PublicKey?) async throws {
+        intentIDs.append(intentID)
+        if let sendError { throw sendError }
         multiSends.append(payments)
         chats.append(chat)
     }
