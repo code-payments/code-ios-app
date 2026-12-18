@@ -64,7 +64,9 @@ public struct PaymentRequestPreview: Hashable, Sendable {
         if !amount.isEmpty { line += " · \(amount)" }
 
         self.body = line
-        self.card = text.map { Card(request: request, title: $0.displayTitle, copy: copy, now: now) }
+        // A collection's card is its own (the expanded transcript draws it from the held request), so only
+        // a split builds one here.
+        self.card = request.split == nil ? nil : text.map { Card(request: request, title: $0.displayTitle, copy: copy, now: now) }
     }
 
     private typealias Card = ChatPaymentRequestContent.Card

@@ -31,6 +31,8 @@ final class PaymentRequestCreateViewModel {
     }
 
     var enteredAmount: String = ""
+    /// What the requester typed for the title; a group request sends it sealed, a DM request has none.
+    var enteredTitle: String = ""
     private(set) var isSending = false
 
     let conversationID: ConversationID
@@ -42,6 +44,11 @@ final class PaymentRequestCreateViewModel {
     /// The amount ``idempotencyKey`` was made for. An edited amount is a different request, so it gets a
     /// new key: reusing the old one after a failed create could return the old amount's request.
     @ObservationIgnored private var keyedAmount: FiatAmount?
+    /// The title ``idempotencyKey`` was made for, for the same reason as ``keyedAmount``.
+    @ObservationIgnored private var keyedTitle: String?
+    /// The sealed title the create sends. A seal draws a fresh nonce, so a retry under the same key
+    /// reuses this instead of sealing again.
+    @ObservationIgnored private var sealedTitle: GroupPaymentRequest.Text?
     /// The request a confirm created, kept so a retry only resends the message.
     @ObservationIgnored private var created: GroupPaymentRequest?
 
@@ -49,6 +56,7 @@ final class PaymentRequestCreateViewModel {
     @ObservationIgnored private let conversationController: ConversationController
     @ObservationIgnored private let requests: PaymentRequests
     @ObservationIgnored private let amountValidator = AmountValidator()
+    @ObservationIgnored private let titleValidator = PaymentRequestTitleValidator()
 
     convenience init(sessionContainer: SessionContainer, conversationID: ConversationID, audience: PaymentRequestAudience) {
         self.init(
@@ -84,20 +92,39 @@ final class PaymentRequestCreateViewModel {
 
     var canContinue: Bool { amount != nil }
 
+    // MARK: - Title -
+
+    /// Whether the request carries a title: a group's does, a DM has no group key to seal one with.
+    var asksForTitle: Bool {
+        switch audience {
+        case .group:       true
+        case .counterpart: false
+        }
+    }
+
+    /// ``enteredTitle`` trimmed, nil while it is empty or past the title's 100 scalars.
+    var title: String? { titleValidator.validate(enteredTitle) }
+
+    /// Whether the title step can go on: a DM has none to fill, a group's must validate.
+    var canContinueFromTitle: Bool { !asksForTitle || title != nil }
+
     // MARK: - Send -
 
     /// Called when the confirm sheet opens; the key it makes lives until a send succeeds or the amount
     /// changes.
     func prepareConfirm() {
-        if idempotencyKey == nil || keyedAmount != amount {
+        let titleForKey = asksForTitle ? title : nil
+        if idempotencyKey == nil || keyedAmount != amount || keyedTitle != titleForKey {
             idempotencyKey = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })
             keyedAmount = amount
+            keyedTitle = titleForKey
+            sealedTitle = nil
         }
     }
 
     /// Creates a collection of ``amount`` from each member who pays (in a DM, the other member), with
-    /// no text and no deadline, and posts it to the chat. A retry after a failed post reuses the
-    /// created request.
+    /// no deadline, and posts it to the chat. A group's carries ``title`` sealed with the chat key; a
+    /// DM's has no text. A retry after a failed post reuses the created request.
     func sendCollection() async -> Outcome {
         guard let amount else { return .failed(Self.genericError) }
         prepareConfirm()
@@ -109,8 +136,13 @@ final class PaymentRequestCreateViewModel {
         if let created {
             request = created
         } else {
+            let text: GroupPaymentRequest.Text?
+            switch await sealedText() {
+            case .sealed(let sealed): text = sealed
+            case .failed(let copy):   return .failed(copy)
+            }
             do {
-                request = try await requests.create(idempotencyKey: idempotencyKey, kind: audience.kind, in: conversationID, collection: Self.collection(asking: amount))
+                request = try await requests.create(idempotencyKey: idempotencyKey, kind: audience.kind, in: conversationID, collection: Self.collection(asking: amount, text: text))
                 created = request
             } catch let error as ErrorCreatePaymentRequest {
                 return .failed(alert(for: error))
@@ -125,11 +157,39 @@ final class PaymentRequestCreateViewModel {
         return .sent
     }
 
+    /// What sealing a create's title came to: the text to send (nil for a DM), or why it can't be sent.
+    private enum TitleSeal {
+        case sealed(GroupPaymentRequest.Text?)
+        case failed(DialogCopy)
+    }
+
+    /// The sealed title a group's create sends, or nil for a DM, which sends no text. Fails rather than
+    /// sending without a title or in plaintext: a group request needs a valid title and the chat's seal.
+    private func sealedText() async -> TitleSeal {
+        guard asksForTitle else { return .sealed(nil) }
+        if let sealedTitle { return .sealed(sealedTitle) }
+        guard let title else { return .failed(Self.genericError) }
+        await requests.loadSeal(for: conversationID)
+        guard let seal = requests.seal(for: conversationID) else {
+            logger.error("Payment request title can't be sealed: the chat's seal isn't held", metadata: ["kind": "\(audience.kind)"])
+            return .failed(Self.genericError)
+        }
+        do {
+            let sealed = try seal.sealRequestText(title: title, description: "")
+            sealedTitle = sealed
+            return .sealed(sealed)
+        } catch {
+            ErrorReporting.captureError(error, reason: "Failed to seal a payment request title")
+            return .failed(Self.genericError)
+        }
+    }
+
     /// The collection Send Request creates: `amount` from each member who pays, rounded half-up to
-    /// the currency's smallest unit (the server refuses anything finer), with no text and no deadline.
-    nonisolated static func collection(asking amount: FiatAmount) -> GroupPaymentRequest.Collection {
+    /// the currency's smallest unit (the server refuses anything finer), with `text` (a group's sealed
+    /// title; a DM has none) and no deadline.
+    nonisolated static func collection(asking amount: FiatAmount, text: GroupPaymentRequest.Text? = nil) -> GroupPaymentRequest.Collection {
         GroupPaymentRequest.Collection(
-            text: nil,
+            text: text,
             currency: amount.currency.rawValue.lowercased(),
             endsAt: nil,
             paymentAmount: .fixed(.init(nativeAmount: amount.roundedToSmallestUnit().value.doubleValue))
@@ -140,6 +200,8 @@ final class PaymentRequestCreateViewModel {
     private func finish() {
         idempotencyKey = nil
         keyedAmount = nil
+        keyedTitle = nil
+        sealedTitle = nil
         created = nil
     }
 
@@ -149,9 +211,11 @@ final class PaymentRequestCreateViewModel {
             return DialogCopy(title: "Can't Send Request", subtitle: audience.deniedBody)
         case .invalidCurrency:
             return DialogCopy(title: "Can't Send Request", subtitle: "Requests aren't available in this currency yet.")
+        case .textModerated:
+            return DialogCopy(title: "Can't Send Request", subtitle: "Try a different title.")
         // The keypad holds a collection's amount to the currency's decimals and above zero, and a
-        // collection has no deadline, shares or text, so these are unexpected.
-        case .chatNotSupported, .encryptionNotAllowed, .encryptionRequired, .textModerated, .invalidAmount, .invalidEndsAt, .invalidShares, .unknown, .rejected:
+        // collection has no deadline or shares, and its title is sealed for a group, so these are unexpected.
+        case .chatNotSupported, .encryptionNotAllowed, .encryptionRequired, .invalidAmount, .invalidEndsAt, .invalidShares, .unknown, .rejected:
             logger.error("Payment request create was refused", metadata: ["result": "\(error)", "kind": "\(audience.kind)"])
             ErrorReporting.captureError(error, reason: "Payment request create was refused")
             return Self.genericError

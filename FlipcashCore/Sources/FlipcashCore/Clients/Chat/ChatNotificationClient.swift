@@ -139,7 +139,7 @@ public final class ChatNotificationClient: Sendable {
         guard fetched.request.chatID == conversationID else { return nil }
 
         var seal: ChatSeal?
-        if case .encrypted = fetched.request.split?.text, let conversation = try? await getChat(owner: owner, conversationID: conversationID) {
+        if case .encrypted = fetched.request.text, let conversation = try? await getChat(owner: owner, conversationID: conversationID) {
             if case .seal(let opened) = await keyring(owner: owner, selfUserID: selfUserID).opener(for: conversation) {
                 seal = opened
             }

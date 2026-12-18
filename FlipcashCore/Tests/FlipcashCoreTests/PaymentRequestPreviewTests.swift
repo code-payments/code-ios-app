@@ -53,6 +53,41 @@ struct PaymentRequestPreviewTests {
         #expect(result.card?.progressLine == "$20 paid, $60 requested")
     }
 
+    private func collectionRequest(text: GroupPaymentRequest.Text?) -> GroupPaymentRequest {
+        GroupPaymentRequest(
+            id: requestID,
+            creator: creator,
+            createdAt: now.addingTimeInterval(-60),
+            status: .open,
+            closedAt: nil,
+            version: 1,
+            kind: .groupChat,
+            chatID: ConversationID(data: Data(repeating: 1, count: 32)),
+            split: nil,
+            collection: .init(text: text, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: 10))),
+            payerSummary: .init(payerCount: 2, paidCount: 0, nativeAmountDue: 20, nativeAmountPaid: 0)
+        )
+    }
+
+    @Test("A titled collection words the banner with its title and builds no split card")
+    func titledCollection() {
+        let titled = collectionRequest(text: .plaintext(title: "Dinner", description: ""))
+
+        #expect(titled.text == .plaintext(title: "Dinner", description: ""))
+        #expect(preview(titled).body.hasPrefix("Sam sent request for Dinner"))
+        #expect(preview(titled).card == nil)
+    }
+
+    @Test("An untitled collection words the banner without a title and builds no split card")
+    func untitledCollection() {
+        let untitled = collectionRequest(text: nil)
+
+        #expect(untitled.text == nil)
+        #expect(preview(untitled).body.hasPrefix("Sam sent request"))
+        #expect(!preview(untitled).body.contains(" for "))
+        #expect(preview(untitled).card == nil)
+    }
+
     @Test("Someone without a share sees the request's total")
     func totalForNonParticipant() {
         let result = preview(request(text: .plaintext(title: "Dinner", description: "")), viewer: UUID())
