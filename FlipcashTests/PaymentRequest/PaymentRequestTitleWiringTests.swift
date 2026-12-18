@@ -33,6 +33,21 @@ struct PaymentRequestTitleWiringTests {
         var collections: [GroupPaymentRequest.Collection] = []
         var failure: ErrorCreatePaymentRequest = .transportFailure
         var sealLoads = 0
+        /// While set, the seal read waits for ``resumeSeal(_:)`` instead of answering.
+        var suspendSeal = false
+        var store: PaymentRequests?
+        private var pending: CheckedContinuation<ChatSeal?, Never>?
+
+        var isSealSuspended: Bool { pending != nil }
+
+        func suspended() async -> ChatSeal? {
+            await withCheckedContinuation { pending = $0 }
+        }
+
+        func resumeSeal(_ seal: ChatSeal?) {
+            pending?.resume(returning: seal)
+            pending = nil
+        }
     }
 
     private func createModel(
@@ -46,6 +61,7 @@ struct PaymentRequestTitleWiringTests {
             getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
             openingSeal: { _ in
                 server.sealLoads += 1
+                if server.suspendSeal { return await server.suspended() }
                 return held
             },
             createCollection: { key, _, _, collection in
@@ -54,6 +70,7 @@ struct PaymentRequestTitleWiringTests {
                 throw server.failure
             }
         )
+        server.store = store
         return PaymentRequestCreateViewModel(
             ratesController: container.ratesController,
             conversationController: container.conversationController,
@@ -148,6 +165,58 @@ struct PaymentRequestTitleWiringTests {
         #expect(server.keys[2] != server.keys[0])
         #expect(server.collections[0].text == server.collections[1].text)
         #expect(server.collections[2].text != server.collections[0].text)
+    }
+
+    @Test("A send that starts while the chat's seal is loading waits for it instead of failing")
+    func sendWaitsForSealInFlight() async throws {
+        let server = CreateServer()
+        server.suspendSeal = true
+        let model = try createModel(server, audience: .group, held: nil)
+        let store = try #require(server.store)
+        model.enteredAmount = "10"
+        model.enteredTitle = "Dinner"
+        model.prepareConfirm()
+
+        let loading = Task { await store.loadSeal(for: chat) }
+        try await waitUntil { server.isSealSuspended }
+        let sending = Task { await model.sendCollection() }
+        // Lets the send reach its own seal load, which must queue behind the running read.
+        for _ in 0..<10 { await Task.yield() }
+        server.resumeSeal(seal(as: me))
+
+        // The create reaches the server and is refused there, so the send gets as far as it can without a chat to post to.
+        #expect(await sending.value == .failed(PaymentRequestCreateViewModel.networkError))
+        await loading.value
+        #expect(server.sealLoads == 1)
+        let sent = try #require(server.collections.first?.text)
+        guard case .encrypted(let scheme, let nonce, let ciphertext) = sent else {
+            Issue.record("A group's title must go out sealed, not as plaintext")
+            return
+        }
+        #expect(try seal(as: other).openRequestText(scheme: scheme, nonce: nonce, ciphertext: ciphertext, creator: me).title == "Dinner")
+    }
+
+    @Test("A title edited between two sends goes out sealed under the new key, not under the old one")
+    func editedTitleBetweenSendsRekeys() async throws {
+        let server = CreateServer()
+        let model = try createModel(server, audience: .group, held: seal(as: me))
+        model.enteredAmount = "10"
+        model.enteredTitle = "Dinner"
+        _ = await model.sendCollection()
+
+        model.enteredTitle = "Lunch"
+        _ = await model.sendCollection()
+
+        #expect(server.keys.count == 2)
+        #expect(server.keys[1] != server.keys[0])
+        let titles = try server.collections.map { collection -> String in
+            guard case .encrypted(let scheme, let nonce, let ciphertext)? = collection.text else {
+                Issue.record("A group's title must go out sealed")
+                return ""
+            }
+            return try seal(as: other).openRequestText(scheme: scheme, nonce: nonce, ciphertext: ciphertext, creator: me).title
+        }
+        #expect(titles == ["Dinner", "Lunch"])
     }
 
     @Test("A moderated title shows Can't Send Request")
@@ -259,6 +328,29 @@ struct PaymentRequestTitleWiringTests {
         #expect(PaymentRequestText.placeholderTitle(for: request) == nil)
         #expect(store.text(of: request)?.title == "")
         #expect(store.previewTitle(of: request.id, in: chat) == nil)
+    }
+
+    @Test("A collection's plaintext text reads as its title without a seal")
+    func plaintextCollectionTitleReads() {
+        let request = collectionRequest(text: .plaintext(title: "Dinner", description: "Friday"))
+
+        let text = PaymentRequestText(request: request, seal: nil)
+
+        #expect(text?.title == "Dinner")
+        #expect(text?.description == "Friday")
+        #expect(PaymentRequestText.placeholderTitle(for: request) == nil)
+    }
+
+    @Test("A collection whose sealed text is malformed reads as unreadable")
+    func malformedCollectionTextReadsNil() {
+        let scheme = ChatSeal.requestTextScheme.rawValue
+        let shortNonce = collectionRequest(text: .encrypted(scheme: scheme, nonce: Data(repeating: 1, count: 4), ciphertext: Data(repeating: 2, count: 40)))
+        let shortCiphertext = collectionRequest(text: .encrypted(scheme: scheme, nonce: Data(repeating: 1, count: 24), ciphertext: Data(repeating: 2, count: 4)))
+        let unknownScheme = collectionRequest(text: .encrypted(scheme: -1, nonce: Data(repeating: 1, count: 24), ciphertext: Data(repeating: 2, count: 40)))
+
+        for request in [shortNonce, shortCiphertext, unknownScheme] {
+            #expect(PaymentRequestText(request: request, seal: seal(as: other)) == nil)
+        }
     }
 
     @Test("A collection's sealed title is still redacted until the seal opens")

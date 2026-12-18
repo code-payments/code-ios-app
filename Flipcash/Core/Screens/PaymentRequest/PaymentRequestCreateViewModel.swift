@@ -46,9 +46,9 @@ final class PaymentRequestCreateViewModel {
     @ObservationIgnored private var keyedAmount: FiatAmount?
     /// The title ``idempotencyKey`` was made for, for the same reason as ``keyedAmount``.
     @ObservationIgnored private var keyedTitle: String?
-    /// The sealed title the create sends. A seal draws a fresh nonce, so a retry under the same key
-    /// reuses this instead of sealing again.
-    @ObservationIgnored private var sealedTitle: GroupPaymentRequest.Text?
+    /// The sealed title the create sends, with the key it was sealed for. A seal draws a fresh nonce, so
+    /// a retry under the same key reuses this instead of sealing again; under any other key it is stale.
+    @ObservationIgnored private var sealedTitle: (key: Data, text: GroupPaymentRequest.Text)?
     /// The request a confirm created, kept so a retry only resends the message.
     @ObservationIgnored private var created: GroupPaymentRequest?
 
@@ -119,6 +119,7 @@ final class PaymentRequestCreateViewModel {
             keyedAmount = amount
             keyedTitle = titleForKey
             sealedTitle = nil
+            created = nil
         }
     }
 
@@ -137,7 +138,7 @@ final class PaymentRequestCreateViewModel {
             request = created
         } else {
             let text: GroupPaymentRequest.Text?
-            switch await sealedText() {
+            switch await sealedText(for: idempotencyKey) {
             case .sealed(let sealed): text = sealed
             case .failed(let copy):   return .failed(copy)
             }
@@ -165,9 +166,10 @@ final class PaymentRequestCreateViewModel {
 
     /// The sealed title a group's create sends, or nil for a DM, which sends no text. Fails rather than
     /// sending without a title or in plaintext: a group request needs a valid title and the chat's seal.
-    private func sealedText() async -> TitleSeal {
+    /// The seal is kept only for `key`, the key the create runs under.
+    private func sealedText(for key: Data) async -> TitleSeal {
         guard asksForTitle else { return .sealed(nil) }
-        if let sealedTitle { return .sealed(sealedTitle) }
+        if let sealedTitle, sealedTitle.key == key { return .sealed(sealedTitle.text) }
         guard let title else { return .failed(Self.genericError) }
         await requests.loadSeal(for: conversationID)
         guard let seal = requests.seal(for: conversationID) else {
@@ -176,7 +178,7 @@ final class PaymentRequestCreateViewModel {
         }
         do {
             let sealed = try seal.sealRequestText(title: title, description: "")
-            sealedTitle = sealed
+            sealedTitle = (key, sealed)
             return .sealed(sealed)
         } catch {
             ErrorReporting.captureError(error, reason: "Failed to seal a payment request title")

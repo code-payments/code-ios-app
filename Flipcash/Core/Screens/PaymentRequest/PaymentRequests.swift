@@ -91,7 +91,8 @@ final class PaymentRequests {
     @ObservationIgnored private let database: Database?
     @ObservationIgnored private let readCap: Duration
     @ObservationIgnored private var inFlight: Set<PaymentRequestID> = []
-    @ObservationIgnored private var sealReads: Set<ConversationID> = []
+    /// Each chat's running seal read, which a second ``loadSeal(for:)`` awaits instead of returning early.
+    @ObservationIgnored private var sealLoads: [ConversationID: Task<Void, Never>] = [:]
     /// Sealed splits ``timelines(in:)`` offered untitled before their chat's seal loaded, which keep
     /// their rows if the seal then can't open them.
     @ObservationIgnored private var placedUntitled: Set<PaymentRequestID> = []
@@ -167,15 +168,25 @@ final class PaymentRequests {
         ingest([try await markPaidShare(id, userID)])
     }
 
-    /// Loads `conversationID`'s opening seal if it isn't held or being read yet, so encrypted titles
-    /// can open.
+    /// Loads `conversationID`'s opening seal if it isn't held, so encrypted titles can open. While a
+    /// read is running a second call waits for it, so on return the seal is held unless the read found none.
     func loadSeal(for conversationID: ConversationID) async {
-        guard seals[conversationID] == nil, sealReads.insert(conversationID).inserted else { return }
+        guard seals[conversationID] == nil else { return }
+        if let running = sealLoads[conversationID] {
+            await running.value
+            return
+        }
         let epoch = forgetEpoch(conversationID)
-        // A forget clears the mark itself, and a later load may hold it by now.
-        defer { if forgetEpoch(conversationID) == epoch { sealReads.remove(conversationID) } }
-        guard let seal = await openingSeal(conversationID), forgetEpoch(conversationID) == epoch else { return }
-        seals[conversationID] = seal
+        let opening = openingSeal
+        let load = Task { [weak self] in
+            let seal = await opening(conversationID)
+            // A forget clears the entry itself, and a later load may hold it by now.
+            guard let self, self.forgetEpoch(conversationID) == epoch else { return }
+            self.sealLoads[conversationID] = nil
+            if let seal { self.seals[conversationID] = seal }
+        }
+        sealLoads[conversationID] = load
+        await load.value
     }
 
     /// `request`'s title and description as the viewer reads them, nil when they can't be read. A
@@ -313,7 +324,7 @@ final class PaymentRequests {
         placedUntitled.subtract(departedRequests)
         requests = requests.filter { entry in entry.value.chatID.map { !departed.contains($0) } ?? true }
         for id in departed { seals[id] = nil }
-        sealReads.subtract(departed)
+        for id in departed { sealLoads[id] = nil }
         hydratedChats.subtract(departed)
         for id in departed {
             forgetEpochs[id, default: 0] += 1
