@@ -1,5 +1,5 @@
 {
-  "originHash" : "a4e9f16cb97535f6fdf67c760876b793d294a2864b634f2debc5ae259fbac826",
+  "originHash" : "8d8bfae2bb58ae4e30d4cbd95a8bc17a76307f348814dfbec0069adea767b9d6",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -78,8 +78,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/code-payments/flipcash-shared-core-spm",
       "state" : {
-        "revision" : "f878e5642e8c4298f260987c9697caf3083bf0b3",
-        "version" : "0.21.0"
+        "revision" : "ec05fd5096e1420856709d4132e0e6ba764de356",
+        "version" : "0.22.0"
       }
     },
     {
