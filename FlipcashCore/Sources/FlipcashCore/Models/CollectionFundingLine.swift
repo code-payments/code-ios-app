@@ -24,7 +24,8 @@ public enum CollectionFundingSlot: String, Hashable, Sendable, Decodable {
 /// slot, and the red short note.
 ///
 /// Matches `collection_funding.json`'s `display.funding_line`, `display.slot` and
-/// `display.short_by`.
+/// `display.short_by`. Amounts round half-up to the minor unit, except the short note's, which
+/// rounds up.
 public struct CollectionFundingLine: Hashable, Sendable {
 
     /// The rail's name on this platform, as "{rail} adds $5.00, the minimum" reads it.
@@ -37,11 +38,12 @@ public struct CollectionFundingLine: Hashable, Sendable {
     /// What takes the slot when the rail is available.
     public let slot: CollectionFundingSlot
 
-    /// How far short the balances fall, as "You’re $7.90 short"; `nil` when nothing is short.
+    /// How far short the balances fall, as "You’re $7.90 short"; `nil` when nothing is short, and
+    /// when nothing is held, since the request's note then stays.
     public let shortBy: String?
 
-    /// The funding line as one VoiceOver element, as "Uses 7 dollars 90 cents of your Dollars, no
-    /// fee."; empty when ``lines`` is.
+    /// The funding line as one VoiceOver element, as "Uses $7.90 of your Dollars, no fee."; empty
+    /// when ``lines`` is.
     public let accessibilityLabel: String
 
     public init(lines: [String], slot: CollectionFundingSlot, shortBy: String?, accessibilityLabel: String) {
@@ -54,16 +56,135 @@ public struct CollectionFundingLine: Hashable, Sendable {
     /// The strings for `plan`, whose amounts are in `currency`.
     ///
     /// - Parameters:
+    ///   - balances: the balances the plan was made from, for what each held before it.
+    ///   - minimumTopUpMicros: the least the rail adds, as the plan was made with; a top-up of
+    ///     exactly this reads "the minimum".
     ///   - dollars: the id of the Dollars currency.
     ///   - names: each currency's name by id; a currency missing from it is called by its id, and
     ///     Dollars by ``CollectionFundingDisplay/dollarsName``.
-    public init(plan: CollectionFundingPlan, currency: CurrencyCode, dollars: String, names: [String: String]) {
-        // Interface stub: slice 4 builds the line grammar and the short note against the vectors.
+    public init(
+        plan: CollectionFundingPlan,
+        balances: [CollectionFundingBalance],
+        minimumTopUpMicros: Int64,
+        currency: CurrencyCode,
+        dollars: String,
+        names: [String: String]
+    ) {
+        func name(_ id: String) -> String {
+            names[id] ?? (id == dollars ? CollectionFundingDisplay.dollarsName : id)
+        }
+        func money(_ micros: Int64) -> String {
+            CollectionFundingDisplay.amountText(micros: micros, currency: currency)
+        }
+
+        let digits = currency.maximumFractionDigits
+        let toppedUp = plan.topUpMicros > 0
+        let nothingHeld = plan.shortfallMicros == plan.amountMicros
+        let held = Dictionary(balances.map { ($0.id, $0.fiatMicros) }, uniquingKeysWith: { first, _ in first })
+
+        // The balances other than the paying one. A Dollars leg shows only what the balance gives,
+        // since the top-up's part is the rail's line, and is used up only when it takes every held
+        // micro. Any other balance is used up when what stays of it displays as zero.
+        let used: [(name: String, micros: Int64, feeMicros: Int64, drained: Bool)] = plan.legs.compactMap { leg in
+            guard leg.source != plan.payingCurrency else { return nil }
+            let micros: Int64
+            let drained: Bool
+            if leg.source == dollars {
+                micros = leg.dollarsSplit?.fromBalanceMicros ?? leg.soldMicros
+                drained = micros == held[dollars, default: 0]
+            } else {
+                micros = leg.soldMicros
+                let left = held[leg.source, default: 0] - micros
+                drained = left >= 0 && roundedMinorUnits(left, minorDigits: digits) == 0
+            }
+            guard micros > 0 else { return nil }
+            return (name(leg.source), micros, leg.feeMicros, drained)
+        }
+
+        var lines: [String] = []
+        var spoken: [String] = []
+        if used.count == 1, let only = used.first {
+            let fee = Self.feeWords(feeMicros: only.feeMicros, plural: false, currency: currency)
+            let uses = toppedUp && only.drained ? "Uses all your \(only.name)" : "Uses \(money(only.micros)) of your \(only.name)"
+            lines.append("\(uses) (\(fee))")
+            spoken.append("\(uses), \(fee).")
+        } else if used.count > 1 {
+            let fee = Self.feeWords(feeMicros: used.reduce(0) { $0 + $1.feeMicros }, plural: true, currency: currency)
+            let uses = "Uses \(used.count) other balances"
+            lines.append("\(uses) (\(fee))")
+            spoken.append("\(uses), \(fee).")
+        }
+
+        // Nothing held and the rail adds exactly the payment: the pay button says it all.
+        if toppedUp && !(nothingHeld && plan.topUpMicros == plan.amountMicros) {
+            let minimum = plan.topUpMicros == minimumTopUpMicros ? ", the minimum" : ""
+            let adds = "\(Self.railName) adds \(money(plan.topUpMicros))\(minimum)"
+            lines.append(adds)
+            spoken.append("\(adds).")
+        }
+
+        let shortBy: String?
+        if toppedUp && !nothingHeld {
+            let short = ceilMicros(plan.shortfallMicros, toMinorDigits: digits)
+            shortBy = "You’re \(money(short)) short"
+        } else {
+            shortBy = nil
+        }
+
         self.init(
-            lines: [],
-            slot: plan.topUpMicros > 0 ? .payButton : .swipeToPay,
-            shortBy: nil,
-            accessibilityLabel: ""
+            lines: lines,
+            slot: toppedUp ? .payButton : .swipeToPay,
+            shortBy: shortBy,
+            accessibilityLabel: spoken.joined(separator: " ")
         )
+    }
+
+    // MARK: - Currency Menu -
+
+    /// What paying in a currency costs, for its row in the currency menu: "no fee", "~$0.51 fee", or
+    /// "Apple Pay adds $7.90" when `plan`, made with that currency selected, needs a top-up.
+    public static func menuCost(plan: CollectionFundingPlan, currency: CurrencyCode) -> String {
+        guard plan.topUpMicros == 0 else {
+            return "\(railName) adds \(CollectionFundingDisplay.amountText(micros: plan.topUpMicros, currency: currency))"
+        }
+        return feeWords(feeMicros: plan.totalFeeMicros, plural: false, currency: currency)
+    }
+
+    /// Each of `currencies`' ``menuCost(plan:currency:)``, by id, from a plan made with that currency
+    /// selected. The other inputs are `planCollectionFunding`'s.
+    public static func menuCosts(
+        for currencies: [String],
+        amountMicros: Int64,
+        minimumTopUpMicros: Int64,
+        dollars: String,
+        balances: [CollectionFundingBalance],
+        currency: CurrencyCode
+    ) throws(CollectionFundingPlanError) -> [String: String] {
+        var costs: [String: String] = [:]
+        for id in currencies {
+            let plan = try planCollectionFunding(
+                amountMicros: amountMicros,
+                minorDigits: currency.maximumFractionDigits,
+                minimumTopUpMicros: minimumTopUpMicros,
+                selected: id,
+                lastPaid: nil,
+                dollars: dollars,
+                balances: balances
+            )
+            costs[id] = menuCost(plan: plan, currency: currency)
+        }
+        return costs
+    }
+
+    // MARK: - Fees -
+
+    /// The fee inside a funding line's parentheses: "no fee", "<$0.01 fee", "$0.04 fee" or
+    /// "~$0.51 fee"; with `plural`, "no fees" or "~$0.10 in fees". Funding-line legs all convert.
+    static func feeWords(feeMicros: Int64, plural: Bool, currency: CurrencyCode) -> String {
+        let kind = CollectionFundingFeeKind(feeMicros: feeMicros, conversion: true, minorDigits: currency.maximumFractionDigits)
+        guard let fee = CollectionFundingDisplay.feeText(kind, currency: currency) else {
+            return plural ? "no fees" : "no fee"
+        }
+        return plural ? "\(fee) in fees" : "\(fee) fee"
     }
 }

@@ -24,7 +24,7 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
     static let useHeading = "You’ll Use"
 
     /// The short state's lines when the balances can't cover the payment without adding Dollars:
-    /// "You’re $4.00 Short", "Add $5.00 and Pay $10.00", and the Apple Pay minimum.
+    /// "You’re $4.00 short", "Add $5.00 and Pay $10.00", and the Apple Pay minimum.
     struct TopUp: Equatable, Sendable {
         /// What the button adds, in the request currency's micros.
         let micros: Int64
@@ -70,7 +70,7 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
     enum DetailsEntry: Equatable, Sendable {
         /// "plus ~$0.02 of conversion fees" (5.2).
         case feeLine
-        /// "You’re $2.04 Short", the only way to 7.3, since 7.2 draws no fee line.
+        /// "You’re $2.04 short", the only way to 7.3, since 7.2 draws no fee line.
         case shortLine
     }
 
@@ -96,8 +96,8 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
         total = display.total
     }
 
-    /// The strings `CollectionFundingDisplay` gives in English, built from its amounts so each
-    /// sentence localizes whole. The shortfall rounds up to the minor unit.
+    /// The top-up strings in English, the short line as `CollectionFundingLine` gives it, built from
+    /// the plan's amounts so each sentence localizes whole. The shortfall rounds up to the minor unit.
     private static func topUp(plan: CollectionFundingPlan, currency: CurrencyCode) -> TopUp {
         let unit = Int64(pow(10.0, Double(6 - currency.maximumFractionDigits)))
         let shortfall = (plan.shortfallMicros + unit - 1) / unit * unit
@@ -106,7 +106,7 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
         let paid = CollectionFundingDisplay.amountText(micros: plan.amountMicros, currency: currency)
         return TopUp(
             micros: plan.topUpMicros,
-            shortBy: String(localized: "You’re \(short) Short", comment: "Pay sheet: how much the viewer's balances fall short of a payment"),
+            shortBy: String(localized: "You’re \(short) short", comment: "Pay sheet: how much the viewer's balances fall short of a payment"),
             button: String(localized: "Add \(added) and Pay \(paid)", comment: "Pay sheet button: add money with Apple Pay, then pay the request"),
             footnote: String(localized: "The minimum you can add with Apple Pay is $5.", comment: "Pay sheet footnote under the add-and-pay button")
         )

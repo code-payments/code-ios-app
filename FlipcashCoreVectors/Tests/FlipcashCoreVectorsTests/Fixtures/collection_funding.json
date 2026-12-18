@@ -1,7 +1,7 @@
 {
   "algorithm": "collection-funding",
   "source": "docs/specs/payments/group-collections.md (Funding a payment); Developer Notes node 14024:474; frames in sections 13961:399, 13982:78, 13956:56, 13956:101, 13952:57, 13996:199, 13973:78, 14004:320, 14012:375; 2026-11-19",
-  "note": "Amounts are integer fiat micros (1e-6 of the request currency's major unit). fee = round(x * bps / 10000), gross_up = round(n / (1 - bps / 10000)), both half-up on micros. A balance under dust_floor_micros (half the minor unit) never funds. Funding order: selected, Dollars, others by balance ascending then id. legs, and the modal fee, describe the plan after any top-up. Display strings are the en-US English baseline in USD; Android says Google Pay where these say Apple Pay.",
+  "note": "Amounts are integer fiat micros (1e-6 of the request currency's major unit). fee = round(x * bps / 10000), gross_up = round(n / (1 - bps / 10000)), both half-up on micros. A balance under dust_floor_micros (half the minor unit) never funds. Funding order: selected, Dollars, others by balance ascending then id. legs, and the modal fee, describe the plan after any top-up. Display strings are the en-US English baseline in USD; Android says Google Pay where these say Apple Pay. display.funding_line is 0 to 2 strings (what other balances pay, then what the rail adds); display.slot is swipe_to_pay or pay_button and assumes the rail is available: with no rail the reading is app-side (slot add_money, empty line, display.short_by when not null).",
   "constants": {
     "dollars_fee_bps": 0,
     "house_sell_fee_bps": 100,
@@ -68,7 +68,7 @@
         }
       },
       "divergences": [
-        "1.1 goes straight to Apple Pay from a 'Pay $10.00' button with no modal and no 'Short' line, and 1.2's sheet label is blank; this model gives 'Add $10.00 and Pay $10.00' and 'You’re $10.00 Short'. Open with design."
+        "1.1 goes straight to Apple Pay from a 'Pay $10.00' button with no modal and no 'Short' line, and 1.2's sheet label is blank; this model gives slot pay_button, an empty funding_line and short_by null (nothing is held, so the request note stays), with top_up $10.00. Open with design."
       ]
     },
     {
@@ -139,7 +139,7 @@
         }
       },
       "divergences": [
-        "2.1 has no payment modal, so no 'Short' line is drawn; the request screen's button carries the add copy."
+        "2.1 has no payment modal, so no 'Short' line is drawn; this model gives short_by null (nothing is held), the funding_line 'Apple Pay adds $5.00, the minimum' and slot pay_button."
       ]
     },
     {
@@ -3631,6 +3631,605 @@
           "total": {
             "label": "Total",
             "amount": "$2.00"
+          }
+        }
+      }
+    },
+    {
+      "name": "line-all-your-residue-under-half-cent",
+      "frames": null,
+      "note": "Jeffy $3.67 is sold partly ($3.666667, fee ~$0.04) and $0.003333 stays, which displays as $0.00, so the line reads 'all your Jeffy' though the balance is not exactly drained.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "min_top_up_micros": 5000000,
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 3670000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "selected": "dollars",
+        "payable_without_top_up": false,
+        "shortfall_micros": 6366700,
+        "top_up_micros": 6370000,
+        "total_fee_micros": 36667,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 6370000,
+            "fee_micros": 0,
+            "delivered_micros": 6370000,
+            "from_balance_micros": 0,
+            "from_top_up_micros": 6370000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 3666667,
+            "fee_micros": 36667,
+            "delivered_micros": 3630000
+          }
+        ]
+      },
+      "display": {
+        "short_by": "You’re $6.37 short",
+        "funding_line": [
+          "Uses all your Jeffy (~$0.04 fee)",
+          "Apple Pay adds $6.37"
+        ],
+        "slot": "pay_button",
+        "top_up": "$6.37",
+        "modal_fee": "plus ~$0.04 of conversion fees",
+        "details": {
+          "pay": {
+            "name": "Dollars",
+            "amount": "$10.00"
+          },
+          "use": [
+            {
+              "name": "Dollars",
+              "amount": "$6.37",
+              "sublabels": [
+                "$6.37 from Apple Pay"
+              ]
+            },
+            {
+              "name": "Jeffy",
+              "amount": "$3.67",
+              "sublabels": [
+                "~$0.04 conversion fee"
+              ]
+            }
+          ],
+          "total": {
+            "label": "Total",
+            "amount": "$10.04"
+          }
+        }
+      }
+    },
+    {
+      "name": "line-all-your-with-fee",
+      "frames": null,
+      "note": "Jeffy $2.00 drains exactly, fee $0.02: 'all your' carries a non-zero fee, and the rail adds the rest of the $10.00.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "min_top_up_micros": 5000000,
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 2000000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "selected": "dollars",
+        "payable_without_top_up": false,
+        "shortfall_micros": 8020000,
+        "top_up_micros": 8020000,
+        "total_fee_micros": 20000,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 8020000,
+            "fee_micros": 0,
+            "delivered_micros": 8020000,
+            "from_balance_micros": 0,
+            "from_top_up_micros": 8020000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 2000000,
+            "fee_micros": 20000,
+            "delivered_micros": 1980000
+          }
+        ]
+      },
+      "display": {
+        "short_by": "You’re $8.02 short",
+        "funding_line": [
+          "Uses all your Jeffy ($0.02 fee)",
+          "Apple Pay adds $8.02"
+        ],
+        "slot": "pay_button",
+        "top_up": "$8.02",
+        "modal_fee": "plus $0.02 of conversion fees",
+        "details": {
+          "pay": {
+            "name": "Dollars",
+            "amount": "$10.00"
+          },
+          "use": [
+            {
+              "name": "Dollars",
+              "amount": "$8.02",
+              "sublabels": [
+                "$8.02 from Apple Pay"
+              ]
+            },
+            {
+              "name": "Jeffy",
+              "amount": "$2.00",
+              "sublabels": [
+                "$0.02 conversion fee"
+              ]
+            }
+          ],
+          "total": {
+            "label": "Total",
+            "amount": "$10.02"
+          }
+        }
+      }
+    },
+    {
+      "name": "line-dollars-exact-shortfall-at-min",
+      "frames": null,
+      "note": "Dollars $5.00 and a $10.00 payment: short exactly $5.00, so the top-up equals the minimum and the line says 'the minimum'. The Dollars leg is the pay-in leg, so no 'Uses' line.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "min_top_up_micros": 5000000,
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 5000000,
+            "sell_fee_bps": 0
+          }
+        ]
+      },
+      "expected": {
+        "selected": "dollars",
+        "payable_without_top_up": false,
+        "shortfall_micros": 5000000,
+        "top_up_micros": 5000000,
+        "total_fee_micros": 0,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 10000000,
+            "fee_micros": 0,
+            "delivered_micros": 10000000,
+            "from_balance_micros": 5000000,
+            "from_top_up_micros": 5000000
+          }
+        ]
+      },
+      "display": {
+        "short_by": "You’re $5.00 short",
+        "funding_line": [
+          "Apple Pay adds $5.00, the minimum"
+        ],
+        "slot": "pay_button",
+        "top_up": "$5.00",
+        "modal_fee": null,
+        "details": {
+          "pay": {
+            "name": "Dollars",
+            "amount": "$10.00"
+          },
+          "use": [
+            {
+              "name": "Dollars",
+              "amount": "$10.00",
+              "sublabels": [
+                "$5.00 from balance",
+                "$5.00 from Apple Pay"
+              ]
+            }
+          ],
+          "total": {
+            "label": "Total",
+            "amount": "$10.00"
+          }
+        }
+      }
+    },
+    {
+      "name": "line-two-others-zero-fee",
+      "frames": null,
+      "note": "Jeffy pays $5.00, Dollars ($3.00) drain and a 0 bps pool is sold for the last $2.00: two other balances, all fees zero.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "min_top_up_micros": 5000000,
+        "selected": "jeffy",
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 5000000,
+            "sell_fee_bps": 100
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 3000000,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "other",
+            "name": "Other",
+            "kind": "community",
+            "fiat_micros": 5000000,
+            "sell_fee_bps": 0
+          }
+        ]
+      },
+      "expected": {
+        "selected": "jeffy",
+        "payable_without_top_up": true,
+        "shortfall_micros": 0,
+        "top_up_micros": 0,
+        "total_fee_micros": 0,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": false,
+            "sold_micros": 5000000,
+            "fee_micros": 0,
+            "delivered_micros": 5000000
+          },
+          {
+            "source": "dollars",
+            "conversion": true,
+            "sold_micros": 3000000,
+            "fee_micros": 0,
+            "delivered_micros": 3000000,
+            "from_balance_micros": 3000000,
+            "from_top_up_micros": 0
+          },
+          {
+            "source": "other",
+            "conversion": true,
+            "sold_micros": 2000000,
+            "fee_micros": 0,
+            "delivered_micros": 2000000
+          }
+        ]
+      },
+      "display": {
+        "short_by": null,
+        "funding_line": [
+          "Uses 2 other balances (no fees)"
+        ],
+        "slot": "swipe_to_pay",
+        "top_up": null,
+        "modal_fee": "no conversion fees",
+        "details": {
+          "pay": {
+            "name": "Jeffy",
+            "amount": "$10.00"
+          },
+          "use": [
+            {
+              "name": "Jeffy",
+              "amount": "$5.00",
+              "sublabels": []
+            },
+            {
+              "name": "Dollars",
+              "amount": "$3.00",
+              "sublabels": []
+            },
+            {
+              "name": "Other",
+              "amount": "$2.00",
+              "sublabels": []
+            }
+          ],
+          "total": {
+            "label": "Total",
+            "amount": "$10.00"
+          }
+        }
+      }
+    },
+    {
+      "name": "line-two-others-exact-fee-sum",
+      "frames": null,
+      "note": "Alpha drains (fee $0.02) and Beta is sold for $4.00 (fee $0.04): the fees sum to exactly $0.06, so no '~'.",
+      "input": {
+        "amount_micros": 9940000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "min_top_up_micros": 5000000,
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 4000000,
+            "sell_fee_bps": 0
+          },
+          {
+            "id": "alpha",
+            "name": "Alpha",
+            "kind": "community",
+            "fiat_micros": 2000000,
+            "sell_fee_bps": 100
+          },
+          {
+            "id": "beta",
+            "name": "Beta",
+            "kind": "community",
+            "fiat_micros": 5000000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "selected": "dollars",
+        "payable_without_top_up": true,
+        "shortfall_micros": 0,
+        "top_up_micros": 0,
+        "total_fee_micros": 60000,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000,
+            "from_balance_micros": 4000000,
+            "from_top_up_micros": 0
+          },
+          {
+            "source": "alpha",
+            "conversion": true,
+            "sold_micros": 2000000,
+            "fee_micros": 20000,
+            "delivered_micros": 1980000
+          },
+          {
+            "source": "beta",
+            "conversion": true,
+            "sold_micros": 4000000,
+            "fee_micros": 40000,
+            "delivered_micros": 3960000
+          }
+        ]
+      },
+      "display": {
+        "short_by": null,
+        "funding_line": [
+          "Uses 2 other balances ($0.06 in fees)"
+        ],
+        "slot": "swipe_to_pay",
+        "top_up": null,
+        "modal_fee": "plus $0.06 of conversion fees",
+        "details": {
+          "pay": {
+            "name": "Dollars",
+            "amount": "$9.94"
+          },
+          "use": [
+            {
+              "name": "Dollars",
+              "amount": "$4.00",
+              "sublabels": []
+            },
+            {
+              "name": "Beta",
+              "amount": "$4.00",
+              "sublabels": [
+                "$0.04 conversion fee"
+              ]
+            },
+            {
+              "name": "Alpha",
+              "amount": "$2.00",
+              "sublabels": [
+                "$0.02 conversion fee"
+              ]
+            }
+          ],
+          "total": {
+            "label": "Total",
+            "amount": "$10.00"
+          }
+        }
+      }
+    },
+    {
+      "name": "line-rail-only-above-min",
+      "frames": null,
+      "note": "Dollars $82.10 against $90.00: short $7.90, above the minimum, so the rail line has no 'the minimum' and nothing else is used.",
+      "input": {
+        "amount_micros": 90000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "min_top_up_micros": 5000000,
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "kind": "dollars",
+            "fiat_micros": 82100000,
+            "sell_fee_bps": 0
+          }
+        ]
+      },
+      "expected": {
+        "selected": "dollars",
+        "payable_without_top_up": false,
+        "shortfall_micros": 7900000,
+        "top_up_micros": 7900000,
+        "total_fee_micros": 0,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 90000000,
+            "fee_micros": 0,
+            "delivered_micros": 90000000,
+            "from_balance_micros": 82100000,
+            "from_top_up_micros": 7900000
+          }
+        ]
+      },
+      "display": {
+        "short_by": "You’re $7.90 short",
+        "funding_line": [
+          "Apple Pay adds $7.90"
+        ],
+        "slot": "pay_button",
+        "top_up": "$7.90",
+        "modal_fee": null,
+        "details": {
+          "pay": {
+            "name": "Dollars",
+            "amount": "$90.00"
+          },
+          "use": [
+            {
+              "name": "Dollars",
+              "amount": "$90.00",
+              "sublabels": [
+                "$82.10 from balance",
+                "$7.90 from Apple Pay"
+              ]
+            }
+          ],
+          "total": {
+            "label": "Total",
+            "amount": "$90.00"
+          }
+        }
+      }
+    },
+    {
+      "name": "line-partial-other-above-min",
+      "frames": null,
+      "note": "Jeffy $5.01 against $20.00: the top-up is $15.05, above the minimum, and rounds up a cent, so Jeffy is sold for $5.00 and a displayed $0.01 stays: not 'all your Jeffy'.",
+      "input": {
+        "amount_micros": 20000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "min_top_up_micros": 5000000,
+        "selected": null,
+        "last_paid": null,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "kind": "community",
+            "fiat_micros": 5010000,
+            "sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "selected": "dollars",
+        "payable_without_top_up": false,
+        "shortfall_micros": 15040100,
+        "top_up_micros": 15050000,
+        "total_fee_micros": 50000,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 15050000,
+            "fee_micros": 0,
+            "delivered_micros": 15050000,
+            "from_balance_micros": 0,
+            "from_top_up_micros": 15050000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 5000000,
+            "fee_micros": 50000,
+            "delivered_micros": 4950000
+          }
+        ]
+      },
+      "display": {
+        "short_by": "You’re $15.05 short",
+        "funding_line": [
+          "Uses $5.00 of your Jeffy ($0.05 fee)",
+          "Apple Pay adds $15.05"
+        ],
+        "slot": "pay_button",
+        "top_up": "$15.05",
+        "modal_fee": "plus $0.05 of conversion fees",
+        "details": {
+          "pay": {
+            "name": "Dollars",
+            "amount": "$20.00"
+          },
+          "use": [
+            {
+              "name": "Dollars",
+              "amount": "$15.05",
+              "sublabels": [
+                "$15.05 from Apple Pay"
+              ]
+            },
+            {
+              "name": "Jeffy",
+              "amount": "$5.00",
+              "sublabels": [
+                "$0.05 conversion fee"
+              ]
+            }
+          ],
+          "total": {
+            "label": "Total",
+            "amount": "$20.05"
           }
         }
       }
