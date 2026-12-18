@@ -74,6 +74,36 @@ final class CollectionFundingStore {
         self.leftoverTopUps = (defaults.dictionary(forKey: topUpsKey) as? [String: Data] ?? [:]).mapValues { _ in .unchecked }
     }
 
+    // MARK: - One funding at a time per request -
+
+    /// The requests whose swaps a caller is starting or settling now.
+    private var fundingRequests: Set<PaymentRequestID> = []
+    /// The callers waiting for each request's current one to finish, in arrival order.
+    private var fundingWaiters: [PaymentRequestID: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// Runs `body` once no other caller is in it for `requestID`, callers going in arrival order.
+    /// Every payment in a session shares this store, so two payments for one request, such as the
+    /// Request screen's and the chat's, can't both see no kept leg and each start a conversion:
+    /// the second waits, then finds the first one's ids and resumes that swap.
+    func exclusively<T>(for requestID: PaymentRequestID, _ body: () async -> T) async -> T {
+        if fundingRequests.contains(requestID) {
+            await withCheckedContinuation { fundingWaiters[requestID, default: []].append($0) }
+        } else {
+            fundingRequests.insert(requestID)
+        }
+        defer {
+            // The turn passes straight to the next waiter, so no new caller slips in between.
+            if var waiters = fundingWaiters[requestID], !waiters.isEmpty {
+                let next = waiters.removeFirst()
+                fundingWaiters[requestID] = waiters.isEmpty ? nil : waiters
+                next.resume()
+            } else {
+                fundingRequests.remove(requestID)
+            }
+        }
+        return await body()
+    }
+
     // MARK: - Swap ids -
 
     /// The ids a funding leg's swap runs under, kept from before the swap starts until it is terminal.
