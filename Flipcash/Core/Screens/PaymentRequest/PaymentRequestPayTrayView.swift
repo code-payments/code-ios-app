@@ -115,6 +115,13 @@ struct PaymentRequestPayTrayView: View {
                 }
             }
         }
+        .onChange(of: shown, initial: true) { _, page in
+            guard let words = page.announcement(payee: payeeName) else { return }
+            var announcement = AttributedString(words)
+            // Paid interrupts whatever is still being read, such as "Paying Sam".
+            if page == .paid { announcement.accessibilitySpeechAnnouncementPriority = .high }
+            AccessibilityNotification.Announcement(announcement).post()
+        }
         .sensoryFeedback(.success, trigger: isPaid) { _, paid in paid }
         .sensoryFeedback(.error, trigger: payment.topUpSafe) { _, safe in safe != nil }
         // Paid holds for 500 ms, then the tray closes into the ticket.
@@ -204,7 +211,7 @@ struct PaymentRequestPayTrayView: View {
                         .foregroundStyle(Color.textSecondary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(line.accessibilityLabel)
+                    .accessibilityLabel(String(localized: "\(line.accessibilityLabel) Payment details"))
                 }
                 if content.slot == .payButton {
                     PayWithApplePayButton(.plain) { addAndPay() }
@@ -337,7 +344,10 @@ struct PaymentRequestPayTrayView: View {
 
     /// Swipe to Pay: the ring takes the page while the payment runs, and Paid follows a success.
     private var swipeToPay: TrayAction {
-        TrayAction(swipe: String(localized: "Swipe to Pay")) { [payment, model] in
+        TrayAction(
+            swipe: String(localized: "Swipe to Pay"),
+            accessibilityLabel: funding.flatMap { PaymentRequestPaySpoken.swipe($0, payee: payeeName) }
+        ) { [payment, model] in
             payment.clearTopUpNotices()
             switch await payment.submit() {
             case .success:

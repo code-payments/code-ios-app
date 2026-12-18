@@ -236,20 +236,18 @@ struct PaymentRequestPayTrayTests {
         #expect(PaymentRequestPaySpoken.short(try Self.funding(balances: [])) == nil)
     }
 
-    @Test("The swipe names the paying currency, and the fee only when it's a whole number of cents")
+    @Test("The swipe names the paying currency and says any fee, rounded to the cent as the funding line rounds it")
     func spokenSwipe() throws {
         let covered = try Self.funding(balances: [(Self.dollars, "Dollars", 12_000_000, 0)])
         #expect(PaymentRequestPaySpoken.swipe(covered, payee: "Sam") == "Pay Sam 10 dollars in Dollars.")
 
         // $8 Dollars and $6 Jeffy: Jeffy sells $2.02 into the payment with a ~$0.02 fee.
         let converting = try Self.funding(balances: [(Self.dollars, "Dollars", 8_000_000, 0), ("jeffy", "Jeffy", 6_000_000, 100)])
-        let fee = converting.plan.totalFeeMicros
-        let spoken = PaymentRequestPaySpoken.swipe(converting, payee: "Sam")
-        if fee % 10_000 == 0 {
-            #expect(spoken?.hasSuffix("in fees.") == true)
-        } else {
-            #expect(spoken == "Pay Sam 10 dollars in Dollars.")
-        }
+        #expect(converting.plan.totalFeeMicros > 0)
+        let spoken = try #require(PaymentRequestPaySpoken.swipe(converting, payee: "Sam"))
+        #expect(spoken.hasPrefix("Pay Sam 10 dollars in Dollars, plus "))
+        #expect(spoken.hasSuffix(" in fees."))
+        #expect(!spoken.contains("$"))
     }
 
     // MARK: - Phase
@@ -274,6 +272,15 @@ struct PaymentRequestPayTrayTests {
         #expect(Page.finishing.holdsTray)
         let open: [Page] = [.pay, .paymentDetails, .addMoney, .topUpPending(topUp: "$5.00"), .retry(topUp: "$5.00", currencyName: "Dollars")]
         #expect(open.allSatisfy { !$0.holdsTray })
+    }
+
+    @Test("VoiceOver hears Paying Sam as the ring starts and Paid. Payment sent. on success, and nothing on other pages")
+    func ringAnnouncements() {
+        typealias Page = PaymentRequestPayTrayPage
+        #expect(Page.finishing.announcement(payee: "Sam") == "Paying Sam")
+        #expect(Page.paid.announcement(payee: "Sam") == "Paid. Payment sent.")
+        let quiet: [Page] = [.pay, .paymentDetails, .addMoney, .topUpPending(topUp: "$5.00"), .retry(topUp: "$5.00", currencyName: "Dollars")]
+        #expect(quiet.allSatisfy { $0.announcement(payee: "Sam") == nil })
     }
 
     // MARK: - Add Money

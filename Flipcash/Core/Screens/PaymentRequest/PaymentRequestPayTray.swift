@@ -274,13 +274,24 @@ enum PaymentRequestPaySpoken {
     }
 
     /// The swipe's label: "Pay Sam 90 dollars in Dollars, plus about 51 cents in fees." The fee
-    /// clause is said only when the fee is a whole number of cents.
+    /// clause reads the fee as the funding line does: "about" when it rounds to the cent, "less
+    /// than 1 cent" under half a cent, and left out when nothing converts or it costs nothing.
     static func swipe(_ funding: PaymentRequestPayFunding, payee: String) -> String? {
         guard let pays = money(micros: funding.plan.amountMicros, currency: funding.currency) else { return nil }
         let base = "Pay \(payee) \(pays) in \(funding.name(funding.plan.payingCurrency))"
-        let fee = funding.plan.totalFeeMicros
-        guard fee > 0, let feeWords = money(micros: fee, currency: funding.currency) else { return "\(base)." }
-        return "\(base), plus about \(feeWords) in fees."
+        let kind = CollectionFundingFeeKind(
+            feeMicros: funding.plan.totalFeeMicros,
+            conversion: true,
+            minorDigits: funding.currency.maximumFractionDigits
+        )
+        let fee: String
+        switch kind {
+        case .none, .zero:                  return "\(base)."
+        case .underMinorUnit:               fee = "less than 1 cent"
+        case .exact(let cents):             fee = CollectionFundingLine.spokenMoney(cents: cents)
+        case .approximate(let cents):       fee = "about " + CollectionFundingLine.spokenMoney(cents: cents)
+        }
+        return "\(base), plus \(fee) in fees."
     }
 }
 
@@ -316,6 +327,16 @@ extension PaymentRequestPayTrayPage {
         switch self {
         case .finishing, .paid: true
         case .pay, .paymentDetails, .addMoney, .topUpPending, .retry: false
+        }
+    }
+
+    /// What VoiceOver announces as this page arrives: "Paying Sam" as the ring starts, then "Paid.
+    /// Payment sent." `nil` for a page that says nothing on arrival.
+    func announcement(payee: String) -> String? {
+        switch self {
+        case .finishing: String(localized: "Paying \(payee)")
+        case .paid: String(localized: "Paid. Payment sent.")
+        case .pay, .paymentDetails, .addMoney, .topUpPending, .retry: nil
         }
     }
 }
