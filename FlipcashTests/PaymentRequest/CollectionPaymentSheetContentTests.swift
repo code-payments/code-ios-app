@@ -229,6 +229,71 @@ struct CollectionPaymentSheetContentTests {
         #expect(content.total == .init(label: "Total", amount: "$11.00"))
     }
 
+    // MARK: - Payment Details footer (R14)
+
+    @Test("R14: Payment Details adds the minimum footer under Total when the top-up is the rail's minimum")
+    func detailsFooterAtMinimum() throws {
+        let twoOne = try Self.content(amountMicros: 2_000_000, balances: [(Self.dollars, "Dollars", 0, 0)])
+        let fourTwo = try Self.content(balances: [(Self.dollars, "Dollars", 6_000_000, 0)])
+        let sevenThree = try Self.content(amountMicros: 11_000_000, balances: [
+            (Self.dollars, "Dollars", 6_000_000, 0),
+            ("jeffy", "Jeffy", 2_990_000, 100),
+        ])
+
+        #expect(twoOne.detailsFooter == "Apple Pay adds $5.00, the least it can add. The other $3.00 stays in your Dollars.")
+        #expect(fourTwo.detailsFooter == "Apple Pay adds $5.00, the least it can add. The other $1.00 stays in your Dollars.")
+        #expect(sevenThree.detailsFooter == "Apple Pay adds $5.00, the least it can add.")
+    }
+
+    @Test("R14: no footer when the balances cover the payment or the top-up is above the minimum")
+    func detailsFooterOtherwiseAbsent() throws {
+        let covered = try Self.content(balances: Self.dollarsAndJeffy)
+        let wholeAmount = try Self.content(balances: [])
+
+        #expect(covered.detailsFooter == nil)
+        #expect(wholeAmount.detailsFooter == nil)
+    }
+
+    @Test("R14: the Payment Details view draws the footer text")
+    @MainActor
+    func detailsViewDrawsFooter() throws {
+        let content = try Self.content(balances: [(Self.dollars, "Dollars", 6_000_000, 0)])
+        let footer = try #require(content.detailsFooter)
+
+        #expect(Self.accessibilityLabels(of: CollectionPaymentDetailsView(content: content, payee: "Sam", imageURL: { _ in nil }, onBack: nil)).contains(footer))
+    }
+
+    /// The labels the hosted view exposes to accessibility, after a layout pass in a window.
+    @MainActor
+    private static func accessibilityLabels(of view: some View) -> [String] {
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for _ in 0..<3 {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        var labels: [String] = []
+        func walk(_ element: Any) {
+            if let object = element as? NSObject, let label = object.accessibilityLabel { labels.append(label) }
+            guard let container = element as? NSObject else { return }
+            let count = container.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                for index in 0..<count {
+                    if let child = container.accessibilityElement(at: index) { walk(child) }
+                }
+            } else if let children = container.accessibilityElements {
+                children.forEach(walk)
+            }
+            if let view = element as? UIView { view.subviews.forEach(walk) }
+        }
+        walk(host.view as Any)
+        return labels
+    }
+
     @Test("7.2 to 7.3: with no fee line, the short line is what opens Payment Details, and it opens on 7.3")
     func shortLineOpensDetails() throws {
         let content = try Self.content(amountMicros: 11_000_000, balances: [

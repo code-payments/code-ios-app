@@ -82,6 +82,10 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
         case shortLine
     }
 
+    /// Payment Details' line under Total: the top-up's minimum footer, when the top-up is the
+    /// rail's minimum (R14); nil otherwise.
+    var detailsFooter: String? { topUp?.footnote }
+
     /// The lines that open Payment Details, top to bottom; both open the same sheet. Empty when the
     /// payment converts nothing and isn't short.
     var detailsEntries: [DetailsEntry] {
@@ -344,6 +348,14 @@ struct CollectionPaymentDetailsView: View {
                     .frame(minHeight: 24)
                 }
                 .padding(.leading, Self.totalInset)
+
+                if let footer = content.detailsFooter {
+                    Text(footer)
+                        .font(.appTextCaption)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("payment-details-footer")
+                }
             }
         }
     }
