@@ -525,13 +525,17 @@ public struct ChatPaymentRequestContent: Hashable, Sendable, Codable {
         public let statusLine: String
         /// Whether the request has ended, which greys the card.
         public let isEnded: Bool
+        /// Set for a collection: the card draws as a ticket from it, and the lines above are only
+        /// what rows and banners read. `nil` for a split, which keeps the card.
+        public let ticket: PaymentRequestTicket?
 
-        public init(title: String, progressLine: String, fraction: Double?, statusLine: String, isEnded: Bool) {
+        public init(title: String, progressLine: String, fraction: Double?, statusLine: String, isEnded: Bool, ticket: PaymentRequestTicket? = nil) {
             self.title = title
             self.progressLine = progressLine
             self.fraction = fraction
             self.statusLine = statusLine
             self.isEnded = isEnded
+            self.ticket = ticket
         }
     }
 

@@ -47,6 +47,15 @@ final class CollectionPayers {
         return paid[id]?.payers.contains { $0.userID == viewer && $0.isPaid } ?? false
     }
 
+    /// `viewer`'s payer row in `id` as the reads this session say: their paid row, an unpaid row
+    /// once a read says they haven't paid, or `nil` until a read of the request has answered.
+    func viewerPayer(of id: PaymentRequestID, viewer: UserID?) -> GroupPaymentRequest.Payer? {
+        guard let caller = callers[id] else { return nil }
+        if let payer = caller.payer, payer.isPaid { return payer }
+        if let viewer, let row = paid[id]?.payers.first(where: { $0.userID == viewer && $0.isPaid }) { return row }
+        return GroupPaymentRequest.Payer(userID: viewer, nativeAmountDue: 0, nativeAmountPaid: 0, status: .unpaid)
+    }
+
     /// Whether `id`'s paid list is held, so a refetch of the request also rereads it.
     func isTracking(_ id: PaymentRequestID) -> Bool {
         paid[id] != nil

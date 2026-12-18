@@ -62,17 +62,25 @@ struct PaymentRequestCollectionDrawingTests {
 
     // MARK: - Drawing -
 
-    @Test("An open collection's card reads its amount each and its total paid, with no bar or status")
+    @Test("An open collection's card reads its amount each and its total paid, with no bar or status, and carries the requester's ticket")
     func drawsOpenCard() {
         let collection = collection(paid: 30)
         let store = store(holding: [collection])
 
-        #expect(store.cardState(for: collection.id, in: chat, sentBy: creator, copy: copy, now: now) == .card(.init(
+        #expect(store.cardState(for: collection.id, in: chat, sentBy: creator, copy: copy, now: now, viewer: creator) == .card(.init(
             title: "$10 each",
             progressLine: "$30 paid",
             fraction: nil,
             statusLine: "",
-            isEnded: false
+            isEnded: false,
+            ticket: PaymentRequestTicket(
+                audience: .group,
+                headline: .amount("$10.00 each"),
+                title: nil,
+                from: "From you · anyone in the group",
+                status: .group(paidCount: 0, paidPayers: []),
+                action: .collected(total: "$30.00")
+            )
         )))
     }
 
@@ -107,6 +115,7 @@ struct PaymentRequestCollectionDrawingTests {
         }
         #expect(card.title == "Dinner")
         #expect(card.fraction != nil)
+        #expect(card.ticket == nil)
     }
 
     @Test("A split's Request details are still the split's: its title, its share rows and Mark as Paid")

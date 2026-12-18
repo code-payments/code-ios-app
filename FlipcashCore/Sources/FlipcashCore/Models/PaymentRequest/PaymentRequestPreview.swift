@@ -21,15 +21,16 @@ extension ChatPaymentRequestContent.Card {
 
     /// Words a collection for the viewer: "$10 each" over "$30 paid" in a group, "$10" over "Not paid
     /// yet" or "Paid" in a DM, no progress bar, and "Closed" once the creator closes it. `nil` for a
-    /// split, or an amount kind this build doesn't know.
-    public init?(collection request: GroupPaymentRequest, copy: PaymentRequestCopy, now: Date) {
+    /// split, or an amount kind this build doesn't know. A transcript card passes its `ticket`.
+    public init?(collection request: GroupPaymentRequest, copy: PaymentRequestCopy, now: Date, ticket: PaymentRequestTicket? = nil) {
         guard let headline = copy.collectionHeadline(request) else { return nil }
         self.init(
             title: headline,
             progressLine: copy.collectionProgress(request),
             fraction: nil,
             statusLine: request.status == .closed ? PaymentRequestCopy.statusLine(.closed) : "",
-            isEnded: request.isEnded(at: now)
+            isEnded: request.isEnded(at: now),
+            ticket: ticket
         )
     }
 }

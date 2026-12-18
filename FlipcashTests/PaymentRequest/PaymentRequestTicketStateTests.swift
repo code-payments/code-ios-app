@@ -1,0 +1,101 @@
+//
+//  PaymentRequestTicketStateTests.swift
+//  FlipcashTests
+//
+
+import Foundation
+import Testing
+import FlipcashCore
+@testable import Flipcash
+
+/// The ticket a payer sees through the store, as the reads that feed it land.
+@MainActor
+@Suite("Request ticket: a group payer's ticket through the store")
+struct PaymentRequestTicketStateTests {
+
+    private let requestID = PaymentRequestID(data: Data([4]))
+    private let chat = ConversationID(data: Data(repeating: 0x0E, count: 32))
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let creator = UUID()
+    private let viewer = UUID()
+    private let copy = PaymentRequestCopy(displayCurrency: .usd, rates: [:])
+
+    @MainActor
+    private final class Server {
+        var isPaid = false
+        var paidCount = 0
+        var version: UInt64 = 1
+    }
+
+    private func collection(_ server: Server) -> GroupPaymentRequest {
+        GroupPaymentRequest(
+            id: requestID,
+            creator: creator,
+            createdAt: now.addingTimeInterval(-60),
+            status: .open,
+            closedAt: nil,
+            version: server.version,
+            chatID: chat,
+            split: nil,
+            collection: .init(text: nil, currency: "usd", endsAt: nil, paymentAmount: .fixed(.init(nativeAmount: 46.60))),
+            payerSummary: .init(payerCount: 3, paidCount: server.paidCount, nativeAmountDue: 0, nativeAmountPaid: 46.60 * Double(server.paidCount))
+        )
+    }
+
+    private func paidRow() -> GroupPaymentRequest.Payer {
+        .init(userID: viewer, nativeAmountDue: 0, nativeAmountPaid: 46.60, status: .paid(paidAt: now, settlement: .intent(Data(repeating: 9, count: 32))))
+    }
+
+    private func store(_ server: Server) -> PaymentRequests {
+        PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in (self.collection(server), nil, server.isPaid ? self.paidRow() : nil) },
+            getPaidPayers: { _, _ in (server.isPaid ? [self.paidRow()] : [], server.version) }
+        )
+    }
+
+    private func ticket(_ store: PaymentRequests) throws -> PaymentRequestTicket {
+        guard case .card(let card) = store.cardState(for: requestID, in: chat, sentBy: creator, copy: copy, now: now,
+                                                     viewer: viewer, requesterFirstName: "Sam") else {
+            Issue.record("expected a card")
+            throw CancellationError()
+        }
+        return try #require(card.ticket)
+    }
+
+    @Test("A stored copy offers no Pay until a read says the viewer hasn't paid, then offers Pay")
+    func payAppearsAfterRead() async throws {
+        let server = Server()
+        let store = store(server)
+        store.ingest([collection(server)])
+        #expect(try ticket(store).action == .none)
+
+        try await store.refreshDetails(requestID)
+        #expect(try ticket(store).action == .pay(label: "Pay $46.60"))
+    }
+
+    @Test("A viewer the read says has paid reads You paid, with their face in the paid list")
+    func paidAfterRead() async throws {
+        let server = Server()
+        server.isPaid = true
+        server.paidCount = 1
+        let store = store(server)
+
+        try await store.refreshDetails(requestID)
+        let ticket = try ticket(store)
+        #expect(ticket.action == .paid(amount: "$46.60", paidOn: nil))
+        #expect(ticket.status == .group(paidCount: 1, paidPayers: [viewer]))
+    }
+
+    @Test("A newer copy of the request raises the count without another payers read")
+    func countFollowsNewerCopy() async throws {
+        let server = Server()
+        let store = store(server)
+        try await store.refreshDetails(requestID)
+
+        server.version = 2
+        server.paidCount = 2
+        store.ingest([collection(server)])
+        #expect(try ticket(store).status.text == "2 paid")
+    }
+}

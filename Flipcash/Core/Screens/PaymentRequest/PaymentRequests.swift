@@ -184,19 +184,31 @@ final class PaymentRequests {
         PaymentRequestText(request: request, seal: request.chatID.flatMap { seals[$0] })
     }
 
-    /// How a widget for `id`, sent by `sender` in `conversationID`, draws as of `now`.
+    /// How a widget for `id`, sent by `sender` in `conversationID`, draws as of `now`. A collection
+    /// draws as a ticket for `viewer`, naming the requester `requesterFirstName`.
     func cardState(
         for id: PaymentRequestID,
         in conversationID: ConversationID,
         sentBy sender: UserID?,
         copy: PaymentRequestCopy,
-        now: Date
+        now: Date,
+        viewer: UserID? = nil,
+        requesterFirstName: String = ""
     ) -> PaymentRequestCardState {
         if unavailable.contains(id) { return .unsupported }
         guard let request = requests[id] else { return .loading }
         guard request.belongs(to: conversationID, sentBy: sender), isDrawable(request) else { return .unsupported }
         if request.collection != nil {
-            return ChatPaymentRequestContent.Card(collection: request, copy: copy, now: now).map { .card($0) } ?? .unsupported
+            let ticket = copy.ticket(
+                request,
+                viewer: viewer,
+                requesterFirstName: requesterFirstName,
+                title: text(of: request)?.title,
+                paidPayers: payers.paidPayers(of: id) ?? [],
+                viewerPayer: payers.viewerPayer(of: id, viewer: viewer),
+                now: now
+            )
+            return ChatPaymentRequestContent.Card(collection: request, copy: copy, now: now, ticket: ticket).map { .card($0) } ?? .unsupported
         }
         if case .encrypted = request.split?.text, seals[conversationID] == nil {
             // Only the title is sealed: the amounts and the deadline are the request's own fields.
