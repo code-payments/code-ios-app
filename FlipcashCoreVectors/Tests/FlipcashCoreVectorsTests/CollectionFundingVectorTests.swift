@@ -133,7 +133,7 @@ import Testing
     /// vacuously.
     @Test("Fixture holds every case and display row")
     func fixtureCounts() {
-        #expect(Self.fixture.cases.count == 36)
+        #expect(Self.fixture.cases.count == 43)
         #expect(Self.fixture.feeDisplay.count == 13)
         #expect(Self.fixture.amountDisplay.count == 7)
         #expect(Set(Self.fixture.cases.map(\.name)).count == Self.fixture.cases.count)
@@ -186,15 +186,26 @@ import Testing
         let currency = CurrencyCode(rawValue: vector.input.currency.lowercased())!
         #expect(currency.maximumFractionDigits == vector.input.minorDigits)
 
+        let plan = try Self.plan(vector)
         let shown = CollectionFundingDisplay(
-            plan: try Self.plan(vector),
+            plan: plan,
+            currency: currency,
+            dollars: Self.dollars,
+            names: Dictionary(uniqueKeysWithValues: vector.input.balances.map { ($0.id, $0.name) })
+        )
+        let line = CollectionFundingLine(
+            plan: plan,
+            balances: Self.balances(vector),
+            minimumTopUpMicros: vector.input.minTopUpMicros,
             currency: currency,
             dollars: Self.dollars,
             names: Dictionary(uniqueKeysWithValues: vector.input.balances.map { ($0.id, $0.name) })
         )
         let expected = vector.display
 
-        // `short_by`, `funding_line` and `slot` are `CollectionFundingLine`'s, asserted once it is built.
+        #expect(line.lines == expected.fundingLine)
+        #expect(line.slot == expected.slot)
+        #expect(line.shortBy == expected.shortBy)
         #expect(shown.topUp == expected.topUp)
         #expect(shown.modalFee == expected.modalFee)
         #expect(shown.pay == .init(label: expected.details.pay.name, amount: expected.details.pay.amount))
@@ -237,10 +248,12 @@ import Testing
             selected: vector.input.selected,
             lastPaid: vector.input.lastPaid,
             dollars: dollars,
-            balances: vector.input.balances.map {
-                CollectionFundingBalance(id: $0.id, fiatMicros: $0.fiatMicros, sellFeeBps: $0.sellFeeBps)
-            }
+            balances: balances(vector)
         )
+    }
+
+    private static func balances(_ vector: Case) -> [CollectionFundingBalance] {
+        vector.input.balances.map { CollectionFundingBalance(id: $0.id, fiatMicros: $0.fiatMicros, sellFeeBps: $0.sellFeeBps) }
     }
 
     /// `leg` with its drain flag cleared. The shared fixture has no field for it: Android decides a

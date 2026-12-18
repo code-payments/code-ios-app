@@ -139,7 +139,7 @@ struct CollectionPaymentSheetContentTests {
         let content = try Self.content(balances: [])
 
         #expect(content.topUp == .init(
-            micros: 10_000_000, shortBy: "You’re $10.00 Short", button: "Add $10.00 and Pay $10.00", footnote: Self.footnote
+            micros: 10_000_000, shortBy: "You’re $10.00 short", button: "Add $10.00 and Pay $10.00", footnote: Self.footnote
         ))
         #expect(content.feeLine == nil)
         #expect(content.use == [
@@ -152,7 +152,7 @@ struct CollectionPaymentSheetContentTests {
         let content = try Self.content(amountMicros: 2_000_000, balances: [(Self.dollars, "Dollars", 0, 0)])
 
         #expect(content.topUp == .init(
-            micros: 5_000_000, shortBy: "You’re $2.00 Short", button: "Add $5.00 and Pay $2.00", footnote: Self.footnote
+            micros: 5_000_000, shortBy: "You’re $2.00 short", button: "Add $5.00 and Pay $2.00", footnote: Self.footnote
         ))
         #expect(content.feeLine == nil)
         // Only the $2 this payment uses shows; the other $3 stays in the balance.
@@ -166,7 +166,7 @@ struct CollectionPaymentSheetContentTests {
         let content = try Self.content(balances: [(Self.dollars, "Dollars", 6_000_000, 0)])
 
         #expect(content.topUp == .init(
-            micros: 5_000_000, shortBy: "You’re $4.00 Short", button: "Add $5.00 and Pay $10.00", footnote: Self.footnote
+            micros: 5_000_000, shortBy: "You’re $4.00 short", button: "Add $5.00 and Pay $10.00", footnote: Self.footnote
         ))
         #expect(content.feeLine == nil)
     }
@@ -179,7 +179,7 @@ struct CollectionPaymentSheetContentTests {
         ])
 
         #expect(content.topUp == .init(
-            micros: 5_000_000, shortBy: "You’re $2.04 Short", button: "Add $5.00 and Pay $11.00", footnote: Self.footnote
+            micros: 5_000_000, shortBy: "You’re $2.04 short", button: "Add $5.00 and Pay $11.00", footnote: Self.footnote
         ))
         #expect(content.feeLine == nil)
         #expect(content.payingCurrency == Self.dollars)
@@ -198,7 +198,7 @@ struct CollectionPaymentSheetContentTests {
         ])
 
         #expect(content.detailsEntries == [.shortLine])
-        #expect(content.topUp?.shortBy == "You’re $2.04 Short")
+        #expect(content.topUp?.shortBy == "You’re $2.04 short")
         // 7.3: one Dollars row split between the balance and Apple Pay, then the total.
         #expect(CollectionPaymentSheetContent.title == "Payment Details")
         #expect(content.pay == Line(currency: Self.dollars, name: "Dollars", amount: "$11.00", sublabels: []))
@@ -217,7 +217,7 @@ struct CollectionPaymentSheetContentTests {
         ])
 
         #expect(content.topUp == .init(
-            micros: 12_040_000, shortBy: "You’re $12.04 Short", button: "Add $12.04 and Pay $21.00", footnote: Self.footnote
+            micros: 12_040_000, shortBy: "You’re $12.04 short", button: "Add $12.04 and Pay $21.00", footnote: Self.footnote
         ))
         #expect(content.feeLine == "plus ~$0.04 of conversion fees")
         // Both lines end in ⓘ and open the same Payment Details.
@@ -240,14 +240,27 @@ struct CollectionPaymentSheetContentTests {
         (21_000_000, "jeffy", [("jeffy", "Jeffy", 3_000_000, 100), (dollars, "Dollars", 2_010_000, 0), ("other", "Other", 3_990_000, 100)]),
     ]
 
-    @Test("The sheet's localized short line and button read as the core display the vectors pin", arguments: 0..<5)
+    @Test("The sheet's localized short line reads as the core funding line the vectors pin", arguments: 0..<5)
     func topUpStringsMatchCore(section: Int) throws {
         let c = Self.topUpSections[section]
         let (plan, display) = try Self.inputs(amountMicros: c.amount, lastPaid: c.lastPaid, balances: c.balances)
         let topUp = try #require(CollectionPaymentSheetContent(plan: plan, display: display, currency: .usd).topUp)
+        let line = CollectionFundingLine(
+            plan: plan,
+            balances: c.balances.map { CollectionFundingBalance(id: $0.id, fiatMicros: $0.fiatMicros, sellFeeBps: $0.feeBps) },
+            minimumTopUpMicros: 5_000_000,
+            currency: .usd,
+            dollars: Self.dollars,
+            names: Dictionary(uniqueKeysWithValues: c.balances.map { ($0.id, $0.name) })
+        )
 
-        #expect(topUp.shortBy == display.shortBy)
-        #expect(topUp.button == display.addButton)
+        #expect(line.slot == .payButton)
+        // Core draws no short line when nothing is held (sections 1 and 2); the request's note stays.
+        if let shortBy = line.shortBy {
+            #expect(topUp.shortBy == shortBy)
+        } else {
+            #expect(plan.shortfallMicros == plan.amountMicros)
+        }
     }
 
     // MARK: - Payment Details inside the pay sheet
