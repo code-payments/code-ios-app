@@ -125,6 +125,8 @@ struct ConversationScreen: View {
     @State private var pendingMoneyAction: MoneyAction?
     /// Whether the Request Money flow is open.
     @State private var isShowingRequestMoney = false
+    /// Where the money menu opens from, the composer's `$`; nil while the menu is closed.
+    @State private var moneyMenuAnchor: CGRect?
     /// The stable id, pill set, and long-pressed emoji the reactors sheet is open for, or nil.
     @State private var reactorsRequest: ReactorsRequest?
     /// A reactor whose profile opens once the reactors sheet has finished dismissing.
@@ -798,6 +800,24 @@ struct ConversationScreen: View {
                 // The cover's own hold: the screen's presenter may disappear underneath it.
                 .holdsAccessKeyBackupPrompt()
         }
+        .overlay {
+            if #available(iOS 26, *), let moneyMenuAnchor {
+                AnchoredMoneyMenu(
+                    anchor: moneyMenuAnchor,
+                    symbol: ratesController.balanceCurrency.compactSymbol,
+                    canSend: groupConversation?.rosterSummary.mayHaveOthers ?? true,
+                    onPick: pickMoneyAction,
+                    onClosed: {
+                        self.moneyMenuAnchor = nil
+                        // Swapped back in one frame, under the menu's `$` drawn in the same place.
+                        withTransaction(Transaction(animation: nil)) { barModel.hidesCashButton = false }
+                    }
+                )
+                .onAppear { withTransaction(Transaction(animation: nil)) { barModel.hidesCashButton = true } }
+                // Appears as the `$` itself; only a menu dropped from outside fades.
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+        }
         .sheet(isPresented: $isShowingMoneyActions, onDismiss: runPendingMoneyAction) {
             MoneyActionsSheet(
                 audience: dmRequestAudience ?? .group,
@@ -1212,6 +1232,7 @@ struct ConversationScreen: View {
             || isShowingMoneyActions
             || pendingMoneyAction != nil
             || isShowingRequestMoney
+            || moneyMenuAnchor != nil
             || paidReactionTarget != nil
             || sendBackOffer != nil
             || reactorsRequest != nil
@@ -1358,6 +1379,11 @@ struct ConversationScreen: View {
             restoreDraft(id)
         }
         .onChange(of: composer.draft) { _, _ in saveDraft() }
+        // Typing on the raised keyboard takes the `$` into the field, and a keyboard going or coming
+        // moves the bar: either way the menu's `$` no longer stands on the composer's.
+        .onChange(of: composer.draft.isEmpty) { _, _ in dropMoneyMenu() }
+        .onChange(of: composer.chips.isEmpty) { _, _ in dropMoneyMenu() }
+        .onChange(of: isKeyboardUp) { _, _ in dropMoneyMenu() }
         // Mode rather than `replyTarget` alone: it also covers the edit transitions, where what is
         // worth saving swaps between the field and the draft the edit displaced.
         .onChange(of: composer.mode) { _, _ in saveDraft() }
@@ -1375,6 +1401,9 @@ struct ConversationScreen: View {
         .onDisappear {
             dmSealCheckTask?.cancel()
             dmSealCheckTask = nil
+            // A chat left with the menu open comes back to its `$`, not a menu over the transcript.
+            moneyMenuAnchor = nil
+            barModel.hidesCashButton = false
             if conversationController.chatCashBills?.keyboard === keyboardHandle {
                 conversationController.chatCashBills?.keyboard = nil
             }
@@ -1897,8 +1926,13 @@ struct ConversationScreen: View {
         guard let sendTarget else { return }
         switch sendTarget {
         case .privateGroup:
-            // Requesting needs no balance, so the give-cash gate waits for the Send choice.
-            afterKeyboardLowered { isShowingMoneyActions = true }
+            // Requesting needs no balance, so the give-cash gate waits for the Send choice. The menu
+            // opens from the `$` where it stands, over a raised keyboard too: it grows up from the bar.
+            if #available(iOS 26, *), barModel.cashButtonFrame != .zero {
+                moneyMenuAnchor = barModel.cashButtonFrame
+            } else {
+                afterKeyboardLowered { isShowingMoneyActions = true }
+            }
         case .tip where dmRequestEligible:
             // Verify a DM seal can be built before offering Request; if the peer's key cannot be
             // resolved, fall back to today's tip send rather than creating an unsendable request.
@@ -1950,6 +1984,31 @@ struct ConversationScreen: View {
     private enum MoneyAction {
         case send
         case request
+    }
+
+    /// Runs the money menu's choice once the keyboard is down: Request opens its flow, and Send the
+    /// send flow behind the give-cash gate.
+    private func pickMoneyAction(_ action: GlassMoneyAction) {
+        // The bar is about to drop away from the menu, so it fades where it stands rather than
+        // closing into a `$` that has moved.
+        if isKeyboardUp { dropMoneyMenu() }
+        afterKeyboardLowered {
+            switch action {
+            case .request:
+                isShowingRequestMoney = true
+            case .send:
+                guard let sendTarget else { return }
+                presentSendAmount(sendTarget)
+            }
+        }
+    }
+
+    /// Fades the money menu out where it stands and puts the composer's `$` back under it, for a
+    /// menu whose `$` has moved away.
+    private func dropMoneyMenu() {
+        guard moneyMenuAnchor != nil else { return }
+        withTransaction(Transaction(animation: nil)) { barModel.hidesCashButton = false }
+        withAnimation(.easeOut(duration: 0.15)) { moneyMenuAnchor = nil }
     }
 
     private func runPendingMoneyAction() {
