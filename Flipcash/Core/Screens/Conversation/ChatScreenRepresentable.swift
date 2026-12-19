@@ -168,6 +168,8 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     var isReadOnlyPreview = false
     /// Lets a received bill lower and restore this screen's keyboard.
     var keyboardHandle: ChatKeyboardHandle?
+    /// Where a request sent from this chat's tray lands; see ``TicketFlight``.
+    var ticketFlight: TicketFlight?
 
     func makeUIViewController(context: Context) -> ChatScreenViewController {
         if isReadOnlyPreview { return makePreviewController(context: context) }
@@ -191,6 +193,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         jumpHost.safeAreaRegions = []
         let screen = ChatScreenViewController(bar: barHost.view, barController: barHost, jump: jump, jumpButtonController: jumpHost)
         keyboardHandle?.screen = screen
+        screen.ticketFlight = ticketFlight
         screen.focusesComposerOnAppear = focusOnAppear
         screen.isTranscriptObscured = gate.obscuresTranscript
         screen.showsGatePlaceholder = showsGatePlaceholder

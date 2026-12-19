@@ -1028,6 +1028,11 @@ public final class ChatScreenViewController: UIViewController {
 
     public func update(items: [ChatItem]) { transcript.update(items: items) }
 
+    /// The landing a sent request's ticket flies into the transcript on.
+    public var ticketFlight: TicketFlight? {
+        didSet { ticketFlight?.slot = transcript }
+    }
+
     /// Inbound messages the viewer hasn't seen, shown on the jump-to-bottom button's badge. Zero
     /// hides the badge; the button itself shows whenever the reader is off the bottom.
     public var unreadBelowCount: Int = 0 {

@@ -62,6 +62,7 @@ struct ConversationScreen: View {
     @State private var didInitialRead = false
     /// The chat's keyboard, handed to the received-bill flow while this screen is up.
     @State private var keyboardHandle = ChatKeyboardHandle()
+    @State private var ticketFlight = TicketFlight()
     @State private var didOpenRequest = false
     /// Non-rendered per-visit state (coordinator, draft restore, opening load) kept out of
     /// SwiftUI `@State` invalidation so Frame 1 renders with the transcript and lifecycle hooks
@@ -614,7 +615,8 @@ struct ConversationScreen: View {
             onMediaTap: openMediaViewer,
             transcriptTopInset: Self.transcriptTopInset(slots: [anchorHeight, showsPinBar ? pinBarHeight : 0]),
             messageJump: messageJump,
-            keyboardHandle: keyboardHandle
+            keyboardHandle: keyboardHandle,
+            ticketFlight: ticketFlight
         )
     }
 
@@ -840,6 +842,7 @@ struct ConversationScreen: View {
             if let conversationID {
                 PaymentRequestCreateTray(conversationID: conversationID, audience: dmRequestAudience ?? .group)
                     .holdsAccessKeyBackupPrompt()
+                    .environment(\.ticketFlight, ticketFlight)
             }
         }
         .sheet(item: $paidReactionTarget) { target in

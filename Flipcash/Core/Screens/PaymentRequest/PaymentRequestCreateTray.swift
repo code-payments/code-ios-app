@@ -99,12 +99,17 @@ private struct PaymentRequestCreateTrayContent: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.trayExit) private var trayExit
+    @Environment(\.ticketFlight) private var ticketFlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var viewModel: PaymentRequestCreateViewModel
     @State private var flow = TrayFlow(root: PaymentRequestCreateStep.amount)
     /// The last create's failure, shown on the review page until the next swipe or a step back.
     @State private var error: PaymentRequestCreateViewModel.DialogCopy?
+    /// The review ticket's frame on screen, where the sent ticket takes off from.
+    @State private var ticketFrame: CGRect = .zero
+    /// Set once the flier draws the sent ticket, which hides the tray's own.
+    @State private var isTicketLifted = false
 
     private let currency: CurrencyCode
 
@@ -128,6 +133,8 @@ private struct PaymentRequestCreateTrayContent: View {
         }
         .interactiveDismissDisabled(viewModel.isSending)
         .swipeLeavesOnSuccess()
+        // A tray closed mid-send never lands, so whatever the chat held goes through as it is.
+        .onDisappear { ticketFlight?.disarm() }
         .onChange(of: flow.current) {
             if flow.current != .review { error = nil }
         }
@@ -160,10 +167,25 @@ private struct PaymentRequestCreateTrayContent: View {
             flow.finish { dismiss() }
             return
         }
-        await trayExit(reduceMotion: reduceMotion)
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { dismiss() }
+        let dismissQuietly: @MainActor () -> Void = {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { dismiss() }
+        }
+        guard let ticketFlight, let ticket else {
+            await trayExit(reduceMotion: reduceMotion)
+            dismissQuietly()
+            return
+        }
+        await ticketFlight.land(
+            ticket: ticket,
+            from: ticketFrame,
+            fill: .paymentRequestRowFill,
+            reduceMotion: reduceMotion,
+            lift: { isTicketLifted = true },
+            exit: { await trayExit(reduceMotion: reduceMotion) },
+            dismiss: dismissQuietly
+        )
     }
 
     private func advance(from step: PaymentRequestCreateStep) {
@@ -178,8 +200,11 @@ private struct PaymentRequestCreateTrayContent: View {
     /// swipe's failure, keeping the tray, the amount and the title.
     private func send() async throws {
         error = nil
+        // The row this send inserts waits for the ticket to fly to it.
+        ticketFlight?.arm()
         let outcome = await viewModel.sendCollection()
         if let copy = PaymentRequestCreateSwipe.errorCopy(for: outcome) {
+            ticketFlight?.disarm()
             error = copy
             throw SwipeControlFailure()
         }
@@ -210,6 +235,8 @@ private struct PaymentRequestCreateTrayContent: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if let ticket {
                         PaymentRequestTicketView(ticket: ticket, fill: .paymentRequestRowFill)
+                            .opacity(isTicketLifted ? 0 : 1)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { ticketFrame = $0 }
                     }
                     if let error {
                         PaymentRequestCreateErrorText(copy: error)

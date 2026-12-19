@@ -308,6 +308,8 @@ public class ChatColumnCell: UICollectionViewCell {
         // Clear the line so a recycled cell never carries its prior row's text into the next use,
         // or animates away from it.
         receipt.reset()
+        receipt.alpha = 1
+        contentView.alpha = 1
         editedMarker.isHidden = true
         metadata.isHidden = true
         // Same for the attribution: a recycled cell would otherwise draw the previous author's name
@@ -318,6 +320,25 @@ public class ChatColumnCell: UICollectionViewCell {
         authorAvatar.reset()
         authorID = nil
         columnLeading?.constant = Self.rowInset
+    }
+
+    /// Hides the row while a sent request's ticket flies to it (see ``TicketFlight``); the flier
+    /// draws it until ``revealLanding(fade:receiptFade:)``.
+    func holdForLanding() {
+        contentView.alpha = 0
+    }
+
+    /// Shows a landed row: fading it in over `fade`, or at once when it is 0, then its receipt over
+    /// `receiptFade`.
+    func revealLanding(fade: TimeInterval, receiptFade: TimeInterval) {
+        receipt.alpha = receiptFade > 0 ? 0 : 1
+        if fade > 0 {
+            UIView.animate(withDuration: fade) { self.contentView.alpha = 1 }
+        } else {
+            contentView.alpha = 1
+        }
+        guard receiptFade > 0 else { return }
+        UIView.animate(withDuration: receiptFade, delay: fade) { self.receipt.alpha = 1 }
     }
 
     /// Sets the status line and hugs the column to the sender's edge. Call from `configure`. The line
