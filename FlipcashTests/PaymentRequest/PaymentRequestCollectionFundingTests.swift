@@ -2121,6 +2121,22 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.container.session.dialogItem != nil)
     }
 
+    @Test("A refused payment whose details refresh then reads the share paid doesn't claim the Dollars are safe")
+    func refusedPaymentThatReadsPaidClaimsNothing() async throws {
+        let server = Server(intentResult: .success(intentID))
+        let f = try await fixture(server, amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+        // The payment landed under the refusal's answer: the refresh after it reads the share paid.
+        f.payer.whilePaying = { server.isPaid = true }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == nil)
+    }
+
     @Test("A payment from the landed Dollars whose answer was lost claims nothing about them")
     func unansweredPaymentAfterTopUpClaimsNothing() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)

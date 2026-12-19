@@ -1040,8 +1040,9 @@ final class PaymentRequestPayment {
             if outcome == .success { hasPaidFromTopUp = true }
             // The Dollars stay in the balance, and the tray's swipe pays from them with no new order.
             // When a conversion may have moved them or the payment may have landed, the tray keeps
-            // the Pay page under the failure's own dialog instead of claiming where they are.
-            if outcome == .failed, isInTray, failureLeftDollarsUnspent {
+            // the Pay page under the failure's own dialog instead of claiming where they are. A
+            // refresh that reads the share paid means the payment landed, so they're not still there.
+            if outcome == .failed, isInTray, failureLeftDollarsUnspent, !hasPaidCollection {
                 topUpSafe = Self.topUpText(pending)
                 // The retry page takes the place of the failure's dialog (R21). Nothing awaits
                 // between the dialog being set and here, so it never draws.
