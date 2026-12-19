@@ -193,6 +193,22 @@ struct ChatReceiptViewTests {
         #expect(view.currentFace.transform == .identity)
     }
 
+    @Test("A line the row reserved fades in over 0.15 s without growing, even inside a batch")
+    func reservedLineFadesIn() throws {
+        let view = makeView()
+        view.reserveLine(true)
+        ChatMotion.reflow.animate {
+            view.setReceipt(.delivered, animated: true)
+        }
+        let fade = try #require(view.currentFace.layer.animation(forKey: "receipt.opacity") as? CABasicAnimation)
+        #expect(!(fade is CASpringAnimation))
+        #expect(abs(fade.duration - 0.15) < 0.0001)
+        #expect((fade.fromValue as? Float) == 0)
+        #expect(springAnimation(on: view.currentFace, "transform") == nil)
+        #expect(view.currentFace.alpha == 1)
+        #expect(view.currentFace.transform == .identity)
+    }
+
     @Test("A swap inside the batch update's animation rides the Read spring on both faces")
     func swapKeepsItsOwnSpringInsideABatch() throws {
         let view = makeView()
