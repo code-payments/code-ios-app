@@ -226,7 +226,7 @@ private struct PaymentRequestCreateTrayContent: View {
         case .title:
             TrayPage {
                 PaymentRequestTitleCard(
-                    amount: headlineText,
+                    headline: ticket?.headline ?? .amount(""),
                     title: $viewModel.enteredTitle
                 )
             }
@@ -249,35 +249,26 @@ private struct PaymentRequestCreateTrayContent: View {
     private var ticket: PaymentRequestTicket? {
         viewModel.amount.map { .draft(amount: $0, title: viewModel.title, audience: viewModel.audience) }
     }
-
-    private var headlineText: String {
-        ticket?.headline.text ?? ""
-    }
 }
 
 // MARK: - Title -
 
-/// The ticket's top half on the title page: the Request label, the amount and the title being typed,
-/// on the tray's row fill. The field takes focus as the page shows, so the tray rides the keyboard.
+/// The ticket's top half on the title page (node 15890:14991): the Request label and the amount on
+/// one row, then the title being typed as the hero, on the tray's row fill. The field takes focus as the page shows, so the tray rides the keyboard.
 private struct PaymentRequestTitleCard: View {
 
-    let amount: String
+    let headline: PaymentRequestTicket.Headline
     @Binding var title: String
 
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(PaymentRequestTicket.label)
-                .font(.appTextSmall)
-                .foregroundStyle(Color.textSecondary)
-            Text(amount)
-                .font(.appDisplaySmall)
-                .foregroundStyle(Color.textMain)
+        VStack(alignment: .leading, spacing: 6) {
+            PaymentRequestTicketTopRow(headline: headline)
             TextField(text: $title, axis: .vertical) {
                 Text(PaymentRequestCreateStep.title.headerTitle)
             }
-            .font(AppFont.default(size: 17, weight: .semibold))
+            .font(PaymentRequestTicketTopRow.titleFont)
             .foregroundStyle(Color.textMain)
             .lineLimit(1...2)
             .focused($isFocused)
@@ -286,7 +277,7 @@ private struct PaymentRequestTitleCard: View {
                 title = PaymentRequestTitleInput.capped(newValue)
             }
         }
-        .padding(16)
+        .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.paymentRequestRowFill, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .onAppear { isFocused = true }

@@ -284,6 +284,33 @@ public struct PaymentRequestTicketView: View {
     }
 }
 
+/// The ticket's top row (node 15890:15090): the Request label leading, and the amount or a green
+/// "Closed" trailing. The creation tray's title page draws the same row above its title field.
+public struct PaymentRequestTicketTopRow: View {
+
+    let headline: PaymentRequestTicket.Headline
+
+    /// The title under the top row, the ticket's largest text.
+    public static let titleFont = AppFont.default(size: 24, weight: .semibold)
+
+    public init(headline: PaymentRequestTicket.Headline) {
+        self.headline = headline
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            Text(PaymentRequestTicket.label)
+                .font(AppFont.default(size: 13, weight: .semibold))
+                .foregroundStyle(Color.textSecondary)
+            Spacer(minLength: 0)
+            Text(headline.text)
+                .font(headline == .closed ? AppFont.default(size: 14, weight: .semibold) : AppFont.default(size: 17, weight: .semibold))
+                .foregroundStyle(headline == .closed ? Color.success : Color.textMain)
+                .contentTransition(.numericText())
+        }
+    }
+}
+
 /// Gives VoiceOver the ticket's Pay as a named action, since the ticket reads as one element.
 private struct PayAction: ViewModifier {
     let ticket: PaymentRequestTicket
