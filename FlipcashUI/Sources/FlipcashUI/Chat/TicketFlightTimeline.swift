@@ -55,11 +55,8 @@ struct TicketFlightTimeline {
     /// The thread ticket's perforation line, from its top edge.
     let targetPerforation: CGFloat
 
-    /// How much the draft snapshot shrinks by the end, so it stays as wide as the flier.
-    var draftEndScale: CGFloat { target.width / source.width }
-
-    /// How much the landed snapshot is grown at the start, so it starts as wide as the flier.
-    var landedStartScale: CGFloat { source.width / target.width }
+    /// How far the thread ticket's perforation sits below the draft's, which each snapshot rides.
+    var perforationShift: CGFloat { targetPerforation - sourcePerforation }
 
     /// How long the settle runs, after which the row can take over.
     var settleDuration: TimeInterval {
@@ -75,7 +72,7 @@ struct TicketFlightTimeline {
     }
 
     /// The lift: the ticket grows and casts its shadow on the tray's exit spring.
-    func liftAnimations() -> [TicketFlightLayer: [CAAnimation]] {
+    static func liftAnimations() -> [TicketFlightLayer: [CAAnimation]] {
         let spring = Self.lift
         return [
             .flier: [
@@ -118,11 +115,11 @@ struct TicketFlightTimeline {
                 ),
             ],
             .draft: [
-                spring.layerAnimation(keyPath: "transform", from: Self.scale(1), to: Self.scale(draftEndScale)),
+                spring.layerAnimation(keyPath: "position", from: Self.offset(0), to: Self.offset(perforationShift)),
                 Self.fade(from: 1, to: 0),
             ],
             .landed: [
-                spring.layerAnimation(keyPath: "transform", from: Self.scale(landedStartScale), to: Self.scale(1)),
+                spring.layerAnimation(keyPath: "position", from: Self.offset(-perforationShift), to: Self.offset(0)),
                 Self.fade(from: 0, to: 1),
             ],
         ]
@@ -152,6 +149,10 @@ struct TicketFlightTimeline {
 
     private static func scale(_ factor: CGFloat) -> NSValue {
         NSValue(caTransform3D: CATransform3DMakeScale(factor, factor, 1))
+    }
+
+    private static func offset(_ y: CGFloat) -> NSValue {
+        NSValue(cgPoint: CGPoint(x: 0, y: y))
     }
 
     private static func fade(from: Float, to: Float) -> CABasicAnimation {

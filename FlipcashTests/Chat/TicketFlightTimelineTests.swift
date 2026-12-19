@@ -66,21 +66,21 @@ struct TicketFlightTimelineTests {
         #expect((fill.toValue as! CGColor) == toFill)
     }
 
-    @Test("Each snapshot is scaled with the flier's width, so its text keeps its shape and edges")
-    func snapshotsTrackWidth() throws {
+    @Test("Each snapshot keeps its own size and rides the perforation, so its text never stretches")
+    func snapshotsRidePerforation() throws {
         let set = timeline.settleAnimations(fill: fromFill, to: toFill)
-        let draft = try animation(.draft, "transform", in: set)
-        let landed = try animation(.landed, "transform", in: set)
-        #expect(scale(draft.fromValue) == 1)
-        #expect(abs(try #require(scale(draft.toValue)) - 264.0 / 338.0) < 1e-6)
-        #expect(abs(try #require(scale(landed.fromValue)) - 338.0 / 264.0) < 1e-6)
-        #expect(scale(landed.toValue) == 1)
-        // Halfway along the spring, each snapshot drawn at its scale is exactly as wide as the flier.
-        let width = (338.0 + 264.0) / 2
-        let draftHalf = (scale(draft.fromValue)! + scale(draft.toValue)!) / 2
-        let landedHalf = (scale(landed.fromValue)! + scale(landed.toValue)!) / 2
-        #expect(abs(draftHalf * 338 - width) < 0.001)
-        #expect(abs(landedHalf * 264 - width) < 0.001)
+        let draft = try animation(.draft, "position", in: set)
+        let landed = try animation(.landed, "position", in: set)
+        #expect((draft.fromValue as? NSValue)?.cgPointValue == CGPoint(x: 0, y: 0))
+        #expect((draft.toValue as? NSValue)?.cgPointValue == CGPoint(x: 0, y: 21))
+        #expect((landed.fromValue as? NSValue)?.cgPointValue == CGPoint(x: 0, y: -21))
+        #expect((landed.toValue as? NSValue)?.cgPointValue == CGPoint(x: 0, y: 0))
+        #expect(set[.draft]?.contains { ($0 as? CABasicAnimation)?.keyPath == "transform" } == false)
+        // Halfway along the spring, both snapshots' perforations sit on the notches' line.
+        let notchLine = (96.0 + 117.0) / 2
+        let draftLine = 96 + ((draft.toValue as! NSValue).cgPointValue.y) / 2
+        let landedLine = 117 + ((landed.fromValue as! NSValue).cgPointValue.y) / 2
+        #expect(abs(draftLine - notchLine) < 0.001 && abs(landedLine - notchLine) < 0.001)
     }
 
     @Test("The content cross-fades as the ticket settles and drops its lift")
@@ -99,7 +99,7 @@ struct TicketFlightTimelineTests {
 
     @Test("The tray's exit lifts the ticket on the exit spring")
     func liftRidesExitSpring() throws {
-        let set = timeline.liftAnimations()
+        let set = TicketFlightTimeline.liftAnimations()
         let lift = try #require(animation(.flier, "transform", in: set) as? CASpringAnimation)
         let shadow = try animation(.flier, "shadowOpacity", in: set)
         let reference = TrayMotion.exit.layerAnimation(keyPath: "transform")
