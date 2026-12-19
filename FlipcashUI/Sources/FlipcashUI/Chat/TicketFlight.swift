@@ -120,6 +120,9 @@ public final class TicketFlight {
             await exit()
             dismiss()
             if slot.releaseLanding() != nil {
+                // The row fades in once the thread has made room, so it never crosses the rows
+                // moving up past it.
+                try? await Task.sleep(for: .seconds(ChatMotion.delivered.duration))
                 slot.finishLanding(fade: Self.reducedFade, receiptFade: Self.receiptFade)
             }
             return
