@@ -156,7 +156,7 @@ public struct PaymentRequestTicketView: View {
     static let notchRadius: CGFloat = 10
     static let padding: CGFloat = 16
     /// The most paid faces drawn before the count carries the rest.
-    static let maxFaces = 5
+    public static let maxFaces = 5
 
     @State private var perforationY: CGFloat = 0
 

@@ -609,7 +609,8 @@ final class ConversationLoadCoordinator {
         return (members, unnamed)
     }
 
-    /// The paid payers of the window's group tickets, in message order.
+    /// The paid payers each of the window's group tickets draws, in message order. A ticket draws
+    /// ``PaymentRequestTicketView/maxFaces`` faces, so the rest start no picture load.
     nonisolated private static func paidPayers(in inputs: Inputs) -> [UserID] {
         inputs.messages.flatMap { message -> [UserID] in
             let card: ChatPaymentRequestContent.Card
@@ -618,7 +619,7 @@ final class ConversationLoadCoordinator {
             case .loading?, .unsupported?, nil: return []
             }
             guard case .group(_, let paidPayers)? = card.ticket?.status else { return [] }
-            return paidPayers
+            return Array(paidPayers.prefix(PaymentRequestTicketView.maxFaces))
         }
     }
 
