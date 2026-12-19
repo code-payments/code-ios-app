@@ -1,0 +1,140 @@
+//
+//  TicketFlightTimelineTests.swift
+//  FlipcashTests
+//
+//  Copyright © 2026 Code Inc. All rights reserved.
+//
+
+import Foundation
+import QuartzCore
+import UIKit
+import Testing
+@testable import FlipcashUI
+
+/// The landing's motion as values: the tray's lift on the exit spring, then one delivered spring
+/// that carries the flier from the tray's ticket to its card, starting with the thread's own batch.
+@MainActor
+@Suite("Ticket flight timeline")
+struct TicketFlightTimelineTests {
+
+    private let timeline = TicketFlightTimeline(
+        source: CGRect(x: 32, y: 520, width: 338, height: 196),
+        target: CGRect(x: 122, y: 610, width: 264, height: 214),
+        sourcePerforation: 96,
+        targetPerforation: 117
+    )
+
+    private let fromFill = UIColor.red.cgColor
+    private let toFill = UIColor.blue.cgColor
+
+    private func animation(_ layer: TicketFlightLayer, _ keyPath: String, in set: [TicketFlightLayer: [CAAnimation]]) throws -> CABasicAnimation {
+        let found = set[layer]?.compactMap { $0 as? CABasicAnimation }.first { $0.keyPath == keyPath }
+        return try #require(found, "no \(keyPath) animation on \(layer)")
+    }
+
+    private func scale(_ value: Any?) -> CGFloat? {
+        (value as? NSValue).map { CATransform3DGetAffineTransform($0.caTransform3DValue).a }
+    }
+
+    @Test("Every settle spring is the thread's delivered spring, starting with its batch")
+    func settleRidesDeliveredSpring() {
+        let reference = ChatMotion.delivered.layerAnimation(keyPath: "position")
+        let springs = timeline.settleAnimations(fill: fromFill, to: toFill).values.flatMap { $0 }.compactMap { $0 as? CASpringAnimation }
+        #expect(springs.count >= 7)
+        for spring in springs {
+            #expect(spring.mass == reference.mass)
+            #expect(spring.stiffness == reference.stiffness)
+            #expect(spring.damping == reference.damping)
+            #expect(spring.duration == reference.duration)
+            #expect(spring.beginTime == 0)
+        }
+    }
+
+    @Test("The flier travels from the tray's ticket to the card")
+    func flierTravels() throws {
+        let set = timeline.settleAnimations(fill: fromFill, to: toFill)
+        let position = try animation(.flier, "position", in: set)
+        #expect((position.fromValue as? NSValue)?.cgPointValue == CGPoint(x: 201, y: 618))
+        #expect((position.toValue as? NSValue)?.cgPointValue == CGPoint(x: 254, y: 717))
+        for layer in [TicketFlightLayer.flier, .fill] {
+            let bounds = try animation(layer, "bounds.size", in: set)
+            #expect((bounds.fromValue as? NSValue)?.cgSizeValue == CGSize(width: 338, height: 196))
+            #expect((bounds.toValue as? NSValue)?.cgSizeValue == CGSize(width: 264, height: 214))
+        }
+        let fill = try animation(.fill, "backgroundColor", in: set)
+        #expect((fill.fromValue as! CGColor) == fromFill)
+        #expect((fill.toValue as! CGColor) == toFill)
+    }
+
+    @Test("Each snapshot is scaled with the flier's width, so its text keeps its shape and edges")
+    func snapshotsTrackWidth() throws {
+        let set = timeline.settleAnimations(fill: fromFill, to: toFill)
+        let draft = try animation(.draft, "transform", in: set)
+        let landed = try animation(.landed, "transform", in: set)
+        #expect(scale(draft.fromValue) == 1)
+        #expect(abs(try #require(scale(draft.toValue)) - 264.0 / 338.0) < 1e-6)
+        #expect(abs(try #require(scale(landed.fromValue)) - 338.0 / 264.0) < 1e-6)
+        #expect(scale(landed.toValue) == 1)
+        // Halfway along the spring, each snapshot drawn at its scale is exactly as wide as the flier.
+        let width = (338.0 + 264.0) / 2
+        let draftHalf = (scale(draft.fromValue)! + scale(draft.toValue)!) / 2
+        let landedHalf = (scale(landed.fromValue)! + scale(landed.toValue)!) / 2
+        #expect(abs(draftHalf * 338 - width) < 0.001)
+        #expect(abs(landedHalf * 264 - width) < 0.001)
+    }
+
+    @Test("The content cross-fades as the ticket settles and drops its lift")
+    func contentCrossFades() throws {
+        let set = timeline.settleAnimations(fill: fromFill, to: toFill)
+        let out = try animation(.draft, "opacity", in: set)
+        let into = try animation(.landed, "opacity", in: set)
+        #expect(out.fromValue as? Float == 1 && out.toValue as? Float == 0)
+        #expect(into.fromValue as? Float == 0 && into.toValue as? Float == 1)
+        #expect(out.duration == TicketFlightTimeline.contentFade && into.duration == TicketFlightTimeline.contentFade)
+        let shadow = try animation(.flier, "shadowOpacity", in: set)
+        #expect(shadow.fromValue as? Float == 0.14 && shadow.toValue as? Float == 0)
+        let lift = try animation(.flier, "transform", in: set)
+        #expect(scale(lift.fromValue) == 1.02 && scale(lift.toValue) == 1)
+    }
+
+    @Test("The tray's exit lifts the ticket on the exit spring")
+    func liftRidesExitSpring() throws {
+        let set = timeline.liftAnimations()
+        let lift = try #require(animation(.flier, "transform", in: set) as? CASpringAnimation)
+        let shadow = try animation(.flier, "shadowOpacity", in: set)
+        let reference = TrayMotion.exit.layerAnimation(keyPath: "transform")
+        #expect(scale(lift.fromValue) == 1 && scale(lift.toValue) == 1.02)
+        #expect(shadow.fromValue as? Float == 0 && shadow.toValue as? Float == 0.14)
+        #expect(lift.stiffness == reference.stiffness && lift.damping == reference.damping)
+    }
+
+    @Test("The notches move with the perforation, on a path Core Animation can interpolate")
+    func notchPathInterpolates() throws {
+        let set = timeline.settleAnimations(fill: fromFill, to: toFill)
+        let notches = try animation(.notches, "path", in: set)
+        let from = notches.fromValue as! CGPath
+        let to = notches.toValue as! CGPath
+        #expect(elementCount(from) == elementCount(to))
+        #expect(from.contains(CGPoint(x: 5, y: 50)))
+        #expect(!from.contains(CGPoint(x: 5, y: 96), using: .evenOdd))
+        #expect(!to.contains(CGPoint(x: 259, y: 117), using: .evenOdd))
+    }
+
+    @Test("A card within half a point of the target is a landing")
+    func landingTolerance() {
+        #expect(timeline.lands(on: timeline.target.offsetBy(dx: 0, dy: 0.4)))
+        #expect(!timeline.lands(on: timeline.target.offsetBy(dx: 0, dy: 0.6)))
+        #expect(!timeline.lands(on: CGRect(origin: timeline.target.origin, size: CGSize(width: 240, height: 214))))
+    }
+
+    @Test("The row takes over once the longest settle animation is done")
+    func swapWaitsForSettle() {
+        #expect(timeline.settleDuration == ChatMotion.delivered.layerAnimation(keyPath: "position").settlingDuration)
+    }
+
+    private func elementCount(_ path: CGPath) -> Int {
+        var count = 0
+        path.applyWithBlock { _ in count += 1 }
+        return count
+    }
+}
