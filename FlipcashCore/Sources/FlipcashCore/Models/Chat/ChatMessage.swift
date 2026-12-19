@@ -544,10 +544,25 @@ public struct ChatPaymentRequestContent: Hashable, Sendable, Codable {
     /// title opens. The rest of `card` is already true. `nil` once the title is known.
     public let placeholderTitle: String?
 
-    public init(requestID: Data, card: Card?, placeholderTitle: String? = nil) {
+    /// The name and BlurHash of each of a group ticket's paid payers, in the ticket's order, as the
+    /// chat's roster or the device's known members name them. A payer neither names has an empty
+    /// name and draws as a plain face. Empty for every other card.
+    public let paidFaces: [ChatAuthor]
+
+    public init(requestID: Data, card: Card?, placeholderTitle: String? = nil, paidFaces: [ChatAuthor] = []) {
         self.requestID = requestID
         self.card = card
         self.placeholderTitle = placeholderTitle
+        self.paidFaces = paidFaces
+    }
+
+    // A notification preview cached before `paidFaces` existed still decodes, with no faces.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestID = try container.decode(Data.self, forKey: .requestID)
+        card = try container.decodeIfPresent(Card.self, forKey: .card)
+        placeholderTitle = try container.decodeIfPresent(String.self, forKey: .placeholderTitle)
+        paidFaces = try container.decodeIfPresent([ChatAuthor].self, forKey: .paidFaces) ?? []
     }
 }
 

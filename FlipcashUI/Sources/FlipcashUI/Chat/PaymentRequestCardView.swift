@@ -16,19 +16,30 @@ public struct PaymentRequestCard: View {
 
     let content: ChatPaymentRequestContent.Card?
     let placeholderTitle: String?
+    let paidFaces: [ChatAuthor]
+    let avatars: [UserID: Data]
     let onPay: (() -> Void)?
 
     /// A card whose content carries a ticket draws as a ``PaymentRequestTicketView``, whose Pay
-    /// button calls `onPay`; a split keeps this card.
-    public init(content: ChatPaymentRequestContent.Card?, placeholderTitle: String? = nil, onPay: (() -> Void)? = nil) {
+    /// button calls `onPay`; a split keeps this card. `paidFaces` and `avatars` name and picture a
+    /// group ticket's paid payers.
+    public init(
+        content: ChatPaymentRequestContent.Card?,
+        placeholderTitle: String? = nil,
+        paidFaces: [ChatAuthor] = [],
+        avatars: [UserID: Data] = [:],
+        onPay: (() -> Void)? = nil
+    ) {
         self.content = content
         self.placeholderTitle = placeholderTitle
+        self.paidFaces = paidFaces
+        self.avatars = avatars
         self.onPay = onPay
     }
 
     public var body: some View {
         if let ticket = content?.ticket {
-            PaymentRequestTicketView(ticket: ticket, placeholderTitle: placeholderTitle, onPay: onPay)
+            PaymentRequestTicketView(ticket: ticket, placeholderTitle: placeholderTitle, paidFaces: paidFaces, avatars: avatars, onPay: onPay)
         } else {
             card
         }
@@ -134,6 +145,8 @@ public struct PaymentRequestTicketView: View {
     let ticket: PaymentRequestTicket
     let fill: Color
     let placeholderTitle: String?
+    let paidFaces: [ChatAuthor]
+    let avatars: [UserID: Data]
     let onPay: (() -> Void)?
 
     /// The money card's fill in the transcript.
@@ -149,11 +162,22 @@ public struct PaymentRequestTicketView: View {
 
     /// `onPay` is called by the Pay button; `nil` draws the button without hit testing, so a tap
     /// falls through to the host's tap on the whole ticket. A `placeholderTitle` marks the title as
-    /// still sealed: it draws redacted at that size and is never spoken.
-    public init(ticket: PaymentRequestTicket, fill: Color = Self.transcriptFill, placeholderTitle: String? = nil, onPay: (() -> Void)? = nil) {
+    /// still sealed: it draws redacted at that size and is never spoken. `paidFaces` names a group's
+    /// paid payers and `avatars` holds their pictures, by user id; a payer in neither draws a plain
+    /// face.
+    public init(
+        ticket: PaymentRequestTicket,
+        fill: Color = Self.transcriptFill,
+        placeholderTitle: String? = nil,
+        paidFaces: [ChatAuthor] = [],
+        avatars: [UserID: Data] = [:],
+        onPay: (() -> Void)? = nil
+    ) {
         self.ticket = ticket
         self.fill = fill
         self.placeholderTitle = placeholderTitle
+        self.paidFaces = paidFaces
+        self.avatars = avatars
         self.onPay = onPay
     }
 
@@ -209,7 +233,7 @@ public struct PaymentRequestTicketView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
-                    PaidFaces(userIDs: Array(paidPayers.prefix(Self.maxFaces)))
+                    PaidFaces(faces: Self.faces(of: Array(paidPayers.prefix(Self.maxFaces)), named: paidFaces), avatars: avatars)
                 }
                 Text(ticket.status.text)
                     .font(.appTextSmall)
@@ -219,6 +243,12 @@ public struct PaymentRequestTicketView: View {
             action
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Each of `userIDs` as `named` names them, else unnamed, in `userIDs`' order.
+    nonisolated static func faces(of userIDs: [UserID], named: [ChatAuthor]) -> [ChatAuthor] {
+        let byID = Dictionary(named.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return userIDs.map { byID[$0] ?? ChatAuthor(id: $0, name: "") }
     }
 
     @ViewBuilder
@@ -270,13 +300,20 @@ private struct PayAction: ViewModifier {
 
 /// The paid members' faces, overlapping, each with a small success check.
 private struct PaidFaces: View {
-    let userIDs: [UserID]
+    let faces: [ChatAuthor]
+    let avatars: [UserID: Data]
     static let size: CGFloat = 24
 
     var body: some View {
         HStack(spacing: -6) {
-            ForEach(userIDs, id: \.self) { userID in
-                ContactAvatarView(id: userID.uuidString, displayName: "", size: Self.size)
+            ForEach(faces, id: \.id) { face in
+                ContactAvatarView(
+                    id: face.id.uuidString,
+                    displayName: face.name,
+                    imageData: avatars[face.id],
+                    blurhash: face.blurhash,
+                    size: Self.size
+                )
                     .overlay(alignment: .bottomTrailing) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 10, weight: .bold))

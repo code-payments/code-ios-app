@@ -482,6 +482,9 @@ final class ConversationLoadCoordinator {
 
     nonisolated private static func map(_ inputs: Inputs, authors: [UserID: ChatAuthor]) -> [ChatItem] {
         let classifier = LinkCardClassifier()
+        let viewerFace = inputs.conversation?.members
+            .first { $0.userID == inputs.selfUserID }
+            .flatMap { Self.authors(from: [$0])[inputs.selfUserID] }
         var items = ChatItem.from(
             inputs.messages,
             selfUserID: inputs.selfUserID,
@@ -534,6 +537,9 @@ final class ConversationLoadCoordinator {
             // here touches the network, and an answer landing cannot re-diff this window.
             linkCard: { links in classifier.firstCard(in: links) },
             paymentRequest: { inputs.paymentRequestCards[$0.id.value] ?? .loading },
+            // The viewer's own rows are never attributed, so `authors` leaves them out; a ticket
+            // they paid still draws their face, named by the roster.
+            paidFace: { authors[$0] ?? ($0 == inputs.selfUserID ? viewerFace : nil) },
             sendBack: { inputs.sendBackRows[$0.id.value] },
             requests: inputs.requests,
             unreadBoundary: inputs.unreadBoundary,
@@ -592,7 +598,28 @@ final class ConversationLoadCoordinator {
             }
             members.append(member)
         }
+        // A group ticket draws its paid payers' faces. Only the roster and the device's known
+        // members name them, as on Android, so a payer neither knows starts no profile fetch and
+        // draws a plain face.
+        for payerID in paidPayers(in: inputs) {
+            guard payerID != inputs.selfUserID, seen.insert(payerID).inserted else { continue }
+            guard let member = roster[payerID] ?? inputs.knownAuthors.membersByUserID[payerID] else { continue }
+            members.append(member)
+        }
         return (members, unnamed)
+    }
+
+    /// The paid payers of the window's group tickets, in message order.
+    nonisolated private static func paidPayers(in inputs: Inputs) -> [UserID] {
+        inputs.messages.flatMap { message -> [UserID] in
+            let card: ChatPaymentRequestContent.Card
+            switch inputs.paymentRequestCards[message.id.value] {
+            case .card(let held)?, .awaitingSeal(let held, _)?: card = held
+            case .loading?, .unsupported?, nil: return []
+            }
+            guard case .group(_, let paidPayers)? = card.ticket?.status else { return [] }
+            return paidPayers
+        }
     }
 
     /// The name and BlurHash each row draws, keyed by the sender it belongs to.

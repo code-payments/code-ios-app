@@ -111,6 +111,9 @@ extension ChatItem {
         /// How a payment-request widget draws; resolved by the caller from the request store so
         /// the mapper stays pure. Defaults to the loading card.
         paymentRequest: (ConversationMessage) -> PaymentRequestCardState = { _ in .loading },
+        /// The name and BlurHash of a group ticket's paid payer, or nil when nothing names them,
+        /// which draws a plain face.
+        paidFace: (UserID) -> ChatAuthor? = { _ in nil },
         /// The Send Back row under a cash message; nil draws none. See ``SendBackRow/resolve``.
         sendBack: (ConversationMessage) -> ChatCashContent.SendBack? = { _ in nil },
         /// The chat's stored, readable payment requests, resolved by the caller from the request
@@ -425,8 +428,9 @@ extension ChatItem {
                 switch paymentRequest(message) {
                 case .loading:          content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: nil))
                 case .awaitingSeal(let card, let placeholderTitle):
-                    content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: card, placeholderTitle: placeholderTitle))
-                case .card(let card):   content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: card))
+                    content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: card, placeholderTitle: placeholderTitle, paidFaces: Self.paidFaces(of: card, paidFace)))
+                case .card(let card):
+                    content = .paymentRequest(ChatPaymentRequestContent(requestID: id.data, card: card, paidFaces: Self.paidFaces(of: card, paidFace)))
                 case .unsupported:      content = .unavailable(.updateApp)
                 }
             case .widget(.unrecognized):
@@ -627,6 +631,16 @@ extension ChatItem {
         }
         flush()
         return collapsed
+    }
+
+    /// The faces a group ticket draws for its paid payers, in the ticket's order: each named by
+    /// `paidFace`, else unnamed. Empty for a card that isn't a group ticket.
+    nonisolated static func paidFaces(
+        of card: ChatPaymentRequestContent.Card,
+        _ paidFace: (UserID) -> ChatAuthor?
+    ) -> [ChatAuthor] {
+        guard case .group(_, let paidPayers)? = card.ticket?.status else { return [] }
+        return paidPayers.map { paidFace($0) ?? ChatAuthor(id: $0, name: "") }
     }
 
     /// The pin bar's quote of a pinned `message`: the same author, snippet and kind a reply's quote

@@ -456,6 +456,11 @@ struct ConversationScreen: View {
                   let data = sessionContainer.profileAvatars.data(for: userID) else { continue }
             avatars[userID] = data
         }
+        // A group ticket the viewer paid draws their face too; no row is attributed to them.
+        let viewerID = sessionContainer.session.userID
+        if let data = sessionContainer.profileAvatars.data(for: viewerID) {
+            avatars[viewerID] = data
+        }
         return avatars
     }
 

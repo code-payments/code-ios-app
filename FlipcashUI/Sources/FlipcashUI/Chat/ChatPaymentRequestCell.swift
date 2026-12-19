@@ -40,6 +40,8 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
     /// title that wraps would otherwise be measured a line short and clipped.
     private var fittedHeightConstraint: NSLayoutConstraint!
     private var shown: ChatPaymentRequestContent?
+    /// The paid payers' pictures the card last drew, so a picture landing redraws it.
+    private var shownAvatars: [UserID: Data] = [:]
 
     public override init(frame: CGRect) {
         // Made with the content type `draw` sets later: a hosting content view traps when handed a
@@ -95,11 +97,13 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
     public override func prepareForReuse() {
         super.prepareForReuse()
         shown = nil
+        shownAvatars = [:]
         reactionRow.prepareForReuse()
     }
 
     /// - Parameter maxWidth: the widest the card may be; the designed width caps it from above.
-    public func configure(with message: ChatMessage, maxWidth: CGFloat, authorImageData: Data? = nil) {
+    /// - Parameter avatars: pictures by user id; a group ticket draws its paid payers' from these.
+    public func configure(with message: ChatMessage, maxWidth: CGFloat, authorImageData: Data? = nil, avatars: [UserID: Data] = [:]) {
         guard case .paymentRequest(let request) = message.content else { return }
         let width = Self.width(maxWidth: maxWidth, traits: .current)
         cardWidthConstraint.constant = width
@@ -122,13 +126,17 @@ public final class ChatPaymentRequestCell: ChatColumnCell {
         updateColumn(for: message, authorImageData: authorImageData)
 
         // A reconfigure in place (a grouping or reaction change) keeps the card it drew.
-        if shown != request {
+        let paidAvatars = avatars.filter { id, _ in request.paidFaces.contains { $0.id == id } }
+        if shown != request || shownAvatars != paidAvatars {
             shown = request
+            shownAvatars = paidAvatars
             let requestID = request.requestID
             content.configuration = UIHostingConfiguration {
                 PaymentRequestCard(
                     content: request.card,
                     placeholderTitle: request.placeholderTitle,
+                    paidFaces: request.paidFaces,
+                    avatars: paidAvatars,
                     onPay: { [weak self] in self?.onPay?(requestID) }
                 )
             }
