@@ -63,7 +63,7 @@ struct PaymentRequestCreateTrayTests {
 
     // MARK: - Ticket preview -
 
-    @Test("A group's preview reads Request, $46.60 each, the title, From you · anyone in the group, Nobody's paid yet, Collected $0.00")
+    @Test("A group's preview reads Request, $46.60 each, the title, Nobody's paid yet, Collected $0.00, and no From line")
     func groupDraftTicket() {
         let ticket = PaymentRequestTicket.draft(
             amount: FiatAmount(value: Decimal(string: "46.6")!, currency: .usd),
@@ -74,12 +74,13 @@ struct PaymentRequestCreateTrayTests {
         #expect(ticket.audience == .group)
         #expect(ticket.headline == .amount("$46.60 each"))
         #expect(ticket.title == "Lift tickets")
-        #expect(ticket.from == "From you · anyone in the group")
+        #expect(ticket.from.isEmpty)
         #expect(ticket.status.text == "Nobody's paid yet")
         #expect(ticket.action == .collected(total: "$0.00"))
+        #expect(ticket.spokenText == "Request, $46.60 each, Lift tickets, Nobody's paid yet, Collected $0.00")
     }
 
-    @Test("A DM's preview reads Request, $46.60 with no each, no title, From you, Not paid yet, and no action")
+    @Test("A DM's preview reads Request, $46.60 with no each, no title, Not paid yet, no action, and no From line")
     func dmDraftTicket() {
         let ticket = PaymentRequestTicket.draft(
             amount: FiatAmount(value: Decimal(string: "46.6")!, currency: .usd),
@@ -90,9 +91,29 @@ struct PaymentRequestCreateTrayTests {
         #expect(ticket.audience == .dm)
         #expect(ticket.headline == .amount("$46.60"))
         #expect(ticket.title == nil)
-        #expect(ticket.from == "From you")
+        #expect(ticket.from.isEmpty)
         #expect(ticket.status.text == "Not paid yet")
         #expect(ticket.action == PaymentRequestTicket.Action.none)
+    }
+
+    @Test("The sent ticket the flight lands on is the preview with its From line", arguments: [
+        (PaymentRequestAudience.group, "From you · anyone in the group"),
+        (PaymentRequestAudience.counterpart(firstName: "Sam"), "From you"),
+    ])
+    func sentTicketAddsFrom(audience: PaymentRequestAudience, from: String) {
+        let amount = FiatAmount(value: Decimal(string: "46.6")!, currency: .usd)
+        let draft = PaymentRequestTicket.draft(amount: amount, title: "Lift tickets", audience: audience)
+        let sent = PaymentRequestTicket.sent(amount: amount, title: "Lift tickets", audience: audience)
+
+        #expect(sent.from == from)
+        #expect(sent == PaymentRequestTicket(
+            audience: draft.audience,
+            headline: draft.headline,
+            title: draft.title,
+            from: from,
+            status: draft.status,
+            action: draft.action
+        ))
     }
 
     // MARK: - Swipe -

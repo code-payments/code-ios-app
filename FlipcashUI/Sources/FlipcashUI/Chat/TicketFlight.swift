@@ -76,7 +76,9 @@ public final class TicketFlight {
         slot?.cancelLandingHold()
     }
 
-    /// Lands `ticket`, drawn at `frame` (window coordinates) on `fill`, on its row.
+    /// Lands `ticket`, drawn at `frame` (window coordinates) on `fill`, on its row, which draws it
+    /// as `landed`: the settle turns one into the other, so a line the row adds (the From line)
+    /// opens on the same spring.
     ///
     /// - Parameters:
     ///   - lift: hides the tray's own ticket, now that the flier draws over it.
@@ -84,6 +86,7 @@ public final class TicketFlight {
     ///   - dismiss: takes the tray down once it has left, without an animation of its own.
     public func land(
         ticket: PaymentRequestTicket,
+        as landed: PaymentRequestTicket,
         from frame: CGRect,
         fill: Color,
         reduceMotion: Bool,
@@ -95,7 +98,7 @@ public final class TicketFlight {
         safety = nil
         // Its own task: the tray's swipe owns the caller's, and dismissing the tray tears that down.
         let task = Task { [self] in
-            await fly(ticket: ticket, from: frame, fill: fill, reduceMotion: reduceMotion, lift: lift, exit: exit, dismiss: dismiss)
+            await fly(ticket: ticket, landed: landed, from: frame, fill: fill, reduceMotion: reduceMotion, lift: lift, exit: exit, dismiss: dismiss)
         }
         flight = task
         await task.value
@@ -104,6 +107,7 @@ public final class TicketFlight {
 
     private func fly(
         ticket: PaymentRequestTicket,
+        landed: PaymentRequestTicket,
         from frame: CGRect,
         fill: Color,
         reduceMotion: Bool,
@@ -134,8 +138,8 @@ public final class TicketFlight {
             return
         }
 
-        let model = LandingFlight(frame: frame, fill: Self.liftFill(over: fill))
-        let host = UIHostingController(rootView: LandingFlightView(flight: model, ticket: ticket))
+        let model = LandingFlight(ticket: ticket, frame: frame, fill: Self.liftFill(over: fill))
+        let host = UIHostingController(rootView: LandingFlightView(flight: model))
         host.view.backgroundColor = .clear
         host.view.isUserInteractionEnabled = false
         host.safeAreaRegions = []
@@ -156,9 +160,11 @@ public final class TicketFlight {
             await Self.animate(TrayMotion.contentOut) { model.opacity = 0 }
             return
         }
-        // Settle: one spring narrows and moves the ticket, swaps its fill and opens the thread.
+        // Settle: one spring narrows and moves the ticket, swaps its fill, adds the row's From line
+        // and opens the thread.
         let target = card.convert(card.bounds, to: window)
         await Self.animate(ChatMotion.delivered) {
+            model.ticket = landed
             model.frame = target
             model.scale = 1
             model.shadowOpacity = 0
@@ -235,13 +241,15 @@ extension EnvironmentValues {
 @MainActor
 @Observable
 final class LandingFlight {
+    var ticket: PaymentRequestTicket
     var frame: CGRect
     var scale: CGFloat = 1
     var shadowOpacity: Double = 0
     var fill: Color
     var opacity: Double = 1
 
-    init(frame: CGRect, fill: Color) {
+    init(ticket: PaymentRequestTicket, frame: CGRect, fill: Color) {
+        self.ticket = ticket
         self.frame = frame
         self.fill = fill
     }
@@ -251,10 +259,9 @@ final class LandingFlight {
 /// at every width on the way rather than scaling a snapshot.
 struct LandingFlightView: View {
     let flight: LandingFlight
-    let ticket: PaymentRequestTicket
 
     var body: some View {
-        PaymentRequestTicketView(ticket: ticket, fill: flight.fill)
+        PaymentRequestTicketView(ticket: flight.ticket, fill: flight.fill)
             .frame(width: flight.frame.width, alignment: .topLeading)
             .fixedSize(horizontal: false, vertical: true)
             .scaleEffect(flight.scale)

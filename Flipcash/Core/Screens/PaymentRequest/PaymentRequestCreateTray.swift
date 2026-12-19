@@ -53,9 +53,24 @@ enum PaymentRequestCreateSwipe {
 
 extension PaymentRequestTicket {
 
-    /// The ticket the review page previews for a request not yet sent: the requester's own reading
-    /// with nobody paid, `amount` with two decimals ("each" in a group) and, in a group, `title`.
+    /// The ticket the review page previews for a request not yet sent: ``sent(amount:title:audience:)``
+    /// without its From line, which only the chat's ticket draws (node 15890:14997).
     static func draft(amount: FiatAmount, title: String?, audience: PaymentRequestAudience) -> PaymentRequestTicket {
+        let sent = sent(amount: amount, title: title, audience: audience)
+        return PaymentRequestTicket(
+            audience: sent.audience,
+            headline: sent.headline,
+            title: sent.title,
+            from: "",
+            status: sent.status,
+            action: sent.action
+        )
+    }
+
+    /// The ticket its row draws once sent, which the ticket flight lands on: the requester's own
+    /// reading with nobody paid, `amount` with two decimals ("each" in a group), in a group `title`,
+    /// and the From line.
+    static func sent(amount: FiatAmount, title: String?, audience: PaymentRequestAudience) -> PaymentRequestTicket {
         let amountText = amount.formatted(minimumFractionDigits: 2)
         switch audience {
         case .group:
@@ -172,13 +187,14 @@ private struct PaymentRequestCreateTrayContent: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) { dismiss() }
         }
-        guard let ticketFlight, let ticket else {
+        guard let ticketFlight, let ticket, let sentTicket else {
             await trayExit(reduceMotion: reduceMotion)
             dismissQuietly()
             return
         }
         await ticketFlight.land(
             ticket: ticket,
+            as: sentTicket,
             from: ticketFrame,
             fill: .paymentRequestRowFill,
             reduceMotion: reduceMotion,
@@ -248,6 +264,10 @@ private struct PaymentRequestCreateTrayContent: View {
 
     private var ticket: PaymentRequestTicket? {
         viewModel.amount.map { .draft(amount: $0, title: viewModel.title, audience: viewModel.audience) }
+    }
+
+    private var sentTicket: PaymentRequestTicket? {
+        viewModel.amount.map { .sent(amount: $0, title: viewModel.title, audience: viewModel.audience) }
     }
 }
 
