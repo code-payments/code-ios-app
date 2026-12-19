@@ -33,4 +33,18 @@ extension EnvironmentValues {
     /// Holds a ``SwipeControl``'s idle effects still as Low Power Mode does, which the simulator
     /// can't turn on, so the showcase can show that look.
     @Entry var swipeHoldsStill = false
+
+    /// Whether a ``SwipeControl`` below hands off on success: its thumb seats on
+    /// ``SwipeMetrics/seat`` and its completion runs with no check hold. Set by
+    /// ``SwiftUICore/View/swipeLeavesOnSuccess()``.
+    @Entry var swipeLeavesOnSuccess = false
+}
+
+extension View {
+    /// Makes every ``SwipeControl`` below leave on success: the thumb seats at the end in 0.2 s and
+    /// the completion runs as soon as the action succeeds, for a completion that carries the control
+    /// off screen on its own motion.
+    public func swipeLeavesOnSuccess() -> some View {
+        environment(\.swipeLeavesOnSuccess, true)
+    }
 }

@@ -60,14 +60,15 @@ final class SwipeCommit {
 
     /// Starts a send from rest: parks the thumb and runs `action`. With `retries`, a
     /// ``SwipeControlFailure`` returns the thumb to rest under the retry title instead of showing
-    /// the cross.
-    func start(retries: Bool, action: @escaping ThrowingAction, completion: ThrowingAction?) {
+    /// the cross. With `leavesOnSuccess`, a success runs `completion` at once rather than after the
+    /// check's hold, for a caller whose completion carries the control away.
+    func start(retries: Bool, leavesOnSuccess: Bool = false, action: @escaping ThrowingAction, completion: ThrowingAction?) {
         guard phase == .normal else { return }
         // Ends the last failure's wash early: a retry clears it at once.
         run?.cancel()
         isWashed = false
         phase = .loading
-        run = Task { await send(retries: retries, action: action, completion: completion) }
+        run = Task { await send(retries: retries, leavesOnSuccess: leavesOnSuccess, action: action, completion: completion) }
     }
 
     /// Stops the hold and skips the completion, as when the control leaves the screen. A send
@@ -77,8 +78,8 @@ final class SwipeCommit {
         run = nil
     }
 
-    /// The send itself, from progress to reset; ``start(retries:action:completion:)`` runs it.
-    func send(retries: Bool, action: @escaping ThrowingAction, completion: ThrowingAction?) async {
+    /// The send itself, from progress to reset; ``start(retries:leavesOnSuccess:action:completion:)`` runs it.
+    func send(retries: Bool, leavesOnSuccess: Bool = false, action: @escaping ThrowingAction, completion: ThrowingAction?) async {
         phase = .loading
         // Its own task, so cancelling the hold never cancels a payment that is already out.
         let outcome = await Task { try await action() }.result
@@ -92,7 +93,9 @@ final class SwipeCommit {
             lastSendFailed = false
             phase = .success
             do {
-                try await sleep(SwipeMetrics.successHold)
+                if !leavesOnSuccess {
+                    try await sleep(SwipeMetrics.successHold)
+                }
                 try await completion?()
                 try await sleep(SwipeMetrics.successRest)
             } catch {}

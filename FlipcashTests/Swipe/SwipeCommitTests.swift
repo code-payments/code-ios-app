@@ -174,4 +174,28 @@ struct SwipeCommitTests {
         #expect(!commit.offersRetry)
         #expect(commit.failures == 1)
     }
+
+    @Test("A control that leaves on success runs the completion at once, with no check hold")
+    func leavingOnSuccessSkipsHold() async {
+        let recorder = Recorder()
+        let commit = recorder.makeCommit()
+
+        await commit.send(
+            retries: false,
+            leavesOnSuccess: true,
+            action: { recorder.events.append("action") },
+            completion: { recorder.events.append("completion") }
+        )
+
+        #expect(recorder.events == ["action", "completion", "hold 1.0"])
+        #expect(commit.phase == .normal)
+    }
+
+    @Test("The thumb seats on the seat spring only when it leaves on success and is parking")
+    func thumbSpring() {
+        #expect(SwipeMetrics.seat == ChatSpring(duration: 0.2, bounce: 0))
+        #expect(SwipeMetrics.thumbSpring(parked: true, leavesOnSuccess: true) == SwipeMetrics.seat)
+        #expect(SwipeMetrics.thumbSpring(parked: false, leavesOnSuccess: true) == SwipeMetrics.snapBack)
+        #expect(SwipeMetrics.thumbSpring(parked: true, leavesOnSuccess: false) == SwipeMetrics.snapBack)
+    }
 }
