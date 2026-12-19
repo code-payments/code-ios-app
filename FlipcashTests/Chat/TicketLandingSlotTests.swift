@@ -96,7 +96,7 @@ struct TicketLandingSlotTests {
     @Test("The flier's settle runs on the very spring the thread makes room on")
     func flierSharesThreadSpring() async throws {
         let (controller, window, above) = await heldLanding()
-        let card = try #require(controller.releaseLanding(animated: true))
+        let card = try #require(controller.releaseLanding(on: TicketFlightTimeline.settle))
         let target = card.convert(card.bounds, to: nil)
         let timeline = TicketFlightTimeline(
             source: CGRect(x: 32, y: 520, width: 338, height: 196),
@@ -123,7 +123,7 @@ struct TicketLandingSlotTests {
     @Test("A push during the flight waits for the landing, so nothing reflows under the flier")
     func releaseHoldsLaterPushes() async throws {
         let (controller, window, above) = await heldLanding()
-        _ = try #require(controller.releaseLanding(animated: true))
+        _ = try #require(controller.releaseLanding(on: TicketFlightTimeline.settle))
         let landedCount = controller.collectionView.numberOfItems(inSection: 0)
         controller.update(items: above + [request(receipt: nil, reservesReceipt: true), text(99)])
         await settle(controller)
@@ -148,7 +148,7 @@ struct TicketLandingSlotTests {
         await settle(controller)
         controller.holdForLanding()
         controller.update(items: above + [previous(.delivered), request(receipt: nil, reservesReceipt: true)])
-        _ = try #require(controller.releaseLanding(animated: true))
+        _ = try #require(controller.releaseLanding(on: TicketFlightTimeline.settle))
         await settle(controller)
         controller.update(items: above + [previous(nil), request(receipt: .delivered)])
         #expect(cellPositionSprings(controller).isEmpty)
@@ -160,11 +160,16 @@ struct TicketLandingSlotTests {
         withExtendedLifetime(window) {}
     }
 
-    @Test("Under Reduce Motion the thread makes room in place, with no row sliding")
-    func reducedReleaseSlidesNothing() async throws {
+    @Test("Under Reduce Motion the thread makes room on a critically damped spring, so no row jumps or overshoots")
+    func reducedReleaseGlides() async throws {
         let (controller, window, _) = await heldLanding()
-        _ = try #require(controller.releaseLanding(animated: false))
-        #expect(cellPositionSprings(controller).isEmpty)
+        _ = try #require(controller.releaseLanding(on: TicketFlightTimeline.reducedRoom))
+        let springs = cellPositionSprings(controller)
+        #expect(!springs.isEmpty, "the rows jumped into place")
+        for spring in springs {
+            let critical = 2 * (spring.stiffness * spring.mass).squareRoot()
+            #expect(abs(spring.damping - critical) < 1e-6, "damping \(spring.damping) against critical \(critical)")
+        }
         controller.finishLanding(fade: 0, receiptFade: 0)
         withExtendedLifetime(window) {}
     }

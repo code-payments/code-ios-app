@@ -44,6 +44,9 @@ struct TicketFlightTimeline {
     static let receiptFade: TimeInterval = 0.15
     /// How long the card fades in for under Reduce Motion.
     static let reducedFade: TimeInterval = 0.2
+    /// The spring the thread makes room on under Reduce Motion: critically damped, so the rows
+    /// glide into place with nothing overshooting while the card waits to fade in.
+    static let reducedRoom = ChatMotion.reflow
     /// How far, in points, the card may sit from the target and still count as a landing.
     static let tolerance: CGFloat = 0.5
     /// The radius of each perforation notch.

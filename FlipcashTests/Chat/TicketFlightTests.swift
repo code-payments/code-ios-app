@@ -57,7 +57,7 @@ struct TicketFlightTests {
         let before = [text("a")]
         let after = before + [request("r1")]
         let changeset = StagedChangeset(source: before, target: after)
-        #expect(ChatViewController.batchSpring(for: changeset, from: before, landing: true) == ChatMotion.delivered)
+        #expect(ChatViewController.batchSpring(for: changeset, from: before, landing: ChatMotion.delivered) == ChatMotion.delivered)
         #expect(ChatViewController.batchSpring(for: changeset, from: before) == ChatMotion.insertion)
     }
 

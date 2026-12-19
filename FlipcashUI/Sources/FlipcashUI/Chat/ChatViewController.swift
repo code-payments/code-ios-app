@@ -367,6 +367,8 @@ public final class ChatViewController: UICollectionViewController {
     /// The id of the row a ticket is landing on, from the batch that opens it until the flier
     /// arrives. Its cell is hidden meanwhile, and it starts in its slot rather than rising in.
     private var landingRowID: String?
+    /// The spring the batch that opens the landing row rides, set from the release to the reveal.
+    private var landingSpring: ChatSpring?
     /// A bottom inset requested while the menu had the inset frozen, applied once it closes. The bar
     /// can grow from a menu action (choosing Edit opens the editing banner); without holding the
     /// request the transcript keeps the old bar's inset until some later layout pass corrects it.
@@ -636,7 +638,7 @@ public final class ChatViewController: UICollectionViewController {
         // give ChatLayout's insertion a spring: the layout delegate below supplies the *starting*
         // state, this supplies the curve it travels on.
         let spring = handoff == nil
-            ? Self.batchSpring(for: changeset, from: items, landing: landingRowID != nil)
+            ? Self.batchSpring(for: changeset, from: items, landing: landingRowID == nil ? nil : landingSpring)
             : ChatMotion.fromTyping
         spring.animate { [self] in
             collectionView.reload(
@@ -764,8 +766,8 @@ public final class ChatViewController: UICollectionViewController {
     ///   as the conversation lurching rather than settling.
     /// - Parameter landing: the batch opens the row a sent request's ticket is flying to, which
     ///   rides `delivered` with the flier.
-    static func batchSpring(for changeset: StagedChangeset<[ChatItem]>, from old: [ChatItem] = [], landing: Bool = false) -> ChatSpring {
-        if landing { return ChatMotion.delivered }
+    static func batchSpring(for changeset: StagedChangeset<[ChatItem]>, from old: [ChatItem] = [], landing: ChatSpring? = nil) -> ChatSpring {
+        if let landing { return landing }
         if removesOnlyInviteCard(changeset, from: old) { return ChatMotion.inviteCardExit }
         let changesRows = changeset.contains { stage in
             !stage.elementInserted.isEmpty
@@ -2307,15 +2309,15 @@ extension ChatViewController: TicketFlightSlot {
         isHoldingForLanding = true
     }
 
-    func releaseLanding(animated: Bool) -> UIView? {
+    func releaseLanding(on spring: ChatSpring) -> UIView? {
         isHoldingForLanding = false
         guard let held = landingHeld else { return nil }
         landingHeld = nil
         landingRowID = Self.landingRow(in: held, shown: items)
-        update(items: held, animated: animated)
+        landingSpring = landingRowID == nil ? nil : spring
+        update(items: held)
         // Pushes during the flight wait for the swap, so nothing reflows the row the flier is landing on.
         isHoldingForLanding = landingRowID != nil
-        if !animated { collectionView.layoutIfNeeded() }
         guard let id = landingRowID,
               let row = items.firstIndex(where: { $0.id == id }),
               let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatPaymentRequestCell,
@@ -2330,6 +2332,7 @@ extension ChatViewController: TicketFlightSlot {
     func finishLanding(fade: TimeInterval, receiptFade: TimeInterval) {
         guard let id = landingRowID else { return }
         landingRowID = nil
+        landingSpring = nil
         isHoldingForLanding = false
         if let row = items.firstIndex(where: { $0.id == id }),
            let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatColumnCell {

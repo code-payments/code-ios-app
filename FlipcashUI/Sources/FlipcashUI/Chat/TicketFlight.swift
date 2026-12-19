@@ -15,17 +15,18 @@ import FlipcashCore
 protocol TicketFlightSlot: AnyObject {
     /// The window the flier is drawn in, over the tray.
     var landingWindow: UIWindow? { get }
-    /// Holds every push until ``releaseLanding(animated:)`` or ``cancelLandingHold()``.
+    /// Holds every push until ``releaseLanding(on:)`` or ``cancelLandingHold()``.
     func holdForLanding()
-    /// Applies the held pushes, opening the newest request this user sent with its cell hidden: on
-    /// the delivered spring when `animated`, in place otherwise. Returns that cell's card, in its
-    /// final frame, or nil when there is no such row on screen to fly to (the row is then shown as
-    /// it is). Later pushes wait for ``finishLanding(fade:receiptFade:)``.
-    func releaseLanding(animated: Bool) -> UIView?
+    /// Applies the held pushes, opening the newest request this user sent with its cell hidden in
+    /// its slot while the rows make room on `spring`. Returns that cell's card, in its final frame,
+    /// or nil when there is no such row on screen to fly to (the row is then shown as it is). Later
+    /// pushes wait for ``finishLanding(fade:receiptFade:)``.
+    func releaseLanding(on spring: ChatSpring) -> UIView?
     /// Shows the landed row: fading it in over `fade` (Reduce Motion), then its receipt over
     /// `receiptFade`. Applies the pushes held since the release.
     func finishLanding(fade: TimeInterval, receiptFade: TimeInterval)
-    /// Applies the held pushes as ordinary updates.
+    /// Stops holding pushes and applies the held ones. A landing row already opened stays hidden,
+    /// and later pushes ride its spring, until ``finishLanding(fade:receiptFade:)``.
     func cancelLandingHold()
 }
 
@@ -116,12 +117,7 @@ public final class TicketFlight {
             return
         }
         if reduceMotion {
-            await exit()
-            dismiss()
-            // The thread makes room in place and the row fades in at its slot, so nothing slides.
-            if slot.releaseLanding(animated: false) != nil {
-                slot.finishLanding(fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
-            }
+            await landReduced(on: slot, exit: exit, dismiss: dismiss)
             return
         }
         let scale = slot.landingWindow?.screen.scale ?? 2
@@ -149,7 +145,7 @@ public final class TicketFlight {
         try? await Task.sleep(until: handoff)
 
         // Settle: added in the turn that reloads the thread, so the flier and the rows share a commit.
-        guard let card = slot.releaseLanding(animated: true) else {
+        guard let card = slot.releaseLanding(on: TicketFlightTimeline.settle) else {
             await exited
             dismiss()
             await overlay.fadeOut(on: TrayMotion.contentOut)
@@ -179,6 +175,31 @@ public final class TicketFlight {
 
         try? await Task.sleep(until: settleEnd)
         Self.swap(overlay, to: slot)
+    }
+
+    /// Reduce Motion's landing: the normal one without the flier. The tray fades out while the
+    /// thread makes room under it on a spring that doesn't overshoot, the row's card waiting hidden
+    /// in its slot; then the card fades in there and "Delivered" after it. Pushes stay held until
+    /// the card shows, so nothing reflows the thread mid-landing.
+    private func landReduced(
+        on slot: any TicketFlightSlot,
+        exit: @MainActor () async -> Void,
+        dismiss: @MainActor () -> Void
+    ) async {
+        let handoff = ContinuousClock.now + .seconds(TicketFlightTimeline.handoff)
+        async let exited: Void = exit()
+        try? await Task.sleep(until: handoff)
+        let spring = TicketFlightTimeline.reducedRoom
+        let opened = slot.releaseLanding(on: spring) != nil
+        // No flier is landing on the row, so a push mid-landing (the receipt moving onto the new
+        // request) joins the rows making room instead of moving them back once the ticket shows.
+        if opened { slot.cancelLandingHold() }
+        let roomMade = ContinuousClock.now + .seconds(spring.duration)
+        await exited
+        dismiss()
+        guard opened else { return }
+        try? await Task.sleep(until: roomMade)
+        slot.finishLanding(fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
     }
 
     /// Hands a landed ticket over from the flier to its row in one frame, then fades the row's
