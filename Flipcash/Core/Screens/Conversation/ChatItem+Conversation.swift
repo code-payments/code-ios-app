@@ -518,6 +518,13 @@ extension ChatItem {
                 isUnsent = true
                 receipt = .failed("Not Delivered. Tap to retry")
             }
+            // A request this user just sent takes the status line once it settles; its row holds that
+            // room from the start, so the line arriving doesn't move the card its ticket landed on.
+            let reservesReceipt: Bool = switch (content, message.status) {
+            case (.paymentRequest, .sending): isFromSelf
+            case (.paymentRequest, .sent): isFromSelf && receipt == nil && message.stableID == suppressReceiptFor
+            default: false
+            }
 
             // Resolved here rather than in the view so all three states — found, never fetched,
             // deleted — are decided by one pure function and testable without a database.
@@ -564,6 +571,7 @@ extension ChatItem {
                     joinsBubbleBelow: isLast ? joinsBubbleBelow : true,
                     isEmojiOnly: part == nil && isEmojiOnlyBody(message),
                     receipt: isLast ? receipt : nil,
+                    reservesReceipt: isLast && reservesReceipt,
                     linkPreview: row.preview,
                     isEdited: isLast && message.lastEditedTs != nil && !message.isDeleted,
                     actions: orderedActions(actionSet),

@@ -107,6 +107,9 @@ public struct ChatMessage: Hashable, Sendable, Codable, Identifiable {
     /// message — not a separate transcript row — so a send stays a clean insert instead of tearing
     /// the line down and rebuilding it.
     public let receipt: ChatReceipt?
+    /// Whether the row holds room for a status line it doesn't show yet, so the line arriving later
+    /// doesn't resize the row under a ticket that just landed on it.
+    public let reservesReceipt: Bool
     /// Whether this row failed to send: turns the status line red and makes the row tappable to retry.
     /// Other states (sending, delivered, received) render the same.
     public var isFailed: Bool { receipt?.isFailed ?? false }
@@ -230,6 +233,7 @@ public struct ChatMessage: Hashable, Sendable, Codable, Identifiable {
         joinsBubbleBelow: Bool = false,
         isEmojiOnly: Bool = false,
         receipt: ChatReceipt? = nil,
+        reservesReceipt: Bool = false,
         linkPreview: LinkPreview? = nil,
         isEdited: Bool = false,
         actions: [MessageCapability] = [],
@@ -254,6 +258,7 @@ public struct ChatMessage: Hashable, Sendable, Codable, Identifiable {
         self.joinsBubbleBelow = joinsBubbleBelow
         self.isEmojiOnly = isEmojiOnly
         self.receipt = receipt
+        self.reservesReceipt = reservesReceipt
         self.linkPreview = linkPreview
         self.isEdited = isEdited
         self.actions = actions

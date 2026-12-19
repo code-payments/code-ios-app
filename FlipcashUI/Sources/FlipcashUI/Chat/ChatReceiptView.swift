@@ -106,6 +106,20 @@ final class ChatReceiptView: UIView {
         isHidden = true
     }
 
+    /// Holds the row open at a status line's height, drawing nothing, while it carries no line; or,
+    /// with `reserves` false, lets an empty view collapse again.
+    func reserveLine(_ reserves: Bool) {
+        guard currentReceipt == nil else { return }
+        guard reserves else {
+            if !isHidden { clearFaces() }
+            return
+        }
+        // The front face measures the line it would show, so the later reveal keeps this height.
+        UIView.performWithoutAnimation { front.setReceipt(.delivered) }
+        front.alpha = 0
+        isHidden = false
+    }
+
     /// Shows `receipt`, animating the change when `animated` is set.
     ///
     /// Three transitions, deliberately different: appearing from nothing is the slow, gentle

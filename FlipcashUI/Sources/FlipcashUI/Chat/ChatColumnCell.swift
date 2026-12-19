@@ -359,6 +359,7 @@ public class ChatColumnCell: UICollectionViewCell {
         retryID = message.isFailed ? message.messageID : nil
         retryTap?.isEnabled = message.isFailed
         receipt.setReceipt(message.receipt, animated: isInPlaceUpdate && window != nil)
+        receipt.reserveLine(message.reservesReceipt)
         // Outside the batch update's animation, though the row's resize still rides it. A stack view
         // hiding an arranged subview inside an animation first lays itself out without animation at a
         // halfway height (the row at zero, its spacing kept), then animates on from there. The
