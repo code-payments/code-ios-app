@@ -83,13 +83,27 @@ struct TicketFlightTimelineTests {
         #expect(abs(draftLine - notchLine) < 0.001 && abs(landedLine - notchLine) < 0.001)
     }
 
-    @Test("The content cross-fades as the ticket settles and drops its lift")
+    private func fade(_ layer: TicketFlightLayer, in set: [TicketFlightLayer: [CAAnimation]]) throws -> CAKeyframeAnimation {
+        let found = set[layer]?.compactMap { $0 as? CAKeyframeAnimation }.first { $0.keyPath == "opacity" }
+        return try #require(found, "no opacity fade on \(layer)")
+    }
+
+    @Test("The draft fades out before the thread's ticket fades in, so the two titles never draw together")
     func contentCrossFades() throws {
         let set = timeline.settleAnimations(fill: fromFill, to: toFill)
-        let out = try animation(.draft, "opacity", in: set)
-        let into = try animation(.landed, "opacity", in: set)
-        #expect(out.fromValue as? Float == 1 && out.toValue as? Float == 0)
-        #expect(into.fromValue as? Float == 0 && into.toValue as? Float == 1)
+        let out = try fade(.draft, in: set)
+        let into = try fade(.landed, in: set)
+        let outValues = try #require(out.values as? [Float])
+        let intoValues = try #require(into.values as? [Float])
+        #expect(outValues.first == 1 && outValues.last == 0)
+        #expect(intoValues.first == 0 && intoValues.last == 1)
+        #expect(out.keyTimes == into.keyTimes)
+        // Between any two key times at most one of the two snapshots is drawn.
+        for i in 0..<(outValues.count - 1) {
+            let draftDrawn = max(outValues[i], outValues[i + 1]) > 0
+            let landedDrawn = max(intoValues[i], intoValues[i + 1]) > 0
+            #expect(!(draftDrawn && landedDrawn), "both drawn in segment \(i)")
+        }
         #expect(out.duration == TicketFlightTimeline.contentFade && into.duration == TicketFlightTimeline.contentFade)
         let shadow = try animation(.flier, "shadowOpacity", in: set)
         #expect(shadow.fromValue as? Float == 0.14 && shadow.toValue as? Float == 0)

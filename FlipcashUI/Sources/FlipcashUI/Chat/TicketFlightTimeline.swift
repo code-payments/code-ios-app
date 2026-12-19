@@ -38,7 +38,9 @@ struct TicketFlightTimeline {
     static let liftScale: CGFloat = 1.02
     /// The shadow the lifted ticket casts.
     static let liftShadowOpacity: Float = 0.14
-    /// How long the draft ticket takes to cross-fade into the thread's ticket.
+    /// How long the draft ticket takes to hand over to the thread's ticket: the draft fades out over
+    /// the first half and the thread's fades in over the second, so the two never draw together.
+    /// Their lines sit at different heights, and drawn together each title reads doubled.
     static let contentFade: TimeInterval = 0.2
     /// How long "Delivered" takes to fade in once the row has taken over.
     static let receiptFade: TimeInterval = 0.15
@@ -122,11 +124,11 @@ struct TicketFlightTimeline {
             ],
             .draft: [
                 spring.layerAnimation(keyPath: "position", from: Self.offset(0), to: Self.offset(perforationShift)),
-                Self.fade(from: 1, to: 0),
+                Self.fade([1, 0, 0]),
             ],
             .landed: [
                 spring.layerAnimation(keyPath: "position", from: Self.offset(-perforationShift), to: Self.offset(0)),
-                Self.fade(from: 0, to: 1),
+                Self.fade([0, 0, 1]),
             ],
         ]
     }
@@ -161,12 +163,14 @@ struct TicketFlightTimeline {
         NSValue(cgPoint: CGPoint(x: 0, y: y))
     }
 
-    private static func fade(from: Float, to: Float) -> CABasicAnimation {
-        let animation = CABasicAnimation(keyPath: "opacity")
-        animation.fromValue = from
-        animation.toValue = to
+    /// An opacity fade through `values` at the start, middle and end of ``contentFade``.
+    private static func fade(_ values: [Float]) -> CAKeyframeAnimation {
+        let animation = CAKeyframeAnimation(keyPath: "opacity")
+        animation.values = values
+        animation.keyTimes = [0, 0.5, 1]
         animation.duration = contentFade
-        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.timingFunctions = [ease, ease]
         return animation
     }
 }
