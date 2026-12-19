@@ -6,6 +6,8 @@
 //
 
 import Foundation
+import SwiftUI
+import UIKit
 import Testing
 import DifferenceKit
 import FlipcashCore
@@ -66,6 +68,16 @@ struct TicketFlightTests {
         #expect(abs(flat.red - 0.8) < 0.0001)
         #expect(abs(flat.blue - 0.8) < 0.0001)
         #expect(flat.alpha == 1)
+    }
+
+    @Test("A ticket in the transcript takes the received bubble's fill, in light and dark")
+    func transcriptFillIsReceivedBubble() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let ticket = TicketFlight.RGBA(UIColor(PaymentRequestTicketView.transcriptFill).resolvedColor(with: traits))
+            let bubble = TicketFlight.RGBA(ChatStyle.receivedFill.resolvedColor(with: traits))
+            #expect(abs(ticket.red - bubble.red) < 0.002 && abs(ticket.green - bubble.green) < 0.002 && abs(ticket.blue - bubble.blue) < 0.002, "\(style.rawValue)")
+        }
     }
 
     @Test("An opaque fill hides its ground")

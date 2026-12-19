@@ -149,8 +149,8 @@ public struct PaymentRequestTicketView: View {
     let avatars: [UserID: Data]
     let onPay: (() -> Void)?
 
-    /// The money card's fill in the transcript.
-    public static let transcriptFill = Color(uiColor: ChatStyle.cardFill)
+    /// A ticket's fill in the transcript: the received bubble's, which the landing flight ends on.
+    public static let transcriptFill = Color(uiColor: ChatStyle.receivedFill)
 
     /// The notch's radius, and the inset of everything from the ticket's edges.
     static let notchRadius: CGFloat = 10
