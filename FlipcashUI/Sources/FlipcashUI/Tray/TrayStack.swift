@@ -108,13 +108,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                 )
             }
 
-            // A page taller than the screen allows, as at accessibility sizes, scrolls between the
-            // header and the actions.
-            ViewThatFits(in: .vertical) {
-                pageRegion
-                ScrollView { pageRegion }
-                    .scrollBounceBehavior(.basedOnSize)
-            }
+            TrayFittingPage { pageRegion }
             .padding(.top, showsHeader ? TrayMetrics.iconToTitle : 0)
             // VoiceOver reads the title first, then the actions, then the X.
             .accessibilitySortPriority(3)
