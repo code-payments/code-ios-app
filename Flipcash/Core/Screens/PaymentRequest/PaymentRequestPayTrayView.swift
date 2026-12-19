@@ -7,6 +7,7 @@
 
 import SwiftUI
 import PassKit
+import Kingfisher
 import FlipcashUI
 import FlipcashCore
 
@@ -47,6 +48,8 @@ struct PaymentRequestPayTrayView: View {
     @State private var verificationViewModel: OnrampVerification?
     /// The request's Deposit USDC screen, opened from Add Money over the tray.
     @State private var deposit: PaymentRequestTrayDeposit?
+    /// The menu's coins by currency id: a native menu draws only images already in hand.
+    @State private var menuCoins: [String: UIImage] = [:]
 
     private var isPaid: Bool { model.paidBySwipe || payment.hasPaidFromTopUp }
 
@@ -181,21 +184,24 @@ struct PaymentRequestPayTrayView: View {
         let content = content
         return TrayPage(title: content.title) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(content.amount)
-                            .font(.appDisplayMedium)
-                            .foregroundStyle(Color.textMain)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.4)
-                            .accessibilityLabel(spokenAmount ?? content.amount)
-                        if let note = content.note {
-                            noteView(note)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(content.amount)
+                        .font(.appDisplayMedium)
+                        .foregroundStyle(Color.textMain)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.4)
+                        .accessibilityLabel(spokenAmount ?? content.amount)
+                    // The note leading and the pill trailing, on one row (node 16224:72062).
+                    if content.note != nil || content.pill != nil {
+                        HStack(alignment: .center, spacing: 12) {
+                            if let note = content.note {
+                                noteView(note)
+                            }
+                            Spacer(minLength: 0)
+                            if let pill = content.pill {
+                                currencyMenu(pill: pill, rows: content.currencies)
+                            }
                         }
-                    }
-                    Spacer(minLength: 0)
-                    if let pill = content.pill {
-                        currencyMenu(pill: pill, rows: content.currencies)
                     }
                 }
                 if let line = content.funding {
@@ -239,43 +245,55 @@ struct PaymentRequestPayTrayView: View {
         case .short, .overLimit: .textError
         }
         return Text(text)
-            .font(.appTextMedium)
+            .font(AppFont.default(size: 17, weight: .medium))
             .foregroundStyle(color)
             .accessibilityLabel(spoken ?? text)
     }
 
-    /// The pill and the menu it opens, headed "Pay Sam In": one row per currency, the balance and
-    /// what paying in it costs. A pick reruns the plan and buys nothing.
+    /// The pill and the menu it opens, headed "Pay Sam In" (node 16224:72366): one row per currency,
+    /// its balance and what paying in it costs under its name, its coin trailing, and a check on the
+    /// paying one. A pick reruns the plan and buys nothing.
     private func currencyMenu(pill: String, rows: [PaymentRequestPayCurrencyRow]) -> some View {
-        Menu {
+        let payingID = rows.first(where: \.isSelected)?.id
+        return Menu {
             Section(String(localized: "Pay \(payeeName) In")) {
                 ForEach(rows) { row in
-                    Button {
-                        payment.pickCurrency(row.id)
-                    } label: {
-                        if row.isSelected {
-                            Label {
-                                Text(row.name)
-                                Text(row.detail)
-                            } icon: {
-                                Image(systemName: "checkmark")
-                            }
-                        } else {
-                            Text(row.name)
-                            Text(row.detail)
+                    // A toggle, not a button: its check sits beside the title and subtitle, where a
+                    // Label's icon takes the subtitle's place.
+                    Toggle(isOn: Binding(
+                        get: { row.isSelected },
+                        set: { _ in payment.pickCurrency(row.id) }
+                    )) {
+                        Text(row.name)
+                        Text(row.detail)
+                        if let coin = menuCoins[row.id] {
+                            Image(uiImage: coin)
                         }
                     }
                 }
             }
         } label: {
-            Text(pill)
-                .font(.appTextSmall)
-                .foregroundStyle(Color.textMain)
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(Capsule().fill(Color.textMain.opacity(0.1)))
+            HStack(spacing: 5) {
+                if let payingID {
+                    TokenIcon(url: payment.currencyImageURL(payingID), monogramID: payingID, size: 18)
+                        .accessibilityHidden(true)
+                }
+                Text(pill)
+                    .font(AppFont.default(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.textMain)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 12, height: 12)
+                    .foregroundStyle(Color.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(EdgeInsets(top: 4, leading: payingID == nil ? 9 : 5, bottom: 4, trailing: 9))
+            .background(Capsule().fill(Color(uiColor: .secondarySystemFill)))
         }
         .menuOrder(.fixed)
+        .task(id: rows.map(\.id)) {
+            menuCoins = await PaymentRequestMenuCoins.load(rows.map { ($0.id, payment.currencyImageURL($0.id)) })
+        }
     }
 
     private var addMoneyPage: some View {
@@ -454,5 +472,33 @@ struct PaymentRequestPayRing: View {
         .animation(.spring(duration: 0.35, bounce: 0.4), value: isPaid)
         .onAppear { isSpinning = true }
         .accessibilityHidden(true)
+    }
+}
+
+/// The Pay tray menu's coins, made ahead as 24 pt circles: a native menu shows an image only once
+/// it is loaded, and draws it at its own size.
+enum PaymentRequestMenuCoins {
+
+    static let size: CGFloat = 24
+
+    /// A coin for each currency id with an image URL that loads; the others get none.
+    @MainActor
+    static func load(_ currencies: [(id: String, url: URL?)]) async -> [String: UIImage] {
+        var coins: [String: UIImage] = [:]
+        for currency in currencies {
+            guard let url = currency.url,
+                  let image = try? await KingfisherManager.shared.retrieveImage(with: url).image else { continue }
+            coins[currency.id] = circle(image)
+        }
+        return coins
+    }
+
+    private static func circle(_ image: UIImage) -> UIImage {
+        let rect = CGRect(x: 0, y: 0, width: size, height: size)
+        return UIGraphicsImageRenderer(size: rect.size).image { _ in
+            UIBezierPath(ovalIn: rect).addClip()
+            image.draw(in: rect)
+        }
+        .withRenderingMode(.alwaysOriginal)
     }
 }
