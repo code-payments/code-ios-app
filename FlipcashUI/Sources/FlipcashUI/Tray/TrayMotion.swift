@@ -21,6 +21,10 @@ nonisolated enum TrayMotion {
     /// is overdamped; this keeps its duration, as SwiftUI's `Spring` reports it, with bounce 0.
     static let sheetHandOff = ChatSpring(duration: 0.344, bounce: 0)
 
+    /// The sheet and its dim leaving for good ahead of what the tray sent, such as a request's ticket
+    /// lifting into the chat: quicker than a hand-off, so the ticket reads as left behind.
+    static let exit = ChatSpring(duration: 0.26, bounce: 0)
+
     /// The incoming page fading and unblurring into place.
     static let contentIn = ChatSpring(duration: 0.27, bounce: 0)
 

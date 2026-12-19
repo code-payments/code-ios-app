@@ -28,4 +28,12 @@ struct TrayMotionTests {
         // The swap tears down the outgoing swipe, cancelling a completion that would close the new tray.
         #expect(TrayMotion.sheetHandOff.duration < SwipeMetrics.successHold)
     }
+
+    @Test("The tray's exit clears without overshoot, and quicker than the ticket's settle")
+    func exitClearsBeforeTicketSettles() {
+        // `TraySheetDriver.clearing` sizes the slide for a spring that never overshoots back into view.
+        #expect(TrayMotion.exit.dampingRatio == 1)
+        #expect(TrayMotion.exit.duration == 0.26)
+        #expect(TrayMotion.exit.duration < ChatMotion.delivered.duration)
+    }
 }

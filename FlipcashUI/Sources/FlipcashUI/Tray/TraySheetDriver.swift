@@ -229,6 +229,33 @@ final class TraySheetDriver {
         }
     }
 
+    /// Carries the sheet off for good on `TrayMotion.exit`: slides it down while its dim fades, or
+    /// with `reduceMotion` fades both where they are. Returns once both are out of sight, with the
+    /// sheet still presented, for the caller to dismiss without an animation of its own. The dim's
+    /// own alpha goes to zero too, so a dismissal that animates anyway fades it from nothing.
+    func exit(reduceMotion: Bool) async {
+        guard let sheet, let container = sheet.containerView, let card = sheet.presentedView,
+              card.window != nil else { return }
+        pendingResize?.cancel()
+        pendingResize = nil
+        let dims = Self.dims(of: sheet, card: card, container: container)
+        let spring = TrayMotion.exit
+        let distance = Self.clearing(container.bounds.height - card.frame.minY, with: spring)
+        await run {
+            if reduceMotion {
+                let fade = Self.fade(spring, from: card.layer.opacity, to: 0, holds: true)
+                card.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.fadeKey)
+            } else {
+                card.layer.add(Self.endingAtDuration(Self.slide(spring, from: 0, to: distance, holds: true), spring), forKey: Self.slideKey)
+            }
+            for dim in dims {
+                let fade = Self.fade(spring, from: dim.layer.opacity, to: 0, holds: true)
+                dim.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.dimKey)
+                dim.alpha = 0
+            }
+        }
+    }
+
     /// Reduce Motion's cycle: the card and its dim fade out in place, `swap` runs while they are
     /// clear, and both fade back in.
     private func fadeCycle(card: UIView, dims: [UIView], container: UIView, spring: ChatSpring, swap: () -> Void) async {

@@ -98,6 +98,8 @@ struct PaymentRequestCreateTray: View {
 private struct PaymentRequestCreateTrayContent: View {
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.trayExit) private var trayExit
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var viewModel: PaymentRequestCreateViewModel
     @State private var flow = TrayFlow(root: PaymentRequestCreateStep.amount)
@@ -125,6 +127,7 @@ private struct PaymentRequestCreateTrayContent: View {
             page(for: step)
         }
         .interactiveDismissDisabled(viewModel.isSending)
+        .swipeLeavesOnSuccess()
         .onChange(of: flow.current) {
             if flow.current != .review { error = nil }
         }
@@ -144,10 +147,23 @@ private struct PaymentRequestCreateTrayContent: View {
                     swipe: "Swipe to Request",
                     isEnabled: viewModel.canContinue && viewModel.canContinueFromTitle,
                     action: send,
-                    completion: { flow.finish { dismiss() } }
+                    completion: finish
                 ),
             ]
         }
+    }
+
+    /// Carries the tray off on its own spring, then dismisses with no animation of its own, so the
+    /// sheet's stock slide doesn't play over a tray that has already left.
+    private func finish() async {
+        guard flow.upcoming.isEmpty else {
+            flow.finish { dismiss() }
+            return
+        }
+        await trayExit(reduceMotion: reduceMotion)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { dismiss() }
     }
 
     private func advance(from step: PaymentRequestCreateStep) {
