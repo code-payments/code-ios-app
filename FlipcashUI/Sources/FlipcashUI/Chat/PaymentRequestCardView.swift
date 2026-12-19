@@ -134,8 +134,8 @@ public struct PaymentRequestProgressBar: View {
 // MARK: - Ticket -
 
 /// The ticket card for a collection in a private group or a tip DM: one fill with two real notches
-/// cut out at a perforation. Above it the "Request" label, the amount (or "Closed" in green), the
-/// title and the From line; below it who has paid, then Pay, the viewer's payment or the requester's
+/// cut out at a perforation. Above it the "Request" label with the amount (or "Closed" in green) on
+/// one row, the title and the From line; below it who has paid, then Pay, the viewer's payment or the requester's
 /// total. VoiceOver reads it as one element, with Pay as its action.
 ///
 /// The ticket draws its own fill, so a host lays it on no background of its own: the chat cell
@@ -155,6 +155,8 @@ public struct PaymentRequestTicketView: View {
     /// The notch's radius, and the inset of everything from the ticket's edges.
     static let notchRadius: CGFloat = 10
     static let padding: CGFloat = 16
+    /// The perforation's row, with the dashed line and the notches' centres at its middle.
+    static let perforationHeight: CGFloat = 18
     /// The most paid faces drawn before the count carries the rest.
     public static let maxFaces = 5
 
@@ -184,13 +186,14 @@ public struct PaymentRequestTicketView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             head
-                .padding(Self.padding)
-                // The notches' centres sit on the perforation's line, just under the head.
-                .onGeometryChange(for: CGFloat.self) { $0.size.height + 0.5 } action: { perforationY = $0 }
+                .padding(EdgeInsets(top: 14, leading: Self.padding, bottom: Self.padding, trailing: Self.padding))
+                // The notches' centres sit on the perforation's line, in the middle of its row.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height + Self.perforationHeight / 2 } action: { perforationY = $0 }
             Perforation()
                 .padding(.horizontal, Self.notchRadius + 6)
+                .frame(height: Self.perforationHeight)
             foot
-                .padding(Self.padding)
+                .padding(EdgeInsets(top: 4, leading: Self.padding, bottom: Self.padding, trailing: Self.padding))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -205,38 +208,38 @@ public struct PaymentRequestTicketView: View {
         .modifier(PayAction(ticket: ticket, onPay: onPay))
     }
 
+    /// The top row, the title (left out when untitled or in a DM) and, on a sent ticket, the From
+    /// line (node 15890:15090).
     private var head: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(PaymentRequestTicket.label)
-                .font(.appTextSmall)
-                .foregroundStyle(Color.textSecondary)
-            Text(ticket.headline.text)
-                .font(.appDisplaySmall)
-                .foregroundStyle(ticket.headline == .closed ? Color.success : Color.textMain)
-                .contentTransition(.numericText())
+        VStack(alignment: .leading, spacing: 6) {
+            PaymentRequestTicketTopRow(headline: ticket.headline)
             if let title = ticket.title ?? placeholderTitle {
                 Text(title)
-                    .font(AppFont.default(size: 17, weight: .semibold))
+                    .font(PaymentRequestTicketTopRow.titleFont)
                     .foregroundStyle(Color.textMain)
                     .lineLimit(2)
                     .redacted(reason: ticket.title == nil ? .placeholder : [])
             }
-            Text(ticket.from)
-                .font(.appTextCaption)
-                .foregroundStyle(Color.textSecondary)
-                .padding(.top, 2)
+            if !ticket.from.isEmpty {
+                Text(ticket.from)
+                    .font(AppFont.default(size: 13))
+                    .foregroundStyle(Color.textSecondary)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// The paid faces with the count trailing, or the count alone when nobody has paid, then the
+    /// action.
     private var foot: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
                     PaidFaces(faces: Self.faces(of: Array(paidPayers.prefix(Self.maxFaces)), named: paidFaces), avatars: avatars)
+                    Spacer(minLength: 0)
                 }
                 Text(ticket.status.text)
-                    .font(.appTextSmall)
+                    .font(.appTextCaption)
                     .foregroundStyle(Color.textSecondary)
                     .contentTransition(.numericText())
             }
@@ -260,21 +263,23 @@ public struct PaymentRequestTicketView: View {
                 .allowsHitTesting(onPay != nil)
                 .accessibilityIdentifier("payment-request-ticket-pay")
         case .paid(let amount, let paidOn):
-            let isOpen = ticket.headline != .closed
             HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(isOpen ? Color.success : Color.textSecondary)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 16, height: 16)
+                    .foregroundStyle(Color.success)
                 Text((["You paid \(amount)", paidOn].compactMap { $0 }).joined(separator: " · "))
-                    .foregroundStyle(isOpen ? Color.textMain : Color.textSecondary)
-            }
-            .font(.appTextMedium)
-        case .collected(let total):
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Collected")
-                    .font(.appTextSmall)
+                    .font(AppFont.default(size: 14))
                     .foregroundStyle(Color.textSecondary)
+            }
+        case .collected(let total):
+            HStack(spacing: 6) {
+                Text("Collected")
+                    .font(AppFont.default(size: 14))
+                    .foregroundStyle(Color.textSecondary)
+                Spacer(minLength: 0)
                 Text(total)
-                    .font(.appTextLarge)
+                    .font(AppFont.default(size: 14, weight: .semibold))
                     .foregroundStyle(Color.textMain)
                     .contentTransition(.numericText())
             }
@@ -325,14 +330,14 @@ private struct PayAction: ViewModifier {
     }
 }
 
-/// The paid members' faces, overlapping, each with a small success check.
+/// The paid members' faces, side by side, each with a small success check.
 private struct PaidFaces: View {
     let faces: [ChatAuthor]
     let avatars: [UserID: Data]
-    static let size: CGFloat = 24
+    static let size: CGFloat = 26
 
     var body: some View {
-        HStack(spacing: -6) {
+        HStack(spacing: 6) {
             ForEach(faces, id: \.id) { face in
                 ContactAvatarView(
                     id: face.id.uuidString,
