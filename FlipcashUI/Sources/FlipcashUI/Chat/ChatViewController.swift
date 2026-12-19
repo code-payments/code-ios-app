@@ -180,13 +180,19 @@ public final class ChatViewController: UICollectionViewController {
     /// own width, narrowed only when the row between the column insets can't hold it. Above the
     /// default text size the card widens with the text, held clear of the avatar gutter so every
     /// card in a transcript keeps one width.
-    static func cashCardWidth(available: CGFloat, traits: UITraitCollection) -> CGFloat {
+    static func cashCardWidth(available: CGFloat, traits: UITraitCollection, designed: CGFloat = ChatStyle.cardWidth) -> CGFloat {
         let room = available - ChatColumnCell.rowInset * 2
         guard traits.preferredContentSizeCategory > .large else {
-            return min(ChatStyle.cardWidth, room)
+            return min(designed, room)
         }
-        let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: ChatStyle.cardWidth, compatibleWith: traits)
+        let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: designed, compatibleWith: traits)
         return min(scaled, room - ChatColumnCell.authorGutterWidth)
+    }
+
+    /// The width of a request's card in a row `available` points wide at `traits`' text size: a
+    /// ticket is drawn at the message's width, and a split request keeps the cash card's.
+    static func requestCardWidth(for request: ChatPaymentRequestContent, available: CGFloat, traits: UITraitCollection) -> CGFloat {
+        cashCardWidth(available: available, traits: traits, designed: request.card?.ticket == nil ? ChatStyle.cardWidth : ChatStyle.ticketWidth)
     }
 
     /// The width a link message's card is held to, or nil when it takes the bubble's width. A message
@@ -967,7 +973,8 @@ public final class ChatViewController: UICollectionViewController {
             cell.onReactionAdd = { [weak self] in self?.onReactionAdd?(message.messageID) }
             cell.onReactionBoost = { [weak self] in self?.onReactionBoost?(message.messageID) }
         case let cell as ChatPaymentRequestCell:
-            cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData, avatars: authorAvatars)
+            guard case .paymentRequest(let request) = message.content else { break }
+            cell.configure(with: message, maxWidth: Self.requestCardWidth(for: request, available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData, avatars: authorAvatars)
             // Pay opens the Pay tray; a host that doesn't handle it opens the request's details.
             cell.onPay = { [weak self] id in (self?.onPaymentRequestPay ?? self?.onPaymentRequestTap)?(id) }
             cell.onRetry = { [weak self] id in self?.onRetry?(id) }

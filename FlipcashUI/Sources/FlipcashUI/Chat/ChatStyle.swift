@@ -220,6 +220,8 @@ enum ChatStyle {
     static let cardRadius: CGFloat = 22
     /// The money card's width.
     static let cardWidth: CGFloat = 240
+    /// A request ticket's width in the transcript: the message's width, not the cash card's.
+    static let ticketWidth: CGFloat = 264
     /// The money card's inset from its leading and trailing edges.
     static let cardPaddingX: CGFloat = 16
     /// Above the caption.
