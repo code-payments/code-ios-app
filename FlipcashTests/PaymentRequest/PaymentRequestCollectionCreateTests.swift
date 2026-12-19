@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+import SharedCore
 import FlipcashCore
 @testable import Flipcash
 
@@ -65,10 +66,14 @@ struct PaymentRequestCollectionCreateTests {
         let container = try SessionContainer.makeTest(holdings: [])
         container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1.0, currency: .usd)])
 
+        // A group's create carries a title sealed with the chat key, so it needs a title and the seal.
+        let seal = ChatSeal(cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: chat, selfUserID: UUID())
+
         var shouldFail = false
         let store = PaymentRequests(
             getChatPage: { _, _, _ in [] },
             getRequest: { _ in throw ErrorGetPaymentRequest.unknown },
+            openingSeal: { _ in seal },
             createCollection: { _, _, chatID, collection in
                 if shouldFail { throw ErrorCreatePaymentRequest.denied }
                 return GroupPaymentRequest(
@@ -102,6 +107,7 @@ struct PaymentRequestCollectionCreateTests {
 
         // Success fires with Request ID, Chat ID, Chat Private Group, Payer Count 0, and omits amount.
         model.enteredAmount = "12"
+        model.enteredTitle = "Dinner"
         let success = await Analytics.recordingSendsAsync {
             #expect(await model.sendCollection() == .sent)
         }
