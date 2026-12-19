@@ -149,7 +149,8 @@ nonisolated struct CollectionPaymentSheetContent: Equatable, Sendable {
         let added = CollectionFundingDisplay.amountText(micros: plan.topUpMicros, currency: currency)
         let used = plan.legs.reduce(Int64(0)) { $0 + ($1.dollarsSplit?.fromTopUpMicros ?? 0) }
         let left = plan.topUpMicros - used
-        guard left > 0 else {
+        // A leftover under half a cent would read "$0.00", so it counts as used.
+        guard left > 0, !CollectionFundingDisplay.roundsToZero(micros: left, currency: currency) else {
             return String(localized: "\(rail) adds \(added), the least it can add.", comment: "Payment Details footer: the pay rail adds its minimum, all of which the payment uses")
         }
         let other = CollectionFundingDisplay.amountText(micros: left, currency: currency)

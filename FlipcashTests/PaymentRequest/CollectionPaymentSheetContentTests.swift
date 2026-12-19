@@ -245,6 +245,16 @@ struct CollectionPaymentSheetContentTests {
         #expect(sevenThree.detailsFooter == "Apple Pay adds $5.00, the least it can add.")
     }
 
+    @Test("R14: a leftover that rounds to $0.00 drops the \"other\" sentence")
+    func detailsFooterDropsLeftoverThatRoundsToZero() throws {
+        // $1.004 held toward $6.00: $4.996 short, the $5.00 minimum adds 4,000 micros too many.
+        let content = try Self.content(amountMicros: 6_000_000, balances: [(Self.dollars, "Dollars", 1_004_000, 0)])
+
+        #expect(content.topUp?.micros == 5_000_000)
+        #expect(content.detailsFooter == "Apple Pay adds $5.00, the least it can add.")
+        #expect(content.topUp?.footnote == "Apple Pay adds $5.00, the least it can add.")
+    }
+
     @Test("R14: no footer when the balances cover the payment or the top-up is above the minimum")
     func detailsFooterOtherwiseAbsent() throws {
         let covered = try Self.content(balances: Self.dollarsAndJeffy)

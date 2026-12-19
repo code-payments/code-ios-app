@@ -185,6 +185,12 @@ public struct CollectionFundingDisplay: Equatable, Sendable {
         moneyText(minorUnits: roundedMinorUnits(micros, minorDigits: currency.maximumFractionDigits), currency: currency)
     }
 
+    /// Whether ``amountText(micros:currency:)`` would read `micros` as zero: a positive sliver
+    /// under half a minor unit still draws "$0.00".
+    public static func roundsToZero(micros: Int64, currency: CurrencyCode) -> Bool {
+        roundedMinorUnits(micros, minorDigits: currency.maximumFractionDigits) == 0
+    }
+
     /// An exact count of minor units, formatted. Handing the formatter whole minor units leaves it
     /// nothing to round.
     private static func moneyText(minorUnits: Int64, currency: CurrencyCode) -> String {
