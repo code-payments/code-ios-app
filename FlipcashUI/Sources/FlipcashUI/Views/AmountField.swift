@@ -74,10 +74,16 @@ public struct AmountField: View {
             .animation(.springFastestDamped, value: content)
             
             HStack(spacing: 0) {
-                ForEach(chars(content: content), id: \.id) { char in
+                // `@Sendable` keeps the row builder off the main actor: inside a tray on iOS 26,
+                // SwiftUI's async renderer builds these rows on its own thread, and a main-actor
+                // closure traps there on its isolation check.
+                let rising = hasValue
+                let offset = insertionOffset
+                let fade = Animation.easeOutFastest
+                ForEach(chars(content: content), id: \.id) { @Sendable char in
                     Text(char.value)
                         .opacity(char.isGhost ? 0.2 : 1.0)
-                        .transition(transition(for: char))
+                        .transition(Self.transition(for: char, rising: rising, offset: offset, fade: fade))
                 }
             }
             .animation(.springFastestDamped, value: content)
@@ -88,16 +94,16 @@ public struct AmountField: View {
         }
     }
     
-    private func transition(for char: Char) -> AnyTransition {
+    nonisolated private static func transition(for char: Char, rising: Bool, offset: CGFloat, fade: Animation) -> AnyTransition {
         if char.isNumeric {
             return AnyTransition
                 .opacity
-                .combined(with: .offset(x: 0, y: hasValue ? -insertionOffset : insertionOffset))
-                .animation(.easeOutFastest)
+                .combined(with: .offset(x: 0, y: rising ? -offset : offset))
+                .animation(fade)
         } else {
             return AnyTransition
                 .opacity
-                .animation(.easeOutFastest)
+                .animation(fade)
         }
     }
     
@@ -250,7 +256,7 @@ extension AmountField {
 // MARK: - Char -
 
 private extension AmountField {
-    struct Char {
+    nonisolated struct Char: Sendable {
         
         var id: String {
             "\(value)\(isGhost ? "g" : "") - \(direction.rawValue)\(occurance)"
@@ -298,7 +304,7 @@ private extension AmountField {
 }
 
 private extension AmountField.Char {
-    enum IndexingDirection: String {
+    nonisolated enum IndexingDirection: String, Sendable {
         case forward  = "f"
         case backward = "b"
     }
