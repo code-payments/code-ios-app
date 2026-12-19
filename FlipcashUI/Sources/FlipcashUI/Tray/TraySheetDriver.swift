@@ -245,9 +245,6 @@ final class TraySheetDriver {
             if reduceMotion {
                 let fade = Self.fade(spring, from: card.layer.opacity, to: 0, holds: true)
                 card.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.fadeKey)
-                // The dismissal that follows drops held animations, so the card stays clear on
-                // its own rather than flashing back in place.
-                card.alpha = 0
             } else {
                 card.layer.add(Self.endingAtDuration(Self.slide(spring, from: 0, to: distance, holds: true), spring), forKey: Self.slideKey)
             }
@@ -257,6 +254,10 @@ final class TraySheetDriver {
                 dim.alpha = 0
             }
         }
+        // The dismissal that follows drops held animations, so the faded card stays clear on its
+        // own rather than flashing back in place. Set once the fade is done: setting it alongside
+        // the fade cuts the fade short.
+        if reduceMotion { card.alpha = 0 }
     }
 
     /// Reduce Motion's cycle: the card and its dim fade out in place, `swap` runs while they are
