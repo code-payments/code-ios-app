@@ -93,8 +93,9 @@ struct TrayFade: ViewModifier {
             .offset(y: offset)
             .opacity(opacity)
             .blur(radius: blur)
-            .frame(height: collapses ? 0 : nil, alignment: .top)
-            .animation(nil, value: collapses)
+            // Only the height snaps: a nil animation over the whole chain also snaps the fade,
+            // which drops a leaving page from the first frame of its removal.
+            .animation(nil) { $0.frame(height: collapses ? 0 : nil, alignment: .top) }
             .transformPreference(TrayTitleKey.self) { title in
                 if collapses { title = nil }
             }
