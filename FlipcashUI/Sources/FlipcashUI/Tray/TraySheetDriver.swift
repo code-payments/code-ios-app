@@ -40,7 +40,8 @@ final class TraySheetDriver {
 
     /// The height the detent shows: the card's, or the taller height a shrinking card is leaving.
     private var shownHeight: CGFloat = 0
-    private var pendingShrink: DispatchWorkItem?
+    /// A held shrink, or a growth waiting for the keyboard to leave.
+    private var pendingResize: DispatchWorkItem?
 
     /// Told the tallest the card can be whenever the sheet's limit changes.
     var onMaximumCardHeight: ((CGFloat) -> Void)?
@@ -108,8 +109,8 @@ final class TraySheetDriver {
     /// Grows the sheet in this pass and shrinks it once the card's spring has settled. The sheet's
     /// edge never animates: it is invisible, and the card moves on its own spring inside it.
     private func resize(to height: CGFloat, from previousHeight: CGFloat) {
-        pendingShrink?.cancel()
-        pendingShrink = nil
+        pendingResize?.cancel()
+        pendingResize = nil
         let isOnScreen = sheet?.presentedViewController.viewIfLoaded?.window != nil
         guard isOnScreen, previousHeight > 0 else {
             show(height)
@@ -119,14 +120,44 @@ final class TraySheetDriver {
         // A bouncy resize carries a growing card past its new height, and the sheet clips the card.
         let growth = max(0, height - previousHeight)
         let overshoot = growth > 0 && spring.bounce > 0 ? growth * Self.overshoot(of: spring) : 0
-        let tallest = height + overshoot.rounded(.up)
-        if tallest > shownHeight {
-            show(tallest)
+        let plan = TraySheetResize.plan(
+            to: height,
+            overshoot: overshoot.rounded(.up),
+            shown: shownHeight,
+            keyboardIsUp: keyboardIsUp
+        )
+        if let now = plan.showNow {
+            show(now)
         }
-        guard shownHeight > height else { return }
-        let shrink = DispatchWorkItem { [weak self] in self?.show(height) }
-        pendingShrink = shrink
+        if let grow = plan.growOnKeyboardHide {
+            // The keyboard's will-hide follows within a frame or two. If it stays up, grow anyway.
+            let fallback = DispatchWorkItem { [weak self] in self?.show(grow) }
+            pendingResize = fallback
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.keyboardHideWait, execute: fallback)
+        }
+        guard let later = plan.shrinkLater else { return }
+        let shrink = DispatchWorkItem { [weak self] in self?.show(later) }
+        pendingResize = shrink
         DispatchQueue.main.asyncAfter(deadline: .now() + spring.settlingDuration, execute: shrink)
+    }
+
+    /// Whether the keyboard covers part of the window, as its last frame change said.
+    private var keyboardIsUp = false
+
+    /// How long a growing card waits for the keyboard to leave before the sheet grows anyway.
+    private static let keyboardHideWait: TimeInterval = 0.08
+
+    /// Follows the keyboard to its frame `endFrame`, in screen coordinates. A keyboard arriving
+    /// while a shrink is held, or leaving while a growth waits, takes the sheet to the card's
+    /// height at once.
+    func keyboardWillChange(to endFrame: CGRect) {
+        guard let window = sheet?.presentedViewController.viewIfLoaded?.window else { return }
+        let frame = window.convert(endFrame, from: window.screen.coordinateSpace)
+        keyboardIsUp = window.bounds.intersection(frame).height > 0
+        guard let height = TraySheetResize.heightOnKeyboard(card: cardHeight, shown: shownHeight, isUp: keyboardIsUp) else { return }
+        pendingResize?.cancel()
+        pendingResize = nil
+        show(height)
     }
 
     /// How far past its target `spring` carries a move, as a share of the move.
@@ -455,6 +486,17 @@ final class TraySheetSeamController: UIViewController {
     override func loadView() {
         view = UIView()
         view.isUserInteractionEnabled = false
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(keyboardWillChangeFrame(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+    }
+
+    @objc private func keyboardWillChangeFrame(_ notification: Notification) {
+        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        driver.keyboardWillChange(to: endFrame)
     }
 
     override func didMove(toParent parent: UIViewController?) {
@@ -473,5 +515,48 @@ final class TraySheetSeamController: UIViewController {
         driver.reclaimIfNeeded()
         driver.fitShortSheet()
         onPresented?()
+    }
+}
+
+/// How the sheet's detent follows a card that changes height.
+///
+/// A shrinking card keeps the taller detent until its spring settles, so the sheet never clips it.
+/// While the keyboard is up nothing is held, and a growing card waits for the keyboard to leave: a
+/// detent too tall to sit above the keyboard takes the floating sheet to full height and full
+/// width, which shows behind the card as a backdrop up to the status bar.
+nonisolated struct TraySheetResize: Equatable, Sendable {
+    /// The height to show at once, or nil to keep the detent.
+    var showNow: CGFloat?
+    /// The height to shrink to once the card's spring settles, or nil for none.
+    var shrinkLater: CGFloat?
+    /// The height to grow to once the keyboard leaves, or nil for none.
+    var growOnKeyboardHide: CGFloat? = nil
+
+    /// The detent changes for a card resizing to `height`, whose spring carries it `overshoot`
+    /// past that height, with the detent showing `shown`.
+    static func plan(to height: CGFloat, overshoot: CGFloat, shown: CGFloat, keyboardIsUp: Bool) -> TraySheetResize {
+        if keyboardIsUp {
+            // A detent too tall to sit above the keyboard takes the sheet to full height and
+            // width until the keyboard leaves, so a growth waits for it.
+            if height > shown {
+                return TraySheetResize(showNow: nil, shrinkLater: nil, growOnKeyboardHide: height)
+            }
+            return TraySheetResize(showNow: height < shown ? height : nil, shrinkLater: nil)
+        }
+        let tallest = height + overshoot
+        let showNow = tallest > shown ? tallest : nil
+        let held = max(shown, tallest)
+        return TraySheetResize(showNow: showNow, shrinkLater: held > height ? height : nil)
+    }
+
+    /// The height to show at once when the keyboard's frame changes, or nil to keep the detent: a
+    /// keyboard arriving while a taller detent is held for a shrinking card ends the hold, and a
+    /// keyboard leaving while a growing card waits shows the card.
+    static func heightOnKeyboard(card: CGFloat, shown: CGFloat, isUp: Bool) -> CGFloat? {
+        guard card > 0 else { return nil }
+        if isUp {
+            return shown > card ? card : nil
+        }
+        return card > shown ? card : nil
     }
 }
