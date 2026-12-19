@@ -63,4 +63,77 @@ struct TicketLandingSlotTests {
         #expect(abs(delivered.height - landed.height) < 0.5)
         withExtendedLifetime(window) {}
     }
+
+    /// A controller showing 30 messages, holding the request that a send is about to land.
+    private func heldLanding() async -> (ChatViewController, UIWindow, [ChatItem]) {
+        let controller = ChatViewController(rowHeights: ChatRowHeightCache(capacity: 200))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let above = (0..<30).map(text)
+        controller.update(items: above)
+        await settle(controller)
+        controller.holdForLanding()
+        controller.update(items: above + [request(receipt: nil, reservesReceipt: true)])
+        return (controller, window, above)
+    }
+
+    /// The springs Core Animation is running on the visible cells' positions.
+    private func cellPositionSprings(_ controller: ChatViewController) -> [CASpringAnimation] {
+        controller.collectionView.visibleCells.compactMap { cell in
+            cell.layer.animationKeys()?
+                .compactMap { cell.layer.animation(forKey: $0) as? CASpringAnimation }
+                .first { $0.keyPath == "position" }
+        }
+    }
+
+    @Test("The flier's settle runs on the very spring the thread makes room on")
+    func flierSharesThreadSpring() async throws {
+        let (controller, window, above) = await heldLanding()
+        let card = try #require(controller.releaseLanding(animated: true))
+        let target = card.convert(card.bounds, to: nil)
+        let timeline = TicketFlightTimeline(
+            source: CGRect(x: 32, y: 520, width: 338, height: 196),
+            target: target,
+            sourcePerforation: 96,
+            targetPerforation: 117
+        )
+        let flier = try #require(timeline.settleAnimations(fill: UIColor.white.cgColor, to: UIColor.gray.cgColor)[.flier]?
+            .compactMap { $0 as? CASpringAnimation }
+            .first { $0.keyPath == "position" })
+        let thread = try #require(cellPositionSprings(controller).first)
+        #expect(thread.beginTime == flier.beginTime)
+        #expect(thread.mass == flier.mass)
+        #expect(abs(thread.stiffness - flier.stiffness) < 1e-6)
+        #expect(abs(thread.damping - flier.damping) < 1e-6)
+        #expect(abs(thread.duration - flier.duration) < 1e-6)
+        await settle(controller)
+        #expect(timeline.lands(on: card.convert(card.bounds, to: nil)), "card moved off \(target)")
+        controller.finishLanding(fade: 0, receiptFade: 0)
+        _ = above
+        withExtendedLifetime(window) {}
+    }
+
+    @Test("A push during the flight waits for the landing, so nothing reflows under the flier")
+    func releaseHoldsLaterPushes() async throws {
+        let (controller, window, above) = await heldLanding()
+        _ = try #require(controller.releaseLanding(animated: true))
+        let landedCount = controller.collectionView.numberOfItems(inSection: 0)
+        controller.update(items: above + [request(receipt: nil, reservesReceipt: true), text(99)])
+        await settle(controller)
+        #expect(controller.collectionView.numberOfItems(inSection: 0) == landedCount)
+        controller.finishLanding(fade: 0, receiptFade: 0)
+        await settle(controller)
+        #expect(controller.collectionView.numberOfItems(inSection: 0) == landedCount + 1)
+        withExtendedLifetime(window) {}
+    }
+
+    @Test("Under Reduce Motion the thread makes room in place, with no row sliding")
+    func reducedReleaseSlidesNothing() async throws {
+        let (controller, window, _) = await heldLanding()
+        _ = try #require(controller.releaseLanding(animated: false))
+        #expect(cellPositionSprings(controller).isEmpty)
+        controller.finishLanding(fade: 0, receiptFade: 0)
+        withExtendedLifetime(window) {}
+    }
 }

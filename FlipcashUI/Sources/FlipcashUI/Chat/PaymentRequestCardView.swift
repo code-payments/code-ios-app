@@ -185,8 +185,8 @@ public struct PaymentRequestTicketView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            head
-                .padding(EdgeInsets(top: 14, leading: Self.padding, bottom: Self.padding, trailing: Self.padding))
+            PaymentRequestTicketHead(ticket: ticket, placeholderTitle: placeholderTitle)
+                .padding(Self.headInsets)
                 // The notches' centres sit on the perforation's line, in the middle of its row.
                 .onGeometryChange(for: CGFloat.self) { $0.size.height + Self.perforationHeight / 2 } action: { perforationY = $0 }
             Perforation()
@@ -208,26 +208,8 @@ public struct PaymentRequestTicketView: View {
         .modifier(PayAction(ticket: ticket, onPay: onPay))
     }
 
-    /// The top row, the title (left out when untitled or in a DM) and, on a sent ticket, the From
-    /// line (node 15890:15090).
-    private var head: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            PaymentRequestTicketTopRow(headline: ticket.headline)
-            if let title = ticket.title ?? placeholderTitle {
-                Text(title)
-                    .font(PaymentRequestTicketTopRow.titleFont)
-                    .foregroundStyle(Color.textMain)
-                    .lineLimit(2)
-                    .redacted(reason: ticket.title == nil ? .placeholder : [])
-            }
-            if !ticket.from.isEmpty {
-                Text(ticket.from)
-                    .font(AppFont.default(size: 13))
-                    .foregroundStyle(Color.textSecondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
+    /// The head's inset inside the ticket.
+    static let headInsets = EdgeInsets(top: 14, leading: padding, bottom: padding, trailing: padding)
 
     /// The paid faces with the count trailing, or the count alone when nobody has paid, then the
     /// action.
@@ -286,6 +268,33 @@ public struct PaymentRequestTicketView: View {
         case .none:
             EmptyView()
         }
+    }
+}
+
+/// The ticket above its perforation: the top row, the title (left out when untitled or in a DM)
+/// and, on a sent ticket, the From line (node 15890:15090).
+struct PaymentRequestTicketHead: View {
+
+    let ticket: PaymentRequestTicket
+    let placeholderTitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PaymentRequestTicketTopRow(headline: ticket.headline)
+            if let title = ticket.title ?? placeholderTitle {
+                Text(title)
+                    .font(PaymentRequestTicketTopRow.titleFont)
+                    .foregroundStyle(Color.textMain)
+                    .lineLimit(2)
+                    .redacted(reason: ticket.title == nil ? .placeholder : [])
+            }
+            if !ticket.from.isEmpty {
+                Text(ticket.from)
+                    .font(AppFont.default(size: 13))
+                    .foregroundStyle(Color.textSecondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

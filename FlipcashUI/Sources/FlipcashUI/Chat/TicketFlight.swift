@@ -15,14 +15,15 @@ import FlipcashCore
 protocol TicketFlightSlot: AnyObject {
     /// The window the flier is drawn in, over the tray.
     var landingWindow: UIWindow? { get }
-    /// Holds every push until ``releaseLanding()`` or ``cancelLandingHold()``.
+    /// Holds every push until ``releaseLanding(animated:)`` or ``cancelLandingHold()``.
     func holdForLanding()
-    /// Applies the held pushes, opening the newest request this user sent on the delivered spring
-    /// with its cell hidden. Returns that cell's card, in its final frame, or nil when there is no
-    /// such row on screen to fly to (the row is then shown as it is).
-    func releaseLanding() -> UIView?
+    /// Applies the held pushes, opening the newest request this user sent with its cell hidden: on
+    /// the delivered spring when `animated`, in place otherwise. Returns that cell's card, in its
+    /// final frame, or nil when there is no such row on screen to fly to (the row is then shown as
+    /// it is). Later pushes wait for ``finishLanding(fade:receiptFade:)``.
+    func releaseLanding(animated: Bool) -> UIView?
     /// Shows the landed row: fading it in over `fade` (Reduce Motion), then its receipt over
-    /// `receiptFade`.
+    /// `receiptFade`. Applies the pushes held since the release.
     func finishLanding(fade: TimeInterval, receiptFade: TimeInterval)
     /// Applies the held pushes as ordinary updates.
     func cancelLandingHold()
@@ -34,17 +35,11 @@ protocol TicketFlightSlot: AnyObject {
 /// arms it as the swipe commits, so the row the send inserts waits; on success it lands: the tray
 /// leaves on ``TrayMotion/exit`` while the ticket stays on screen and lifts, then the ticket narrows
 /// to the message's width, moves to its slot and takes the bubble's fill on ``ChatMotion/delivered``,
-/// the same spring the thread makes room on. "Delivered" fades in after.
+/// the same spring the thread makes room on, as Core Animation layers added in the thread's commit.
+/// "Delivered" fades in after.
 @MainActor
 public final class TicketFlight {
 
-    /// The ticket's lift as the tray leaves it.
-    static let liftScale: CGFloat = 1.02
-    static let liftShadowOpacity: Double = 0.14
-    /// The landed row's receipt fading in.
-    static let receiptFade: TimeInterval = 0.15
-    /// The row fading in at its slot under Reduce Motion, in place of the flight.
-    static let reducedFade: TimeInterval = 0.2
     /// How long pushes are held before the chat lets go on its own, should the tray never land or
     /// disarm (a send that hangs past its own timeout, a tray torn down mid-send).
     static let holdLimit: Duration = .seconds(30)
@@ -123,63 +118,72 @@ public final class TicketFlight {
         if reduceMotion {
             await exit()
             dismiss()
-            if slot.releaseLanding() != nil {
-                // The row fades in once the thread has made room, so it never crosses the rows
-                // moving up past it.
-                try? await Task.sleep(for: .seconds(ChatMotion.delivered.duration))
-                slot.finishLanding(fade: Self.reducedFade, receiptFade: Self.receiptFade)
+            // The thread makes room in place and the row fades in at its slot, so nothing slides.
+            if slot.releaseLanding(animated: false) != nil {
+                slot.finishLanding(fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
             }
             return
         }
-        guard let window = slot.landingWindow, frame.width > 0, frame.height > 0 else {
+        let scale = slot.landingWindow?.screen.scale ?? 2
+        guard let window = slot.landingWindow, frame.width > 0, frame.height > 0,
+              let draft = TicketSnapshot(ticket: ticket, width: frame.width, traits: window.traitCollection, scale: scale)
+        else {
             await exit()
             dismiss()
             slot.cancelLandingHold()
             return
         }
-
-        let model = LandingFlight(ticket: ticket, frame: frame, fill: Self.liftFill(over: fill))
-        let host = UIHostingController(rootView: LandingFlightView(flight: model))
-        host.view.backgroundColor = .clear
-        host.view.isUserInteractionEnabled = false
-        host.safeAreaRegions = []
-        host.view.frame = window.bounds
-        window.addSubview(host.view)
-        defer { host.view.removeFromSuperview() }
+        let traits = window.traitCollection
+        let liftColor = UIColor(Self.liftFill(over: fill)).resolvedColor(with: traits).cgColor
+        let landedColor = ChatStyle.receivedFill.resolvedColor(with: traits).cgColor
+        let overlay = TicketFlightOverlay(frame: window.bounds, snapshot: draft, at: frame, color: liftColor, scale: scale)
+        window.addSubview(overlay)
+        defer { overlay.removeFromSuperview() }
         lift()
 
         // Lift: the tray and its dim leave first, and the ticket stays and rises off the page.
-        withAnimation(TrayMotion.exit.animation) {
-            model.scale = Self.liftScale
-            model.shadowOpacity = Self.liftShadowOpacity
-        }
+        overlay.lift()
+        var landing = TicketSnapshot(ticket: landed, width: ChatStyle.ticketWidth, traits: traits, scale: scale)
         await exit()
         dismiss()
 
-        guard let card = slot.releaseLanding() else {
-            await Self.animate(TrayMotion.contentOut) { model.opacity = 0 }
+        // Settle: added in the turn that reloads the thread, so the flier and the rows share a commit.
+        guard let card = slot.releaseLanding(animated: true) else {
+            await overlay.fadeOut(on: TrayMotion.contentOut)
             return
         }
-        // Settle: one spring narrows and moves the ticket, swaps its fill, adds the row's From line
-        // and opens the thread.
-        let target = card.convert(card.bounds, to: window)
-        await Self.animate(ChatMotion.delivered) {
-            model.ticket = landed
-            model.frame = target
-            model.scale = 1
-            model.shadowOpacity = 0
-            model.fill = PaymentRequestTicketView.transcriptFill
+        let target = card.convert(card.bounds, to: overlay)
+        if landing?.size.width != target.width {
+            landing = TicketSnapshot(ticket: landed, width: target.width, traits: traits, scale: scale)
         }
-        // Landed: the row takes over from the flier, and its receipt fades in.
-        slot.finishLanding(fade: 0, receiptFade: Self.receiptFade)
+        guard let landing else {
+            slot.finishLanding(fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
+            return
+        }
+        let timeline = TicketFlightTimeline(
+            source: frame,
+            target: target,
+            sourcePerforation: draft.perforation,
+            targetPerforation: landing.perforation
+        )
+        overlay.settle(timeline, to: landing, fill: liftColor, to: landedColor)
+        Self.log("release target=\(target) snapshot=\(landing.size)")
+
+        try? await Task.sleep(for: .seconds(timeline.settleDuration))
+        let settled = card.convert(card.bounds, to: overlay)
+        Self.log("settle card=\(settled) lands=\(timeline.lands(on: settled))")
+        // Landed: the row takes over from the flier in one frame, and its receipt fades in.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        overlay.removeFromSuperview()
+        slot.finishLanding(fade: 0, receiptFade: TicketFlightTimeline.receiptFade)
+        CATransaction.commit()
     }
 
-    private static func animate(_ spring: ChatSpring, _ changes: () -> Void) async {
-        await withCheckedContinuation { continuation in
-            withAnimation(spring.animation, completionCriteria: .logicallyComplete, changes) {
-                continuation.resume()
-            }
-        }
+    private static func log(_ message: String) {
+        #if DEBUG
+        print("FLIGHTDBG \(message)")
+        #endif
     }
 
     // MARK: - Fill -
@@ -233,43 +237,4 @@ public final class TicketFlight {
 extension EnvironmentValues {
     /// The open conversation's landing, for a tray whose send lands in its chat.
     @Entry public var ticketFlight: TicketFlight? = nil
-}
-
-// MARK: - Flier -
-
-/// Where the flying ticket is and how it's drawn; animated by ``TicketFlight``.
-@MainActor
-@Observable
-final class LandingFlight {
-    var ticket: PaymentRequestTicket
-    var frame: CGRect
-    var scale: CGFloat = 1
-    var shadowOpacity: Double = 0
-    var fill: Color
-    var opacity: Double = 1
-
-    init(ticket: PaymentRequestTicket, frame: CGRect, fill: Color) {
-        self.ticket = ticket
-        self.frame = frame
-        self.fill = fill
-    }
-}
-
-/// The ticket in flight, over the whole window. Its width animates, so the ticket lays itself out
-/// at every width on the way rather than scaling a snapshot.
-struct LandingFlightView: View {
-    let flight: LandingFlight
-
-    var body: some View {
-        PaymentRequestTicketView(ticket: flight.ticket, fill: flight.fill)
-            .frame(width: flight.frame.width, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .scaleEffect(flight.scale)
-            .shadow(color: .black.opacity(flight.shadowOpacity), radius: 24, y: 8)
-            .opacity(flight.opacity)
-            .offset(x: flight.frame.minX, y: flight.frame.minY)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .ignoresSafeArea()
-            .accessibilityHidden(true)
-    }
 }

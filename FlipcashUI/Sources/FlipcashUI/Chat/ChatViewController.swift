@@ -2307,12 +2307,15 @@ extension ChatViewController: TicketFlightSlot {
         isHoldingForLanding = true
     }
 
-    func releaseLanding() -> UIView? {
+    func releaseLanding(animated: Bool) -> UIView? {
         isHoldingForLanding = false
         guard let held = landingHeld else { return nil }
         landingHeld = nil
         landingRowID = Self.landingRow(in: held, shown: items)
-        update(items: held)
+        update(items: held, animated: animated)
+        // Pushes during the flight wait for the swap, so nothing reflows the row the flier is landing on.
+        isHoldingForLanding = landingRowID != nil
+        if !animated { collectionView.layoutIfNeeded() }
         guard let id = landingRowID,
               let row = items.firstIndex(where: { $0.id == id }),
               let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatPaymentRequestCell,
@@ -2327,10 +2330,14 @@ extension ChatViewController: TicketFlightSlot {
     func finishLanding(fade: TimeInterval, receiptFade: TimeInterval) {
         guard let id = landingRowID else { return }
         landingRowID = nil
-        guard let row = items.firstIndex(where: { $0.id == id }),
-              let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatColumnCell
-        else { return }
-        cell.revealLanding(fade: fade, receiptFade: receiptFade)
+        isHoldingForLanding = false
+        if let row = items.firstIndex(where: { $0.id == id }),
+           let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatColumnCell {
+            cell.revealLanding(fade: fade, receiptFade: receiptFade)
+        }
+        guard let held = landingHeld else { return }
+        landingHeld = nil
+        update(items: held)
     }
 
     func cancelLandingHold() {
