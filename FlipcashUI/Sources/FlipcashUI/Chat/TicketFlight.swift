@@ -142,13 +142,17 @@ public final class TicketFlight {
         lift()
 
         // Lift: the tray and its dim leave first, and the ticket stays and rises off the page.
+        let liftStart = CACurrentMediaTime()
+        let handoff = ContinuousClock.now + .seconds(TicketFlightTimeline.handoff)
         overlay.lift()
+        async let exited: Void = exit()
         var landing = TicketSnapshot(ticket: landed, width: ChatStyle.ticketWidth, traits: traits, scale: scale)
-        await exit()
-        dismiss()
+        try? await Task.sleep(until: handoff)
 
         // Settle: added in the turn that reloads the thread, so the flier and the rows share a commit.
         guard let card = slot.releaseLanding(animated: true) else {
+            await exited
+            dismiss()
             await overlay.fadeOut(on: TrayMotion.contentOut)
             return
         }
@@ -157,6 +161,8 @@ public final class TicketFlight {
             landing = TicketSnapshot(ticket: landed, width: target.width, traits: traits, scale: scale)
         }
         guard let landing else {
+            await exited
+            dismiss()
             slot.finishLanding(fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
             return
         }
@@ -167,9 +173,14 @@ public final class TicketFlight {
             targetPerforation: landing.perforation
         )
         overlay.settle(timeline, to: landing, fill: liftColor, to: landedColor)
-        Self.log("release target=\(target) snapshot=\(landing.size)")
+        let settleEnd = ContinuousClock.now + .seconds(timeline.settleDuration)
+        Self.log("release target=\(target) snapshot=\(landing.size) settleAt=+\(CACurrentMediaTime() - liftStart)")
+        // The tray finishes leaving under the flier, and goes without an animation of its own.
+        await exited
+        dismiss()
+        Self.log("dismissed at=+\(CACurrentMediaTime() - liftStart)")
 
-        try? await Task.sleep(for: .seconds(timeline.settleDuration))
+        try? await Task.sleep(until: settleEnd)
         let settled = card.convert(card.bounds, to: overlay)
         Self.log("settle card=\(settled) lands=\(timeline.lands(on: settled))")
         // Landed: the row takes over from the flier in one frame, and its receipt fades in.

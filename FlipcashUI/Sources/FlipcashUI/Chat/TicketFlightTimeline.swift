@@ -29,6 +29,9 @@ struct TicketFlightTimeline {
 
     /// The spring the ticket lifts on while the tray leaves.
     static let lift = TrayMotion.exit
+    /// How long after the lift starts the flight takes over from the tray's exit: the tray is 95%
+    /// of the way off by then, and waiting out its near-still tail reads as the ticket stalling.
+    static let handoff: TimeInterval = 0.2
     /// The spring the ticket and the thread settle on together.
     static let settle = ChatMotion.delivered
     /// How far the ticket grows as it lifts off the tray.

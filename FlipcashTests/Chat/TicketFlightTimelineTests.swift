@@ -108,6 +108,17 @@ struct TicketFlightTimelineTests {
         #expect(lift.stiffness == reference.stiffness && lift.damping == reference.damping)
     }
 
+    @Test("The flight takes over once the tray is all but gone, before the exit's spring runs out")
+    func handoffOverlapsExitTail() {
+        let exit = TicketFlightTimeline.lift
+        let omega = 2 * Double.pi / exit.duration
+        let t = TicketFlightTimeline.handoff
+        // A bounce-free spring is critically damped, so its progress has this closed form.
+        let progress = 1 - (1 + omega * t) * exp(-omega * t)
+        #expect(t < exit.duration)
+        #expect(progress >= 0.95)
+    }
+
     @Test("The notches move with the perforation, on a path Core Animation can interpolate")
     func notchPathInterpolates() throws {
         let set = timeline.settleAnimations(fill: fromFill, to: toFill)
