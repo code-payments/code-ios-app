@@ -142,7 +142,6 @@ public final class TicketFlight {
         lift()
 
         // Lift: the tray and its dim leave first, and the ticket stays and rises off the page.
-        let liftStart = CACurrentMediaTime()
         let handoff = ContinuousClock.now + .seconds(TicketFlightTimeline.handoff)
         overlay.lift()
         async let exited: Void = exit()
@@ -174,15 +173,11 @@ public final class TicketFlight {
         )
         overlay.settle(timeline, to: landing, fill: liftColor, to: landedColor)
         let settleEnd = ContinuousClock.now + .seconds(timeline.settleDuration)
-        Self.log("release target=\(target) snapshot=\(landing.size) settleAt=+\(CACurrentMediaTime() - liftStart)")
         // The tray finishes leaving under the flier, and goes without an animation of its own.
         await exited
         dismiss()
-        Self.log("dismissed at=+\(CACurrentMediaTime() - liftStart)")
 
         try? await Task.sleep(until: settleEnd)
-        let settled = card.convert(card.bounds, to: overlay)
-        Self.log("settle card=\(settled) lands=\(timeline.lands(on: settled))")
         Self.swap(overlay, to: slot)
     }
 
@@ -192,12 +187,6 @@ public final class TicketFlight {
         // Both changes commit together in this turn; a disabled-actions transaction would snap the held reflow into place.
         overlay.removeFromSuperview()
         slot.finishLanding(fade: 0, receiptFade: TicketFlightTimeline.receiptFade)
-    }
-
-    private static func log(_ message: String) {
-        #if DEBUG
-        print("FLIGHTDBG \(message)")
-        #endif
     }
 
     // MARK: - Fill -
