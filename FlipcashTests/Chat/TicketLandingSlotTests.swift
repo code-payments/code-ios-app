@@ -78,6 +78,12 @@ struct TicketLandingSlotTests {
         return (controller, window, above)
     }
 
+    /// Whether any layer under `layer` is running an opacity animation.
+    private func fades(_ layer: CALayer) -> Bool {
+        let own = layer.animationKeys()?.contains { layer.animation(forKey: $0).map { ($0 as? CAPropertyAnimation)?.keyPath == "opacity" } ?? false } ?? false
+        return own || (layer.sublayers ?? []).contains { fades($0) }
+    }
+
     /// The springs Core Animation is running on the visible cells' positions.
     private func cellPositionSprings(_ controller: ChatViewController) -> [CASpringAnimation] {
         controller.collectionView.visibleCells.compactMap { cell in
@@ -125,6 +131,32 @@ struct TicketLandingSlotTests {
         controller.finishLanding(fade: 0, receiptFade: 0)
         await settle(controller)
         #expect(controller.collectionView.numberOfItems(inSection: 0) == landedCount + 1)
+        withExtendedLifetime(window) {}
+    }
+
+    @Test("The swap reflows the receipt handoff held through the flight on a spring, and fades the line in")
+    func swapAnimatesHeldHandoff() async throws {
+        let controller = ChatViewController(rowHeights: ChatRowHeightCache(capacity: 200))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let above = (0..<30).map(text)
+        func previous(_ receipt: ChatReceipt?) -> ChatItem {
+            .message(ChatMessage(id: "previous", text: "previous", sender: .me, receipt: receipt))
+        }
+        controller.update(items: above + [previous(.delivered)])
+        await settle(controller)
+        controller.holdForLanding()
+        controller.update(items: above + [previous(.delivered), request(receipt: nil, reservesReceipt: true)])
+        _ = try #require(controller.releaseLanding(animated: true))
+        await settle(controller)
+        controller.update(items: above + [previous(nil), request(receipt: .delivered)])
+        #expect(cellPositionSprings(controller).isEmpty)
+
+        TicketFlight.swap(UIView(), to: controller)
+        #expect(!cellPositionSprings(controller).isEmpty, "the rows above moved without a spring")
+        let row = try #require(controller.collectionView.cellForItem(at: IndexPath(item: above.count + 1, section: 0)))
+        #expect(fades(row.layer), "the receipt appeared without its fade")
         withExtendedLifetime(window) {}
     }
 

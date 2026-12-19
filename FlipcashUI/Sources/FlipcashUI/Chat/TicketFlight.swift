@@ -183,12 +183,15 @@ public final class TicketFlight {
         try? await Task.sleep(until: settleEnd)
         let settled = card.convert(card.bounds, to: overlay)
         Self.log("settle card=\(settled) lands=\(timeline.lands(on: settled))")
-        // Landed: the row takes over from the flier in one frame, and its receipt fades in.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        Self.swap(overlay, to: slot)
+    }
+
+    /// Hands a landed ticket over from the flier to its row in one frame, then fades the row's
+    /// receipt in and applies the pushes held through the flight.
+    static func swap(_ overlay: UIView, to slot: any TicketFlightSlot) {
+        // Both changes commit together in this turn; a disabled-actions transaction would snap the held reflow into place.
         overlay.removeFromSuperview()
         slot.finishLanding(fade: 0, receiptFade: TicketFlightTimeline.receiptFade)
-        CATransaction.commit()
     }
 
     private static func log(_ message: String) {
