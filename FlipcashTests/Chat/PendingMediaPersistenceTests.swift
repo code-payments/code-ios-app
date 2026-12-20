@@ -185,6 +185,44 @@ struct PendingMediaPersistenceTests {
         #expect(store.entries.isEmpty, "confirmed sends leave the store")
     }
 
+    @Test("A first DM photo still requires a seal when retried after relaunch")
+    func strictPhotoRetryAfterRestore() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingMediaStore(directory: directory, owner: owner)
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore()
+        let database = try Database.makeTemp().database
+        let controller = makeController(mock, database: database, store: store, blob: blob)
+        let bytes = jpeg()
+        let chip = ComposerChip(image: try #require(UIImage(data: bytes)))
+        let uploader = ChatMediaUploader(blob: blob, seal: { throw ErrorGetChat.transportFailure })
+        chip.restore(encoded: bytes, stored: nil, uploader: uploader)
+        #expect(!(await controller.sendMedia([chip], caption: "hi", to: conversationID, requiresSeal: true)))
+
+        let reloaded = PendingMediaStore(directory: directory, owner: owner)
+        let held = try #require(reloaded.entries.first)
+        #expect(held.requiresSeal == true)
+        let retryBlob = MockChatMediaBlobStore()
+        let restored = makeController(mock, database: database, store: reloaded, blob: retryBlob)
+        var sealReads = 0
+        restored.restoredPhotoUploader = { _ in
+            ChatMediaUploader(blob: retryBlob, seal: {
+                sealReads += 1
+                return nil
+            })
+        }
+        restored.restorePendingMedia()
+        #expect(pendingRows(restored).map(\.clientMessageID) == [held.clientMessageID])
+
+        await restored.retry(clientMessageID: held.clientMessageID, in: conversationID)
+
+        #expect(pendingRows(restored).map(\.status) == [.failed])
+        #expect(sealReads == 1)
+        #expect(retryBlob.storeAttempts == 0)
+        #expect(mock.sentMedia.isEmpty)
+    }
+
     @Test("A send whose bytes had landed resumes and posts without storing again")
     func storedEntryResumes() async throws {
         let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)

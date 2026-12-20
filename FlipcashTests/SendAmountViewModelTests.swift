@@ -745,6 +745,222 @@ struct SendAmountViewModelTests {
         #expect(mock.sendCalls.count == 1)
     }
 
+    // MARK: - First sends from a private group
+
+    @MainActor
+    private struct Starter: DMStarting {
+        let start: @MainActor (UserID, ConversationID, UUID) throws -> Conversation
+
+        func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> Conversation {
+            try start(recipient, rosterProof, idempotencyKey)
+        }
+    }
+
+    private func pendingEntry(_ recipient: UserID) -> PendingDMStart {
+        PendingDMStart(dm: PendingDM(
+            recipient: recipient, recipientName: "Fred", rosterProof: .test(7), draft: "", source: .memberTray
+        ))
+    }
+
+    private func makeOpener(
+        in container: SessionContainer,
+        feed: MockConversations,
+        rosters: GroupRosters = .fixture { _ in [] },
+        starter: Starter = Starter { _, _, _ in
+            Issue.record("An existing DM must not be started again")
+            throw ErrorStartChat.denied
+        }
+    ) async -> PendingDMOpener {
+        let blocklist = BlocklistController(fetching: BlocklistControllerTests.FakeBlocklisting(), database: container.database)
+        await blocklist.refresh()
+        let controller = ConversationController(
+            fetching: feed, membership: feed, viewerSettings: feed, messaging: feed, streaming: feed,
+            contactNaming: MockDMContactNaming(), database: container.database,
+            owner: container.session.ownerKeyPair, selfUserID: container.session.userID
+        )
+        await controller.loadFeed(type: .tipDm)
+        return PendingDMOpener(
+            session: container.session, conversationController: controller, blocklist: blocklist,
+            rosters: rosters, starter: starter
+        )
+    }
+
+    private func cashSheet(
+        _ entry: PendingDMStart, container: SessionContainer, opener: PendingDMOpener, sender: MockSession
+    ) throws -> SendAmountViewModel {
+        let target = try #require(entry.cashTarget(owner: container.session.userID, loadingPhotos: 0))
+        let model = SendAmountViewModel(
+            sessionContainer: container, target: target,
+            mint: .usdf, sender: sender, resolver: sender, pendingDMOpener: opener
+        )
+        model.enteredAmount = "1"
+        return model
+    }
+
+    private func tipDM(owner: UserID, peer: UserID) -> Conversation {
+        Conversation(
+            id: .tipDm(between: owner, and: peer),
+            members: [ConversationMember(userID: owner, displayName: "Me"), ConversationMember(userID: peer, displayName: "Fred")],
+            lastMessage: nil, lastActivity: .now, type: .tipDm, useE2Ee: true
+        )
+    }
+
+    @Test(
+        "A feed arrival after a lost or invalidated start still needs both memberships for cash",
+        arguments: [true, false], [true, false]
+    )
+    func retryCashAfterStart(lostResponse: Bool, removeOwner: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let feed = MockConversations()
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        let removed = removeOwner ? owner : peer
+        var calls = 0
+        let starter = Starter { recipient, proof, key in
+            calls += 1
+            #expect(entry.attempt.startRequested)
+            #expect(recipient == peer)
+            #expect(proof == group)
+            #expect(key == entry.idempotencyKey)
+            if lostResponse { throw ErrorStartChat.transportFailure }
+            rosters.remove(removed, from: group)
+            return dm
+        }
+        let opener = await makeOpener(in: container, feed: feed, rosters: rosters, starter: starter)
+        opener.conversationController.seatCreatedGroup(Conversation(
+            id: group, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: true
+        ))
+        let opened = await entry.run {
+            await opener.open(
+                recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+            )?.id
+        }
+        #expect(opened == nil)
+        #expect(opener.visibleDMID(with: peer) == nil)
+        try #require(calls == 1)
+        feed.feed = [dm]
+        await opener.conversationController.loadFeed(type: .tipDm)
+        try #require(opener.visibleDMID(with: peer) == dm.id)
+        if lostResponse { rosters.remove(removed, from: group) }
+
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in }
+        let retry = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        #expect(await retry.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(calls == 1)
+
+        // A genuinely pre-existing DM does not depend on this group's membership.
+        let existing = try cashSheet(pendingEntry(peer), container: container, opener: opener, sender: sender)
+        #expect(await existing.sendAction() == .success)
+        #expect(sender.sendCalls.compactMap { $0.chat?.chatID } == [dm.id])
+        #expect(calls == 1)
+    }
+
+    @Test("An unconfirmed first payment stays closed after another recipient is paid")
+    func unconfirmedCashSurvivesSecondPayment() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let first = pendingEntry(UUID())
+        let second = pendingEntry(UUID())
+        let feed = MockConversations()
+        feed.feed = [first, second].map { tipDM(owner: owner, peer: $0.dm.recipient) }
+        let opener = await makeOpener(in: container, feed: feed)
+        let sender = MockSession()
+        let secondOwner = PublicKey.generate()!
+        sender.resolveUserIDHandler = { $0 == first.dm.recipient ? Self.recipient : secondOwner }
+        sender.sendHandler = { _, _, _ in throw URLError(.timedOut) }
+        let firstSheet = try cashSheet(first, container: container, opener: opener, sender: sender)
+        #expect(await firstSheet.sendAction() == .unconfirmed)
+        #expect(first.attempt.cashOutcome == .unconfirmed)
+        #expect(container.session.dialogItem == nil)
+        #expect(first.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(second.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+
+        sender.sendHandler = { _, _, _ in }
+        let secondSheet = try cashSheet(second, container: container, opener: opener, sender: sender)
+        #expect(await secondSheet.sendAction() == .success)
+        #expect(second.attempt.cashOutcome == .sent)
+        #expect(second.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(first.attempt.cashOutcome == .unconfirmed)
+        #expect(first.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(sender.sendCalls.map(\.destination) == [Self.recipient, secondOwner])
+        #expect(sender.sendCalls.compactMap { $0.chat?.chatID } == feed.feed.map(\.id))
+    }
+
+    @Test("A cancelled sheet and a pre-submission failure leave the pending entry editable")
+    func cashStoppedBeforeTransfer() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let entry = pendingEntry(UUID())
+        let feed = MockConversations()
+        let opener = await makeOpener(in: container, feed: feed)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in throw Session.Error.verifiedStateStale }
+        _ = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        feed.feed = [tipDM(owner: container.session.userID, peer: entry.dm.recipient)]
+        await opener.conversationController.loadFeed(type: .tipDm)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+        let sheet = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem != nil)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+    }
+
+    @Test("A partial photo selection blocks both Send and Send Cash until the last load settles")
+    func outstandingPhotoLoads() {
+        let owner = UUID()
+        let entry = pendingEntry(UUID())
+        for remaining in [2, 1] {
+            #expect(!entry.canSend(hasContent: true, loadingPhotos: remaining))
+            #expect(entry.cashTarget(owner: owner, loadingPhotos: remaining) == nil)
+        }
+        #expect(entry.canSend(hasContent: true, loadingPhotos: 0))
+        #expect(!entry.canSend(hasContent: false, loadingPhotos: 0))
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+    }
+
+    @Test("A pending photo needs exactly the DM participants, encryption enabled and a nonempty seal")
+    func photoPreflightFailsClosed() async throws {
+        let container = try SessionContainer.makeTest(holdings: [])
+        let owner = container.session.userID
+        let peer = UUID()
+        let feed = MockConversations()
+        let opener = await makeOpener(in: container, feed: feed)
+        let dm = tipDM(owner: owner, peer: peer)
+        let opened = PendingDMOpener.Opened(id: dm.id, startedWith: nil)
+
+        @MainActor func check(_ ids: [UserID?], encrypt: Bool = true, expected: PendingDMOpener.PhotoSealUnavailable) async throws {
+            var record = dm
+            record.members = ids.map { ConversationMember(userID: $0, displayName: "Member") }
+            record.useE2Ee = encrypt
+            feed.feed = [record]
+            await opener.conversationController.loadFeed(type: .tipDm)
+            do {
+                _ = try await opener.requiredPhotoSeal(for: opened, recipient: peer, owner: owner)
+                Issue.record("The photo should have been refused")
+            } catch let error as PendingDMOpener.PhotoSealUnavailable {
+                #expect(error == expected)
+            }
+        }
+
+        try await check([], expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, nil], expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, UUID()], expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, peer], encrypt: false, expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, peer], expected: .plaintext)
+    }
+
     // MARK: - Group targets
 
     private static let groupID = ConversationID(data: Data(repeating: 0x0A, count: 32))

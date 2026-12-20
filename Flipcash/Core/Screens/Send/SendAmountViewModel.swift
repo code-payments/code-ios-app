@@ -206,7 +206,7 @@ final class SendAmountViewModel {
         resolver: (any RecipientResolving)? = nil,
         cashLinkSender: (any CashLinkSending)? = nil,
         poster: (any ChatMessagePosting)? = nil,
-        dmStarter: (any DMStarting)? = nil
+        pendingDMOpener: PendingDMOpener? = nil
     ) {
         let session          = sessionContainer.session
         let ratesController  = sessionContainer.ratesController
@@ -216,12 +216,12 @@ final class SendAmountViewModel {
         self.ratesController = ratesController
         self.conversationController = sessionContainer.conversationController
         self.flipClient      = sessionContainer.flipClient
-        self.pendingDMOpener = PendingDMOpener(
+        self.pendingDMOpener = pendingDMOpener ?? PendingDMOpener(
             session: session,
             conversationController: sessionContainer.conversationController,
             blocklist: sessionContainer.blocklistController,
             rosters: sessionContainer.groupRosters,
-            starter: dmStarter ?? SessionDMStarter(session: session, flipClient: sessionContainer.flipClient)
+            starter: SessionDMStarter(session: session, flipClient: sessionContainer.flipClient)
         )
         self.sender          = sender ?? session
         self.resolver        = resolver ?? session

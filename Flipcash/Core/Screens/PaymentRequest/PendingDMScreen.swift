@@ -139,7 +139,7 @@ struct PendingDMScreen: View {
     }
 
     private var canSend: Bool {
-        (!trimmedText.isEmpty || !chips.isEmpty) && start.state != .starting && loadingPhotos == 0
+        start.canSend(hasContent: !trimmedText.isEmpty || !chips.isEmpty, loadingPhotos: loadingPhotos)
     }
 
     // MARK: - Actions -
@@ -173,24 +173,13 @@ struct PendingDMScreen: View {
     /// DM's `$`. The sheet starts the DM only on its final confirmation, with this screen's key.
     /// Offered once per payment: after one has gone out, sure or not, the DM shows it instead.
     private func sendCash() {
-        guard takesFirstContent, start.state != .starting, loadingPhotos == 0,
-              start.attempt.cashOutcome == nil else { return }
+        guard let target = start.cashTarget(owner: session.userID, loadingPhotos: loadingPhotos) else { return }
         let rate = ratesController.rateForBalanceCurrency()
         if let dialog = giveCashGate(session: session, rate: rate).blockingDialog(router: router, addMoneySource: .chat, context: .sendTips) {
             session.dialogItem = dialog
             return
         }
-        router.presentSendAmount(.tip(TipRecipient(
-            userID: start.dm.recipient,
-            displayName: start.dm.recipientName,
-            origin: .chat,
-            pendingStart: PendingDMPaymentStart(
-                rosterProof: start.dm.rosterProof,
-                idempotencyKey: start.idempotencyKey,
-                ownerUserID: session.userID,
-                attempt: start.attempt
-            )
-        )))
+        router.presentSendAmount(target)
     }
 
     /// The DM a Send Cash payment went into, once it is in the store and visible; nil until a
@@ -229,10 +218,7 @@ struct PendingDMScreen: View {
     /// Whether cash or photos may be the first content: only from a member's tray. Pay Another Way
     /// keeps its text draft as the only first send.
     private var takesFirstContent: Bool {
-        switch start.dm.source {
-        case .memberTray:       true
-        case .paymentRequest:   false
-        }
+        start.takesFirstContent
     }
 
     /// Opens what the attach menu's `item` leads to: Send Cash, the photo picker or the camera.
@@ -345,6 +331,34 @@ struct PendingDMScreen: View {
             _ = await conversationController.sendMedia(photos, caption: caption, to: chatID, requiresSeal: true)
         }
         return true
+    }
+}
+
+extension PendingDMStart {
+    /// Whether this entry accepts cash or photos as its first content.
+    fileprivate var takesFirstContent: Bool {
+        switch dm.source {
+        case .memberTray:       true
+        case .paymentRequest:   false
+        }
+    }
+
+    /// Whether the composer may dispatch while the picker settles.
+    func canSend(hasContent: Bool, loadingPhotos: Int) -> Bool {
+        hasContent && state != .starting && loadingPhotos == 0
+    }
+
+    /// The sheet's recipient and shared attempt, or nil when another swipe isn't available.
+    func cashTarget(owner: UserID, loadingPhotos: Int) -> SendTarget? {
+        guard takesFirstContent, state != .starting, loadingPhotos == 0, attempt.cashOutcome == nil else { return nil }
+        return .tip(TipRecipient(
+            userID: dm.recipient,
+            displayName: dm.recipientName,
+            origin: .chat,
+            pendingStart: PendingDMPaymentStart(
+                rosterProof: dm.rosterProof, idempotencyKey: idempotencyKey, ownerUserID: owner, attempt: attempt
+            )
+        ))
     }
 }
 
