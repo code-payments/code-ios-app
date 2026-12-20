@@ -1366,6 +1366,27 @@ struct SendAmountViewModelTests {
         #expect(!attempt.isCashInFlight)
     }
 
+    @Test("A currency change while a first payment waits stops the payment and frees its recipient")
+    func openingPaymentStopsOnCurrencyChange() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        defer { container.ratesController.balanceCurrency = .usd }
+        let peer = UUID()
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let sender = MockSession()
+        sender.sendHandler = { _, _, _ in }
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        sender.resolveUserIDHandler = { _ in
+            container.ratesController.balanceCurrency = .cad
+            return Self.recipient
+        }
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(attempt.cashOutcome == nil)
+        #expect(!attempt.isCashInFlight)
+    }
+
     @Test("A partial photo selection blocks both Send and Send Cash until the last load settles")
     func outstandingPhotoLoads() {
         let owner = UUID()

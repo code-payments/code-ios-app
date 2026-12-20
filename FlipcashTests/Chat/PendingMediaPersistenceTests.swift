@@ -414,14 +414,18 @@ struct PendingMediaPersistenceTests {
         #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
     }
 
-    @Test("A first DM photo kept before its recipient was recorded never uploads, and a retry drops it for good")
-    func unuploadedPhotoWithoutRecipientIsDropped() async throws {
+    @Test(
+        "A retried first DM photo kept before its recipient was recorded stays failed with its JPEG on disk, and never uploads or posts",
+        arguments: [false, true]
+    )
+    func photoWithoutRecipientKeptOnRetry(landed: Bool) async throws {
         let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)
-        var item = entry(stored: nil, caption: "hi")
+        var item = entry(stored: landed ? .plain(blobID("landed")) : nil, caption: "hi")
         item.requiresSeal = true
         item.startedWith = ConversationID.test(7).data
         store.add(item)
-        store.writeImage(jpeg(), for: item.clientMessageID)
+        let bytes = jpeg()
+        store.writeImage(bytes, for: item.clientMessageID)
         let mock = MockConversations()
         let blob = MockChatMediaBlobStore(policy: encryptingPolicy)
         let controller = makeController(mock, database: try Database.makeTemp().database, store: store, blob: blob)
@@ -435,6 +439,7 @@ struct PendingMediaPersistenceTests {
         }
         controller.sealedDMProofLoad = { _, _ in reads += 1 }
         controller.restorePendingMedia()
+        await yield { pendingRows(controller).map(\.status) == [.failed] }
 
         await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
 
@@ -443,9 +448,10 @@ struct PendingMediaPersistenceTests {
         #expect(blob.storeAttempts == 0)
         #expect(blob.encryptedStores.isEmpty)
         #expect(mock.sentMedia.isEmpty)
-        // No recipient can ever be checked, so the photo leaves the disk instead of failing on every launch.
-        #expect(store.entries.isEmpty)
-        #expect(store.imageData(for: item) == nil)
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+        // No recipient can be checked, so it never sends, but the user's photo stays where it was.
+        #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
+        #expect(store.imageData(for: item) == bytes)
     }
 
     @Test("A send whose bytes had landed resumes and posts without storing again")
