@@ -78,7 +78,8 @@ private struct SendAmountScreenContent: View {
                     case .success:
                         didSucceed = true
                     case .recipientNotFound, .unconfirmed:
-                        router.dismissSheet()
+                        // The user may have closed this sheet while the swipe ran; only this one goes.
+                        router.dismissSheet(.sendAmount(viewModel.target))
                         throw SendDismissed()
                     case .failed:
                         throw SendDismissed()

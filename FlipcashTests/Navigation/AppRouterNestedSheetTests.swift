@@ -131,6 +131,23 @@ struct AppRouterNestedSheetTests {
         #expect(router.presentedSheets.isEmpty)
     }
 
+    @Test("A late dismissal from a closed send sheet leaves the host sheet up")
+    func dismissSheet_ofClosedSheet_keepsHost() {
+        let router = AppRouter()
+        let send = AppRouter.SheetPresentation.sendAmount(.privateGroup(.test(1)))
+        router.present(.give)
+        router.presentNested(send)
+
+        // The user closes the send sheet while its swipe is still running.
+        router.dismissSheet()
+        router.dismissSheet(send)
+        #expect(router.presentedSheets == [.give])
+
+        router.presentNested(send)
+        router.dismissSheet(send)
+        #expect(router.presentedSheets == [.give])
+    }
+
     @Test("dismissSheet then push lands the destination on the underlying stack")
     func dismissSheet_thenPush_landsOnUnderlyingStack() {
         let router = AppRouter()

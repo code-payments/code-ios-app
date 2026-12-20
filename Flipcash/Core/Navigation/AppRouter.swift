@@ -551,6 +551,19 @@ final class AppRouter {
     /// is left untouched here — the dismissing sheet keeps its current
     /// contents through the slide-down animation, and the clear happens on
     /// re-open instead.
+    /// Dismisses `sheet` only while it is still the top sheet. A late result from a sheet the user
+    /// already closed then leaves whatever sheet is on top now in place.
+    func dismissSheet(_ sheet: SheetPresentation) {
+        guard presentedSheets.last == sheet else {
+            logger.info("Skipped dismissing a sheet that is no longer on top", metadata: [
+                "sheet": "\(sheet)",
+                "remainingDepth": "\(presentedSheets.count)",
+            ])
+            return
+        }
+        dismissSheet()
+    }
+
     func dismissSheet() {
         guard let dismissing = presentedSheets.popLast() else { return }
         isSheetDismissing = true
