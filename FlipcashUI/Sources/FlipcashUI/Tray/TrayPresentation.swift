@@ -103,7 +103,7 @@ private struct TrayHost<Content: View>: View {
             .background(alignment: .top) {
                 if let keyboardCard {
                     // Until the sheet lands it is taller than the card (see above).
-                    TrayFill(style: keyboardCard.style)
+                    TrayFill(style: keyboardCard.style, onSheetGlass: true)
                         .frame(height: isPresented ? nil : cardHeight)
                         // The driver sets the sheet's rect frame by frame, and this surface takes
                         // each one as it comes. Measured: when the keyboard leaves, SwiftUI animates
@@ -187,9 +187,16 @@ struct TrayActionInFlightKey: PreferenceKey {
 /// the detent's background effect (iOS 26.1+), so the flat fill keeps a glass layer of its own
 /// beneath it, as the system glass sat beneath it before; on iOS 18 a material stands in for the
 /// glass.
+///
+/// A tray that declares its keyboard steps keeps the system glass instead (see the sheet driver's
+/// `keepsSheetGlass`), so its fill draws no glass of its own and the card has one glass layer, not
+/// two. The system glass is lighter than the fill's own: measured on the card (iPhone 17 Pro
+/// simulator, iOS 26.2, dark, 0–255 gray), own glass alone 30, both 35, system glass alone 36.
 struct TrayFill: View {
 
     let style: TrayStyle
+    /// Whether the sheet's own glass lies under the card, standing in for the fill's.
+    var onSheetGlass = false
 
     var body: some View {
         if #available(iOS 26, *) {
@@ -200,7 +207,9 @@ struct TrayFill: View {
             shape
                 .fill(flat ?? .clear)
                 .overlay { errorFade.clipShape(shape) }
-                .background { Color.clear.glassEffect(.regular, in: shape) }
+                .background {
+                    if !onSheetGlass { Color.clear.glassEffect(.regular, in: shape) }
+                }
         } else {
             // The edge-attached sheet: its rounded top, and a square bottom running under the home
             // indicator.

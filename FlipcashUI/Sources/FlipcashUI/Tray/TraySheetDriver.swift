@@ -20,7 +20,7 @@ import UIKit
 /// A tray that says which of its steps bring the keyboard up is sized differently (see
 /// ``follow(card:expectsKeyboard:)``): its card fills the sheet, and the sheet's height runs on one
 /// spring that the driver steps itself. Its detent keeps the system glass, which then lies exactly
-/// under the card (see ``keepsSheetGlass``).
+/// under the card in place of the card's own (see ``keepsSheetGlass``).
 ///
 /// Measured (simulator, 3 runs each): a sheet resized on its own curve, on a UIKit spring or on a
 /// SwiftUI animation bridged to UIKit leaves a CTA inside the content 6–18 pt off during resizes,
@@ -51,16 +51,18 @@ final class TraySheetDriver {
     /// Which resize follows each change of card and keyboard, for a tray that declares its
     /// keyboard steps; nil for every other tray.
     private var keyboardResize: TrayKeyboardResize?
-    /// Whether the detent leaves the sheet's own glass in place, for a tray that has declared its
-    /// keyboard steps; once set, it holds for the sheet's life.
+    /// Whether the detent leaves the sheet's own glass in place: for a tray that declares its
+    /// keyboard steps, whose card then draws no glass of its own (`TrayFill`).
     ///
     /// The system puts that glass back under the card whenever the keyboard is up, whatever the
     /// detent's effect, and takes it away in one frame once the sheet settles with the keyboard
     /// gone. Measured (iPhone 17 Pro simulator, iOS 26.2, What's It For? to New Request): it went
     /// in the frame the resize settled, 0.43 s after the keyboard started down, and the card
-    /// darkened from 32.4 to 29.8 (owner's device: 45.8 to 37.0). Kept for every step, the card
+    /// darkened from 32.4 to 29.8 (owner's device: 45.8 to 37.0). Kept on every step, the card
     /// looks the same on each and in both directions.
     private var keepsSheetGlass = false
+    /// The ``keepsSheetGlass`` the sheet's detent was last built with.
+    private var detentKeepsSheetGlass = false
     /// The spring the sheet's height runs on in such a tray.
     private var follower = TrayResizeFollower(height: 0)
     private var displayLink: CADisplayLink?
@@ -86,14 +88,14 @@ final class TraySheetDriver {
     /// the keyboard up, has its sheet follow the card on one spring instead.
     func update(cardHeight: CGFloat, dimsBackground: Bool, expectsKeyboard: Bool? = nil) {
         let restyled = dimsBackground != self.dimsBackground
-        let reglazed = !keepsSheetGlass && expectsKeyboard != nil && Self.sheetFloats
         let previousHeight = self.cardHeight
         self.cardHeight = cardHeight
         self.dimsBackground = dimsBackground
-        if reglazed { keepsSheetGlass = true }
+        // Set before the guard: a claim from `attach` builds the detent with it too.
+        keepsSheetGlass = expectsKeyboard != nil && Self.sheetFloats
 
         guard let sheet, cardHeight > 0 else { return }
-        if !owns(sheet) || restyled || reglazed {
+        if !owns(sheet) || restyled || detentKeepsSheetGlass != keepsSheetGlass {
             claim(sheet)
         }
         // Should SwiftUI configure the sheet again later in this pass and put its own detent back,
@@ -582,6 +584,7 @@ final class TraySheetDriver {
         if #available(iOS 26.1, *), !keepsSheetGlass {
             detent.backgroundEffect = UIColorEffect(color: .clear)
         }
+        detentKeepsSheetGlass = keepsSheetGlass
         sheet.detents = [detent]
         sheet.selectedDetentIdentifier = Self.detentIdentifier
         sheet.largestUndimmedDetentIdentifier = dimsBackground ? nil : Self.detentIdentifier
