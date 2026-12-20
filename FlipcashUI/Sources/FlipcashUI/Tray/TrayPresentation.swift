@@ -56,6 +56,11 @@ protocol TrayCloseButtonOption {
 /// The sheet's root: hangs the tray's card from the sheet's bottom edge once the sheet lands,
 /// measures it, and hands the height to the UIKit seam, which keeps the sheet invisible and tall
 /// enough.
+///
+/// A tray that declares its keyboard steps (``TrayKeyboardCard``) is laid out the other way up:
+/// its card hangs from the sheet's top edge, and the host draws the card's surface over the whole
+/// sheet, down under the keyboard, so the sheet's edge is the card's edge at every height the
+/// seam gives it.
 private struct TrayHost<Content: View>: View {
 
     let isDismissable: Bool
@@ -71,10 +76,12 @@ private struct TrayHost<Content: View>: View {
     @State private var maximumCardHeight: CGFloat?
     /// Slides the sheet off and back up when the card hands off to a queued tray.
     @State private var cycle = TraySheetCycle()
+    /// The card of a tray that declares its keyboard steps, whose surface the host draws.
+    @State private var keyboardCard: TrayKeyboardCard?
 
     private var isSending: Bool { isSwipeSending || isActionBusy }
 
-    private var cardAlignment: Alignment { isPresented ? .bottom : .top }
+    private var cardAlignment: Alignment { isPresented && keyboardCard == nil ? .bottom : .top }
 
     /// The floating sheet's bottom safe area covers nothing, so the card sits on its bottom edge;
     /// the iOS 18 sheet keeps the card's content above the home indicator.
@@ -93,6 +100,18 @@ private struct TrayHost<Content: View>: View {
         // lands it hangs from the top, as far down as it will rest: the sheet's height less the
         // card's, which the seam makes the top safe area.
         Color.clear
+            .background(alignment: .top) {
+                if let keyboardCard {
+                    // Until the sheet lands it is taller than the card (see above).
+                    TrayFill(style: keyboardCard.style)
+                        .frame(height: isPresented ? nil : cardHeight)
+                        // The driver sets the sheet's rect frame by frame, and this surface takes
+                        // each one as it comes. Measured: when the keyboard leaves, SwiftUI animates
+                        // the surface towards the rect over the keyboard's 0.38 s instead, and
+                        // leaves it up to 209 pt short of the sheet's bottom edge on the way.
+                        .transaction { $0.animation = nil }
+                }
+            }
             .overlay(alignment: cardAlignment) {
                 content
                     // Its full height until the sheet's limit is known, then offered that limit.
@@ -110,11 +129,14 @@ private struct TrayHost<Content: View>: View {
             }
             .onPreferenceChange(SwipeControlInFlightKey.self) { isSwipeSending = $0 }
             .onPreferenceChange(TrayActionInFlightKey.self) { isActionBusy = $0 }
-            .ignoresSafeArea(.container, edges: Self.floatingEdges)
+            .onPreferenceChange(TrayKeyboardCardKey.self) { keyboardCard = $0 }
+            // Such a card runs under the keyboard, and the seam sizes the sheet to hold both.
+            .ignoresSafeArea(keyboardCard == nil ? .container : .all, edges: Self.floatingEdges)
             .background {
                 TraySheetSeam(
                     cardHeight: cardHeight,
                     dimsBackground: TrayMetrics.dimsBackground,
+                    expectsKeyboard: keyboardCard?.expectsKeyboard,
                     cycle: cycle,
                     onMaximumCardHeight: { maximumCardHeight = $0 },
                     onPresented: { isPresented = true }
@@ -130,6 +152,22 @@ private struct TrayHost<Content: View>: View {
             .presentationDragIndicator(.hidden)
             // Reaching the bottom in a hand-off isn't a dismissal, and nothing can dismiss mid-way.
             .interactiveDismissDisabled(!isDismissable || isSending || cycle.isRunning)
+    }
+}
+
+/// The card of a tray that declares which of its steps bring the keyboard up, as a ``TrayStack``
+/// in a floating sheet reports it: the host draws its surface, and the seam resizes its sheet on
+/// one spring.
+struct TrayKeyboardCard: Equatable {
+    let style: TrayStyle
+    /// Whether the step on screen brings the keyboard up.
+    let expectsKeyboard: Bool
+}
+
+struct TrayKeyboardCardKey: PreferenceKey {
+    static let defaultValue: TrayKeyboardCard? = nil
+    static func reduce(value: inout TrayKeyboardCard?, nextValue: () -> TrayKeyboardCard?) {
+        value = value ?? nextValue()
     }
 }
 

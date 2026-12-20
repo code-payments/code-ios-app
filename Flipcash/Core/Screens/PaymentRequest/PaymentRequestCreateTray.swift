@@ -142,6 +142,7 @@ private struct PaymentRequestCreateTrayContent: View {
             flow: flow,
             icon: { _ in nil },
             headerTitle: { $0.headerTitle },
+            expectsKeyboard: { $0 == .title },
             actions: actions(for:)
         ) { step in
             page(for: step)

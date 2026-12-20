@@ -16,6 +16,20 @@ nonisolated enum TrayMotion {
     /// The card's height, and the chrome and page with it, as a step changes.
     static let resize = ChatSpring(duration: 0.35, bounce: 0)
 
+    /// The spring UIKit moves the keyboard on when it announces a change over `duration`, for a
+    /// card that resizes with the keyboard. Measured on iOS 26: the keyboard's 0.3833 s animation
+    /// is a `CASpringAnimation` of mass 1, stiffness 555.03 and damping 47.12, which is critically
+    /// damped, and reads in SwiftUI's terms as 0.2667 s with no bounce.
+    static func keyboard(duration: TimeInterval) -> ChatSpring {
+        ChatSpring(duration: duration * keyboardSpringShare, bounce: 0)
+    }
+
+    /// A keyboard spring's duration as a share of the duration the keyboard announces.
+    private static let keyboardSpringShare = 0.6958
+
+    /// The keyboard arriving, for content that moves with it before its announcement is in.
+    static let keyboardShow = keyboard(duration: 0.3833)
+
     /// The sheet sliding off and back up as it hands off to a queued tray, so the hand-off reads as
     /// a dismiss and then a present. The system sheet's spring (mass 3, stiffness 1000, damping 500)
     /// is overdamped; this keeps its duration, as SwiftUI's `Spring` reports it, with bounce 0.
