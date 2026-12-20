@@ -64,8 +64,14 @@ final class SendAmountViewModel {
     /// A verified rate proof warmed while the send UI is on screen (see
     /// `prewarmVerifiedRate()`) so `submit` doesn't race a cold cache at the
     /// moment the user commits. Consumed by `prepareSubmission`; invalidated on
-    /// token change and re-checked for staleness before use.
-    private var prewarmedState: VerifiedState?
+    /// token change, and used only for the mint and currency it was warmed for.
+    private var prewarmedState: WarmedState?
+
+    private struct WarmedState {
+        let mint: PublicKey
+        let currency: CurrencyCode
+        let state: VerifiedState
+    }
 
     /// Amount validity only — never gated on the recipient. A red subtitle in
     /// `EnterAmountView` (driven by `!canSend`) therefore means over-limit, not
@@ -689,8 +695,11 @@ final class SendAmountViewModel {
         case .tip:
             // Prefer a proof warmed while the sheet was on screen; fall back to a
             // fresh poll if the prewarm never finished or has since gone stale.
-            if let prewarmedState, !prewarmedState.isStale {
-                pinnedState = prewarmedState
+            if let prewarmedState,
+               prewarmedState.mint == mint,
+               prewarmedState.currency == ratesController.balanceCurrency,
+               !prewarmedState.state.isStale {
+                pinnedState = prewarmedState.state
             } else {
                 pinnedState = await ratesController.awaitPinnedState(
                     for: ratesController.balanceCurrency,
@@ -732,10 +741,11 @@ final class SendAmountViewModel {
     /// if this hasn't finished or the cached proof has since gone stale.
     func prewarmVerifiedRate() async {
         guard let mint = selectedBalance?.stored.mint else { return }
-        prewarmedState = await ratesController.awaitPinnedState(
-            for: ratesController.balanceCurrency,
-            mint: mint
-        )
+        let currency = ratesController.balanceCurrency
+        let state = await ratesController.awaitPinnedState(for: currency, mint: mint)
+        // The user can switch tokens while this waits; a proof for the old one must not land.
+        guard let state, selectedBalance?.stored.mint == mint else { return }
+        prewarmedState = WarmedState(mint: mint, currency: currency, state: state)
     }
 
     /// The balances the currency picker offers.

@@ -581,6 +581,57 @@ struct SendAmountViewModelTests {
         #expect(container.session.dialogItem?.title == "Balance Unavailable")
     }
 
+    // MARK: - Warmed rate proof
+
+    @Test("A rate proof warmed for one currency is not sent after switching to another")
+    func warmedProofForPreviousCurrency() async throws {
+        let limit = FiatAmount(value: 1000, currency: .usd)
+        let container = try SessionContainer.makeTest(
+            holdings: [
+                .init(mint: .usdf, quarks: 100_000_000),
+                .init(
+                    mint: .makeLaunchpad(address: .jeffy, supplyFromBonding: 10_000 * 10_000_000_000),
+                    quarks: 1_000_000_000_000
+                ),
+            ],
+            limits: Limits(
+                sinceDate: .now,
+                fetchDate: .now,
+                sendLimits: [.usd: SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)]
+            )
+        )
+        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1.0, currency: .usd)])
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in }
+        let viewModel = SendAmountViewModel(
+            sessionContainer: container,
+            target: .tip(TipRecipient(userID: UUID(), displayName: "Fred", origin: .tipcard)),
+            mint: .jeffy,
+            sender: mock,
+            resolver: mock
+        )
+        #expect(viewModel.selectedBalance?.stored.mint == .jeffy)
+
+        // No proof is cached yet, so the warm-up for the community currency keeps polling.
+        let warming = Task { await viewModel.prewarmVerifiedRate() }
+        try await Task.sleep(for: .milliseconds(100))
+        let dollars = try #require(viewModel.paymentOptions.first { $0.stored.mint == .usdf })
+        viewModel.selectCurrencyAction(exchangedBalance: dollars)
+        await container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "USD", rate: 1.0)])
+        await container.ratesController.verifiedProtoService.saveReserveStates([
+            .freshReserve(mint: .jeffy, supplyFromBonding: 10_000 * 10_000_000_000)
+        ])
+        await warming.value
+
+        viewModel.enteredAmount = "1"
+        let outcome = await viewModel.sendAction()
+
+        #expect(outcome == .success)
+        #expect(mock.sendCalls.count == 1)
+        #expect(mock.sendCalls.first?.verifiedState.reserveProto == nil)
+    }
+
     // MARK: - Tip targets
 
     @Test("A Flipcard-scan payment that opens the DM resolves by user id and sends a tip")
