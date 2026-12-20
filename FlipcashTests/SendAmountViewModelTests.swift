@@ -1212,6 +1212,28 @@ struct SendAmountViewModelTests {
         #expect(attempt.cashOutcome == .sent)
     }
 
+    @Test("A Pay Another Way sheet built for another account neither starts the DM nor pays")
+    func pendingOpeningPaymentForAnotherAccountStops() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let sender = MockSession()
+        sender.sendHandler = { _, _, _ in }
+        let entry = pendingEntry(peer)
+        // No DM in the feed, so any open would start one; the default starter fails the test if it runs.
+        let opener = await makeOpener(in: container, feed: MockConversations())
+        let target = try #require(entry.cashTarget(owner: UUID(), loadingPhotos: 0))
+        let sheet = SendAmountViewModel(
+            sessionContainer: container, target: target,
+            mint: .usdf, sender: sender, resolver: sender, pendingDMOpener: opener
+        )
+        sheet.enteredAmount = "1"
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(!entry.attempt.startRequested)
+        #expect(!entry.attempt.isCashInFlight)
+    }
+
     @Test("A first payment that fails without a server answer holds its recipient and offers no retry")
     func ambiguousOpeningPaymentHolds() async throws {
         let container = try await Self.makeReadyToSendContainer()

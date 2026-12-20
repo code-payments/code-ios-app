@@ -524,8 +524,16 @@ final class SendAmountViewModel {
             }
 
             // A pending DM opens only now, after every check has passed and the user confirmed.
+            // Opening starts the chat on the server, so the swipe's token, currency and account are
+            // checked before it as well as after.
             var pendingAttempt: PendingDMAttempt?
             if case .tip(let tipRecipient) = target, let pendingStart = tipRecipient.pendingStart {
+                guard swipeStillHolds(selectedBalance, currency: swipedCurrency),
+                      pendingStart.ownerUserID == sheetOwner else {
+                    logger.info("Payment stopped before opening its DM: the token, currency or account changed")
+                    showSendError()
+                    return .failed
+                }
                 guard await openPendingDM(with: tipRecipient, start: pendingStart) else {
                     showSendError()
                     return .failed
@@ -534,8 +542,7 @@ final class SendAmountViewModel {
             }
 
             // The last checks. Nothing awaits between them and the send below.
-            guard selectedBalance.stored.mint == self.selectedBalance?.stored.mint,
-                  ratesController.balanceCurrency == swipedCurrency else {
+            guard swipeStillHolds(selectedBalance, currency: swipedCurrency) else {
                 logger.info("Payment stopped: the token or currency changed after the swipe")
                 showSendError()
                 return .failed
@@ -607,6 +614,11 @@ final class SendAmountViewModel {
                 return .failed
             }
         }
+    }
+
+    /// Whether the sheet still shows the token and currency the user swiped on.
+    private func swipeStillHolds(_ swiped: ExchangedBalance, currency: CurrencyCode) -> Bool {
+        swiped.stored.mint == selectedBalance?.stored.mint && ratesController.balanceCurrency == currency
     }
 
     /// Whether `error` proves the payment never went: it stopped before submitting, or the server
