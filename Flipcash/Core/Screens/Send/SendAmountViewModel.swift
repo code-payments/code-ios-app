@@ -54,6 +54,9 @@ final class SendAmountViewModel {
     @ObservationIgnored private let flipClient: FlipClient
     /// Opens a pending DM on the final confirmation of its first payment.
     @ObservationIgnored private let pendingDMOpener: PendingDMOpener
+    /// The account this sheet opened for. A payment that opens a DM goes only while it still holds
+    /// the session.
+    @ObservationIgnored private let sheetOwner: UserID
     @ObservationIgnored private let amountValidator = AmountValidator()
 
     /// The tip recipient's profile, which carries the fee they charge to open a
@@ -228,6 +231,7 @@ final class SendAmountViewModel {
         let resolved         = ratesController.resolveInitialBalance(mint: mint, session: session)
 
         self.session         = session
+        self.sheetOwner      = session.userID
         self.ratesController = ratesController
         self.conversationController = sessionContainer.conversationController
         self.flipClient      = sessionContainer.flipClient
@@ -408,6 +412,9 @@ final class SendAmountViewModel {
     }
 
     private func performSubmit(entered: Decimal) async -> SendOutcome {
+        // The token and currency the user swiped on. Everything below prices against these, and the
+        // payment stops if either changes on screen before it goes.
+        let swipedCurrency = ratesController.balanceCurrency
         guard let selectedBalance,
               let exchangedFiat = selectedBalance.enteredFiat(
                 for: entered,
@@ -462,7 +469,11 @@ final class SendAmountViewModel {
                 }
             }
 
-            guard let (amountToSend, pinnedState) = await prepareSubmission(entered: entered) else {
+            guard let (amountToSend, pinnedState) = await prepareSubmission(
+                entered: entered,
+                balance: selectedBalance,
+                currency: swipedCurrency
+            ) else {
                 // A nil here is a silent local cache miss (no RPC, no thrown error), so
                 // it would otherwise be invisible to reporting. Record a breadcrumb at
                 // `.info` — the classified level of `exchangeRateUnavailable` — so a
@@ -501,8 +512,18 @@ final class SendAmountViewModel {
                 return await sendCashLink(amount: amountToSend, verifiedState: pinnedState, into: conversationID)
             }
 
+            // A payment that opens a DM needs the recipient's block state from the server. A
+            // blocklist this launch hasn't refreshed yet is read once here, before the checks below.
+            var opensDMWith: (recipient: UserID, owner: UserID)?
+            if claimedAttempt != nil, case .tip(let tipRecipient) = target {
+                opensDMWith = (tipRecipient.userID, tipRecipient.pendingStart?.ownerUserID ?? sheetOwner)
+            }
+            if let opensDMWith,
+               MemberTrayBlockState.of(opensDMWith.recipient, in: pendingDMOpener.blocklist) == .unknown {
+                await pendingDMOpener.blocklist.refresh()
+            }
+
             // A pending DM opens only now, after every check has passed and the user confirmed.
-            // Nothing awaits between the recheck and the send below.
             var pendingAttempt: PendingDMAttempt?
             if case .tip(let tipRecipient) = target, let pendingStart = tipRecipient.pendingStart {
                 guard await openPendingDM(with: tipRecipient, start: pendingStart) else {
@@ -510,6 +531,22 @@ final class SendAmountViewModel {
                     return .failed
                 }
                 pendingAttempt = pendingStart.attempt
+            }
+
+            // The last checks. Nothing awaits between them and the send below.
+            guard selectedBalance.stored.mint == self.selectedBalance?.stored.mint,
+                  ratesController.balanceCurrency == swipedCurrency else {
+                logger.info("Payment stopped: the token or currency changed after the swipe")
+                showSendError()
+                return .failed
+            }
+            if let opensDMWith {
+                guard opensDMWith.owner == sheetOwner,
+                      pendingDMOpener.isClear(recipient: opensDMWith.recipient, owner: opensDMWith.owner) else {
+                    logger.info("Payment stopped: the account changed or the recipient isn't clear to message")
+                    showSendError()
+                    return .failed
+                }
             }
 
             // Every tip-DM payment submits here, the opening one included; `chat`
@@ -722,12 +759,17 @@ final class SendAmountViewModel {
     /// Returns nil when no fresh pin is cached; otherwise the amount + pin
     /// computed against that same pin so quarks can't drift from the proof.
     func prepareSubmission() async -> (amount: ExchangedFiat, pinnedState: VerifiedState)? {
-        guard let entered = validatedEntered else { return nil }
-        return await prepareSubmission(entered: entered)
+        guard let entered = validatedEntered, let selectedBalance else { return nil }
+        return await prepareSubmission(entered: entered, balance: selectedBalance, currency: ratesController.balanceCurrency)
     }
 
-    private func prepareSubmission(entered: Decimal) async -> (amount: ExchangedFiat, pinnedState: VerifiedState)? {
-        guard let selectedBalance else { return nil }
+    /// Prices `entered` in `currency` for `balance`'s token: the values taken when the user swiped,
+    /// not whatever the sheet shows once the rate arrives.
+    private func prepareSubmission(
+        entered: Decimal,
+        balance selectedBalance: ExchangedBalance,
+        currency: CurrencyCode
+    ) async -> (amount: ExchangedFiat, pinnedState: VerifiedState)? {
         let mint = selectedBalance.stored.mint
 
         // A tip deep link opens on a cold foreground, racing the rate stream/warm-load
@@ -742,18 +784,18 @@ final class SendAmountViewModel {
             // fresh poll if the prewarm never finished or has since gone stale.
             if let prewarmedState,
                prewarmedState.mint == mint,
-               prewarmedState.currency == ratesController.balanceCurrency,
+               prewarmedState.currency == currency,
                !prewarmedState.state.isStale {
                 pinnedState = prewarmedState.state
             } else {
                 pinnedState = await ratesController.awaitPinnedState(
-                    for: ratesController.balanceCurrency,
+                    for: currency,
                     mint: mint
                 )
             }
         case .contact, .group, .privateGroup:
             pinnedState = await ratesController.currentPinnedState(
-                for: ratesController.balanceCurrency,
+                for: currency,
                 mint: mint
             )
         }

@@ -609,7 +609,8 @@ struct SendAmountViewModelTests {
             target: .tip(TipRecipient(userID: UUID(), displayName: "Fred", origin: .tipcard)),
             mint: .jeffy,
             sender: mock,
-            resolver: mock
+            resolver: mock,
+            pendingDMOpener: Self.makeClearOpener(container: container)
         )
         #expect(viewModel.selectedBalance?.stored.mint == .jeffy)
 
@@ -1136,7 +1137,7 @@ struct SendAmountViewModelTests {
         #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
     }
 
-    // MARK: - Opening payment outcomes
+    // MARK: - Opening payment outcomes and last checks
 
     /// A blocklist backed by `fake`, refreshed from it when `refreshed`.
     private func blocklist(_ fake: BlocklistControllerTests.FakeBlocklisting, in container: SessionContainer, refreshed: Bool) async -> BlocklistController {
@@ -1229,6 +1230,76 @@ struct SendAmountViewModelTests {
         sender.sendHandler = { _, _, _ in }
         #expect(await sheet.sendAction() == .unconfirmed)
         #expect(sender.sendCalls.count == 1)
+    }
+
+    @Test(
+        "A first payment rechecks the account and block state after the recipient lookup",
+        arguments: ["clear", "blockedDuringLookup", "loggedOutDuringLookup", "unrefreshedBlocked", "refreshFails"]
+    )
+    func openingPaymentRechecksAfterLookup(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let fake = BlocklistControllerTests.FakeBlocklisting()
+        switch change {
+        case "unrefreshedBlocked":
+            fake.page = [BlockedUserProfile(userID: peer, blockedAt: .now, displayName: "Fred", avatarBlurhash: nil)]
+        case "refreshFails":
+            fake.error = URLError(.notConnectedToInternet)
+        default:
+            break
+        }
+        let refreshed = change == "blockedDuringLookup" || change == "loggedOutDuringLookup"
+        let blocklist = await blocklist(fake, in: container, refreshed: refreshed)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in
+            switch change {
+            case "blockedDuringLookup":
+                try await blocklist.block(userID: peer, displayName: "Fred", avatarBlurhash: nil)
+            case "loggedOutDuringLookup":
+                container.session.prepareForLogout()
+            default:
+                break
+            }
+            return Self.recipient
+        }
+        sender.sendHandler = { _, _, _ in }
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+
+        let outcome = await sheet.sendAction()
+
+        if change == "clear" {
+            #expect(outcome == .success)
+            #expect(fake.calls == 1)
+            #expect(sender.sendCalls.count == 1)
+        } else {
+            #expect(outcome == .failed)
+            #expect(sender.sendCalls.isEmpty)
+            #expect(attempt.cashOutcome == nil)
+            #expect(!attempt.isCashInFlight)
+        }
+    }
+
+    @Test("A token change while a first payment waits stops the payment and frees its recipient")
+    func openingPaymentStopsOnTokenChange() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let sender = MockSession()
+        sender.sendHandler = { _, _, _ in }
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        sender.resolveUserIDHandler = { _ in
+            sheet.selectCurrencyAction(exchangedBalance: ExchangedBalance.makeTest(
+                mint: .jeffy, quarks: 1_000_000_000_000, supplyQuarks: 10_000 * 10_000_000_000
+            ))
+            return Self.recipient
+        }
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(attempt.cashOutcome == nil)
+        #expect(!attempt.isCashInFlight)
     }
 
     @Test("A partial photo selection blocks both Send and Send Cash until the last load settles")
@@ -1584,6 +1655,17 @@ struct SendAmountViewModelTests {
         )
     }
 
+    /// An opener whose block list refreshes to empty, so a payment that opens a DM
+    /// passes the block check the send makes before its transfer.
+    static func makeClearOpener(container: SessionContainer) -> PendingDMOpener {
+        PendingDMOpener(
+            session: container.session, conversationController: container.conversationController,
+            blocklist: BlocklistController(fetching: BlocklistControllerTests.FakeBlocklisting(), database: container.database),
+            rosters: container.groupRosters,
+            starter: SessionDMStarter(session: container.session, flipClient: container.flipClient)
+        )
+    }
+
     static func makeTipViewModel(
         container: SessionContainer,
         recipientID: UserID,
@@ -1595,7 +1677,8 @@ struct SendAmountViewModelTests {
             target: .tip(TipRecipient(userID: recipientID, displayName: "Fred", origin: origin)),
             mint: .usdf,
             sender: mock,
-            resolver: mock
+            resolver: mock,
+            pendingDMOpener: makeClearOpener(container: container)
         )
     }
 
