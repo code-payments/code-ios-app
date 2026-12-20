@@ -377,8 +377,7 @@ final class SendAmountViewModel {
         let outcome = await performSubmit(entered: entered)
         claimedAttempt = nil
         if let attempt, attempt.isCashInFlight {
-            // No outcome was recorded: the payment stopped before its transfer, or a profile or
-            // tipcard payment failed and keeps its existing error and retry. Free it for that try.
+            // No outcome was recorded: the payment stopped before its transfer. Free it for a retry.
             attempt.finishCash(nil)
         }
         if outcome != .success {
@@ -548,11 +547,11 @@ final class SendAmountViewModel {
                         )
                     }
                 }
-                // A pending DM's payment may have gone out before the error, so it gets no retry
-                // under a fresh intent and no failure prompt; the DM it opened shows the result.
-                // One stopped before submitting stays editable.
-                if let pendingAttempt, !Self.stoppedBeforeSubmitting(error) {
-                    pendingAttempt.finishCash(.unconfirmed)
+                // A payment that opens a DM may have gone out before the error, so it gets no
+                // retry under a fresh intent and no failure prompt; the DM shows the result once
+                // it arrives. One stopped before submitting stays editable.
+                if let openingAttempt = pendingAttempt ?? claimedAttempt, !Self.stoppedBeforeSubmitting(error) {
+                    openingAttempt.finishCash(.unconfirmed)
                     logger.warning("Pending DM payment unconfirmed: the DM shows the result", metadata: [
                         "error": "\(error)",
                     ])

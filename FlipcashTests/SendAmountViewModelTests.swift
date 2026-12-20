@@ -1292,6 +1292,33 @@ struct SendAmountViewModelTests {
         #expect(mock.sendCalls.count == 2)
     }
 
+    @Test("A profile payment that fails after submitting gets no retry until its DM arrives")
+    func profileFeeAmbiguousFailureHoldsRetry() async throws {
+        struct TransportLost: Swift.Error {}
+        let container = try await Self.makeFloorContainer()
+        let recipient = UUID()
+        container.session.cacheUserProfile(Self.makeRecipientProfile(fee: .usd(5)), for: recipient)
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in throw TransportLost() }
+        let model = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+        model.enteredAmount = "5"
+        #expect(model.opensTipDM)
+        #expect(await model.sendAction() == .unconfirmed)
+        #expect(container.session.dialogItem == nil)
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: recipient)
+        #expect(attempt.cashOutcome == .unconfirmed)
+        #expect(attempt.holdsCash)
+
+        // Neither the same sheet nor a fresh one pays again under a new intent.
+        mock.sendHandler = { _, _, _ in }
+        #expect(await model.sendAction() == .unconfirmed)
+        let fresh = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+        fresh.enteredAmount = "5"
+        #expect(await fresh.sendAction() == .unconfirmed)
+        #expect(mock.sendCalls.count == 1)
+    }
+
     // MARK: - Group targets
 
     private static let groupID = ConversationID(data: Data(repeating: 0x0A, count: 32))
@@ -1791,7 +1818,8 @@ struct SendAmountViewModelTests {
         #expect(dmSend.properties["Error"] == nil)
 
         // A second first payment to the same recipient is refused until its DM
-        // lands in the feed, so the failure leg pays someone new.
+        // lands in the feed, so the failure leg pays someone new. A timeout may
+        // follow the transfer, so the sheet closes without a retry prompt.
         mock.sendHandler = { _, _, _ in throw URLError(.timedOut) }
         let failingViewModel = Self.makeTipViewModel(
             container: container,
@@ -1801,7 +1829,7 @@ struct SendAmountViewModelTests {
         )
         failingViewModel.enteredAmount = "5"
         let failure = await Analytics.recordingSendsAsync {
-            #expect(await failingViewModel.sendAction() == .failed)
+            #expect(await failingViewModel.sendAction() == .unconfirmed)
         }
         #expect(failure.filter { $0.name == "Sent Cash" }.count == 1)
         let failDM = try failure.filter { $0.name == "DM Send: Sent" }.single
