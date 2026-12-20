@@ -406,10 +406,13 @@ final class TraySheetDriver {
         let dims = Self.dims(of: sheet, card: card, container: container)
         let spring = TrayMotion.exit
         let distance = Self.clearing(container.bounds.height - card.frame.minY, with: spring)
+        var standIn: UIView?
         await run {
             if reduceMotion {
-                let fade = Self.fade(spring, from: card.layer.opacity, to: 0, holds: true)
-                card.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.fadeKey)
+                standIn = Self.fadingStandIn(for: card, in: container)
+                let faded = standIn ?? card
+                let fade = Self.fade(spring, from: faded.layer.opacity, to: 0, holds: true)
+                faded.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.fadeKey)
             } else {
                 card.layer.add(Self.endingAtDuration(Self.slide(spring, from: 0, to: distance, holds: true), spring), forKey: Self.slideKey)
             }
@@ -422,7 +425,32 @@ final class TraySheetDriver {
         // The dismissal that follows drops held animations, so the faded card stays clear on its
         // own rather than flashing back in place. Set once the fade is done: setting it alongside
         // the fade cuts the fade short.
-        if reduceMotion { card.alpha = 0 }
+        if reduceMotion {
+            card.alpha = 0
+            standIn?.removeFromSuperview()
+        }
+    }
+
+    /// A still copy of `card`, laid over it in `container`, with `card` itself hidden, for Reduce
+    /// Motion to fade in its place. The card's glass stops drawing as soon as an ancestor's opacity
+    /// drops below 1, so fading the card itself clears the sheet within a few frames and leaves its
+    /// text fading over the thread; the copy fades as one image. It is a flat bitmap: a
+    /// `snapshotView` still draws the glass live, and its glass clears early in the same way.
+    private static func fadingStandIn(for card: UIView, in container: UIView) -> UIView? {
+        guard card.bounds.width > 0, card.bounds.height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat(for: card.traitCollection)
+        format.opaque = false
+        var drawn = false
+        let image = UIGraphicsImageRenderer(bounds: card.bounds, format: format).image { _ in
+            drawn = card.drawHierarchy(in: card.bounds, afterScreenUpdates: false)
+        }
+        guard drawn else { return nil }
+        let copy = UIImageView(image: image)
+        copy.frame = container.convert(card.bounds, from: card)
+        copy.isUserInteractionEnabled = false
+        container.addSubview(copy)
+        card.layer.opacity = 0
+        return copy
     }
 
     /// Reduce Motion's cycle: the card and its dim fade out in place, `swap` runs while they are
