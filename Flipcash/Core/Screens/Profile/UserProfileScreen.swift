@@ -106,7 +106,13 @@ private struct UserProfileContent: View {
     }
 
     private var pinnedAction: ProfilePinnedAction {
-        ProfilePinnedAction.resolve(isSelf: isSelf, isBlocked: isBlocked, dmID: dmID, fee: fee)
+        ProfilePinnedAction.resolve(
+            isSelf: isSelf,
+            isBlocked: isBlocked,
+            dmID: dmID,
+            fee: fee,
+            paymentHoldsChat: conversationController.firstSendAttempts.attempt(for: model.userID).holdsCash
+        )
     }
 
     /// Whether the bottom bar gives way because Open Chat would only go back to the DM underneath.

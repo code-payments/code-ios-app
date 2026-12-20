@@ -44,9 +44,10 @@ struct PendingDMScreen: View {
     @State private var showsCamera = false
     @State private var warmUp = AttachWarmUp()
 
-    /// Creates the screen for `dm`, its composer holding `dm.draft`.
-    init(dm: PendingDM) {
-        _start = State(initialValue: PendingDMStart(dm: dm))
+    /// Creates the screen for `dm`, its composer holding `dm.draft`. `attempt` is the session's
+    /// attempt for the recipient, so opening the entry again keeps a payment that already went.
+    init(dm: PendingDM, attempt: PendingDMAttempt) {
+        _start = State(initialValue: PendingDMStart(dm: dm, attempt: attempt))
         _text = State(initialValue: dm.draft)
     }
 
@@ -348,9 +349,10 @@ extension PendingDMStart {
         hasContent && state != .starting && loadingPhotos == 0
     }
 
-    /// The sheet's recipient and shared attempt, or nil when another swipe isn't available.
+    /// The sheet's recipient and shared attempt, or nil when another swipe isn't available: while a
+    /// payment from any entry for the recipient runs, or after one may have moved money.
     func cashTarget(owner: UserID, loadingPhotos: Int) -> SendTarget? {
-        guard takesFirstContent, state != .starting, loadingPhotos == 0, attempt.cashOutcome == nil else { return nil }
+        guard takesFirstContent, state != .starting, loadingPhotos == 0, !attempt.holdsCash else { return nil }
         return .tip(TipRecipient(
             userID: dm.recipient,
             displayName: dm.recipientName,

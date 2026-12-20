@@ -735,6 +735,10 @@ final class ConversationController {
     /// The pinned messages of opened chats: the fetched lists, their updates, and the user's pins.
     let pins: ConversationPins
 
+    /// What first sends to each recipient have done this session: a start, and a payment that opens
+    /// the DM, running or ended. Outlives the screens that send them.
+    let firstSendAttempts = FirstSendAttempts()
+
     /// Moves new senders to the front of the mention picker's held suggestions. Set by the session
     /// after init.
     @ObservationIgnored var mentionSearch: ServerMentionSearch?

@@ -1012,6 +1012,118 @@ struct SendAmountViewModelTests {
         try await check([owner, peer], expected: .plaintext)
     }
 
+    /// Waits, a bounded number of turns, until `condition` holds.
+    private func eventually(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<500 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test("A second swipe, a stale sheet or a reopened entry can't pay while the first payment runs")
+    func cashRefusedWhileFirstPaymentRuns() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let attempts = FirstSendAttempts()
+        let dm = PendingDM(recipient: peer, recipientName: "Fred", rosterProof: .test(7), draft: "", source: .memberTray)
+        let entry = PendingDMStart(dm: dm, attempt: attempts.attempt(for: peer))
+        let feed = MockConversations()
+        feed.feed = [tipDM(owner: owner, peer: peer)]
+        let opener = await makeOpener(in: container, feed: feed)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        let gate = AsyncStream<Void>.makeStream()
+        sender.sendHandler = { _, _, _ in
+            for await _ in gate.stream { return }
+        }
+        let first = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        // Opened before the first swipe and left behind the dismissal, like a sheet closed mid-send.
+        let stale = try cashSheet(entry, container: container, opener: opener, sender: sender)
+
+        let running = Task { await first.sendAction() }
+        await eventually { sender.sendCalls.count == 1 }
+        try #require(sender.sendCalls.count == 1)
+        #expect(entry.attempt.isCashInFlight)
+
+        // The member tray opens the same recipient again: a fresh entry reads the session's attempt.
+        let reopened = PendingDMStart(dm: dm, attempt: attempts.attempt(for: peer))
+        #expect(reopened.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(await stale.sendAction() == .unconfirmed)
+        #expect(await first.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem == nil)
+
+        gate.continuation.yield(())
+        #expect(await running.value == .success)
+        #expect(reopened.attempt.cashOutcome == .sent)
+        #expect(reopened.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(await stale.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+    }
+
+    @Test("Leaving a profile after paying its fee and coming back can't pay the fee again before the DM arrives")
+    func profileFeeRefusedAfterReentry() async throws {
+        let container = try await Self.makeFloorContainer()
+        let first = UUID()
+        let other = UUID()
+        for recipient in [first, other] {
+            container.session.cacheUserProfile(Self.makeRecipientProfile(fee: .usd(5)), for: recipient)
+        }
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in }
+        @MainActor func profileSheet(for recipient: UserID) -> SendAmountViewModel {
+            // Each visit to a profile builds its sheet afresh.
+            let model = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+            model.enteredAmount = "5"
+            return model
+        }
+
+        let a = profileSheet(for: first)
+        #expect(a.opensTipDM)
+        #expect(await a.sendAction() == .success)
+        #expect(await profileSheet(for: other).sendAction() == .success)
+
+        // Back on the first profile with its DM still on the way.
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: first)
+        #expect(attempt.cashOutcome == .sent)
+        #expect(ProfilePinnedAction.resolve(
+            isSelf: false, isBlocked: false, dmID: nil, fee: .usd(5), paymentHoldsChat: attempt.holdsCash
+        ) == .none)
+        let again = profileSheet(for: first)
+        #expect(again.opensTipDM)
+        #expect(await again.sendAction() == .unconfirmed)
+        #expect(mock.sendCalls.count == 2)
+        #expect(container.session.dialogItem == nil)
+
+        // Once the DM arrives, a payment into it is an ordinary send.
+        try await Self.seedTipDM(in: container, with: first)
+        let later = profileSheet(for: first)
+        #expect(!later.opensTipDM)
+        #expect(await later.sendAction() == .success)
+        #expect(mock.sendCalls.count == 3)
+    }
+
+    @Test("A profile payment that stops before its transfer leaves Start Chatting available")
+    func profileFeeFailureKeepsRetry() async throws {
+        let container = try await Self.makeFloorContainer()
+        let recipient = UUID()
+        container.session.cacheUserProfile(Self.makeRecipientProfile(fee: .usd(5)), for: recipient)
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in throw Session.Error.verifiedStateStale }
+        let model = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+        model.enteredAmount = "5"
+        #expect(await model.sendAction() == .failed)
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: recipient)
+        #expect(!attempt.holdsCash)
+
+        mock.sendHandler = { _, _, _ in }
+        #expect(await model.sendAction() == .success)
+        #expect(mock.sendCalls.count == 2)
+    }
+
     // MARK: - Group targets
 
     private static let groupID = ConversationID(data: Data(repeating: 0x0A, count: 32))
@@ -1510,9 +1622,18 @@ struct SendAmountViewModelTests {
         #expect(dmSend.properties["Fiat"] as? Double == 5)
         #expect(dmSend.properties["Error"] == nil)
 
+        // A second first payment to the same recipient is refused until its DM
+        // lands in the feed, so the failure leg pays someone new.
         mock.sendHandler = { _, _, _ in throw URLError(.timedOut) }
+        let failingViewModel = Self.makeTipViewModel(
+            container: container,
+            recipientID: UUID(),
+            origin: .chat,
+            mock: mock
+        )
+        failingViewModel.enteredAmount = "5"
         let failure = await Analytics.recordingSendsAsync {
-            #expect(await viewModel.sendAction() == .failed)
+            #expect(await failingViewModel.sendAction() == .failed)
         }
         #expect(failure.filter { $0.name == "Sent Cash" }.count == 1)
         let failDM = try failure.filter { $0.name == "DM Send: Sent" }.single

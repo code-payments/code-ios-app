@@ -357,6 +357,15 @@ final class SendAmountViewModel {
     /// currency — the entry point the tip sheet's preset chips use directly.
     @discardableResult
     func submit(entered: Decimal) async -> SendOutcome {
+        // A payment that opens a DM claims the recipient's attempt before anything awaits, so a
+        // second sheet, or the same entry opened again, can't pay while this one runs or after it
+        // may have moved money. The refused sheet closes without a prompt, and the running
+        // payment's state is left alone.
+        let attempt = openingAttempt
+        if let attempt, !attempt.beginCash() {
+            logger.info("Payment refused: another payment that opens this DM is running or went out")
+            return .unconfirmed
+        }
         // Captured before the first await: the send's own balance refresh can
         // land while the swipe is still loading.
         sendingSnapshot = SendingSnapshot(
@@ -364,11 +373,30 @@ final class SendAmountViewModel {
             tipMinimum: tipMinimum,
             opensTipDM: opensTipDM
         )
+        claimedAttempt = attempt
         let outcome = await performSubmit(entered: entered)
+        claimedAttempt = nil
+        if let attempt, attempt.isCashInFlight {
+            // No outcome was recorded: the payment stopped before its transfer, or a profile or
+            // tipcard payment failed and keeps its existing error and retry. Free it for that try.
+            attempt.finishCash(nil)
+        }
         if outcome != .success {
             sendingSnapshot = nil
         }
         return outcome
+    }
+
+    /// The attempt the running payment claimed, settled where its transfer succeeds or fails.
+    @ObservationIgnored private var claimedAttempt: PendingDMAttempt?
+
+    /// The attempt a payment from this sheet claims, when the payment opens a DM: a pending DM's,
+    /// or the session's attempt for a tip recipient whose DM isn't in the feed yet.
+    private var openingAttempt: PendingDMAttempt? {
+        guard case .tip(let recipient) = target else { return nil }
+        if let pendingStart = recipient.pendingStart { return pendingStart.attempt }
+        guard opensTipDM else { return nil }
+        return conversationController.firstSendAttempts.attempt(for: recipient.userID)
     }
 
     private func performSubmit(entered: Decimal) async -> SendOutcome {
@@ -503,7 +531,7 @@ final class SendAmountViewModel {
                         )
                     }
                 }
-                pendingAttempt?.recordCash(.sent)
+                claimedAttempt?.finishCash(.sent)
                 return .success
             } catch {
                 if isTip {
@@ -524,7 +552,7 @@ final class SendAmountViewModel {
                 // under a fresh intent and no failure prompt; the DM it opened shows the result.
                 // One stopped before submitting stays editable.
                 if let pendingAttempt, !Self.stoppedBeforeSubmitting(error) {
-                    pendingAttempt.recordCash(.unconfirmed)
+                    pendingAttempt.finishCash(.unconfirmed)
                     logger.warning("Pending DM payment unconfirmed: the DM shows the result", metadata: [
                         "error": "\(error)",
                     ])
