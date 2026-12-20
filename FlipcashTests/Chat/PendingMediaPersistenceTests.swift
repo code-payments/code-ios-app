@@ -8,7 +8,8 @@
 import Foundation
 import Testing
 import UIKit
-import FlipcashCore
+import SharedCore
+@testable import FlipcashCore
 import FlipcashStore
 @testable import Flipcash
 
@@ -281,6 +282,111 @@ struct PendingMediaPersistenceTests {
         #expect(pendingRows(restored).map(\.status) == [.failed])
         #expect(mock.sentMedia.isEmpty)
         #expect(reloaded.entries.map(\.clientMessageID) == [held.clientMessageID])
+    }
+
+    /// A first DM photo from a pending DM a private group proved, kept on disk before a relaunch.
+    private func coldRosterEntry(stored: UploadedPhoto?) -> PendingMediaStore.Entry {
+        var item = entry(stored: stored, caption: "hi")
+        item.requiresSeal = true
+        item.recipient = UUID()
+        item.startedWith = ConversationID.test(7).data
+        return item
+    }
+
+    private let encryptingPolicy = UploadPolicy(version: "v1", ttl: nil, constraints: [
+        .init(pattern: "image/*", maxSizeBytes: 5_000_000, image: .init(maxWidth: 2048, maxHeight: 2048, maxPixels: 0)),
+    ], encrypted: .init(maxSizeBytes: 2_000_000, image: .init(maxWidth: 1000, maxHeight: 1000, maxPixels: 0)))
+
+    @Test("A cold-launched first DM photo reads its group's roster before uploading, and a failed read keeps it for a retry")
+    func coldRosterRetryLoadsProof() async throws {
+        let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)
+        let item = coldRosterEntry(stored: nil)
+        store.add(item)
+        store.writeImage(jpeg(), for: item.clientMessageID)
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore(policy: encryptingPolicy)
+        let controller = makeController(mock, database: try Database.makeTemp().database, store: store, blob: blob)
+        let seal = ChatSeal(cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: conversationID, selfUserID: selfUserID)
+        controller.restoredPhotoUploader = { _ in ChatMediaUploader(blob: blob, seal: { seal }, backoff: []) }
+        // After a cold launch nothing holds the group's roster, so the check passes only once it's read.
+        var rosterHeld = false
+        var readSucceeds = false
+        var reads = 0
+        controller.sealedDMSendMayGo = { send, _ in
+            #expect(send.startedWith == .test(7))
+            return rosterHeld
+        }
+        controller.sealedDMProofLoad = { [conversationID] send, chatID in
+            #expect(send.recipient == item.recipient)
+            #expect(chatID == conversationID)
+            reads += 1
+            if readSucceeds { rosterHeld = true }
+        }
+        controller.restorePendingMedia()
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+
+        // The read fails: nothing uploads, and the photo stays on disk for another try.
+        await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
+        #expect(reads == 1)
+        #expect(blob.encryptedStores.isEmpty)
+        #expect(blob.storeAttempts == 0)
+        #expect(mock.sentMedia.isEmpty)
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+        #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
+        #expect(store.imageData(for: item) != nil)
+
+        // The next retry reads it, uploads sealed and posts.
+        readSucceeds = true
+        await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
+        // Read before the seal and again before the post.
+        #expect(reads == 3)
+        #expect(blob.encryptedStores.count == 1)
+        #expect(mock.sentMedia.map(\.clientMessageID) == [item.clientMessageID])
+        #expect(store.entries.isEmpty)
+        #expect(pendingRows(controller).isEmpty)
+    }
+
+    @Test("A cold-launched first DM photo whose bytes landed posts only once its group's roster is read", arguments: [true, false])
+    func coldRosterResumeWaitsForProof(readsOnResume: Bool) async throws {
+        let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)
+        let landed = UploadedPhoto.sealed(SealedPhoto(blobID: blobID("landed"), mimeType: "image/jpeg", sizeBytes: 10, width: 8, height: 6, blurhash: "LEHV6n"))
+        let item = coldRosterEntry(stored: landed)
+        store.add(item)
+        store.writeImage(jpeg(), for: item.clientMessageID)
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore()
+        let controller = makeController(mock, database: try Database.makeTemp().database, store: store, blob: blob)
+        var rosterHeld = false
+        var readSucceeds = readsOnResume
+        var reads = 0
+        controller.sealedDMSendMayGo = { _, _ in rosterHeld }
+        controller.sealedDMProofLoad = { _, _ in
+            reads += 1
+            if readSucceeds { rosterHeld = true }
+        }
+
+        controller.restorePendingMedia()
+
+        if readsOnResume {
+            await yield { !mock.sentMedia.isEmpty && store.entries.isEmpty }
+            #expect(reads == 1)
+            #expect(mock.sentMedia.map(\.blobID) == [blobID("landed")])
+            #expect(store.entries.isEmpty)
+            return
+        }
+        await yield { reads > 0 && pendingRows(controller).map(\.status) == [.failed] }
+        #expect(mock.sentMedia.isEmpty)
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+        #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
+        #expect(store.entries.first?.stored == landed)
+
+        // Once the roster can be read, a retry posts the landed bytes without storing them again.
+        readSucceeds = true
+        await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
+        #expect(mock.sentMedia.map(\.blobID) == [blobID("landed")])
+        #expect(blob.storeAttempts == 0)
+        #expect(store.entries.isEmpty)
+        #expect(pendingRows(controller).isEmpty)
     }
 
     @Test("A first DM photo kept before its recipient was recorded never posts, even once its bytes landed")

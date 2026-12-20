@@ -712,6 +712,10 @@ final class ConversationController {
     /// ``PendingDMOpener``'s checks. Read before each such photo posts, and around the seal a
     /// restored one uploads with. Unset, none of them posts.
     @ObservationIgnored var sealedDMSendMayGo: ((SealedDMSend, ConversationID) -> Bool)?
+    /// Reads what ``sealedDMSendMayGo`` needs and may not hold yet, such as the roster of the
+    /// private group that proved the DM, which nothing has read after a cold launch. Awaited before
+    /// each of those checks gates a seal or a post; it decides nothing itself.
+    @ObservationIgnored var sealedDMProofLoad: (@MainActor (SealedDMSend, ConversationID) async -> Void)?
     /// The photo sends that require a seal, by client id, with who they must still reach.
     @ObservationIgnored private var sealedPhotoSends: [UUID: SealedDMSend] = [:]
     /// The checks a pending DM's first text must still pass where it goes, by client id. Kept until
@@ -3960,9 +3964,9 @@ final class ConversationController {
     }
 
     /// The uploader a restored send goes through: the chat's own, and for an entry that requires a
-    /// seal, one whose seal throws unless ``sealedDMSendMayGo`` accepts the entry before and after
-    /// the seal is read and the seal comes back, so the photo never uploads plain or to a DM that
-    /// stopped passing the checks.
+    /// seal, one whose seal reads the proof the checks need, then throws unless ``sealedDMSendMayGo``
+    /// accepts the entry before and after the seal is read and the seal comes back, so the photo
+    /// never uploads plain, without its proof, or to a DM that stopped passing the checks.
     private func restoredUploader(
         for entry: PendingMediaStore.Entry,
         from uploaderFor: (ConversationID) -> ChatMediaUploader
@@ -3972,7 +3976,9 @@ final class ConversationController {
         let seal = uploader.seal
         let chatID = entry.chatID
         uploader.seal = { [weak self] in
-            guard let self, self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
+            guard let self else { throw RestoredPhotoSealMissing() }
+            await self.loadSealedProof(sealed, into: chatID)
+            guard self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
             guard let built = try await seal(), self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
             return built
         }
@@ -3984,6 +3990,12 @@ final class ConversationController {
     private func sealedSendMayGo(_ sealed: SealedDMSend, into chatID: ConversationID) -> Bool {
         guard sealed.recipient != nil, let mayGo = sealedDMSendMayGo else { return false }
         return mayGo(sealed, chatID)
+    }
+
+    /// Reads the proof ``sealedSendMayGo(_:into:)`` checks, when it isn't held.
+    private func loadSealedProof(_ sealed: SealedDMSend, into chatID: ConversationID) async {
+        guard sealed.recipient != nil, let load = sealedDMProofLoad else { return }
+        await load(sealed, chatID)
     }
 
     /// Puts the photo sends a killed app left behind back in their transcripts: a send whose bytes
@@ -4142,7 +4154,11 @@ final class ConversationController {
         to conversationID: ConversationID
     ) async -> Bool {
         // A pending DM's first photo is checked where it posts, for a fresh send, a retry and one
-        // restored after a relaunch alike. A refusal keeps it failed and retryable.
+        // restored after a relaunch alike, once the proof it needs is read. A refusal keeps it
+        // failed and retryable.
+        if let sealed = sealedPhotoSends[clientMessageID] {
+            await loadSealedProof(sealed, into: conversationID)
+        }
         if let sealed = sealedPhotoSends[clientMessageID], !sealedSendMayGo(sealed, into: conversationID) {
             chip.progress.fail()
             store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
@@ -4407,7 +4423,12 @@ extension ConversationController {
 
 /// A restored photo that requires a seal found its chat without one, or its DM no longer passes the
 /// checks a pending DM's first photo needs.
-private nonisolated struct RestoredPhotoSealMissing: Error {}
+/// A restored first DM photo found its checks failing or its seal missing. The proof or the seal
+/// can turn up later, so this classifies as transient: the upload error stays retryable and the
+/// photo stays on disk for the retry, which checks again before anything uploads.
+private nonisolated struct RestoredPhotoSealMissing: ServerError {
+    var reportingLevel: ErrorReportingLevel { .suppressed }
+}
 
 extension ConversationController {
     /// Who a pending DM's first photo goes to, and the private group that proved the DM's start, nil
