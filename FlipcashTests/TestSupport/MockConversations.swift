@@ -95,6 +95,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private var _sent: [Sent] = []
     private var _sentMedia: [SentMedia] = []
     private var _mediaSendError: Error?
+    private var _photoSeal: ChatSeal?
     private var _edited: [Edited] = []
     private var _reacted: [Reacted] = []
     private var _reactionHandler: (@Sendable (Reacted) async throws -> EmojiReaction)?
@@ -275,6 +276,11 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     var mediaSendError: Error? {
         get { lock.withLock { _mediaSendError } }
         set { lock.withLock { _mediaSendError = newValue } }
+    }
+    /// Returned by `photoSeal`; nil, the default, reads as a chat that takes plaintext photos.
+    var photoSealResult: ChatSeal? {
+        get { lock.withLock { _photoSeal } }
+        set { lock.withLock { _photoSeal = newValue } }
     }
     /// The edits `editMessage` was called with, in order.
     var edited: [Edited] { lock.withLock { _edited } }
@@ -733,7 +739,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
 
     func photoSeal(owner: KeyPair, conversationID: ConversationID) async throws -> ChatSeal? {
-        nil
+        photoSealResult
     }
 
     func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID, mayGo: SendMayGo?) async throws -> ConversationMessage {

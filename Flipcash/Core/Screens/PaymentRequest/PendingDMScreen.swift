@@ -316,7 +316,7 @@ struct PendingDMScreen: View {
     /// Posts `photos` into the DM once its seal is confirmed: the DM is ready, its record names
     /// exactly the payer and the recipient, its policy encrypts, and the seal builds. Uploads start
     /// only then, through an uploader that requires the same seal for every upload and retry, so a
-    /// photo never goes up in plaintext.
+    /// photo never goes up in plaintext, and runs the DM's checks again before every store attempt.
     private func post(
         _ photos: [ComposerChip],
         caption: String?,
@@ -342,10 +342,10 @@ struct PendingDMScreen: View {
             ErrorReporting.captureError(error, reason: "Failed to read a started DM's photo seal")
             return false
         }
-        var uploader = ChatMediaUploader(blob: SessionChatMediaBlobStore(session: session, flipClient: container.flipClient))
-        uploader.seal = {
-            try await opener.requiredPhotoSeal(for: dm, recipient: recipient, owner: owner)
-        }
+        let uploader = opener.photoUploader(
+            blob: SessionChatMediaBlobStore(session: session, flipClient: container.flipClient),
+            for: dm, recipient: recipient, owner: owner
+        )
         for photo in photos {
             photo.startUpload(using: uploader)
         }

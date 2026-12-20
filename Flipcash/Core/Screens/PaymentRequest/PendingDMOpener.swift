@@ -215,6 +215,49 @@ struct PendingDMOpener {
         _ = await membershipIsReadConfirmed(recipient: recipient, rosterProof: startedWith)
     }
 
+    /// A first photo stopped because its DM no longer passes the checks or has no seal. Either can
+    /// change back, so this classifies as transient: the upload error stays retryable, and the row
+    /// and its JPEG stay for a retry, which checks again before anything uploads.
+    struct PhotoStopped: ServerError {
+        let reason: PhotoSealUnavailable
+        var reportingLevel: ErrorReportingLevel { .suppressed }
+    }
+
+    /// The uploader `dm`'s first photos go through, which a failed photo's retry reuses. Each upload
+    /// requires ``requiredPhotoSeal(for:recipient:owner:)``, and each store attempt, including an
+    /// automatic retry after a backoff, first requires ``photoMayGo(into:recipient:startedWith:owner:)``,
+    /// since the upload policy read and every backoff come after the seal. A refusal throws
+    /// ``PhotoStopped`` before any bytes leave. The failed row keeps the uploader, so it holds the
+    /// session, controller, blocklist and rosters weakly and refuses once any of them is gone.
+    func photoUploader(blob: any ChatMediaBlobStoring, for dm: Opened, recipient: UserID, owner: UserID) -> ChatMediaUploader {
+        let current = { [weak session, weak conversationController, weak blocklist, weak rosters] () -> PendingDMOpener? in
+            guard let session, let conversationController, let blocklist, let rosters else { return nil }
+            return PendingDMOpener(
+                session: session,
+                conversationController: conversationController,
+                blocklist: blocklist,
+                rosters: rosters,
+                starter: NoDMStarter()
+            )
+        }
+        var uploader = ChatMediaUploader(blob: blob)
+        uploader.seal = {
+            guard let opener = current() else { throw PhotoStopped(reason: .notReady) }
+            do {
+                return try await opener.requiredPhotoSeal(for: dm, recipient: recipient, owner: owner)
+            } catch let reason as PhotoSealUnavailable {
+                throw PhotoStopped(reason: reason)
+            }
+        }
+        uploader.storeMayGo = {
+            guard let opener = current(),
+                  opener.photoMayGo(into: dm.id, recipient: recipient, startedWith: dm.startedWith, owner: owner) else {
+                throw PhotoStopped(reason: .notReady)
+            }
+        }
+        return uploader
+    }
+
     /// Whether the store holds `chatID` as the tip DM between `owner` and `recipient`, with those two
     /// as its only members and a policy that encrypts it.
     private func holdsEncryptedDM(_ chatID: ConversationID, recipient: UserID, owner: UserID) -> Bool {

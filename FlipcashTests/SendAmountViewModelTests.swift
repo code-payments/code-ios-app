@@ -5,6 +5,8 @@
 
 import Foundation
 import Testing
+import UIKit
+import SharedCore
 import FlipcashAPI
 @testable import FlipcashCore
 @testable import Flipcash
@@ -1190,6 +1192,95 @@ struct SendAmountViewModelTests {
         widened.members.append(ConversationMember(userID: UUID(), displayName: "Eve"))
         opener.conversationController.seatCreatedGroup(widened)
         #expect(!opener.photoMayGo(into: opened.id, recipient: peer, startedWith: nil, owner: owner))
+    }
+
+    @Test(
+        "A live first photo whose DM stops passing during the policy read or a store backoff stores nothing, keeps its JPEG through a retry while still stopped, and goes once the DM passes",
+        arguments: ["policy", "backoff"]
+    )
+    func livePhotoRechecksBeforeEachStore(revokedDuring: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let feed = MockConversations()
+        let opener = await makeOpener(in: container, feed: feed, rosters: .fixture { _ in dm.members }, starter: Starter { _, _, _ in dm })
+        seatGroup(group, isPrivate: true, in: opener)
+        let opened = try #require(await opener.open(
+            recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+        ))
+        let controller = opener.conversationController
+        feed.photoSealResult = ChatSeal(
+            cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: opened.id, selfUserID: owner
+        )
+        // The check where the photo posts, wired the way the session wires it.
+        controller.sealedDMSendMayGo = { sealed, chatID in
+            guard let recipient = sealed.recipient else { return false }
+            return opener.photoMayGo(into: chatID, recipient: recipient, startedWith: sealed.startedWith, owner: owner)
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("live-first-photo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingMediaStore(directory: directory, owner: try PublicKey(Data(repeating: 7, count: 32)))
+        controller.pendingMedia = store
+
+        // A member added to the DM's record stops its checks; seating the DM again clears them.
+        var widened = dm
+        widened.members.append(ConversationMember(userID: UUID(), displayName: "Eve"))
+        let blob = MockChatMediaBlobStore(policy: UploadPolicy(version: "v1", ttl: nil, constraints: [
+            .init(pattern: "image/*", maxSizeBytes: 5_000_000, image: .init(maxWidth: 2048, maxHeight: 2048, maxPixels: 0)),
+        ], encrypted: .init(maxSizeBytes: 2_000_000, image: .init(maxWidth: 1000, maxHeight: 1000, maxPixels: 0))))
+        switch revokedDuring {
+        case "policy":
+            blob.onPolicy = { controller.seatCreatedGroup(widened) }
+        default:
+            blob.storeResults = [.failure(ErrorBlob.network(URLError(.networkConnectionLost)))]
+            blob.onStore = { controller.seatCreatedGroup(widened) }
+        }
+        var uploader = opener.photoUploader(blob: blob, for: opened, recipient: peer, owner: owner)
+        uploader.backoff = [.zero]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 6), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 6))
+        }
+        let chip = ComposerChip(image: image)
+        chip.startUpload(using: uploader)
+        let pendingRows = { controller.messages(for: opened.id).filter { $0.clientMessageID != nil && $0.id == .unassigned } }
+
+        #expect(!(await controller.sendMedia(
+            [chip], caption: nil, to: opened.id, sealedFor: .init(recipient: peer, startedWith: opened.startedWith)
+        )))
+
+        // The seal was read while the checks passed; the store attempt after the wait is refused.
+        let storesBefore = revokedDuring == "policy" ? 0 : 1
+        #expect(blob.storeAttempts == storesBefore)
+        #expect(blob.encryptedStores.isEmpty)
+        #expect(feed.sentMedia.isEmpty)
+        #expect(pendingRows().map(\.status) == [.failed])
+        let held = try #require(store.entries.first)
+        let jpeg = try #require(store.imageData(for: held))
+
+        // A retry while the DM still fails its checks uploads nothing and keeps the photo.
+        blob.onPolicy = nil
+        blob.onStore = nil
+        await controller.retry(clientMessageID: held.clientMessageID, in: opened.id)
+        #expect(blob.storeAttempts == storesBefore)
+        #expect(feed.sentMedia.isEmpty)
+        #expect(pendingRows().map(\.status) == [.failed])
+        #expect(store.entries.map(\.clientMessageID) == [held.clientMessageID])
+        #expect(store.imageData(for: held) == jpeg)
+
+        // Once the DM passes again, the retry stores the kept bytes and posts.
+        controller.seatCreatedGroup(dm)
+        await controller.retry(clientMessageID: held.clientMessageID, in: opened.id)
+        #expect(blob.encryptedStores.count == 1)
+        #expect(feed.sentMedia.map(\.clientMessageID) == [held.clientMessageID])
+        #expect(store.entries.isEmpty)
+        #expect(pendingRows().isEmpty)
     }
 
     @Test("A cancelled sheet and a pre-submission failure leave the pending entry editable")
