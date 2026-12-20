@@ -4113,9 +4113,15 @@ final class ConversationController {
         } catch {
             chip.progress.fail()
             store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
-            if let error = error as? ChatMediaUploadError, error.isTerminal {
-                pendingMedia?.remove(clientMessageID: clientMessageID)
-                sealedPhotoSends.removeValue(forKey: clientMessageID)
+            if let error = error as? ChatMediaUploadError {
+                if error.isTerminal {
+                    pendingMedia?.remove(clientMessageID: clientMessageID)
+                }
+                // A rejection can be terminal for the stored bytes yet leave the row retryable. A
+                // first DM photo keeps its check for as long as a retry can post it.
+                if !error.isRetryable {
+                    sealedPhotoSends.removeValue(forKey: clientMessageID)
+                }
             }
             logger.error("Failed to upload conversation photo", metadata: [
                 "conversationID": "\(conversationID)",

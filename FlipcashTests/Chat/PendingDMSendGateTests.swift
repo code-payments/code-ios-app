@@ -188,6 +188,54 @@ struct PendingDMSendGateTests {
         #expect(mock.stoppedSends.isEmpty)
     }
 
+    @Test("A first photo whose blob is rejected for a retryable reason keeps its check on retry", arguments: [BlobRejectionReason.internal, .unknown])
+    func retryableRejectionKeepsCheck(reason: BlobRejectionReason) async throws {
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore()
+        blob.finalization = .failure(ErrorBlob.rejected(reason))
+        let controller = try makeController(mock)
+        let sealed = ConversationController.SealedDMSend(recipient: UUID(), startedWith: nil)
+        var allowed = true
+        var checks = 0
+        controller.sealedDMSendMayGo = { send, id in
+            #expect(send == sealed)
+            #expect(id == chatID)
+            checks += 1
+            return allowed
+        }
+        let bytes = jpeg()
+        let chip = ComposerChip(image: try #require(UIImage(data: bytes)))
+        chip.restore(encoded: bytes, stored: nil, uploader: ChatMediaUploader(blob: blob, backoff: []))
+
+        #expect(!(await controller.sendMedia([chip], caption: "hi", to: chatID, sealedFor: sealed)))
+        let clientID = try #require(pendingRows(controller).first?.clientMessageID)
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+        #expect(checks == 0, "the upload failed before any post")
+
+        // The DM is revoked, then the server would take the bytes: the retry uploads but never posts.
+        allowed = false
+        blob.finalization = .success(())
+        await controller.retry(clientMessageID: clientID, in: chatID)
+
+        #expect(checks == 1)
+        #expect(mock.sentMedia.isEmpty)
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+
+        // Cleared again: the retry posts.
+        allowed = true
+        await controller.retry(clientMessageID: clientID, in: chatID)
+        #expect(mock.sentMedia.count == 1)
+    }
+
+    private func jpeg() -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 8, height: 6), format: format).jpegData(withCompressionQuality: 0.8) { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 6))
+        }
+    }
+
     @Test("A first photo that passes before posting but not inside the send never posts")
     func photoCheckedInsideTheSend() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pending-gate-\(UUID().uuidString)")
