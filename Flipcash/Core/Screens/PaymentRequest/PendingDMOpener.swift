@@ -90,7 +90,17 @@ struct PendingDMOpener {
     /// it started, even when it arrived through the feed, so it needs the same checks. Returns nil,
     /// logged, when any check fails, the start fails or another chat comes back. A DM the server made
     /// before a later check failed stays unseated, and a retry checks again before using it.
-    func open(recipient: UserID, rosterProof: ConversationID, owner: UserID, idempotencyKey: UUID, attempt: PendingDMAttempt) async -> Opened? {
+    ///
+    /// `stillWanted` runs right before the start, after every wait, so content the user changed while
+    /// the roster was read (the cash amount's token or currency, say) starts no DM it won't fill.
+    func open(
+        recipient: UserID,
+        rosterProof: ConversationID,
+        owner: UserID,
+        idempotencyKey: UUID,
+        attempt: PendingDMAttempt,
+        stillWanted: () -> Bool = { true }
+    ) async -> Opened? {
         guard isClear(recipient: recipient, owner: owner) else {
             logger.info("Pending DM stopped: account or block state not clear")
             return nil
@@ -117,6 +127,10 @@ struct PendingDMOpener {
             return Opened(id: existing, startedWith: rosterProof)
         }
 
+        guard stillWanted() else {
+            logger.info("Pending DM stopped before start: its content changed during the checks")
+            return nil
+        }
         attempt.markStartRequested()
         let conversation: Conversation
         do {

@@ -1457,6 +1457,65 @@ struct SendAmountViewModelTests {
         #expect(sender.sendCalls.count == 1)
     }
 
+    @MainActor private final class RosterReadHook { var run: (() -> Void)? }
+
+    @Test(
+        "A token or currency change while a pending DM's roster is read starts no DM, and a later swipe still opens it",
+        arguments: ["token", "currency"]
+    )
+    func pendingDMStopsOnChangeDuringRosterRead(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        defer { container.ratesController.balanceCurrency = .usd }
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let hook = RosterReadHook()
+        let rosters = GroupRosters.fixture { _ in
+            hook.run?()
+            hook.run = nil
+            return dm.members
+        }
+        var starts = 0
+        let starter = Starter { _, _, _ in
+            starts += 1
+            return dm
+        }
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: starter)
+        seatGroup(group, isPrivate: true, in: opener)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in }
+        let sheet = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        let swiped = try #require(sheet.selectedBalance)
+        hook.run = {
+            switch change {
+            case "token":
+                sheet.selectCurrencyAction(exchangedBalance: ExchangedBalance.makeTest(
+                    mint: .jeffy, quarks: 1_000_000_000_000, supplyQuarks: 10_000 * 10_000_000_000
+                ))
+            default:
+                container.ratesController.balanceCurrency = .cad
+            }
+        }
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(starts == 0)
+        #expect(!entry.attempt.startRequested)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(!entry.attempt.isCashInFlight)
+        #expect(sender.sendCalls.isEmpty)
+
+        // Back on what the user swiped, the next swipe opens the DM and pays into it.
+        sheet.selectCurrencyAction(exchangedBalance: swiped)
+        container.ratesController.balanceCurrency = .usd
+        sheet.enteredAmount = "1"
+        #expect(await sheet.sendAction() == .success)
+        #expect(starts == 1)
+        #expect(sender.sendCalls.compactMap { $0.chat?.chatID } == [dm.id])
+    }
+
     @Test("A token change while a first payment waits stops the payment and frees its recipient")
     func openingPaymentStopsOnTokenChange() async throws {
         let container = try await Self.makeReadyToSendContainer()

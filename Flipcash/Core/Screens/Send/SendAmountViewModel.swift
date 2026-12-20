@@ -541,7 +541,10 @@ final class SendAmountViewModel {
                     showSendError()
                     return .failed
                 }
-                guard await openPendingDM(with: tipRecipient, start: pendingStart) else {
+                guard await openPendingDM(with: tipRecipient, start: pendingStart, stillWanted: {
+                    swipeStillHolds(selectedBalance, currency: swipedCurrency)
+                        && pendingStart.ownerUserID == sheetOwner
+                }) else {
                     showSendError()
                     return .failed
                 }
@@ -649,14 +652,20 @@ final class SendAmountViewModel {
 
     /// Opens the DM a pending DM's first payment posts into, then rechecks it right before the
     /// payment goes: account, block state, a visible DM, and for a DM started now, both memberships.
-    /// False, logged, when any of it fails.
-    private func openPendingDM(with recipient: TipRecipient, start: PendingDMPaymentStart) async -> Bool {
+    /// False, logged, when any of it fails. `stillWanted` is checked right before the DM starts, so a
+    /// token, currency or account change during the roster read starts no DM.
+    private func openPendingDM(
+        with recipient: TipRecipient,
+        start: PendingDMPaymentStart,
+        stillWanted: () -> Bool
+    ) async -> Bool {
         guard let opened = await pendingDMOpener.open(
             recipient: recipient.userID,
             rosterProof: start.rosterProof,
             owner: start.ownerUserID,
             idempotencyKey: start.idempotencyKey,
-            attempt: start.attempt
+            attempt: start.attempt,
+            stillWanted: stillWanted
         ) else { return false }
         guard pendingDMOpener.isReady(opened, recipient: recipient.userID, owner: start.ownerUserID) else {
             logger.info("Pending DM payment stopped: the DM isn't ready", metadata: [
