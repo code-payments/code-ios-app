@@ -165,7 +165,9 @@ public final class TicketFlight {
             source: frame,
             target: target,
             sourcePerforation: draft.perforation,
-            targetPerforation: landing.perforation
+            targetPerforation: landing.perforation,
+            sourceParts: draft.parts,
+            targetParts: landing.parts
         )
         overlay.settle(timeline, to: landing, fill: liftColor, to: landedColor)
         let settleEnd = ContinuousClock.now + .seconds(timeline.settleDuration)

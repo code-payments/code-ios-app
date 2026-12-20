@@ -190,6 +190,7 @@ public struct PaymentRequestTicketView: View {
                 // The notches' centres sit on the perforation's line, in the middle of its row.
                 .onGeometryChange(for: CGFloat.self) { $0.size.height + Self.perforationHeight / 2 } action: { perforationY = $0 }
             Perforation()
+                .ticketElement(.rule)
                 .padding(.horizontal, Self.notchRadius + 6)
                 .frame(height: Self.perforationHeight)
             foot
@@ -218,12 +219,14 @@ public struct PaymentRequestTicketView: View {
             HStack(spacing: 6) {
                 if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
                     PaidFaces(faces: Self.faces(of: Array(paidPayers.prefix(Self.maxFaces)), named: paidFaces), avatars: avatars)
+                        .ticketElement(.faces)
                     Spacer(minLength: 0)
                 }
                 Text(ticket.status.text)
                     .font(.appTextCaption)
                     .foregroundStyle(Color.textSecondary)
                     .contentTransition(.numericText())
+                    .ticketElement(.status)
             }
             action
         }
@@ -244,6 +247,7 @@ public struct PaymentRequestTicketView: View {
                 .buttonStyle(.filledCompact)
                 .allowsHitTesting(onPay != nil)
                 .accessibilityIdentifier("payment-request-ticket-pay")
+                .ticketElement(.action)
         case .paid(let amount, let paidOn):
             HStack(spacing: 6) {
                 Image(systemName: "checkmark")
@@ -254,16 +258,19 @@ public struct PaymentRequestTicketView: View {
                     .font(AppFont.default(size: 14))
                     .foregroundStyle(Color.textSecondary)
             }
+            .ticketElement(.action)
         case .collected(let total):
             HStack(spacing: 6) {
                 Text("Collected")
                     .font(AppFont.default(size: 14))
                     .foregroundStyle(Color.textSecondary)
+                    .ticketElement(.collectedLabel)
                 Spacer(minLength: 0)
                 Text(total)
                     .font(AppFont.default(size: 14, weight: .semibold))
                     .foregroundStyle(Color.textMain)
                     .contentTransition(.numericText())
+                    .ticketElement(.collectedTotal)
             }
         case .none:
             EmptyView()
@@ -287,11 +294,13 @@ struct PaymentRequestTicketHead: View {
                     .foregroundStyle(Color.textMain)
                     .lineLimit(2)
                     .redacted(reason: ticket.title == nil ? .placeholder : [])
+                    .ticketElement(.title)
             }
             if !ticket.from.isEmpty {
                 Text(ticket.from)
                     .font(AppFont.default(size: 13))
                     .foregroundStyle(Color.textSecondary)
+                    .ticketElement(.from)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -316,11 +325,13 @@ public struct PaymentRequestTicketTopRow: View {
             Text(PaymentRequestTicket.label)
                 .font(AppFont.default(size: 13, weight: .semibold))
                 .foregroundStyle(Color.textSecondary)
+                .ticketElement(.label)
             Spacer(minLength: 0)
             Text(headline.text)
                 .font(headline == .closed ? AppFont.default(size: 14, weight: .semibold) : AppFont.default(size: 17, weight: .semibold))
                 .foregroundStyle(headline == .closed ? Color.success : Color.textMain)
                 .contentTransition(.numericText())
+                .ticketElement(.headline)
         }
     }
 }
