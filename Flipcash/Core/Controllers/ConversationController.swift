@@ -3976,6 +3976,8 @@ final class ConversationController {
         let seal = uploader.seal
         let chatID = entry.chatID
         uploader.seal = { [weak self] in
+            // No later read can name a recipient that was never recorded, so that one fails for good.
+            guard sealed.recipient != nil else { throw RestoredPhotoRecipientMissing() }
             guard let self else { throw RestoredPhotoSealMissing() }
             await self.loadSealedProof(sealed, into: chatID)
             guard self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
@@ -4423,6 +4425,10 @@ extension ConversationController {
 
 /// A restored photo that requires a seal found its chat without one, or its DM no longer passes the
 /// checks a pending DM's first photo needs.
+/// A restored first DM photo kept before its recipient was recorded. It can never pass the checks,
+/// so the upload error is terminal and the photo leaves the disk.
+private nonisolated struct RestoredPhotoRecipientMissing: Error {}
+
 /// A restored first DM photo found its checks failing or its seal missing. The proof or the seal
 /// can turn up later, so this classifies as transient: the upload error stays retryable and the
 /// photo stays on disk for the retry, which checks again before anything uploads.

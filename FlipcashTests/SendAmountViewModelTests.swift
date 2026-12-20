@@ -1050,6 +1050,48 @@ struct SendAmountViewModelTests {
         #expect(!opener.textMayGo(into: started.id, recipient: peer, rosterProof: group, owner: owner))
     }
 
+    @MainActor private final class ReadCount { var value = 0 }
+
+    @Test(
+        "After a cold launch a restored first photo's check passes once its proof is read, and not when the roster read fails",
+        arguments: [true, false]
+    )
+    func coldLaunchPhotoProofLoads(rosterReads: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let group = ConversationID.test(7)
+        let dm = tipDM(owner: owner, peer: peer)
+        let reads = ReadCount()
+        let rosters = GroupRosters.fixture { _ in
+            reads.value += 1
+            guard rosterReads else { throw ErrorGetChat.transportFailure }
+            return dm.members
+        }
+        // A cold launch: neither the blocklist nor the group's roster has been read.
+        let blocklist = BlocklistController(fetching: BlocklistControllerTests.FakeBlocklisting(), database: container.database)
+        let feed = MockConversations()
+        let controller = ConversationController(
+            fetching: feed, membership: feed, viewerSettings: feed, messaging: feed, streaming: feed,
+            contactNaming: MockDMContactNaming(), database: container.database,
+            owner: container.session.ownerKeyPair, selfUserID: owner
+        )
+        let opener = PendingDMOpener(
+            session: container.session, conversationController: controller, blocklist: blocklist,
+            rosters: rosters, starter: SessionDMStarter(session: container.session, flipClient: container.flipClient)
+        )
+        seatGroup(group, isPrivate: true, in: opener)
+        controller.seatCreatedGroup(dm)
+        #expect(!opener.photoMayGo(into: dm.id, recipient: peer, startedWith: group, owner: owner))
+
+        await opener.loadPhotoProof(recipient: peer, startedWith: group)
+
+        #expect(blocklist.hasRefreshed)
+        #expect(reads.value == 1)
+        #expect(opener.photoMayGo(into: dm.id, recipient: peer, startedWith: group, owner: owner) == rosterReads)
+        #expect(!opener.photoMayGo(into: dm.id, recipient: peer, startedWith: group, owner: UUID()))
+    }
+
     @Test(
         "A DM started for cash or photos stops when what came back isn't the tip DM with exactly the two of them",
         arguments: ["group", "strangerMember"]

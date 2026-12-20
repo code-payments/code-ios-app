@@ -190,10 +190,13 @@ struct PendingDMOpener {
             && holdsEncryptedDM(chatID, recipient: recipient, owner: owner)
     }
 
-    /// Reads the roster of the private group that proved a first photo's DM when it isn't held, so
-    /// ``photoMayGo(into:recipient:startedWith:owner:)`` can confirm both people after a cold
-    /// launch. Decides nothing: the check still runs after it.
+    /// Reads what ``photoMayGo(into:recipient:startedWith:owner:)`` needs and may not hold after a
+    /// cold launch: the blocklist, once, when it hasn't been read, and the roster of the private group
+    /// that proved the DM. Decides nothing: the check still runs after it.
     func loadPhotoProof(recipient: UserID, startedWith: ConversationID?) async {
+        if MemberTrayBlockState.of(recipient, in: blocklist) == .unknown {
+            await blocklist.refresh()
+        }
         guard let startedWith else { return }
         _ = await membershipIsReadConfirmed(recipient: recipient, rosterProof: startedWith)
     }

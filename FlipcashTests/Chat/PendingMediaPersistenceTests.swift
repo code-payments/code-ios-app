@@ -414,6 +414,40 @@ struct PendingMediaPersistenceTests {
         #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
     }
 
+    @Test("A first DM photo kept before its recipient was recorded never uploads, and a retry drops it for good")
+    func unuploadedPhotoWithoutRecipientIsDropped() async throws {
+        let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)
+        var item = entry(stored: nil, caption: "hi")
+        item.requiresSeal = true
+        item.startedWith = ConversationID.test(7).data
+        store.add(item)
+        store.writeImage(jpeg(), for: item.clientMessageID)
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore(policy: encryptingPolicy)
+        let controller = makeController(mock, database: try Database.makeTemp().database, store: store, blob: blob)
+        let seal = ChatSeal(cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: conversationID, selfUserID: selfUserID)
+        controller.restoredPhotoUploader = { _ in ChatMediaUploader(blob: blob, seal: { seal }, backoff: []) }
+        var checks = 0
+        var reads = 0
+        controller.sealedDMSendMayGo = { _, _ in
+            checks += 1
+            return true
+        }
+        controller.sealedDMProofLoad = { _, _ in reads += 1 }
+        controller.restorePendingMedia()
+
+        await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
+
+        #expect(checks == 0)
+        #expect(reads == 0)
+        #expect(blob.storeAttempts == 0)
+        #expect(blob.encryptedStores.isEmpty)
+        #expect(mock.sentMedia.isEmpty)
+        // No recipient can ever be checked, so the photo leaves the disk instead of failing on every launch.
+        #expect(store.entries.isEmpty)
+        #expect(store.imageData(for: item) == nil)
+    }
+
     @Test("A send whose bytes had landed resumes and posts without storing again")
     func storedEntryResumes() async throws {
         let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)
