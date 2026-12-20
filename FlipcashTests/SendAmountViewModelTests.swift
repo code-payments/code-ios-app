@@ -1136,6 +1136,101 @@ struct SendAmountViewModelTests {
         #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
     }
 
+    // MARK: - Opening payment outcomes
+
+    /// A blocklist backed by `fake`, refreshed from it when `refreshed`.
+    private func blocklist(_ fake: BlocklistControllerTests.FakeBlocklisting, in container: SessionContainer, refreshed: Bool) async -> BlocklistController {
+        let blocklist = BlocklistController(fetching: fake, database: container.database)
+        if refreshed { await blocklist.refresh() }
+        return blocklist
+    }
+
+    /// A scanned-card payment to `recipient`, who has no DM yet, so the payment opens it.
+    private func openingTipSheet(
+        to recipient: UserID, container: SessionContainer, blocklist: BlocklistController, sender: MockSession
+    ) -> SendAmountViewModel {
+        let opener = PendingDMOpener(
+            session: container.session, conversationController: container.conversationController,
+            blocklist: blocklist, rosters: container.groupRosters,
+            starter: SessionDMStarter(session: container.session, flipClient: container.flipClient)
+        )
+        let model = SendAmountViewModel(
+            sessionContainer: container,
+            target: .tip(TipRecipient(userID: recipient, displayName: "Fred", origin: .tipcard)),
+            mint: .usdf, sender: sender, resolver: sender, pendingDMOpener: opener
+        )
+        model.enteredAmount = "1"
+        return model
+    }
+
+    nonisolated static let serverRefusals: [ErrorSubmitIntent] = [
+        .denied([], messages: ["denied"]), .invalidIntent(["invalid"]), .signatureError, .staleState(["stale"], kinds: []),
+    ]
+
+    @Test(
+        "A first payment the server refuses frees its recipient and fails, and a retry submits again",
+        arguments: serverRefusals, [false, true]
+    )
+    func refusedOpeningPaymentRetries(refusal: ErrorSubmitIntent, pending: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in throw refusal }
+
+        let attempt: PendingDMAttempt
+        let first: SendAmountViewModel
+        let retry: () throws -> SendAmountViewModel
+        if pending {
+            let entry = pendingEntry(peer)
+            let feed = MockConversations()
+            feed.feed = [tipDM(owner: owner, peer: peer)]
+            let opener = await makeOpener(in: container, feed: feed)
+            attempt = entry.attempt
+            first = try cashSheet(entry, container: container, opener: opener, sender: sender)
+            retry = { try self.cashSheet(entry, container: container, opener: opener, sender: sender) }
+            #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+        } else {
+            let blocklist = await blocklist(.init(), in: container, refreshed: true)
+            attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+            first = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+            retry = { first }
+        }
+
+        #expect(await first.sendAction() == .failed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem != nil)
+        #expect(attempt.cashOutcome == nil)
+        #expect(!attempt.isCashInFlight)
+
+        sender.sendHandler = { _, _, _ in }
+        container.session.dialogItem = nil
+        #expect(try await retry().sendAction() == .success)
+        #expect(sender.sendCalls.count == 2)
+        #expect(attempt.cashOutcome == .sent)
+    }
+
+    @Test("A first payment that fails without a server answer holds its recipient and offers no retry")
+    func ambiguousOpeningPaymentHolds() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in throw ErrorSubmitIntent.unknown }
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(container.session.dialogItem == nil)
+        #expect(attempt.cashOutcome == .unconfirmed)
+
+        sender.sendHandler = { _, _, _ in }
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+    }
+
     @Test("A partial photo selection blocks both Send and Send Cash until the last load settles")
     func outstandingPhotoLoads() {
         let owner = UUID()

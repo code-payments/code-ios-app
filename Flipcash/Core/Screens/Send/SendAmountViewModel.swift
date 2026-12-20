@@ -572,11 +572,20 @@ final class SendAmountViewModel {
         }
     }
 
-    /// Whether `error` stopped a payment before it was submitted, so nothing can have moved.
+    /// Whether `error` proves the payment never went: it stopped before submitting, or the server
+    /// refused the intent. Nothing can have moved either way.
     private static func stoppedBeforeSubmitting(_ error: Swift.Error) -> Bool {
-        switch error as? Session.Error {
-        case .verifiedStateStale?, .vmMetadataMissing?: true
-        default: false
+        if let error = error as? Session.Error {
+            switch error {
+            case .verifiedStateStale, .vmMetadataMissing: return true
+            default: return false
+            }
+        }
+        // The server answered the intent with a refusal, so it never ran. A dropped stream or an
+        // unknown failure stays ambiguous.
+        switch error as? ErrorSubmitIntent {
+        case .denied?, .invalidIntent?, .signatureError?, .staleState?: return true
+        default: return false
         }
     }
 
