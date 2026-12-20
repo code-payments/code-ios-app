@@ -1400,6 +1400,63 @@ struct SendAmountViewModelTests {
         }
     }
 
+    @Test(
+        "A DM that lands while a first-payment sheet is open still leaves the account and block checks on",
+        arguments: ["clear", "blockedDuringLookup", "loggedOutDuringLookup"]
+    )
+    func dmArrivingAfterSheetOpensKeepsChecks(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in
+            switch change {
+            case "blockedDuringLookup":
+                try await blocklist.block(userID: peer, displayName: "Fred", avatarBlurhash: nil)
+            case "loggedOutDuringLookup":
+                container.session.prepareForLogout()
+            default:
+                break
+            }
+            return Self.recipient
+        }
+        sender.sendHandler = { _, _, _ in }
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        try #require(sheet.opensTipDM)
+        container.conversationController.seatCreatedGroup(tipDM(owner: owner, peer: peer))
+        try #require(!sheet.opensTipDM)
+
+        let outcome = await sheet.sendAction()
+
+        if change == "clear" {
+            #expect(outcome == .success)
+            #expect(sender.sendCalls.count == 1)
+        } else {
+            #expect(outcome == .failed)
+            #expect(sender.sendCalls.isEmpty)
+        }
+    }
+
+    @Test("A payment into a DM that was there when the sheet opened sends without reading the blocklist")
+    func existingDMPaymentSkipsBlockRead() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let fake = BlocklistControllerTests.FakeBlocklisting()
+        fake.error = URLError(.notConnectedToInternet)
+        let blocklist = await blocklist(fake, in: container, refreshed: false)
+        container.conversationController.seatCreatedGroup(tipDM(owner: container.session.userID, peer: peer))
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in }
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        try #require(!sheet.opensTipDM)
+
+        #expect(await sheet.sendAction() == .success)
+        #expect(fake.calls == 0)
+        #expect(sender.sendCalls.count == 1)
+    }
+
     @Test("A token change while a first payment waits stops the payment and frees its recipient")
     func openingPaymentStopsOnTokenChange() async throws {
         let container = try await Self.makeReadyToSendContainer()

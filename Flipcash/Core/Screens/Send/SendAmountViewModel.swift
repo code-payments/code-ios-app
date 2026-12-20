@@ -255,6 +255,7 @@ final class SendAmountViewModel {
             if Self.needsFullRecipientProfile(recipientProfile) {
                 loadRecipientProfile(recipient.userID)
             }
+            openedForNewDM = opensTipDM || recipient.pendingStart != nil
         }
 
         if let resolved {
@@ -402,6 +403,11 @@ final class SendAmountViewModel {
     /// The attempt the running payment claimed, settled where its transfer succeeds or fails.
     @ObservationIgnored private var claimedAttempt: PendingDMAttempt?
 
+    /// Whether this sheet opened as the payment that opens a DM. A DM that lands in the feed while
+    /// the sheet is up makes the payment an ordinary one, but the user never had a chat with this
+    /// person when they chose to pay, so the account and block checks still run before it goes.
+    @ObservationIgnored private var openedForNewDM = false
+
     /// The attempt a payment from this sheet claims, when the payment opens a DM: a pending DM's,
     /// or the session's attempt for a tip recipient whose DM isn't in the feed yet.
     private var openingAttempt: PendingDMAttempt? {
@@ -512,10 +518,11 @@ final class SendAmountViewModel {
                 return await sendCashLink(amount: amountToSend, verifiedState: pinnedState, into: conversationID)
             }
 
-            // A payment that opens a DM needs the recipient's block state from the server. A
-            // blocklist this launch hasn't refreshed yet is read once here, before the checks below.
+            // A payment that opens a DM, or that comes from a sheet opened to open one, needs the
+            // recipient's block state from the server. A blocklist this launch hasn't refreshed yet
+            // is read once here, before the checks below.
             var opensDMWith: (recipient: UserID, owner: UserID)?
-            if claimedAttempt != nil, case .tip(let tipRecipient) = target {
+            if claimedAttempt != nil || openedForNewDM, case .tip(let tipRecipient) = target {
                 opensDMWith = (tipRecipient.userID, tipRecipient.pendingStart?.ownerUserID ?? sheetOwner)
             }
             if let opensDMWith,
