@@ -185,8 +185,8 @@ struct PendingMediaPersistenceTests {
         #expect(store.entries.isEmpty, "confirmed sends leave the store")
     }
 
-    @Test("A first DM photo still requires a seal when retried after relaunch")
-    func strictPhotoRetryAfterRestore() async throws {
+    @Test("A first DM photo still requires a seal, and its DM's checks, when retried after relaunch", arguments: [true, false])
+    func strictPhotoRetryAfterRestore(checksPass: Bool) async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PendingMediaStore(directory: directory, owner: owner)
@@ -198,13 +198,22 @@ struct PendingMediaPersistenceTests {
         let chip = ComposerChip(image: try #require(UIImage(data: bytes)))
         let uploader = ChatMediaUploader(blob: blob, seal: { throw ErrorGetChat.transportFailure })
         chip.restore(encoded: bytes, stored: nil, uploader: uploader)
-        #expect(!(await controller.sendMedia([chip], caption: "hi", to: conversationID, requiresSeal: true)))
+        let sealed = ConversationController.SealedDMSend(recipient: UUID(), startedWith: .test(7))
+        #expect(!(await controller.sendMedia([chip], caption: "hi", to: conversationID, sealedFor: sealed)))
 
         let reloaded = PendingMediaStore(directory: directory, owner: owner)
         let held = try #require(reloaded.entries.first)
         #expect(held.requiresSeal == true)
+        #expect(held.recipient == sealed.recipient)
+        #expect(held.startedWith == ConversationID.test(7).data)
         let retryBlob = MockChatMediaBlobStore()
         let restored = makeController(mock, database: database, store: reloaded, blob: retryBlob)
+        var checked: [ConversationController.SealedDMSend] = []
+        restored.sealedDMSendMayGo = { send, chatID in
+            #expect(chatID == conversationID)
+            checked.append(send)
+            return checksPass
+        }
         var sealReads = 0
         restored.restoredPhotoUploader = { _ in
             ChatMediaUploader(blob: retryBlob, seal: {
@@ -218,9 +227,84 @@ struct PendingMediaPersistenceTests {
         await restored.retry(clientMessageID: held.clientMessageID, in: conversationID)
 
         #expect(pendingRows(restored).map(\.status) == [.failed])
-        #expect(sealReads == 1)
+        // A DM that stopped passing is refused before its seal is even read.
+        #expect(sealReads == (checksPass ? 1 : 0))
+        #expect(checked == [sealed])
         #expect(retryBlob.storeAttempts == 0)
         #expect(mock.sentMedia.isEmpty)
+    }
+
+    @Test("A first DM photo is checked where it posts, and one refused there is checked again after relaunch", arguments: [true, false])
+    func strictPhotoRechecksAtPost(checksPass: Bool) async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingMediaStore(directory: directory, owner: owner)
+        let mock = MockConversations()
+        let database = try Database.makeTemp().database
+        let controller = makeController(mock, database: database, store: store, blob: MockChatMediaBlobStore())
+        let sealed = ConversationController.SealedDMSend(recipient: UUID(), startedWith: nil)
+        var checks = 0
+        controller.sealedDMSendMayGo = { send, chatID in
+            #expect(send == sealed)
+            #expect(chatID == conversationID)
+            checks += 1
+            return checksPass
+        }
+        let bytes = jpeg()
+        let chip = ComposerChip(image: try #require(UIImage(data: bytes)))
+        chip.restore(encoded: bytes, stored: nil, uploader: ChatMediaUploader(blob: MockChatMediaBlobStore()))
+
+        #expect(await controller.sendMedia([chip], caption: "hi", to: conversationID, sealedFor: sealed) == checksPass)
+        #expect(checks == 1)
+        #expect(mock.sentMedia.count == (checksPass ? 1 : 0))
+        guard !checksPass else {
+            #expect(store.entries.isEmpty)
+            return
+        }
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+
+        // The upload landed, so a relaunch resumes the post, which is checked again and refused.
+        let reloaded = PendingMediaStore(directory: directory, owner: owner)
+        let held = try #require(reloaded.entries.first)
+        #expect(held.stored != nil)
+        let restored = makeController(mock, database: database, store: reloaded, blob: MockChatMediaBlobStore())
+        var restoredChecks = 0
+        restored.sealedDMSendMayGo = { send, _ in
+            #expect(send == sealed)
+            restoredChecks += 1
+            return false
+        }
+        restored.restorePendingMedia()
+        await yield { restoredChecks > 0 && pendingRows(restored).map(\.status) == [.failed] }
+        #expect(restoredChecks >= 1)
+        #expect(pendingRows(restored).map(\.status) == [.failed])
+        #expect(mock.sentMedia.isEmpty)
+        #expect(reloaded.entries.map(\.clientMessageID) == [held.clientMessageID])
+    }
+
+    @Test("A first DM photo kept before its recipient was recorded never posts, even once its bytes landed")
+    func strictPhotoWithoutRecipientFailsClosed() async throws {
+        let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)
+        var item = entry(stored: .plain(blobID("landed")))
+        item.requiresSeal = true
+        store.add(item)
+        store.writeImage(jpeg(), for: item.clientMessageID)
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore()
+        let controller = makeController(mock, database: try Database.makeTemp().database, store: store, blob: blob)
+        var checks = 0
+        controller.sealedDMSendMayGo = { _, _ in
+            checks += 1
+            return true
+        }
+
+        controller.restorePendingMedia()
+        await yield { pendingRows(controller).map(\.status) == [.failed] }
+
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+        #expect(mock.sentMedia.isEmpty)
+        #expect(checks == 0)
+        #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
     }
 
     @Test("A send whose bytes had landed resumes and posts without storing again")

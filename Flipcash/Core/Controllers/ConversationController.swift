@@ -708,6 +708,13 @@ final class ConversationController {
     /// ``pendingMedia``.
     @ObservationIgnored var restoredPhotoUploader: ((ConversationID) -> ChatMediaUploader)?
 
+    /// Whether a pending DM's first photo may still go into a chat, wired at session setup to
+    /// ``PendingDMOpener``'s checks. Read before each such photo posts, and around the seal a
+    /// restored one uploads with. Unset, none of them posts.
+    @ObservationIgnored var sealedDMSendMayGo: ((SealedDMSend, ConversationID) -> Bool)?
+    /// The photo sends that require a seal, by client id, with who they must still reach.
+    @ObservationIgnored private var sealedPhotoSends: [UUID: SealedDMSend] = [:]
+
     /// Runs after each message send the server accepts, for the first-message push ask (spec B3).
     @ObservationIgnored var messageAccepted: (@MainActor () async -> Void)?
 
@@ -3797,7 +3804,7 @@ final class ConversationController {
         followedBy followingText: (text: String, linkPreview: MessageLinkPreview)? = nil,
         to conversationID: ConversationID,
         repliedTo: MessageID? = nil,
-        requiresSeal: Bool = false
+        sealedFor sealed: SealedDMSend? = nil
     ) async -> Bool {
         let assertion = BackgroundTimeAssertion(assertions: backgroundTasks)
         assertion.begin()
@@ -3811,7 +3818,7 @@ final class ConversationController {
         }
 
         let sends = ChatMediaSendPlan.mediaMessages(chips: chips, caption: caption, replyTo: repliedTo).map { message in
-            (message: message, clientMessageID: insertPendingMedia(message, into: conversationID, requiresSeal: requiresSeal))
+            (message: message, clientMessageID: insertPendingMedia(message, into: conversationID, sealed: sealed))
         }
         // Inserted with the photos so it sits after them, and delivered after them so it lands there.
         let textMessageID = followingText.map {
@@ -3875,7 +3882,7 @@ final class ConversationController {
         UUID(uuidString: messageID).flatMap { pendingMediaChips[$0]?.progress }
     }
 
-    private func insertPendingMedia(_ message: ChatMediaSendPlan.MediaMessage<ComposerChip>, into conversationID: ConversationID, requiresSeal: Bool) -> UUID {
+    private func insertPendingMedia(_ message: ChatMediaSendPlan.MediaMessage<ComposerChip>, into conversationID: ConversationID, sealed: SealedDMSend?) -> UUID {
         let clientMessageID = UUID()
         let chip = message.chip
         let createdAt = Date.now
@@ -3887,7 +3894,8 @@ final class ConversationController {
         store.insertPending(pending, anchoredTo: anchor, into: conversationID)
         receiptSettle.hold(clientMessageID.uuidString)
         pendingMediaChips[clientMessageID] = chip
-        keepOnDisk(chip, clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: message.caption, repliedTo: message.replyTo, requiresSeal: requiresSeal)
+        sealedPhotoSends[clientMessageID] = sealed
+        keepOnDisk(chip, clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: message.caption, repliedTo: message.replyTo, sealed: sealed)
         return clientMessageID
     }
 
@@ -3929,10 +3937,13 @@ final class ConversationController {
         createdAt: Date,
         caption: String?,
         repliedTo: MessageID?,
-        requiresSeal: Bool
+        sealed: SealedDMSend?
     ) {
         guard let pendingMedia else { return }
-        pendingMedia.add(.init(clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: caption, replyTo: repliedTo, requiresSeal: requiresSeal ? true : nil))
+        pendingMedia.add(.init(
+            clientMessageID: clientMessageID, conversationID: conversationID, createdAt: createdAt, caption: caption, replyTo: repliedTo,
+            requiresSeal: sealed == nil ? nil : true, recipient: sealed?.recipient, startedWith: sealed?.startedWith
+        ))
         chip.persist(
             onEncoded: { [weak pendingMedia] data in pendingMedia?.writeImage(data, for: clientMessageID) },
             onStored: { [weak pendingMedia] photo in pendingMedia?.setStored(photo, for: clientMessageID) }
@@ -3940,19 +3951,30 @@ final class ConversationController {
     }
 
     /// The uploader a restored send goes through: the chat's own, and for an entry that requires a
-    /// seal, one whose seal throws instead of coming back empty, so the photo never uploads plain.
-    private static func restoredUploader(
+    /// seal, one whose seal throws unless ``sealedDMSendMayGo`` accepts the entry before and after
+    /// the seal is read and the seal comes back, so the photo never uploads plain or to a DM that
+    /// stopped passing the checks.
+    private func restoredUploader(
         for entry: PendingMediaStore.Entry,
         from uploaderFor: (ConversationID) -> ChatMediaUploader
     ) -> ChatMediaUploader {
         var uploader = uploaderFor(entry.chatID)
-        guard entry.requiresSeal == true else { return uploader }
+        guard let sealed = entry.sealedDM else { return uploader }
         let seal = uploader.seal
-        uploader.seal = {
-            guard let sealed = try await seal() else { throw RestoredPhotoSealMissing() }
-            return sealed
+        let chatID = entry.chatID
+        uploader.seal = { [weak self] in
+            guard let self, self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
+            guard let built = try await seal(), self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
+            return built
         }
         return uploader
+    }
+
+    /// Whether the photo send `sealed` describes may still go into `chatID`. One with no recorded
+    /// recipient, or with no check wired, never does.
+    private func sealedSendMayGo(_ sealed: SealedDMSend, into chatID: ConversationID) -> Bool {
+        guard sealed.recipient != nil, let mayGo = sealedDMSendMayGo else { return false }
+        return mayGo(sealed, chatID)
     }
 
     /// Puts the photo sends a killed app left behind back in their transcripts: a send whose bytes
@@ -3975,7 +3997,7 @@ final class ConversationController {
             }
 
             let chip = ComposerChip(image: image)
-            chip.restore(encoded: jpeg, stored: entry.stored, uploader: Self.restoredUploader(for: entry, from: uploaderFor))
+            chip.restore(encoded: jpeg, stored: entry.stored, uploader: restoredUploader(for: entry, from: uploaderFor))
             let status: SendStatus = entry.stored == nil ? .failed : .sending
             let row = pendingMediaRow(
                 chip: chip, caption: entry.caption, repliedTo: entry.replyTo,
@@ -3985,6 +4007,7 @@ final class ConversationController {
             store.insertPending(row, anchoredTo: anchor, into: conversationID)
             receiptSettle.hold(entry.clientMessageID.uuidString)
             pendingMediaChips[entry.clientMessageID] = chip
+            sealedPhotoSends[entry.clientMessageID] = entry.sealedDM
             chip.persist(
                 onEncoded: { _ in },
                 onStored: { [weak pendingMedia] photo in pendingMedia?.setStored(photo, for: entry.clientMessageID) }
@@ -3998,7 +4021,7 @@ final class ConversationController {
         Task { [weak self] in
             for send in resuming {
                 guard let self, let uploaderFor = self.restoredPhotoUploader else { return }
-                let uploader = Self.restoredUploader(for: send.entry, from: uploaderFor)
+                let uploader = self.restoredUploader(for: send.entry, from: uploaderFor)
                 let assertion = BackgroundTimeAssertion(assertions: self.backgroundTasks)
                 assertion.begin()
                 send.chip.startUpload(using: uploader)
@@ -4083,6 +4106,7 @@ final class ConversationController {
             store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
             if let error = error as? ChatMediaUploadError, error.isTerminal {
                 pendingMedia?.remove(clientMessageID: clientMessageID)
+                sealedPhotoSends.removeValue(forKey: clientMessageID)
             }
             logger.error("Failed to upload conversation photo", metadata: [
                 "conversationID": "\(conversationID)",
@@ -4102,6 +4126,16 @@ final class ConversationController {
         repliedTo: MessageID?,
         to conversationID: ConversationID
     ) async -> Bool {
+        // A pending DM's first photo is checked where it posts, for a fresh send, a retry and one
+        // restored after a relaunch alike. A refusal keeps it failed and retryable.
+        if let sealed = sealedPhotoSends[clientMessageID], !sealedSendMayGo(sealed, into: conversationID) {
+            chip.progress.fail()
+            store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
+            logger.info("Pending DM photo stopped before posting: its DM no longer passes the checks", metadata: [
+                "conversationID": "\(conversationID)",
+            ])
+            return false
+        }
         let chatType = conversation(withID: conversationID)?.type
         chip.progress.beginSending()
         do {
@@ -4129,6 +4163,7 @@ final class ConversationController {
                 }
                 store.dropPending(clientMessageID: clientMessageID, confirmedAt: message.id, in: conversationID)
                 pendingMedia?.remove(clientMessageID: clientMessageID)
+                sealedPhotoSends.removeValue(forKey: clientMessageID)
             } else {
                 scheduleGapCatchUp(conversationID)
             }
@@ -4346,5 +4381,24 @@ extension ConversationController {
     }
 }
 
-/// A restored photo that requires a seal found its chat without one.
+/// A restored photo that requires a seal found its chat without one, or its DM no longer passes the
+/// checks a pending DM's first photo needs.
 private nonisolated struct RestoredPhotoSealMissing: Error {}
+
+extension ConversationController {
+    /// Who a pending DM's first photo goes to, and the private group that proved the DM's start, nil
+    /// for a DM that was already there. `recipient` is nil only for a photo kept on disk before it
+    /// was recorded, which never posts.
+    nonisolated struct SealedDMSend: Equatable, Sendable {
+        let recipient: UserID?
+        let startedWith: ConversationID?
+    }
+}
+
+extension PendingMediaStore.Entry {
+    /// What a photo that requires a seal must still reach, nil for any other photo.
+    fileprivate var sealedDM: ConversationController.SealedDMSend? {
+        guard requiresSeal == true else { return nil }
+        return .init(recipient: recipient, startedWith: startedWith.map(ConversationID.init(data:)))
+    }
+}

@@ -1049,6 +1049,70 @@ struct SendAmountViewModelTests {
         #expect(!opener.textMayGo(into: started.id, recipient: peer, rosterProof: group, owner: owner))
     }
 
+    @Test(
+        "A DM started for cash or photos stops when what came back isn't the tip DM with exactly the two of them",
+        arguments: ["group", "strangerMember"]
+    )
+    func openRejectsWrongStartedChat(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        var returned = dm
+        if change == "group" {
+            returned = Conversation(id: dm.id, members: dm.members, lastMessage: nil, lastActivity: .now, type: .group, useE2Ee: true)
+        } else {
+            returned.members = [ConversationMember(userID: owner, displayName: "Me"), ConversationMember(userID: UUID(), displayName: "Eve")]
+        }
+        var calls = 0
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: Starter { _, _, _ in
+            calls += 1
+            return returned
+        })
+        seatGroup(group, isPrivate: true, in: opener)
+
+        let opened = await opener.open(
+            recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+        )
+        #expect(opened == nil)
+        #expect(calls == 1)
+        #expect(opener.conversationController.conversation(withID: dm.id) == nil)
+    }
+
+    @Test("A first photo is checked again where it posts: account, roster proof and the DM's two members")
+    func firstPhotoRechecksAtPost() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: Starter { _, _, _ in dm })
+        seatGroup(group, isPrivate: true, in: opener)
+
+        let opened = try #require(await opener.open(
+            recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+        ))
+        #expect(opener.photoMayGo(into: opened.id, recipient: peer, startedWith: group, owner: owner))
+        #expect(!opener.photoMayGo(into: opened.id, recipient: peer, startedWith: group, owner: UUID()))
+        #expect(!opener.photoMayGo(into: .test(9), recipient: peer, startedWith: group, owner: owner))
+
+        // The peer left the group that proved this start; a DM that was already there keeps its standing.
+        rosters.remove(peer, from: group)
+        #expect(!opener.photoMayGo(into: opened.id, recipient: peer, startedWith: group, owner: owner))
+        #expect(opener.photoMayGo(into: opened.id, recipient: peer, startedWith: nil, owner: owner))
+
+        // A record that gained a member no longer holds the DM.
+        var widened = dm
+        widened.members.append(ConversationMember(userID: UUID(), displayName: "Eve"))
+        opener.conversationController.seatCreatedGroup(widened)
+        #expect(!opener.photoMayGo(into: opened.id, recipient: peer, startedWith: nil, owner: owner))
+    }
+
     @Test("A cancelled sheet and a pre-submission failure leave the pending entry editable")
     func cashStoppedBeforeTransfer() async throws {
         let container = try await Self.makeReadyToSendContainer()

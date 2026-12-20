@@ -133,9 +133,10 @@ struct PendingDMOpener {
             return nil
         }
 
-        // The content names the derived DM ID, so any other chat coming back stops it.
+        // The content names the derived DM ID, so any other chat, another type, or a member list
+        // naming anyone else stops it.
         let chatID = ConversationID.tipDm(between: owner, and: recipient)
-        guard conversation.id == chatID else {
+        guard isCanonicalDM(conversation, recipient: recipient, owner: owner) else {
             logger.error("Started DM doesn't match the pending DM", metadata: [
                 "chatID": "\(chatID)",
                 "startedID": "\(conversation.id)",
@@ -179,6 +180,14 @@ struct PendingDMOpener {
             throw PhotoSealUnavailable.membersOrPolicyUnconfirmed
         }
         return seal
+    }
+
+    /// The last check before one of the DM's first photos posts, run again for every retry and for
+    /// one restored after a relaunch: the DM is still ready and its record still names exactly the
+    /// viewer and `recipient`, with a policy that encrypts.
+    func photoMayGo(into chatID: ConversationID, recipient: UserID, startedWith: ConversationID?, owner: UserID) -> Bool {
+        isReady(Opened(id: chatID, startedWith: startedWith), recipient: recipient, owner: owner)
+            && holdsEncryptedDM(chatID, recipient: recipient, owner: owner)
     }
 
     /// Whether the store holds `chatID` as the tip DM between `owner` and `recipient`, with those two

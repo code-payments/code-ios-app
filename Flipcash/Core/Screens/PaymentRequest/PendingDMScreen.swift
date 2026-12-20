@@ -345,9 +345,11 @@ struct PendingDMScreen: View {
             photo.startUpload(using: uploader)
         }
         // A photo that fails stays in the DM's transcript, and a retry there reuses this uploader.
-        // One restored after the app was killed is marked to require a seal, so it never uploads plain.
+        // Each photo is checked again where it posts, and one restored after the app was killed
+        // keeps who it goes to, so it never uploads plain or posts once the DM stops passing.
+        let sealed = ConversationController.SealedDMSend(recipient: recipient, startedWith: dm.startedWith)
         Task {
-            _ = await conversationController.sendMedia(photos, caption: caption, to: chatID, requiresSeal: true)
+            _ = await conversationController.sendMedia(photos, caption: caption, to: chatID, sealedFor: sealed)
         }
         return true
     }
