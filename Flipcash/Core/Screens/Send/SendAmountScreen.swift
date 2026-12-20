@@ -74,12 +74,14 @@ private struct SendAmountScreenContent: View {
                 ))
             ) {
                 SwipeControl(text: viewModel.swipeLabel) {
+                    // Taken at the swipe, while this sheet is on top: the user may close it while the
+                    // send runs and reopen one for the same person, which a late result must leave up.
+                    let presentation = router.topPresentation(of: .sendAmount(viewModel.target))
                     switch await viewModel.sendAction() {
                     case .success:
                         didSucceed = true
                     case .recipientNotFound, .unconfirmed:
-                        // The user may have closed this sheet while the swipe ran; only this one goes.
-                        router.dismissSheet(.sendAmount(viewModel.target))
+                        if let presentation { router.dismissSheet(presentation) }
                         throw SendDismissed()
                     case .failed:
                         throw SendDismissed()
