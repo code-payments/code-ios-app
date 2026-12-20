@@ -135,10 +135,20 @@ final class PendingDMStart {
         self.attempt = attempt
     }
 
-    /// Starts the DM and returns it, or `nil` when it fails or a try is already running.
-    func start(using starter: some DMStarting) async -> Conversation? {
+    /// Starts the DM and returns it, or `nil` when it fails or a try is already running. `before`
+    /// runs first and `accepting` checks what came back, both under this try: either saying no
+    /// stops it as failed, keeping the text for a retry.
+    func start(
+        using starter: some DMStarting,
+        before: @MainActor () async -> Bool = { true },
+        accepting: @MainActor (Conversation) -> Bool = { _ in true }
+    ) async -> Conversation? {
         guard state != .starting else { return nil }
         state = .starting
+        guard await before() else {
+            state = .failed
+            return nil
+        }
         attempt.markStartRequested()
         do {
             let conversation = try await starter.startDM(
@@ -146,6 +156,10 @@ final class PendingDMStart {
                 rosterProof: dm.rosterProof,
                 idempotencyKey: idempotencyKey
             )
+            guard accepting(conversation) else {
+                state = .failed
+                return nil
+            }
             state = .idle
             return conversation
         } catch {

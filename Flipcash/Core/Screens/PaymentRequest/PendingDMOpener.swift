@@ -194,6 +194,83 @@ struct PendingDMOpener {
             && Set(memberIDs) == [owner, recipient]
     }
 
+    // MARK: - Text -
+
+    /// Starts `start`'s DM for its first text. Before the start, the account and block state are
+    /// clear and the viewer is still in the proof group, with both people confirmed from a fresh
+    /// roster read when that group is private. After it, the same holds again and what came back
+    /// is the tip DM between exactly the viewer and the recipient. Any check that fails stops the
+    /// try as failed, logged, and nothing is seated.
+    func startForText(_ start: PendingDMStart, owner: UserID) async -> Conversation? {
+        let recipient = start.dm.recipient
+        let rosterProof = start.dm.rosterProof
+        return await start.start(
+            using: starter,
+            before: {
+                guard isClear(recipient: recipient, owner: owner),
+                      await textProofIsReadConfirmed(recipient: recipient, rosterProof: rosterProof),
+                      textProofIsConfirmed(recipient: recipient, rosterProof: rosterProof),
+                      isClear(recipient: recipient, owner: owner) else {
+                    logger.info("Pending DM text stopped before start: membership or account not confirmed")
+                    return false
+                }
+                return true
+            },
+            accepting: { conversation in
+                guard isCanonicalDM(conversation, recipient: recipient, owner: owner),
+                      isClear(recipient: recipient, owner: owner),
+                      textProofIsConfirmed(recipient: recipient, rosterProof: rosterProof) else {
+                    logger.info("Pending DM text stopped after start: wrong chat, or membership or account changed", metadata: [
+                        "startedID": "\(conversation.id)",
+                    ])
+                    return false
+                }
+                return true
+            }
+        )
+    }
+
+    /// The last check before the first text goes into `chatID`: still clear, still in the proof
+    /// group, with both confirmed when it is private, and the DM is the visible tip DM with the
+    /// recipient once hidden chats are reconciled.
+    func textMayGo(into chatID: ConversationID, recipient: UserID, rosterProof: ConversationID, owner: UserID) -> Bool {
+        guard isClear(recipient: recipient, owner: owner),
+              textProofIsConfirmed(recipient: recipient, rosterProof: rosterProof) else { return false }
+        conversationController.reconcileHidden()
+        return chatID == ConversationID.tipDm(between: owner, and: recipient)
+            && visibleDMID(with: recipient) == chatID
+    }
+
+    /// Whether `conversation` is the tip DM between `owner` and `recipient`. A member list that came
+    /// back must name exactly those two.
+    private func isCanonicalDM(_ conversation: Conversation, recipient: UserID, owner: UserID) -> Bool {
+        guard conversation.id == ConversationID.tipDm(between: owner, and: recipient),
+              conversation.type == .tipDm else { return false }
+        guard !conversation.members.isEmpty else { return true }
+        let memberIDs = conversation.members.compactMap(\.userID)
+        return conversation.members.count == 2
+            && memberIDs.count == 2
+            && Set(memberIDs) == [owner, recipient]
+    }
+
+    /// Whether the viewer is still in the proof group and, when it is private, the held roster
+    /// confirms both people. Pay Another Way's proof can be a community, whose roster isn't read.
+    private func textProofIsConfirmed(recipient: UserID, rosterProof: ConversationID) -> Bool {
+        guard let group = conversationController.conversation(withID: rosterProof),
+              conversationController.isMember(of: group) else { return false }
+        guard group.isPrivate else { return true }
+        return membershipIsConfirmed(recipient: recipient, rosterProof: rosterProof)
+    }
+
+    /// ``textProofIsConfirmed(recipient:rosterProof:)``, reading a private group's roster when it
+    /// isn't held.
+    private func textProofIsReadConfirmed(recipient: UserID, rosterProof: ConversationID) async -> Bool {
+        guard let group = conversationController.conversation(withID: rosterProof),
+              conversationController.isMember(of: group) else { return false }
+        guard group.isPrivate else { return true }
+        return await membershipIsReadConfirmed(recipient: recipient, rosterProof: rosterProof)
+    }
+
     /// Reads the group's roster when it isn't held, then whether it confirms both people.
     private func membershipIsReadConfirmed(recipient: UserID, rosterProof: ConversationID) async -> Bool {
         guard let group = conversationController.conversation(withID: rosterProof),

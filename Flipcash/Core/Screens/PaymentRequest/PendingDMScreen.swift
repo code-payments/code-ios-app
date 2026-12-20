@@ -152,14 +152,28 @@ struct PendingDMScreen: View {
             return
         }
         let message = trimmedText
-        let starter = SessionDMStarter(session: session, flipClient: container.flipClient)
+        let owner = session.userID
+        let recipient = start.dm.recipient
+        let rosterProof = start.dm.rosterProof
+        let opener = makeOpener()
         Task {
-            guard let conversation = await start.start(using: starter) else { return }
+            guard let conversation = await opener.startForText(start, owner: owner) else { return }
 
             // Seated before the swap so the DM's screen reads it from the store, the way a created
             // group is.
             conversationController.seatCreatedGroup(conversation)
             Task {
+                // Checked again where the text goes, with no await in between.
+                guard opener.textMayGo(into: conversation.id, recipient: recipient, rosterProof: rosterProof, owner: owner) else {
+                    logger.info("Pending DM text stopped: the DM is no longer ready", metadata: [
+                        "chatID": "\(conversation.id)",
+                    ])
+                    // Kept as the DM's draft, so the words aren't lost with this screen.
+                    if sessionContainer.chatDrafts.draft(for: conversation.id) == nil {
+                        sessionContainer.chatDrafts.save(ChatDraft(text: message), for: conversation.id)
+                    }
+                    return
+                }
                 await conversationController.send(
                     message,
                     to: conversation.id,
@@ -214,6 +228,16 @@ struct PendingDMScreen: View {
         sessionContainer.chatDrafts.save(ChatDraft(text: text), for: id)
     }
 
+    private func makeOpener() -> PendingDMOpener {
+        PendingDMOpener(
+            session: session,
+            conversationController: conversationController,
+            blocklist: sessionContainer.blocklistController,
+            rosters: sessionContainer.groupRosters,
+            starter: SessionDMStarter(session: session, flipClient: container.flipClient)
+        )
+    }
+
     // MARK: - Photos -
 
     /// Whether cash or photos may be the first content: only from a member's tray. Pay Another Way
@@ -265,13 +289,7 @@ struct PendingDMScreen: View {
         let rosterProof = start.dm.rosterProof
         let idempotencyKey = start.idempotencyKey
         let attempt = start.attempt
-        let opener = PendingDMOpener(
-            session: session,
-            conversationController: conversationController,
-            blocklist: sessionContainer.blocklistController,
-            rosters: sessionContainer.groupRosters,
-            starter: SessionDMStarter(session: session, flipClient: container.flipClient)
-        )
+        let opener = makeOpener()
         Task {
             let posted = await start.run {
                 guard let opened = await opener.open(
