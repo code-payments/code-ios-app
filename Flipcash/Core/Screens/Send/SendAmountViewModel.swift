@@ -22,6 +22,15 @@ final class SendAmountViewModel {
         /// The payment that opened a pending DM went out but its result never came back, so it may
         /// have moved money. The sheet closes without a retry and the DM shows what happened.
         case unconfirmed
+
+        /// Whether the payment that opens a DM went out, so the screen behind the sheet should go
+        /// to the chat once its record arrives. Only `.success` shows the confirmed checkmark.
+        var opensChat: Bool {
+            switch self {
+            case .success, .unconfirmed:     true
+            case .recipientNotFound, .failed: false
+            }
+        }
     }
 
     enum Error: Swift.Error {

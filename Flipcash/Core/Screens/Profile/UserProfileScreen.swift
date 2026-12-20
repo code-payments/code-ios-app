@@ -244,7 +244,9 @@ private struct UserProfileContent: View {
             }
         }) { request in
             StartChattingSheet(target: request.target, fee: request.fee) {
-                postPayment.paymentSucceeded()
+                if let id = postPayment.paymentArmedChat(dmID: dmID, isScreenInFront: isScreenInFront) {
+                    router.push(.tipConversation(id))
+                }
             }
         }
         .onChange(of: dmID) { _, id in
@@ -430,6 +432,7 @@ private struct UserProfileContent: View {
             router.presentSendAmount(sendTarget)
         case .startChatting(let fee):
             guard passesGiveCashGate() else { return }
+            postPayment.sheetOpened()
             startChattingRequest = StartChattingRequest(target: sendTarget, fee: fee)
         }
     }
