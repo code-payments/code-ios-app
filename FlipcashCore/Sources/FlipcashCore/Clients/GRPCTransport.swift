@@ -80,6 +80,16 @@ enum GRPCTransport {
         guard let server else {
             return GRPCClient(transport: AppTransport(OfflineClientTransport()))
         }
+        #if DEBUG
+        if server.isPlaintext {
+            return try makeClient(
+                host: server.host,
+                port: server.port,
+                transportSecurity: .plaintext,
+                interceptors: [ScriptedCallLogInterceptor()]
+            )
+        }
+        #endif
         return try makeClient(host: server.host, port: server.port)
     }
 
@@ -88,7 +98,8 @@ enum GRPCTransport {
         host: String,
         port: Int,
         transportSecurity: HTTP2ClientTransport.TransportServices.TransportSecurity = .tls,
-        resolveRequests: ResolveRequests = ResolveRequests()
+        resolveRequests: ResolveRequests = ResolveRequests(),
+        interceptors: [any ClientInterceptor] = []
     ) throws -> GRPCClient<AppTransport> {
         let transport = try makeTransportServices(
             host: host,
@@ -98,7 +109,7 @@ enum GRPCTransport {
         )
         return GRPCClient(
             transport: AppTransport(ResolvingClientTransport(base: transport, requests: resolveRequests)),
-            interceptors: [UserAgentClientInterceptor()]
+            interceptors: [UserAgentClientInterceptor()] + interceptors
         )
     }
 }

@@ -85,9 +85,14 @@ class Container {
     }
 
     /// The network the app's clients talk to: offline in the unit-test host, so no test reaches a server,
-    /// and mainnet everywhere else, including the UI-test app.
+    /// a ``ScriptedServer`` in a scripted UI-test launch, and mainnet everywhere else.
     static var network: Network {
-        isRunningUnitTests ? .offline : .mainNet
+        #if DEBUG
+        if let server = ScriptedMode.server {
+            return .scripted(port: server.port)
+        }
+        #endif
+        return isRunningUnitTests ? .offline : .mainNet
     }
 
     /// UI tests launch the app with `--ui-testing` so the host process can
