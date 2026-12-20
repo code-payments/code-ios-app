@@ -11,8 +11,8 @@ import SwiftUI
 @testable import FlipcashCore
 @testable import FlipcashUI
 
-/// On a real landing each text of the ticket is drawn once, frame by frame, on the straight line
-/// from its place in the tray's ticket to its place in the thread's, in step with the card.
+/// On a real landing each text of the ticket is drawn once, on the straight line from its place in
+/// the tray's ticket to its place in the thread's, in step with the card.
 @MainActor
 @Suite("Ticket flight shared elements")
 struct TicketFlightSharedElementTests {
@@ -51,15 +51,6 @@ struct TicketFlightSharedElementTests {
         )
     }
 
-    private struct Sample {
-        let t: Duration
-        /// How far the card has narrowed, from the fill's drawn width.
-        let progress: CGFloat
-        let origins: [TicketElement: CGPoint]
-        /// How many copies of each element are drawn at all.
-        let copies: [TicketElement: Int]
-    }
-
     @MainActor private final class Landed {
         var done = false
     }
@@ -72,25 +63,21 @@ struct TicketFlightSharedElementTests {
         }
     }
 
-    private func sample(_ overlay: TicketFlightOverlay, timeline: TicketFlightTimeline, at t: Duration) -> Sample? {
-        guard let fill = overlay.layer(for: .fill) else { return nil }
-        let width = (fill.presentation() ?? fill).bounds.width
-        let progress = (width - timeline.source.width) / (timeline.target.width - timeline.source.width)
-        var origins: [TicketElement: CGPoint] = [:]
-        var copies: [TicketElement: Int] = [:]
-        for element in TicketElement.allCases {
-            var drawn = 0
-            for layer in [TicketFlightLayer.draft(element), .landed(element)] {
-                guard let model = overlay.layer(for: layer) else { continue }
-                let shown = model.presentation() ?? model
-                if shown.opacity > 0.01 { drawn += 1 }
-                if layer == .draft(element), timeline.carry(of: element) == .shared {
-                    origins[element] = shown.position
-                }
-            }
-            copies[element] = drawn
+    /// A spring's whole timing, so two animations with equal timings are at the same fraction of
+    /// their way at every instant.
+    private struct Timing: Equatable {
+        let mass, stiffness, damping, initialVelocity, duration, beginTime, speed, timeOffset: Double
+
+        init(_ spring: CASpringAnimation) {
+            mass = spring.mass
+            stiffness = spring.stiffness
+            damping = spring.damping
+            initialVelocity = spring.initialVelocity
+            duration = spring.duration
+            beginTime = spring.beginTime
+            speed = Double(spring.speed)
+            timeOffset = spring.timeOffset
         }
-        return Sample(t: t, progress: progress, origins: origins, copies: copies)
     }
 
     @Test("Each shared text rides the card's narrowing on one line, drawn once, ending on its landed place")
@@ -124,61 +111,54 @@ struct TicketFlightSharedElementTests {
                 dismiss: {}
             )
         }
-        var samples: [Sample] = []
-        var seen: TicketFlightTimeline?
-        // Sample until the landing returns, not for a fixed time: under parallel load the
-        // exit and settle can take far longer than their 0.7 s on the wall clock.
-        while !landed.done, ContinuousClock.now - start < .seconds(30) {
-            let t = ContinuousClock.now - start
-            if let overlay = window.subviews.compactMap({ $0 as? TicketFlightOverlay }).first, let timeline = overlay.timeline {
-                seen = timeline
-                if let next = sample(overlay, timeline: timeline, at: t) { samples.append(next) }
-            }
-            try? await Task.sleep(for: .milliseconds(8))
-        }
-        await landing.value
 
-        let timeline = try #require(seen, "the flight never settled onto a card")
+        // Read the settle off the overlay's layers as soon as it starts. The check is on the
+        // animations themselves, not on frames sampled by the wall clock: the parallel suite
+        // starves the main thread, and a sampling loop there saw 3 frames of the settle.
+        var settling: (overlay: TicketFlightOverlay, timeline: TicketFlightTimeline)?
+        while settling == nil, !landed.done, ContinuousClock.now - start < .seconds(30) {
+            if let overlay = window.subviews.compactMap({ $0 as? TicketFlightOverlay }).first, let timeline = overlay.timeline {
+                settling = (overlay, timeline)
+            } else {
+                try? await Task.sleep(for: .milliseconds(4))
+            }
+        }
+        let (overlay, timeline) = try #require(settling, "the flight never settled onto a card")
+        let fill = try #require(overlay.layer(for: .fill))
+        let narrowing = try #require(
+            fill.animation(forKey: "bounds.size") as? CASpringAnimation,
+            "the settle ended before the test could read it"
+        )
+        let sourceWidth = try #require((narrowing.fromValue as? NSValue)?.cgSizeValue.width)
+        let targetWidth = try #require((narrowing.toValue as? NSValue)?.cgSizeValue.width)
+        #expect(sourceWidth == timeline.source.width && targetWidth == timeline.target.width)
+
         let shared = TicketElement.allCases.filter { timeline.carry(of: $0) == .shared }
         #expect(Set(shared).isSuperset(of: [.label, .headline, .title, .status, .collectedLabel, .collectedTotal]))
-        #expect(samples.count >= 20, "only \(samples.count) frames sampled")
 
-        // Where each shared text starts and ends, as the settle's own animation has it.
-        func ends(_ element: TicketElement) throws -> (CGPoint, CGPoint) {
+        for element in shared {
             let from = try #require(timeline.sourceParts[element])
             let to = try #require(timeline.targetParts[element])
             let start = from.crop.origin
-            return (start, CGPoint(x: start.x + to.frame.minX - from.frame.minX, y: start.y + to.frame.minY - from.frame.minY))
+            let end = CGPoint(x: start.x + to.frame.minX - from.frame.minX, y: start.y + to.frame.minY - from.frame.minY)
+
+            // One layer: the draft's crop, moved. The thread's copy is never drawn in flight.
+            #expect(overlay.layer(for: .landed(element)) == nil, "\(element) has a second copy in flight")
+            let layer = try #require(overlay.layer(for: .draft(element)))
+            #expect(layer.opacity == 1 && layer.animation(forKey: "opacity") == nil, "\(element) fades instead of moving")
+
+            // It moves from its draft place to its landed place on the card's own spring, so it is at
+            // the same fraction of its way as the card's width at every instant: on the line between them.
+            let move = try #require(layer.animation(forKey: "position") as? CASpringAnimation, "\(element) does not move")
+            #expect(Timing(move) == Timing(narrowing), "\(element) moves on a different spring from the card")
+            func near(_ a: CGPoint?, _ b: CGPoint) -> Bool { a.map { hypot($0.x - b.x, $0.y - b.y) < 0.01 } ?? false }
+            #expect(near((move.fromValue as? NSValue)?.cgPointValue, start), "\(element) starts away from its draft place")
+            #expect(near((move.toValue as? NSValue)?.cgPointValue, end), "\(element) ends away from its landed place")
+            #expect(near(layer.position, end), "\(element) rests away from its landed place")
+            #expect(layer.bounds.size == from.crop.size, "\(element) changes size in flight")
         }
 
-        // The sampling loop wakes when the main thread lets it, so a step is judged as a speed:
-        // the settle's spring peaks near 500 pt/s, and a jump of a few points in one frame is far past it.
-        var worstOffLine: CGFloat = 0
-        var worstSpeed: CGFloat = 0
-        for element in shared {
-            let (from, to) = try ends(element)
-            var previous: (t: Duration, origin: CGPoint)?
-            for sample in samples {
-                let origin = try #require(sample.origins[element])
-                let expected = CGPoint(x: from.x + (to.x - from.x) * sample.progress, y: from.y + (to.y - from.y) * sample.progress)
-                worstOffLine = max(worstOffLine, hypot(origin.x - expected.x, origin.y - expected.y))
-                if let previous {
-                    let seconds = CGFloat((sample.t - previous.t) / .seconds(1))
-                    let step = hypot(origin.x - previous.origin.x, origin.y - previous.origin.y)
-                    if seconds > 0 { worstSpeed = max(worstSpeed, step / seconds) }
-                }
-                previous = (sample.t, origin)
-            }
-            let last = try #require(samples.last?.origins[element])
-            #expect(hypot(last.x - to.x, last.y - to.y) < 0.5, "\(element) ended at \(last), not \(to)")
-        }
-        #expect(worstOffLine < 0.5, "a text left the card's line by \(worstOffLine) pt")
-        #expect(worstSpeed < 1500, "a text moved at \(worstSpeed) pt/s between two frames")
-        for sample in samples {
-            for (element, count) in sample.copies {
-                #expect(count <= 1, "\(element) drawn \(count) times at \(sample.t)")
-            }
-        }
+        await landing.value
         withExtendedLifetime(window) {}
     }
 }
