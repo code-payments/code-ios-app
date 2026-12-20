@@ -76,6 +76,18 @@ final class EncryptedChatClient: Sendable {
         try await keyring.sealForSending(in: conversation(conversationID, owner: owner))
     }
 
+    /// The seal for a send into `conversationID`. A send with `mayGo` goes only sealed, and only if
+    /// `mayGo` still passes once the seal is ready: the seal can wait on a key fetch or a chat
+    /// refetch, and an account switch, a block or a lost membership in that wait must stop it.
+    private func gatedSeal(_ conversationID: ConversationID, owner: KeyPair, mayGo: SendMayGo?) async throws -> ChatSeal? {
+        let seal = try await sealForSending(conversationID, owner: owner)
+        guard let mayGo else { return seal }
+        // Never plaintext. The refusal also drops the cached chat, so a retry decides from a fresh copy.
+        guard seal != nil else { throw ErrorSendMessage.encryptionRequired }
+        guard await mayGo() else { throw SendStoppedBeforeRPC() }
+        return seal
+    }
+
     /// Runs a send, forgetting `conversationID` when the server refuses its encryption choice so a
     /// retry decides again from a fresh copy of the chat.
     private func refetchingOnRefusal<T>(_ conversationID: ConversationID, _ send: () async throws -> T) async throws -> T {
@@ -177,18 +189,18 @@ extension EncryptedChatClient: ConversationMessaging {
         }
     }
 
-    func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID) async throws -> ConversationMessage {
+    func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID, mayGo: SendMayGo?) async throws -> ConversationMessage {
         try await refetchingOnRefusal(conversationID) {
-            let seal = try await sealForSending(conversationID, owner: owner)
+            let seal = try await gatedSeal(conversationID, owner: owner, mayGo: mayGo)
             return try await client.sendMessage(owner: owner, conversationID: conversationID, text: text, repliedTo: repliedTo, linkPreview: linkPreview, seal: seal, clientMessageID: clientMessageID)
         }
     }
 
     /// Sends a photo the way it was uploaded, after checking the chat still decides the same way: a
     /// plaintext blob never goes into a chat that encrypts, nor a sealed one into a chat that doesn't.
-    func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID) async throws -> ConversationMessage {
+    func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID, mayGo: SendMayGo?) async throws -> ConversationMessage {
         try await refetchingOnRefusal(conversationID) {
-            let seal = try await sealForSending(conversationID, owner: owner)
+            let seal = try await gatedSeal(conversationID, owner: owner, mayGo: mayGo)
             return try await client.sendMediaMessage(owner: owner, conversationID: conversationID, photo: photo, caption: caption, repliedTo: repliedTo, seal: seal, clientMessageID: clientMessageID)
         }
     }

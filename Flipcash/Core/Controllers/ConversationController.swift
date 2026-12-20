@@ -714,6 +714,9 @@ final class ConversationController {
     @ObservationIgnored var sealedDMSendMayGo: ((SealedDMSend, ConversationID) -> Bool)?
     /// The photo sends that require a seal, by client id, with who they must still reach.
     @ObservationIgnored private var sealedPhotoSends: [UUID: SealedDMSend] = [:]
+    /// The checks a pending DM's first text must still pass where it goes, by client id. Kept until
+    /// the text is confirmed, so every retry of a failed row runs the same check.
+    @ObservationIgnored private var gatedTextSends: [UUID: SendMayGo] = [:]
 
     /// Runs after each message send the server accepts, for the first-message push ask (spec B3).
     @ObservationIgnored var messageAccepted: (@MainActor () async -> Void)?
@@ -3558,9 +3561,13 @@ final class ConversationController {
         to conversationID: ConversationID,
         repliedTo: MessageID? = nil,
         linkPreview: MessageLinkPreview? = nil,
-        restoringOnFailure draft: ChatDraft? = nil
+        restoringOnFailure draft: ChatDraft? = nil,
+        mayGo: SendMayGo? = nil
     ) async -> Bool {
         let clientMessageID = insertPending(text, repliedTo: repliedTo, linkPreview: linkPreview, into: conversationID)
+        if let mayGo {
+            gatedTextSends[clientMessageID] = mayGo
+        }
         // The composer's own snapshot, carried down rather than re-derived: only the bar holds the
         // untrimmed text and the reply strip's author and snippet, and it has already cleared both
         // by the time a failure comes back.
@@ -3650,8 +3657,10 @@ final class ConversationController {
                 text: text,
                 repliedTo: repliedTo,
                 linkPreview: linkPreview,
-                clientMessageID: clientMessageID
+                clientMessageID: clientMessageID,
+                mayGo: gatedTextSends[clientMessageID]
             )
+            gatedTextSends.removeValue(forKey: clientMessageID)
             // Persist the row carrying its client id (a server copy maps it only to
             // `senderClientMessageID`) so the DB keeps the send's identity across a round-trip. The
             // pending row is dropped only once the confirmed copy is durably readable — a failed write
@@ -4137,6 +4146,14 @@ final class ConversationController {
             return false
         }
         let chatType = conversation(withID: conversationID)?.type
+        // Checked again inside the send, after its seal wait and right before the RPC.
+        var mayGo: SendMayGo?
+        if let sealed = sealedPhotoSends[clientMessageID] {
+            mayGo = { [weak self] () -> Bool in
+                guard let self else { return false }
+                return self.sealedSendMayGo(sealed, into: conversationID)
+            }
+        }
         chip.progress.beginSending()
         do {
             let message = try await messaging.sendMediaMessage(
@@ -4145,7 +4162,8 @@ final class ConversationController {
                 photo: photo,
                 caption: caption,
                 repliedTo: repliedTo,
-                clientMessageID: clientMessageID
+                clientMessageID: clientMessageID,
+                mayGo: mayGo
             )
             // Before the chip is dropped, so the bubble still holding it fades its overlay out.
             chip.progress.finish()

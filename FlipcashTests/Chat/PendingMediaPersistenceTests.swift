@@ -255,7 +255,8 @@ struct PendingMediaPersistenceTests {
         chip.restore(encoded: bytes, stored: nil, uploader: ChatMediaUploader(blob: MockChatMediaBlobStore()))
 
         #expect(await controller.sendMedia([chip], caption: "hi", to: conversationID, sealedFor: sealed) == checksPass)
-        #expect(checks == 1)
+        // Once before the post, and once more inside the send after its seal is ready.
+        #expect(checks == (checksPass ? 2 : 1))
         #expect(mock.sentMedia.count == (checksPass ? 1 : 0))
         guard !checksPass else {
             #expect(store.entries.isEmpty)
