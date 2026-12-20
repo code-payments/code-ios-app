@@ -1050,6 +1050,42 @@ struct SendAmountViewModelTests {
         #expect(!opener.textMayGo(into: started.id, recipient: peer, rosterProof: group, owner: owner))
     }
 
+    @Test("A first text's kept check holds neither the controller nor the opener, and refuses once they are gone")
+    func failedFirstTextCheckDoesNotRetainController() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        weak var weakController: ConversationController?
+        weak var weakRosters: GroupRosters?
+        var gate: SendMayGo?
+        do {
+            let rosters = GroupRosters.fixture { _ in dm.members }
+            let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: Starter { _, _, _ in dm })
+            weakController = opener.conversationController
+            weakRosters = rosters
+            seatGroup(group, isPrivate: true, in: opener)
+            let started = try #require(await opener.startForText(entry, owner: owner))
+            opener.conversationController.seatCreatedGroup(started)
+            let passing = opener.textSendGate(into: started.id, recipient: peer, rosterProof: group, owner: owner)
+            #expect(passing())
+
+            // The account changed: the first text fails and its row keeps the check for retries.
+            let refusing = opener.textSendGate(into: started.id, recipient: peer, rosterProof: group, owner: UUID())
+            #expect(!(await opener.conversationController.send("hi", to: started.id, mayGo: refusing)))
+            gate = passing
+        }
+        for _ in 0..<500 where weakController != nil || weakRosters != nil {
+            await Task.yield()
+        }
+
+        #expect(weakController == nil)
+        #expect(weakRosters == nil)
+        #expect(gate?() == false)
+    }
+
     @MainActor private final class ReadCount { var value = 0 }
 
     @Test(

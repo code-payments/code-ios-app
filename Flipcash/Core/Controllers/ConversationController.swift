@@ -719,7 +719,8 @@ final class ConversationController {
     /// The photo sends that require a seal, by client id, with who they must still reach.
     @ObservationIgnored private var sealedPhotoSends: [UUID: SealedDMSend] = [:]
     /// The checks a pending DM's first text must still pass where it goes, by client id. Kept until
-    /// the text is confirmed, so every retry of a failed row runs the same check.
+    /// the text is confirmed by its reply or its echo, so every retry of a failed row runs the same
+    /// check.
     @ObservationIgnored private var gatedTextSends: [UUID: SendMayGo] = [:]
 
     /// Runs after each message send the server accepts, for the first-message push ask (spec B3).
@@ -2713,6 +2714,8 @@ final class ConversationController {
     private func commitReconciled(_ pairs: [(clientID: UUID, confirmedID: MessageID)], in conversationID: ConversationID) {
         for pair in pairs {
             store.dropPending(clientMessageID: pair.clientID, confirmedAt: pair.confirmedID, in: conversationID)
+            // The echo proves the server holds the text, so its check has nothing left to gate.
+            gatedTextSends.removeValue(forKey: pair.clientID)
             failedSends?.didSucceed(clientMessageID: pair.clientID)
             if let chip = pendingMediaChips.removeValue(forKey: pair.clientID) {
                 chip.progress.finish()

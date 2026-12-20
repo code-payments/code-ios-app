@@ -188,6 +188,35 @@ struct PendingDMSendGateTests {
         #expect(mock.stoppedSends.isEmpty)
     }
 
+    @MainActor private final class Held {}
+
+    @Test("A failed first text keeps its check for retries, and lets it go once its echo confirms the text")
+    func echoReleasesTextCheck() async throws {
+        let mock = MockConversations()
+        let controller = try makeController(mock)
+        controller.start()
+        await yield { mock.streamOpened }
+        try #require(mock.streamOpened)
+        weak var weakHeld: Held?
+        do {
+            let held = Held()
+            weakHeld = held
+            #expect(!(await controller.send("hi", to: chatID, mayGo: { _ = held; return false })))
+        }
+        let clientID = try #require(pendingRows(controller).first?.clientMessageID)
+        #expect(weakHeld != nil, "a failed row keeps its check")
+
+        let echo = ConversationMessage(
+            id: MessageID(value: 101), senderID: selfUserID, content: .text("hi"),
+            date: .now, unreadSeq: 0, senderClientMessageID: clientID
+        )
+        mock.emit(.sent([echo], in: chatID))
+        await yield { pendingRows(controller).isEmpty }
+
+        try #require(pendingRows(controller).isEmpty)
+        #expect(weakHeld == nil)
+    }
+
     @Test("A first photo whose blob is rejected for a retryable reason keeps its check on retry", arguments: [BlobRejectionReason.internal, .unknown])
     func retryableRejectionKeepsCheck(reason: BlobRejectionReason) async throws {
         let mock = MockConversations()

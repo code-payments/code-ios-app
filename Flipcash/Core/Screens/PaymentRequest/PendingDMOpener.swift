@@ -275,6 +275,22 @@ struct PendingDMOpener {
             && visibleDMID(with: recipient) == chatID
     }
 
+    /// ``textMayGo(into:recipient:rosterProof:owner:)`` as a check the controller can keep on a
+    /// failed row. It holds the session, controller, blocklist and rosters weakly, since the
+    /// controller stores it, and refuses once any of them is gone.
+    func textSendGate(into chatID: ConversationID, recipient: UserID, rosterProof: ConversationID, owner: UserID) -> SendMayGo {
+        { [weak session, weak conversationController, weak blocklist, weak rosters] in
+            guard let session, let conversationController, let blocklist, let rosters else { return false }
+            return PendingDMOpener(
+                session: session,
+                conversationController: conversationController,
+                blocklist: blocklist,
+                rosters: rosters,
+                starter: NoDMStarter()
+            ).textMayGo(into: chatID, recipient: recipient, rosterProof: rosterProof, owner: owner)
+        }
+    }
+
     /// Whether `conversation` is the tip DM between `owner` and `recipient`. A member list that came
     /// back must name exactly those two.
     private func isCanonicalDM(_ conversation: Conversation, recipient: UserID, owner: UserID) -> Bool {
@@ -312,5 +328,15 @@ struct PendingDMOpener {
               conversationController.isMember(of: group) else { return false }
         guard await rosters.checkMembership(of: recipient, in: group) == .confirmed else { return false }
         return await rosters.checkMembership(of: session.userID, in: group) == .confirmed
+    }
+}
+
+/// The starter behind a text check rebuilt from weak references. A check never starts a DM, so this
+/// one refuses.
+private struct NoDMStarter: DMStarting {
+    struct Refused: Error {}
+
+    func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> Conversation {
+        throw Refused()
     }
 }

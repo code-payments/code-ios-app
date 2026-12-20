@@ -175,14 +175,14 @@ struct PendingDMScreen: View {
                     return
                 }
                 // The same check runs again inside the send after its seal wait, and on every retry.
-                let chatID = conversation.id
+                // The controller keeps it on a failed row, so it holds nothing strongly.
                 await conversationController.send(
                     message,
-                    to: chatID,
+                    to: conversation.id,
                     restoringOnFailure: ChatDraft(text: message),
-                    mayGo: {
-                        opener.textMayGo(into: chatID, recipient: recipient, rosterProof: rosterProof, owner: owner)
-                    }
+                    mayGo: opener.textSendGate(
+                        into: conversation.id, recipient: recipient, rosterProof: rosterProof, owner: owner
+                    )
                 )
             }
             showStartedDM(conversation.id)
