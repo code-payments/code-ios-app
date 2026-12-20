@@ -4023,9 +4023,13 @@ final class ConversationController {
                 continue
             }
 
+            // A first DM photo kept before its recipient was recorded can't be checked, so it never
+            // resumes, finalizes or posts. It comes back failed, and its manifest and JPEG stay.
+            let unverifiable = entry.sealedDM.map { $0.recipient == nil } ?? false
+            let resumable = unverifiable ? nil : entry.stored
             let chip = ComposerChip(image: image)
-            chip.restore(encoded: jpeg, stored: entry.stored, uploader: restoredUploader(for: entry, from: uploaderFor))
-            let status: SendStatus = entry.stored == nil ? .failed : .sending
+            chip.restore(encoded: jpeg, stored: resumable, uploader: restoredUploader(for: entry, from: uploaderFor))
+            let status: SendStatus = resumable == nil ? .failed : .sending
             let row = pendingMediaRow(
                 chip: chip, caption: entry.caption, repliedTo: entry.replyTo,
                 clientMessageID: entry.clientMessageID, date: entry.createdAt, status: status
@@ -4039,7 +4043,7 @@ final class ConversationController {
                 onEncoded: { _ in },
                 onStored: { [weak pendingMedia] photo in pendingMedia?.setStored(photo, for: entry.clientMessageID) }
             )
-            if entry.stored != nil {
+            if resumable != nil {
                 resuming.append((entry.clientMessageID, chip, entry))
             }
         }
@@ -4090,6 +4094,14 @@ final class ConversationController {
             ])
             return
         }
+        // A first DM photo with no recorded recipient can't be checked: its row stays failed and
+        // nothing about it is sent to the server, so its bytes and manifest stay.
+        if let sealed = sealedPhotoSends[clientMessageID], sealed.recipient == nil {
+            logger.info("Pending DM photo with no recorded recipient kept failed", metadata: [
+                "conversationID": "\(conversationID)",
+            ])
+            return
+        }
         switch chip.state {
         case .preparing, .uploading, .uploaded:
             break
@@ -4132,12 +4144,15 @@ final class ConversationController {
             chip.progress.fail()
             store.markPending(clientMessageID: clientMessageID, status: .failed, in: conversationID)
             if let error = error as? ChatMediaUploadError {
-                if error.isTerminal {
+                // A first DM photo with no recorded recipient keeps its bytes even when refused.
+                let unverifiable = sealedPhotoSends[clientMessageID].map { $0.recipient == nil } ?? false
+                if error.isTerminal, !unverifiable {
                     pendingMedia?.remove(clientMessageID: clientMessageID)
                 }
                 // A rejection can be terminal for the stored bytes yet leave the row retryable. A
-                // first DM photo keeps its check for as long as a retry can post it.
-                if !error.isRetryable {
+                // first DM photo keeps its check for as long as a retry can post it, and one with no
+                // recorded recipient keeps the mark that holds it failed.
+                if !error.isRetryable, !unverifiable {
                     sealedPhotoSends.removeValue(forKey: clientMessageID)
                 }
             }

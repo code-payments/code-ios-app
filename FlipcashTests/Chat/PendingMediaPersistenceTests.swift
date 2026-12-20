@@ -455,6 +455,45 @@ struct PendingMediaPersistenceTests {
     }
 
     @Test(
+        "A landed first DM photo kept before its recipient was recorded is never finalized, so a server that would refuse it can't delete its bytes",
+        arguments: [BlobRejectionReason.moderation, .corrupt]
+    )
+    func landedPhotoWithoutRecipientNeverFinalizes(rejection: BlobRejectionReason) async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingMediaStore(directory: directory, owner: owner)
+        let landed = UploadedPhoto.sealed(SealedPhoto(blobID: blobID("landed"), mimeType: "image/jpeg", sizeBytes: 10, width: 8, height: 6, blurhash: "LEHV6n"))
+        var item = entry(stored: landed, caption: "hi")
+        item.requiresSeal = true
+        item.startedWith = ConversationID.test(7).data
+        store.add(item)
+        let bytes = jpeg()
+        store.writeImage(bytes, for: item.clientMessageID)
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore(policy: encryptingPolicy)
+        blob.finalization = .failure(ErrorBlob.rejected(rejection))
+        let controller = makeController(mock, database: try Database.makeTemp().database, store: store, blob: blob)
+        controller.sealedDMSendMayGo = { _, _ in true }
+
+        controller.restorePendingMedia()
+        await yield { blob.finalizationAttempts > 0 }
+        await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
+        await yield { blob.finalizationAttempts > 0 }
+
+        #expect(blob.finalizationAttempts == 0)
+        #expect(blob.storeAttempts == 0)
+        #expect(mock.sentMedia.isEmpty)
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+        // The manifest still records the landed blob, and the user's JPEG is untouched.
+        #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
+        #expect(store.entries.first?.stored == landed)
+        #expect(store.imageData(for: item) == bytes)
+        let reloaded = PendingMediaStore(directory: directory, owner: owner)
+        #expect(reloaded.entries.first?.stored == landed)
+        #expect(reloaded.imageData(for: item) == bytes)
+    }
+
+    @Test(
         "A restored first DM photo whose checks stop passing during the policy read or a store backoff stores nothing more, and a later retry still sends",
         arguments: ["policy", "backoff"]
     )

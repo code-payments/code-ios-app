@@ -29,6 +29,8 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     private(set) var storedData: [Data] = []
     private(set) var storedMimeTypes: [String] = []
     private(set) var finalizedBlobIDs: [BlobID] = []
+    /// Every `awaitBlobFinalization` call, including ones that throw.
+    private(set) var finalizationAttempts = 0
     /// The plaintext images `storeEncryptedBlob` was handed, with the chat each was sealed for.
     private(set) var encryptedStores: [(image: Data, conversationID: ConversationID)] = []
 
@@ -65,6 +67,7 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     }
 
     func awaitBlobFinalization(blobID: BlobID) async throws {
+        finalizationAttempts += 1
         try finalization.get()
         finalizedBlobIDs.append(blobID)
     }
