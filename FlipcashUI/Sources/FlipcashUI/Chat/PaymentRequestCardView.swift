@@ -193,8 +193,8 @@ public struct PaymentRequestTicketView: View {
                 .ticketElement(.rule)
                 .padding(.horizontal, Self.notchRadius + 6)
                 .frame(height: Self.perforationHeight)
-            foot
-                .padding(EdgeInsets(top: 4, leading: Self.padding, bottom: Self.padding, trailing: Self.padding))
+            PaymentRequestTicketFoot(ticket: ticket, paidFaces: paidFaces, avatars: avatars, onPay: onPay)
+                .padding(Self.footInsets)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -211,14 +211,30 @@ public struct PaymentRequestTicketView: View {
 
     /// The head's inset inside the ticket.
     static let headInsets = EdgeInsets(top: 14, leading: padding, bottom: padding, trailing: padding)
+    /// The foot's inset inside the ticket, under the perforation's row.
+    static let footInsets = EdgeInsets(top: 4, leading: padding, bottom: padding, trailing: padding)
 
-    /// The paid faces with the count trailing, or the count alone when nobody has paid, then the
-    /// action.
-    private var foot: some View {
+    /// Each of `userIDs` as `named` names them, else unnamed, in `userIDs`' order.
+    nonisolated static func faces(of userIDs: [UserID], named: [ChatAuthor]) -> [ChatAuthor] {
+        let byID = Dictionary(named.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return userIDs.map { byID[$0] ?? ChatAuthor(id: $0, name: "") }
+    }
+}
+
+/// The ticket below its perforation: the paid faces with the count trailing, or the count alone
+/// when nobody has paid, then the action.
+struct PaymentRequestTicketFoot: View {
+
+    let ticket: PaymentRequestTicket
+    let paidFaces: [ChatAuthor]
+    let avatars: [UserID: Data]
+    let onPay: (() -> Void)?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
-                    PaidFaces(faces: Self.faces(of: Array(paidPayers.prefix(Self.maxFaces)), named: paidFaces), avatars: avatars)
+                    PaidFaces(faces: PaymentRequestTicketView.faces(of: Array(paidPayers.prefix(PaymentRequestTicketView.maxFaces)), named: paidFaces), avatars: avatars)
                         .ticketElement(.faces)
                     Spacer(minLength: 0)
                 }
@@ -231,12 +247,6 @@ public struct PaymentRequestTicketView: View {
             action
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// Each of `userIDs` as `named` names them, else unnamed, in `userIDs`' order.
-    nonisolated static func faces(of userIDs: [UserID], named: [ChatAuthor]) -> [ChatAuthor] {
-        let byID = Dictionary(named.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return userIDs.map { byID[$0] ?? ChatAuthor(id: $0, name: "") }
     }
 
     @ViewBuilder
@@ -380,7 +390,7 @@ private struct PaidFaces: View {
 }
 
 /// The dashed line between a ticket's head and foot.
-private struct Perforation: View {
+struct Perforation: View {
     var body: some View {
         Line()
             .stroke(Color.textSecondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))

@@ -33,6 +33,12 @@ struct PaymentRequestCreateTrayTests {
         #expect(PaymentRequestCreateStep.review.headerTitle == "New Request")
     }
 
+    @Test("What's It For? and New Request share one page, so the ticket unfolds in place; Request Amount has its own")
+    func sharedTicketPage() {
+        #expect(PaymentRequestCreateStep.title.page == PaymentRequestCreateStep.review.page)
+        #expect(PaymentRequestCreateStep.amount.page != PaymentRequestCreateStep.title.page)
+    }
+
     // MARK: - Title -
 
     @Test("Next on the title page stays off for an empty or whitespace title and turns on for a real one")

@@ -32,6 +32,8 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     private let page: (Step) -> Page
     /// Whether a step brings the keyboard up, for a tray that says; nil for one that doesn't.
     private let expectsKeyboard: ((Step) -> Bool)?
+    /// Which steps share one page, for a tray that says; nil gives each step its own.
+    private let pageIdentity: ((Step) -> AnyHashable)?
 
     @State private var title: String?
     @State private var isSending = false
@@ -71,12 +73,18 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     /// A tray with a step whose page takes the keyboard as it shows says which with
     /// `expectsKeyboard`. In a floating `.tray(…)` sheet its card then runs down under the
     /// keyboard and resizes with it on the keyboard's own spring, instead of riding above it.
+    ///
+    /// Steps that `pageIdentity` maps to the same value share one page: moving between them keeps
+    /// its views and changes their layout in place, on the tray's resize, instead of crossfading
+    /// to a new page. Their `page` must build the same view for each of them. The header and the
+    /// actions still change per step.
     public init(
         flow: TrayFlow<Step>,
         icon: @escaping (Step) -> TrayIcon?,
         headerTitle: @escaping (Step) -> String? = { _ in nil },
         style: TrayStyle = .standard,
         expectsKeyboard: ((Step) -> Bool)? = nil,
+        pageIdentity: ((Step) -> AnyHashable)? = nil,
         actions: @escaping (Step) -> [TrayAction],
         @ViewBuilder page: @escaping (Step) -> Page
     ) {
@@ -88,6 +96,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         self.actions = actions
         self.page = page
         self.expectsKeyboard = expectsKeyboard
+        self.pageIdentity = pageIdentity
     }
 
     /// The card a floating sheet's host draws and resizes for a tray that declares its keyboard
@@ -178,7 +187,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     private var pageRegion: some View {
         ZStack(alignment: .topLeading) {
             page(shown.current)
-                .id(TrayStepIdentity(generation: shown.generation, step: shown.current))
+                .id(TrayStepIdentity(generation: shown.generation, step: pageIdentity?(shown.current) ?? AnyHashable(shown.current)))
                 .transition(pageTransition)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)

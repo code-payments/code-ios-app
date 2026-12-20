@@ -27,6 +27,12 @@ enum PaymentRequestCreateStep: Hashable {
         }
     }
 
+    /// The page the step shows: What's It For? and New Request share the ticket's, so the ticket
+    /// unfolds in place under the same head instead of crossfading to a new one.
+    var page: PaymentRequestCreateStep {
+        self == .amount ? .amount : .review
+    }
+
     /// The page Next moves to: a group goes amount, title, review; a DM, which has no title, goes
     /// amount, review. Nil on the last page.
     func next(asksForTitle: Bool) -> PaymentRequestCreateStep? {
@@ -143,6 +149,7 @@ private struct PaymentRequestCreateTrayContent: View {
             icon: { _ in nil },
             headerTitle: { $0.headerTitle },
             expectsKeyboard: { $0 == .title },
+            pageIdentity: { $0.page },
             actions: actions(for:)
         ) { step in
             page(for: step)
@@ -240,22 +247,25 @@ private struct PaymentRequestCreateTrayContent: View {
                     caption: viewModel.asksForTitle ? "Per person" : nil
                 )
             }
-        case .title:
-            TrayPage {
-                PaymentRequestTitleCard(
-                    headline: ticket?.headline ?? .amount(""),
-                    title: $viewModel.enteredTitle
-                )
-            }
-        case .review:
+        case .title, .review:
+            // One page for both steps (see ``PaymentRequestCreateStep/page``): the ticket's head
+            // stays where it is while its foot unfolds under it.
             TrayPage {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let ticket {
-                        PaymentRequestTicketView(ticket: ticket, fill: .paymentRequestRowFill)
-                            .opacity(isTicketLifted ? 0 : 1)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { ticketFrame = $0 }
+                    PaymentRequestDraftTicketView(
+                        headline: ticket?.headline ?? .amount(""),
+                        title: $viewModel.enteredTitle,
+                        ticket: ticket,
+                        isUnfolded: step == .review,
+                        fill: .paymentRequestRowFill,
+                        prompt: PaymentRequestCreateStep.title.headerTitle
+                    )
+                    .onChange(of: viewModel.enteredTitle) { _, newValue in
+                        viewModel.enteredTitle = PaymentRequestTitleInput.capped(newValue)
                     }
-                    if let error {
+                    .opacity(isTicketLifted ? 0 : 1)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { ticketFrame = $0 }
+                    if step == .review, let error {
                         PaymentRequestCreateErrorText(copy: error)
                     }
                 }
@@ -273,37 +283,6 @@ private struct PaymentRequestCreateTrayContent: View {
 }
 
 // MARK: - Title -
-
-/// The ticket's top half on the title page (node 15890:14991): the Request label and the amount on
-/// one row, then the title being typed as the hero, on the tray's row fill. The field takes focus as the page shows, so the tray rides the keyboard.
-private struct PaymentRequestTitleCard: View {
-
-    let headline: PaymentRequestTicket.Headline
-    @Binding var title: String
-
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            PaymentRequestTicketTopRow(headline: headline)
-            TextField(text: $title, axis: .vertical) {
-                Text(PaymentRequestCreateStep.title.headerTitle)
-            }
-            .font(PaymentRequestTicketTopRow.titleFont)
-            .foregroundStyle(Color.textMain)
-            .lineLimit(1...2)
-            .focused($isFocused)
-            .submitLabel(.done)
-            .onChange(of: title) { _, newValue in
-                title = PaymentRequestTitleInput.capped(newValue)
-            }
-        }
-        .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.paymentRequestRowFill, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .onAppear { isFocused = true }
-    }
-}
 
 /// What the title field lets through.
 enum PaymentRequestTitleInput {
