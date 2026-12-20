@@ -60,6 +60,10 @@ struct TicketFlightSharedElementTests {
         let copies: [TicketElement: Int]
     }
 
+    @MainActor private final class Landed {
+        var done = false
+    }
+
     private func settle(_ controller: ChatViewController, for duration: Duration = .milliseconds(800)) async {
         let end = ContinuousClock.now + duration
         while ContinuousClock.now < end {
@@ -106,7 +110,9 @@ struct TicketFlightSharedElementTests {
         controller.update(items: above + [request])
 
         let start = ContinuousClock.now
+        let landed = Landed()
         let landing = Task {
+            defer { landed.done = true }
             await flight.land(
                 ticket: draft,
                 as: sent,
@@ -120,7 +126,9 @@ struct TicketFlightSharedElementTests {
         }
         var samples: [Sample] = []
         var seen: TicketFlightTimeline?
-        while ContinuousClock.now - start < .milliseconds(1600) {
+        // Sample until the landing returns, not for a fixed time: under parallel load the
+        // exit and settle can take far longer than their 0.7 s on the wall clock.
+        while !landed.done, ContinuousClock.now - start < .seconds(30) {
             let t = ContinuousClock.now - start
             if let overlay = window.subviews.compactMap({ $0 as? TicketFlightOverlay }).first, let timeline = overlay.timeline {
                 seen = timeline
