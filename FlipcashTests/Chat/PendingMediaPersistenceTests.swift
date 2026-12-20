@@ -454,6 +454,53 @@ struct PendingMediaPersistenceTests {
         #expect(store.imageData(for: item) == bytes)
     }
 
+    @Test(
+        "A restored first DM photo whose checks stop passing during the policy read or a store backoff stores nothing more, and a later retry still sends",
+        arguments: ["policy", "backoff"]
+    )
+    func restoredPhotoRechecksBeforeEachStore(revokedDuring: String) async throws {
+        let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)
+        let item = coldRosterEntry(stored: nil)
+        store.add(item)
+        let bytes = jpeg()
+        store.writeImage(bytes, for: item.clientMessageID)
+        let mock = MockConversations()
+        let blob = MockChatMediaBlobStore(policy: encryptingPolicy)
+        let controller = makeController(mock, database: try Database.makeTemp().database, store: store, blob: blob)
+        let seal = ChatSeal(cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: conversationID, selfUserID: selfUserID)
+        controller.restoredPhotoUploader = { _ in ChatMediaUploader(blob: blob, seal: { seal }, backoff: [.zero]) }
+        var allowed = true
+        controller.sealedDMSendMayGo = { _, _ in allowed }
+        switch revokedDuring {
+        case "policy":
+            blob.onPolicy = { allowed = false }
+        default:
+            blob.storeResults = [.failure(ErrorBlob.network(URLError(.networkConnectionLost)))]
+            blob.onStore = { allowed = false }
+        }
+        controller.restorePendingMedia()
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+
+        await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
+
+        // The seal was read while the checks passed; the store attempt after the wait is refused.
+        #expect(blob.storeAttempts == (revokedDuring == "policy" ? 0 : 1))
+        #expect(blob.encryptedStores.isEmpty)
+        #expect(mock.sentMedia.isEmpty)
+        #expect(pendingRows(controller).map(\.status) == [.failed])
+        #expect(store.entries.map(\.clientMessageID) == [item.clientMessageID])
+        #expect(store.imageData(for: item) == bytes)
+
+        // Once the checks pass again, the retry uploads and posts.
+        blob.onPolicy = nil
+        blob.onStore = nil
+        allowed = true
+        await controller.retry(clientMessageID: item.clientMessageID, in: conversationID)
+        #expect(blob.encryptedStores.count == 1)
+        #expect(mock.sentMedia.map(\.clientMessageID) == [item.clientMessageID])
+        #expect(store.entries.isEmpty)
+    }
+
     @Test("A send whose bytes had landed resumes and posts without storing again")
     func storedEntryResumes() async throws {
         let store = PendingMediaStore(directory: try makeDirectory(), owner: owner)

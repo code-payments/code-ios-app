@@ -3965,8 +3965,9 @@ final class ConversationController {
 
     /// The uploader a restored send goes through: the chat's own, and for an entry that requires a
     /// seal, one whose seal reads the proof the checks need, then throws unless ``sealedDMSendMayGo``
-    /// accepts the entry before and after the seal is read and the seal comes back, so the photo
-    /// never uploads plain, without its proof, or to a DM that stopped passing the checks.
+    /// accepts the entry before and after the seal is read and the seal comes back, and whose every
+    /// store attempt throws unless the checks still pass, so the photo never uploads plain, without
+    /// its proof, or to a DM that stopped passing the checks.
     private func restoredUploader(
         for entry: PendingMediaStore.Entry,
         from uploaderFor: (ConversationID) -> ChatMediaUploader
@@ -3981,6 +3982,11 @@ final class ConversationController {
             guard self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
             guard let built = try await seal(), self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
             return built
+        }
+        // The seal is read before the upload policy and any backoff, so the checks run again right
+        // before every store attempt as well.
+        uploader.storeMayGo = { [weak self] in
+            guard let self, self.sealedSendMayGo(sealed, into: chatID) else { throw RestoredPhotoSealMissing() }
         }
         return uploader
     }

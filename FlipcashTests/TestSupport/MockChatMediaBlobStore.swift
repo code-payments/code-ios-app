@@ -20,6 +20,8 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     var storeResults: [Result<BlobID, Error>] = []
     var finalization: Result<Void, Error> = .success(())
     var onStore: (() -> Void)?
+    /// Runs as each `uploadPolicy` read is answered.
+    var onPolicy: (() -> Void)?
     /// Reported through each store call's `onProgress` before it ends.
     var progressReports: [BlobUploadProgress] = []
 
@@ -37,7 +39,8 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     }
 
     func uploadPolicy() async throws -> UploadPolicy {
-        policy
+        onPolicy?()
+        return policy
     }
 
     func storeBlob(_ data: Data, mimeType: String, onProgress: @escaping @Sendable (BlobUploadProgress) -> Void) async throws -> BlobID {
