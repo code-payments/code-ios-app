@@ -1296,6 +1296,62 @@ struct SendAmountViewModelTests {
         #expect(sender.sendCalls.count == 1)
     }
 
+    /// The server's answer when an earlier submit of the same intent was accepted, parsed the way
+    /// the submit stream parses it.
+    private static func intentAlreadyExists() -> ErrorSubmitIntent {
+        var details = Ocp_Transaction_V1_ErrorDetails()
+        details.reasonString = .with { $0.reason = "intent already exists" }
+        var error = Ocp_Transaction_V1_SubmitIntentResponse.Error()
+        error.code = .staleState
+        error.errorDetails = [details]
+        return ErrorSubmitIntent(error: error)
+    }
+
+    @Test(
+        "A first payment the server reports as an existing intent holds its recipient and offers no retry",
+        arguments: [false, true]
+    )
+    func existingIntentOpeningPaymentHolds(pending: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        let existing = Self.intentAlreadyExists()
+        sender.sendHandler = { _, _, _ in throw existing }
+
+        let attempt: PendingDMAttempt
+        let sheet: SendAmountViewModel
+        var entry: PendingDMStart?
+        if pending {
+            let start = pendingEntry(peer)
+            let feed = MockConversations()
+            feed.feed = [tipDM(owner: owner, peer: peer)]
+            let opener = await makeOpener(in: container, feed: feed)
+            attempt = start.attempt
+            sheet = try cashSheet(start, container: container, opener: opener, sender: sender)
+            entry = start
+        } else {
+            let blocklist = await blocklist(.init(), in: container, refreshed: true)
+            attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+            sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        }
+
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem == nil)
+        #expect(attempt.cashOutcome == .unconfirmed)
+        // The pending DM offers no new payment sheet for the held recipient.
+        if let entry {
+            #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        }
+
+        sender.sendHandler = { _, _, _ in }
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(attempt.cashOutcome == .unconfirmed)
+    }
+
     @Test(
         "A first payment rechecks the account and block state after the recipient lookup",
         arguments: ["clear", "blockedDuringLookup", "loggedOutDuringLookup", "unrefreshedBlocked", "refreshFails"]

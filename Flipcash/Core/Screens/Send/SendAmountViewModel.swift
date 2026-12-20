@@ -630,10 +630,12 @@ final class SendAmountViewModel {
             default: return false
             }
         }
-        // The server answered the intent with a refusal, so it never ran. A dropped stream or an
-        // unknown failure stays ambiguous.
+        // The server answered the intent with a refusal, so it never ran. A dropped stream, an
+        // unknown failure, or an intent the server already holds from an earlier submit stays
+        // ambiguous.
         switch error as? ErrorSubmitIntent {
-        case .denied?, .invalidIntent?, .signatureError?, .staleState?: return true
+        case .denied?, .invalidIntent?, .signatureError?: return true
+        case .staleState(_, let kinds)?: return !kinds.contains(.intentAlreadyExists)
         default: return false
         }
     }
