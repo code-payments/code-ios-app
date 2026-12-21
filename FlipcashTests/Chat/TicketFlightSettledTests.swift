@@ -116,6 +116,68 @@ struct TicketFlightSettledTests {
         withExtendedLifetime(slot) {}
     }
 
+    @Test("a flight released while its reveal fades still settles when the fade ends")
+    func settlesAfterTheFlightIsReleased() async throws {
+        let slot = try makeSlot(withCard: true)
+        var flight: TicketFlight? = TicketFlight()
+        flight?.slot = slot
+        let counter = Counter()
+        flight?.arm { counter.settled += 1 }
+        await land(try #require(flight), reduceMotion: true)
+        await drain()
+        #expect(slot.reveals.count == 1)
+
+        // The screen that owned the flight goes away mid-fade.
+        flight = nil
+        slot.reveals[0]()
+
+        #expect(counter.settled == 1, "a released flight dropped its settle, leaving the ask held")
+        withExtendedLifetime(slot) {}
+    }
+
+    @Test("arming again while the last reveal fades neither ends it early nor lets it settle the new arming")
+    func overlappingEpisodesStaySeparate() async throws {
+        let slot = try makeSlot(withCard: true)
+        let flight = TicketFlight()
+        flight.slot = slot
+        let first = Counter(), second = Counter()
+        flight.arm { first.settled += 1 }
+        await land(flight, reduceMotion: true)
+        await drain()
+
+        #expect(flight.arm { second.settled += 1 })
+        #expect(first.settled == 0, "arming ended the earlier landing before its row finished showing")
+
+        slot.reveals[0]()
+        #expect(first.settled == 1)
+        #expect(second.settled == 0, "the earlier reveal settled the new arming")
+
+        flight.disarm()
+        #expect(second.settled == 1)
+        withExtendedLifetime(slot) {}
+    }
+
+    @Test("arming is refused while a landing is under way, so the caller does not wait for a settle that never comes")
+    func armRefusedDuringFlight() async throws {
+        let slot = try makeSlot(withCard: true)
+        let flight = TicketFlight()
+        flight.slot = slot
+        let counter = Counter()
+        #expect(flight.arm { counter.settled += 1 })
+
+        let landing = Task { await land(flight, reduceMotion: true) }
+        await Task.yield()
+        let late = Counter()
+        #expect(!flight.arm { late.settled += 1 })
+
+        await landing.value
+        await drain()
+        slot.reveals[0]()
+        #expect(counter.settled == 1)
+        #expect(late.settled == 0)
+        withExtendedLifetime(slot) {}
+    }
+
     @Test("a late disarm during the reveal does not end it early")
     func disarmDuringRevealWaits() async throws {
         let slot = try makeSlot(withCard: true)

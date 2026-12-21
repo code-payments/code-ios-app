@@ -230,8 +230,10 @@ private struct PaymentRequestCreateTrayContent: View {
         // The row this send inserts waits for the ticket to fly to it.
         // Its settling is also when the one-time notification ask may appear: after the ticket has
         // landed, not over its flight.
-        ticketFlight?.arm(settled: { [viewModel] in viewModel.landingDidSettle() })
-        let outcome = await viewModel.sendCollection(awaitsLanding: ticketFlight != nil)
+        // A flight still landing an earlier request refuses the arming and will report nothing, so
+        // this send asks on acceptance like any other.
+        let armed = ticketFlight?.arm(settled: { [viewModel] in viewModel.landingDidSettle() }) ?? false
+        let outcome = await viewModel.sendCollection(awaitsLanding: armed)
         if let copy = PaymentRequestCreateSwipe.errorCopy(for: outcome) {
             ticketFlight?.disarm()
             error = copy

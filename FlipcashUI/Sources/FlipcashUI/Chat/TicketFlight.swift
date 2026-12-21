@@ -49,11 +49,14 @@ public final class TicketFlight {
     weak var slot: (any TicketFlightSlot)?
     private var safety: Task<Void, Never>?
     private var flight: Task<Void, Never>?
-    /// Runs once when the episode `arm` began is over: the ticket has landed and settled, or there
-    /// was nothing to land. Nil outside an episode.
-    private var settled: (@MainActor () -> Void)?
-    /// True from the moment the landed row starts to fade in until the fade ends.
-    private var isRevealing = false
+    /// Each `arm` begins an episode. Its `settled` runs once, when the ticket has landed and settled
+    /// or there was nothing to land. An episode whose row is still fading in stays here after a
+    /// newer one begins, so neither ends the other.
+    private var episode = 0
+    private var settledByEpisode: [Int: @MainActor () -> Void] = [:]
+    /// The episode whose landed row is fading in, until the fade ends.
+    private var revealing: Int?
+    private var isRevealing: Bool { revealing == episode }
 
     public init() {}
 
@@ -62,18 +65,25 @@ public final class TicketFlight {
     /// - Parameter settled: runs once, when this arming ends: the landed row and its receipt are fully
     ///   shown (in normal motion and under Reduce Motion), or the landing was abandoned (``disarm()``,
     ///   the safety limit, no row or window to land on). It never runs while a landing is under way.
-    public func arm(settled: @escaping @MainActor () -> Void = {}) {
-        guard flight == nil else { return }
-        // An earlier arming nobody resolved ends here, so its owner is not left waiting.
-        endEpisode()
-        self.settled = settled
+    /// - Returns: false when a landing is under way and the arming was refused; `settled` never runs
+    ///   then, so a caller waiting on it must not wait.
+    @discardableResult
+    public func arm(settled: @escaping @MainActor () -> Void = {}) -> Bool {
+        guard flight == nil else { return false }
+        // An earlier arming nobody resolved ends here, so its owner is not left waiting. One whose row
+        // is still fading in ends with the fade.
+        if !isRevealing { endEpisode(episode) }
+        episode += 1
+        settledByEpisode[episode] = settled
         slot?.holdForLanding()
         safety?.cancel()
-        safety = Task { [weak self] in
+        // Strong, so a screen that goes away while armed still has its hold resolved at the limit.
+        safety = Task { [self] in
             try? await Task.sleep(for: Self.holdLimit)
             guard !Task.isCancelled else { return }
-            self?.disarm()
+            disarm()
         }
+        return true
     }
 
     /// Lets the held pushes through as ordinary updates: the send failed, or the tray went away
@@ -84,23 +94,27 @@ public final class TicketFlight {
         safety = nil
         slot?.cancelLandingHold()
         // A landed row still fading in ends its own arming when the fade does.
-        if !isRevealing { endEpisode() }
+        if !isRevealing { endEpisode(episode) }
     }
 
-    /// Ends the current arming, once.
-    private func endEpisode() {
-        guard let settled else { return }
-        self.settled = nil
-        settled()
+    /// Ends an arming, once.
+    private func endEpisode(_ id: Int) {
+        settledByEpisode.removeValue(forKey: id)?()
+    }
+
+    /// Ends the arming `id` when the row's fade does. The completion holds the flight until then, so
+    /// a screen that goes away mid-fade does not drop it.
+    private func endEpisodeWhenFadeEnds(_ id: Int) -> @MainActor @Sendable () -> Void {
+        revealing = id
+        return { [self] in
+            if revealing == id { revealing = nil }
+            endEpisode(id)
+        }
     }
 
     /// Shows the landed row, and ends the arming when it is fully shown.
     private func reveal(on slot: any TicketFlightSlot, fade: TimeInterval, receiptFade: TimeInterval) {
-        isRevealing = true
-        slot.finishLanding(fade: fade, receiptFade: receiptFade) { [weak self] in
-            self?.isRevealing = false
-            self?.endEpisode()
-        }
+        slot.finishLanding(fade: fade, receiptFade: receiptFade, completion: endEpisodeWhenFadeEnds(episode))
     }
 
     /// Lands `ticket`, drawn at `frame` (window coordinates) on `fill`, on its row, which draws it
@@ -132,7 +146,7 @@ public final class TicketFlight {
         flight = nil
         // A landing that never reached the row (no slot, no window, no card) has nothing left to
         // show; one that is revealing ends its arming when the reveal does.
-        if !isRevealing { endEpisode() }
+        if !isRevealing { endEpisode(episode) }
     }
 
     private func fly(
@@ -210,11 +224,7 @@ public final class TicketFlight {
         dismiss()
 
         try? await Task.sleep(until: settleEnd)
-        isRevealing = true
-        Self.swap(overlay, to: slot) { [weak self] in
-            self?.isRevealing = false
-            self?.endEpisode()
-        }
+        Self.swap(overlay, to: slot, completion: endEpisodeWhenFadeEnds(episode))
     }
 
     /// Reduce Motion's landing: the normal one without the flier. The tray fades out while the

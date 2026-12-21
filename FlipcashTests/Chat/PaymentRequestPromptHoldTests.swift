@@ -81,15 +81,22 @@ struct PaymentRequestPromptHoldTests {
         #expect(counter.count == 0)
     }
 
-    @Test("an abandoned request never releases")
+    @Test("an abandoned request never releases, whichever signal arrives after")
     func abandonNeverReleases() {
         let (hold, counter) = make()
         hold.begin(id, receiptID: "row")
+        hold.accepted(id)
         hold.abandon(id)
         hold.landed(id)
+        #expect(counter.count == 0)
+    }
+
+    @Test("an abandoned request leaves no entry, so a late acceptance releases like an unheld send")
+    func abandonThenAcceptedReleasesOnce() {
+        let (hold, counter) = make()
+        hold.begin(id, receiptID: "row")
+        hold.abandon(id)
         hold.accepted(id)
-        // `accepted` with no entry is the manual-retry path and does release; the abandoned hold itself
-        // must not have left a half-armed entry behind.
         #expect(counter.count == 1)
     }
 
