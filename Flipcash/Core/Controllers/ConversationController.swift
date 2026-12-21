@@ -612,7 +612,8 @@ final class ConversationController {
     @ObservationIgnored let owner: KeyPair
     /// When each chat last had its viewer permissions re-read, so a transcript and a profile opened together share one fetch.
     @ObservationIgnored private var lastPermissionsRefresh: [ConversationID: Date] = [:]
-    @ObservationIgnored private var startTask: Task<Void, Never>?
+    /// The current launch, including the handoff to foreground sync after the first feed load.
+    @ObservationIgnored private(set) var startTask: Task<Void, Never>?
     /// The feed load in flight, joined by every caller that arrives before it finishes.
     @ObservationIgnored private var feedLoadTask: Task<Void, Never>?
     /// Whether the app was backgrounded while `feedLoadTask` was in flight. Its requests went out

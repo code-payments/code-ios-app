@@ -279,9 +279,9 @@ struct ChatListLaunchSyncTests {
         #expect(mock.reactionSummaryRequests.count == 2)
 
         mock.releaseGroupFeed()
-        await controller.loadFeed()
-        // Lets the launch, resumed by the same feed read, finish ahead of the next activation.
-        await Task.yield()
+        // Joining the feed alone can resume this test before launch clears its foreground guard.
+        let launch = try #require(controller.startTask)
+        await launch.value
         controller.handleForeground()
         try await waitUntil { mock.reactionSummaryRequests.count == 3 }
         #expect(mock.deltaAfterSequences == [1, 2, 2])
