@@ -588,11 +588,12 @@ struct SendAmountViewModelTests {
     @Test("A rate proof warmed for one currency is not sent after switching to another")
     func warmedProofForPreviousCurrency() async throws {
         let limit = FiatAmount(value: 1000, currency: .usd)
+        let supplyFromBonding: UInt64 = 10_000 * 10_000_000_000
         let container = try SessionContainer.makeTest(
             holdings: [
                 .init(mint: .usdf, quarks: 100_000_000),
                 .init(
-                    mint: .makeLaunchpad(address: .jeffy, supplyFromBonding: 10_000 * 10_000_000_000),
+                    mint: .makeLaunchpad(address: .jeffy, supplyFromBonding: supplyFromBonding),
                     quarks: 1_000_000_000_000
                 ),
             ],
@@ -623,7 +624,7 @@ struct SendAmountViewModelTests {
         viewModel.selectCurrencyAction(exchangedBalance: dollars)
         await container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "USD", rate: 1.0)])
         await container.ratesController.verifiedProtoService.saveReserveStates([
-            .freshReserve(mint: .jeffy, supplyFromBonding: 10_000 * 10_000_000_000)
+            .freshReserve(mint: .jeffy, supplyFromBonding: supplyFromBonding)
         ])
         await warming.value
 
