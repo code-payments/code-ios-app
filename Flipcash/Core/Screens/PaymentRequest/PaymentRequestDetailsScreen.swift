@@ -97,13 +97,13 @@ struct PaymentRequestDetailsScreen: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if content(at: .now)?.canClose == true {
                     Button {
-                        presentCloseOptions()
+                        presentCloseConfirm()
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.appBarButton)
                             .foregroundStyle(Color.textMain)
                     }
-                    .accessibilityLabel("Options")
+                    .accessibilityLabel("Close Request")
                 }
                 if !isPushed {
                     CloseButton(action: { dismiss() })
@@ -332,25 +332,11 @@ struct PaymentRequestDetailsScreen: View {
         if !isPushed { dismiss() }
     }
 
-    private func presentCloseOptions() {
-        present(.options {
-            DialogAction.standard("Close Request") {
-                queuedDialog = closeConfirm()
-            }
-            DialogAction.cancel()
+    /// The "•••" button opens the close confirmation itself; closing is the only thing it offers.
+    private func presentCloseConfirm() {
+        present(.closePaymentRequest {
+            Task { await close() }
         })
-    }
-
-    private func closeConfirm() -> DialogItem {
-        .info(
-            title: "Close Request?",
-            subtitle: "This will stop payments. Anyone who hasn't paid will be marked Didn't pay. Payments already made won't be affected."
-        ) {
-            DialogAction.standard("Close Request") {
-                Task { await close() }
-            }
-            DialogAction.cancel()
-        }
     }
 
     private func presentMarkPaidOptions(_ row: PaymentRequestDetailsContent.Row) {
@@ -410,6 +396,20 @@ struct PaymentRequestDetailsScreen: View {
                 title: "Something Went Wrong",
                 subtitle: "We couldn't update this request. Please try again."
             )
+        }
+    }
+}
+
+extension DialogItem {
+
+    /// The confirmation the details "•••" button opens; `onClose` runs when the creator confirms.
+    static func closePaymentRequest(onClose: @escaping () -> Void) -> DialogItem {
+        .info(
+            title: "Close Request?",
+            subtitle: "This will stop payments. Anyone who hasn't paid will be marked Didn't pay. Payments already made won't be affected."
+        ) {
+            DialogAction.standard("Close Request", action: onClose)
+            DialogAction.cancel()
         }
     }
 }
