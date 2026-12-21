@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "id": "chat-send-retry",
+  "account": {
+    "userId": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+    "displayName": "Scripted User"
+  },
+  "balance": {
+    "usdfQuarks": 25000000
+  },
+  "chat": {
+    "id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+    "title": "Scripted Group",
+    "isPrivate": false,
+    "rules": [],
+    "createdAt": "2026-12-20T12:00:00Z",
+    "members": [
+      {
+        "userId": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "displayName": "Scripted User"
+      },
+      {
+        "userId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+        "displayName": "Scripted Peer"
+      }
+    ],
+    "messages": [
+      {
+        "id": 1,
+        "senderId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+        "text": "Welcome",
+        "sentAt": "2026-12-20T12:00:00Z"
+      }
+    ]
+  },
+  "rpc": {
+    "flipcash.account.v1.Account/GetUnauthenticatedUserFlags": {
+      "reply": "unauthenticatedFlags"
+    },
+    "flipcash.account.v1.Account/Login": {
+      "reply": "login"
+    },
+    "flipcash.profile.v1.Profile/GetProfile": {
+      "reply": "profile"
+    },
+    "ocp.transaction.v1.Transaction/SubmitIntent": {
+      "reply": "openAccountsOnly"
+    },
+    "ocp.account.v1.Account/GetTokenAccountInfos": {
+      "reply": "balance"
+    },
+    "ocp.currency.v1.Currency/GetMints": {
+      "reply": "usdfMint"
+    },
+    "flipcash.event.v1.EventStreaming/StreamEvents": {
+      "reply": "hold"
+    },
+    "ocp.currency.v1.Currency/StreamLiveMintData": {
+      "reply": "hold"
+    },
+    "flipcash.chat.v1.Chat/GetGroupChatFeed": {
+      "reply": "groupFeed"
+    },
+    "flipcash.chat.v1.Chat/GetDmChatFeed": {
+      "reply": "emptyFeed"
+    },
+    "flipcash.chat.v1.Chat/GetChat": {
+      "reply": "chat"
+    },
+    "flipcash.messaging.v1.Messaging/GetMessages": {
+      "reply": "messages"
+    },
+    "flipcash.messaging.v1.Messaging/GetDelta": {
+      "reply": "unchanged"
+    },
+    "flipcash.messaging.v1.Messaging/SendMessage": {
+      "reply": "echo",
+      "script": ["unavailable", "ok"]
+    }
+  },
+  "hold": [
+    "flipcash.event.v1.EventStreaming/StreamEvents",
+    "ocp.currency.v1.Currency/StreamLiveMintData"
+  ]
+}

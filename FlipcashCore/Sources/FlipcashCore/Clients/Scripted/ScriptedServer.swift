@@ -5,45 +5,66 @@
 
 #if DEBUG
 import Foundation
+import FlipcashAPI
 import GRPCCore
 import GRPCNIOTransportHTTP2
 
 private let logger = Logger(label: "flipcash.scripted-server")
 
-/// Answers one RPC of any shape: reads the client's serialized messages from `requests` and
-/// writes serialized responses to `responses`, or throws the `RPCError` the call ends with.
-/// Returning ends the call with status OK.
-public typealias ScriptedHandler = @Sendable (
-    _ requests: RPCAsyncSequence<[UInt8], any Error>,
-    _ responses: RPCWriter<[UInt8]>
-) async throws -> Void
-
-/// A gRPC server on an ephemeral loopback port that answers the app's RPCs from a script, so a UI
-/// test runs without reaching a production server. Both APIs share it; any method without a
-/// handler fails with `unimplemented`, which ``ScriptedCallLogInterceptor`` records.
+/// A gRPC server on an ephemeral loopback port that answers the app's RPCs from a
+/// ``ScriptedScenario``, so a UI test runs without reaching a production server. Both APIs share
+/// it.
+///
+/// It registers the scenario's scripted methods and its allowlisted ones. Every call to them
+/// writes one line to ``ScriptedCallLog`` before it is answered. A call to any other method never
+/// reaches the server: ``ScriptedCallLogInterceptor`` stops the app first.
 public final class ScriptedServer: Sendable {
+
+    /// The server the app's clients talk to, set once by ``start(responder:observeLogin:)``.
+    nonisolated(unsafe) public private(set) static var current: ScriptedServer?
 
     /// The loopback port the server listens on.
     public let port: Int
 
+    /// Answers the calls and knows which methods are registered.
+    public let responder: ScriptedResponder
+
     private let serving: Task<Void, any Error>
 
-    private init(port: Int, serving: Task<Void, any Error>) {
+    private init(port: Int, responder: ScriptedResponder, serving: Task<Void, any Error>) {
         self.port = port
+        self.responder = responder
         self.serving = serving
     }
 
-    /// Starts serving `handlers`, one per method, and returns once the server listens.
-    public static func start(handlers: [MethodDescriptor: ScriptedHandler]) async throws -> ScriptedServer {
+    /// Starts serving `responder`'s methods and returns once the server listens.
+    ///
+    /// - Parameter observeLogin: called with the owner public key of each `Login` request before
+    ///   it is answered, so the app can mark the scripted session for removal.
+    public static func start(
+        responder: ScriptedResponder,
+        observeLogin: @escaping @Sendable (Data) -> Void
+    ) async throws -> ScriptedServer {
         var router = RPCRouter<HTTP2ServerTransport.Posix>()
-        for (descriptor, handler) in handlers {
+        for method in responder.registeredMethods {
+            let parts = method.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2 else {
+                throw ScriptedScenarioError.invalid("\(method) is not service/method")
+            }
+            let descriptor = MethodDescriptor(fullyQualifiedService: String(parts[0]), method: String(parts[1]))
             router.registerHandler(
                 forMethod: descriptor,
                 deserializer: RawBytesCodec(),
                 serializer: RawBytesCodec()
             ) { request, _ in
                 StreamingServerResponse(of: [UInt8].self) { writer in
-                    try await handler(request.messages, writer)
+                    try await serve(
+                        method: method,
+                        requests: request.messages,
+                        writer: writer,
+                        responder: responder,
+                        observeLogin: observeLogin
+                    )
                     return [:]
                 }
             }
@@ -62,10 +83,50 @@ public final class ScriptedServer: Sendable {
         }
         logger.info("Scripted server listening", metadata: [
             "port": "\(port)",
-            "methods": "\(handlers.count)",
+            "methods": "\(responder.registeredMethods.count)",
         ])
-        return ScriptedServer(port: port, serving: serving)
+        let scripted = ScriptedServer(port: port, responder: responder, serving: serving)
+        current = scripted
+        return scripted
     }
+
+    /// Answers one call from the client's first message, whatever the RPC's shape.
+    private static func serve(
+        method: String,
+        requests: RPCAsyncSequence<[UInt8], any Error>,
+        writer: RPCWriter<[UInt8]>,
+        responder: ScriptedResponder,
+        observeLogin: @Sendable (Data) -> Void
+    ) async throws {
+        var iterator = requests.makeAsyncIterator()
+        let first = try await iterator.next() ?? []
+
+        if method == loginMethod, let login = try? Flipcash_Account_V1_LoginRequest(serializedBytes: first) {
+            observeLogin(login.auth.keyPair.pubKey.value)
+        }
+
+        let reply = responder.respond(method: method, request: first)
+        ScriptedCallLog.append(method: method, outcome: reply.outcome)
+
+        switch reply {
+        case .response(let bytes):
+            try await writer.write(bytes)
+        case .failure(let code):
+            throw RPCError(code: code, message: "scripted failure")
+        case .hold:
+            // Open until the client cancels: drain what it sends, then wait.
+            while try await iterator.next() != nil {}
+            while true {
+                try await Task.sleep(for: .seconds(3600))
+            }
+        case .unimplemented, .unscripted:
+            throw RPCError(code: .unimplemented, message: "not scripted")
+        case .violation(let reason):
+            fatalError("Scripted scenario violation: \(reason)")
+        }
+    }
+
+    private static let loginMethod = "flipcash.account.v1.Account/Login"
 
     /// Stops the server.
     public func stop() {
@@ -79,7 +140,7 @@ public enum ScriptedServerError: Error {
     case noLoopbackAddress
 }
 
-/// Passes message bytes through unchanged, so handlers decode their own request types.
+/// Passes message bytes through unchanged, so the responder decodes its own request types.
 struct RawBytesCodec: MessageSerializer, MessageDeserializer {
     func serialize<Bytes: GRPCContiguousBytes>(_ message: [UInt8]) throws -> Bytes {
         Bytes(message)

@@ -9,11 +9,12 @@ import GRPCCore
 
 private let logger = Logger(label: "flipcash.scripted-calls")
 
-/// Records every RPC a client sends to a ``ScriptedServer`` and whether the server accepted it,
-/// so a test run shows which calls its scenario left unscripted.
+/// Stops a scripted run at the first call to a method its scenario neither scripts nor
+/// allowlists, before the call leaves the client.
 ///
-/// Each line goes to the log and to ``ScriptedCallLog/fileURL``, which a test reads from the app
-/// container.
+/// The server cannot catch these itself: gRPC answers an unregistered method UNIMPLEMENTED without
+/// calling any handler. In a record run (`<id>:record`) the call is logged as `unscripted` and
+/// sent on, so the server answers UNIMPLEMENTED.
 struct ScriptedCallLogInterceptor: ClientInterceptor {
     func intercept<Input: Sendable, Output: Sendable>(
         request: StreamingClientRequest<Input>,
@@ -21,23 +22,25 @@ struct ScriptedCallLogInterceptor: ClientInterceptor {
         next: (StreamingClientRequest<Input>, ClientContext) async throws -> StreamingClientResponse<Output>
     ) async throws -> StreamingClientResponse<Output> {
         let method = context.descriptor.fullyQualifiedMethod
-        do {
-            let response = try await next(request, context)
-            switch response.accepted {
-            case .success:
-                ScriptedCallLog.append(method: method, outcome: "ok")
-            case .failure(let error):
-                ScriptedCallLog.append(method: method, outcome: "\(error.code)")
-            }
-            return response
-        } catch let error as RPCError {
-            ScriptedCallLog.append(method: method, outcome: "\(error.code)")
-            throw error
+        guard let responder = ScriptedServer.current?.responder else {
+            ScriptedCallLog.append(method: method, outcome: "violation")
+            fatalError("Scripted client called \(method) with no scripted server running")
         }
+        if !responder.isRegistered(method) {
+            guard responder.isRecording else {
+                ScriptedCallLog.append(method: method, outcome: "violation")
+                fatalError("Scripted scenario has no entry for \(method)")
+            }
+            ScriptedCallLog.append(method: method, outcome: "unscripted")
+        }
+        return try await next(request, context)
     }
 }
 
 /// The file of RPCs a scripted run made, one `method outcome` line each.
+///
+/// The outcomes are `ok`, `held`, `unimplemented`, a scripted status name such as `unavailable`,
+/// `unscripted` (record runs only) and `violation`.
 public enum ScriptedCallLog {
 
     /// Where the log is written: `scripted-calls.log` in the app's caches directory.
@@ -54,13 +57,16 @@ public enum ScriptedCallLog {
         }
     }
 
+    /// Appends one line and returns once it is on disk, so a line written just before the app
+    /// stops is not lost.
     static func append(method: String, outcome: String) {
         logger.info("Scripted RPC", metadata: ["method": "\(method)", "outcome": "\(outcome)"])
-        queue.async {
+        queue.sync {
             let line = Data("\(method) \(outcome)\n".utf8)
             if let handle = try? FileHandle(forWritingTo: fileURL) {
                 handle.seekToEndOfFile()
                 handle.write(line)
+                try? handle.synchronize()
                 try? handle.close()
             } else {
                 try? line.write(to: fileURL)
