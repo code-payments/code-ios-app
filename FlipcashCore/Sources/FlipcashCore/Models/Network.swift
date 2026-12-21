@@ -9,7 +9,7 @@
 import Foundation
 
 /// The servers a client talks to.
-public enum Network: Sendable {
+public enum Network: Sendable, Hashable {
     /// The production servers.
     case mainNet
     /// No servers: a client opens no connection and every RPC fails locally with `failedPrecondition`.
