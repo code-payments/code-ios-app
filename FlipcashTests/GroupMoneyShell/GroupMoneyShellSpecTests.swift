@@ -2024,21 +2024,22 @@ extension GroupMoneyShellSpecTests {
         try await frame(in: window) { self.identifier(of: $0) == identifier }
     }
 
-    /// The on-screen frame of the first element `matches` picks, once it has held the same
-    /// frame for two layout passes in a row.
+    /// The first matching element's frame once it holds across three display updates. Two polls
+    /// can read the same frame while the Groups title is still moving into place.
     private static func frame(in window: UIWindow, matching matches: @escaping (NSObject) -> Bool) async throws -> CGRect {
         var last: CGRect?
-        var settled: CGRect?
-        try await waitUntil(timeout: .seconds(30)) {
+        var consecutive = 0
+        let updates = UIUpdateLink(view: window) { _, _ in
             window.layoutIfNeeded()
-            guard let frame = elements(in: window).first(where: matches)?.accessibilityFrame,
-                  !frame.isEmpty else { return false }
-            defer { last = frame }
-            guard frame == last else { return false }
-            settled = frame
-            return true
+            let frame = elements(in: window).first(where: matches)?.accessibilityFrame
+            consecutive = frame == last ? consecutive + 1 : 1
+            last = frame
         }
-        return try #require(settled)
+        updates.requiresContinuousUpdates = true
+        updates.isEnabled = true
+        defer { updates.isEnabled = false }
+        try await waitUntil(timeout: .seconds(30)) { consecutive >= 3 && last?.isEmpty == false }
+        return try #require(last)
     }
 
     /// The full shell, Groups first, with the bar `leftAligned` picks.
