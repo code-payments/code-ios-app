@@ -25,6 +25,12 @@ public class Keychain {
     
     @discardableResult
     public static func set(_ data: Data, for key: String, useSynchronization: Bool = false, accessGroup: String? = nil) -> Bool {
+        #if DEBUG
+        if let store = processMemory {
+            return store.set(data, for: key)
+        }
+        #endif
+
         var query = Query(
             .service("Flipcash (\(key))"),
             .account(key),
@@ -70,6 +76,12 @@ public class Keychain {
 
     /// Reads `key`'s item, telling a missing item apart from a failed read.
     public static func read(_ key: String, accessGroup: String? = nil) -> ReadResult {
+        #if DEBUG
+        if let store = processMemory {
+            return store.read(key)
+        }
+        #endif
+
         var query = Query(
             .account(key),
             .matchLimit(.one),
@@ -88,6 +100,12 @@ public class Keychain {
 
     @discardableResult
     public static func delete(_ key: String, accessGroup: String? = nil) -> Bool {
+        #if DEBUG
+        if let store = processMemory {
+            return store.delete(key)
+        }
+        #endif
+
         var query = Query(
             .account(key),
             .class(.genericPassword),
@@ -99,7 +117,66 @@ public class Keychain {
 
         return SecItemDelete(query.dictionary) == noErr
     }
-    
+
+    #if DEBUG
+    // MARK: - Process Memory -
+
+    /// Items kept in process memory in place of the keychain. Nothing is written to disk or
+    /// synced, so the items are gone when the process exits.
+    ///
+    /// Items are keyed by key alone: the access group and the sync flag are ignored, so an
+    /// item written with a group is read back without one, like a groupless keychain read.
+    public final class MemoryStore: @unchecked Sendable {
+
+        private let lock = NSLock()
+        private var items: [String: Data] = [:]
+
+        public init() {}
+
+        /// Stores `data` under `key`, replacing any item there. Always succeeds.
+        @discardableResult
+        public func set(_ data: Data, for key: String) -> Bool {
+            lock.withLock { items[key] = data }
+            return true
+        }
+
+        /// The item under `key`, or ``ReadResult/notFound``. Never fails.
+        public func read(_ key: String) -> ReadResult {
+            lock.withLock { items[key].map(ReadResult.found) ?? .notFound }
+        }
+
+        /// Removes the item under `key`. False when there was none, as `SecItemDelete` reports.
+        @discardableResult
+        public func delete(_ key: String) -> Bool {
+            lock.withLock { items.removeValue(forKey: key) != nil }
+        }
+    }
+
+    private static let processMemoryLock = NSLock()
+    nonisolated(unsafe) private static var _processMemory: MemoryStore?
+
+    private static var processMemory: MemoryStore? {
+        processMemoryLock.withLock { _processMemory }
+    }
+
+    /// True once ``useProcessMemory()`` has run: every later read, write and delete stays in
+    /// this process.
+    public static var usesProcessMemory: Bool {
+        processMemory != nil
+    }
+
+    /// Sends every later `set`, `read` and `delete` to an empty ``MemoryStore`` for the rest of
+    /// the process, so nothing the app stores reaches the device keychain or iCloud. Call it
+    /// before anything reads the keychain. There is no way back.
+    public static func useProcessMemory() {
+        processMemoryLock.withLock {
+            if _processMemory == nil {
+                _processMemory = MemoryStore()
+            }
+        }
+    }
+    #endif
+
     // MARK: - Shared Access Group -
 
     /// The team-prefixed shared keychain access group

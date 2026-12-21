@@ -3,20 +3,28 @@
 //  FlipcashUITests
 //
 
+#if DEBUG
 import XCTest
 
 /// Sends a group message against the app's in-process scripted server instead of production: the
 /// first send fails UNAVAILABLE, and the retry delivers.
 ///
 /// The `chat-send-retry` scenario answers every RPC, and the app stops on any call it does not
-/// script, so a passing run shows the whole flow made no other call. The account is a throwaway
-/// key generated per run; the server never checks it and nothing it signs leaves the device.
+/// script, so a passing run shows the whole flow made no other call. The test never handles a
+/// key: it opens the app's scripted login trigger, and the app signs in with a throwaway key it
+/// makes and keeps in process memory.
 final class ScriptedChatSmokeTests: BaseUITestCase {
 
-    override var additionalLaunchArguments: [String] { ["--e2e-scenario", "chat-send-retry"] }
+    private static let scenarioArguments = ["--e2e-scenario", "chat-send-retry"]
 
-    func testSendFailsThenRetryDelivers() {
-        app.open(Self.throwawayLoginURL())
+    /// Matches `ScriptedMode.loginTriggerURL` in the app.
+    private static let loginTriggerURL = URL(string: "flipcash://e2e-scripted-login")!
+
+    override var additionalLaunchArguments: [String] { Self.scenarioArguments }
+
+    func testSendFailsThenRetryDelivers() throws {
+        try requireScriptedLaunch()
+        app.open(Self.loginTriggerURL)
         allowPushNotificationsIfNeeded()
         assertMainScreenReached()
 
@@ -52,31 +60,25 @@ final class ScriptedChatSmokeTests: BaseUITestCase {
         XCTAssertFalse(failed.exists, "Expected the failed receipt to clear after the retry")
     }
 
-    /// A login link for a new random 16-byte entropy, so no run reuses a key and none is stored.
-    private static func throwawayLoginURL() -> URL {
-        var entropy = [UInt8](repeating: 0, count: 16)
-        for index in entropy.indices {
-            entropy[index] = UInt8.random(in: .min ... .max)
+    /// Stops before the login trigger unless the app runs, launched with both scripted flags. An
+    /// app the scenario did not arm ignores the trigger anyway; this keeps the test from relying
+    /// on that.
+    private func requireScriptedLaunch() throws {
+        let arguments = app.launchArguments
+        guard
+            arguments.contains("--ui-testing"),
+            let flag = arguments.firstIndex(of: Self.scenarioArguments[0]),
+            arguments.indices.contains(flag + 1),
+            arguments[flag + 1] == Self.scenarioArguments[1],
+            app.state == .runningForeground
+        else {
+            throw NotArmed()
         }
-        return URL(string: "flipcash://login#e=\(base58(entropy))")!
     }
 
-    private static func base58(_ bytes: [UInt8]) -> String {
-        let alphabet = Array("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
-        var digits: [Int] = []
-        for byte in bytes {
-            var carry = Int(byte)
-            for index in digits.indices {
-                carry += digits[index] << 8
-                digits[index] = carry % 58
-                carry /= 58
-            }
-            while carry > 0 {
-                digits.append(carry % 58)
-                carry /= 58
-            }
-        }
-        let zeros = bytes.prefix { $0 == 0 }.count
-        return String(repeating: "1", count: zeros) + String(digits.reversed().map { alphabet[$0] })
+    /// Fails the test, rather than skipping it, when the app was not launched for the scenario.
+    private struct NotArmed: Error, CustomStringConvertible {
+        var description: String { "The app was not launched armed for the chat-send-retry scenario" }
     }
 }
+#endif

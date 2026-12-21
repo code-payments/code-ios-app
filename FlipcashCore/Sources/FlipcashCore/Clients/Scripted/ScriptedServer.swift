@@ -20,7 +20,7 @@ private let logger = Logger(label: "flipcash.scripted-server")
 /// reaches the server: ``ScriptedCallLogInterceptor`` stops the app first.
 public final class ScriptedServer: Sendable {
 
-    /// The server the app's clients talk to, set once by ``start(responder:observeLogin:)``.
+    /// The server the app's clients talk to, set once by ``start(responder:)``.
     nonisolated(unsafe) public private(set) static var current: ScriptedServer?
 
     /// The loopback port the server listens on.
@@ -38,13 +38,7 @@ public final class ScriptedServer: Sendable {
     }
 
     /// Starts serving `responder`'s methods and returns once the server listens.
-    ///
-    /// - Parameter observeLogin: called with the owner public key of each `Login` request before
-    ///   it is answered, so the app can mark the scripted session for removal.
-    public static func start(
-        responder: ScriptedResponder,
-        observeLogin: @escaping @Sendable (Data) -> Void
-    ) async throws -> ScriptedServer {
+    public static func start(responder: ScriptedResponder) async throws -> ScriptedServer {
         var router = RPCRouter<HTTP2ServerTransport.Posix>()
         for method in responder.registeredMethods {
             let parts = method.split(separator: "/", omittingEmptySubsequences: false)
@@ -62,8 +56,7 @@ public final class ScriptedServer: Sendable {
                         method: method,
                         requests: request.messages,
                         writer: writer,
-                        responder: responder,
-                        observeLogin: observeLogin
+                        responder: responder
                     )
                     return [:]
                 }
@@ -95,15 +88,10 @@ public final class ScriptedServer: Sendable {
         method: String,
         requests: RPCAsyncSequence<[UInt8], any Error>,
         writer: RPCWriter<[UInt8]>,
-        responder: ScriptedResponder,
-        observeLogin: @Sendable (Data) -> Void
+        responder: ScriptedResponder
     ) async throws {
         var iterator = requests.makeAsyncIterator()
         let first = try await iterator.next() ?? []
-
-        if method == loginMethod, let login = try? Flipcash_Account_V1_LoginRequest(serializedBytes: first) {
-            observeLogin(login.auth.keyPair.pubKey.value)
-        }
 
         let reply = responder.respond(method: method, request: first)
         ScriptedCallLog.append(method: method, outcome: reply.outcome)
@@ -121,12 +109,14 @@ public final class ScriptedServer: Sendable {
             }
         case .unimplemented, .unscripted:
             throw RPCError(code: .unimplemented, message: "not scripted")
+        case .refused:
+            // Logged as a violation above, which fails the call-log check. The app gets
+            // PERMISSION_DENIED, so the refused call fails in the app instead of stopping it.
+            throw RPCError(code: .permissionDenied, message: "scripted refusal")
         case .violation(let reason):
             fatalError("Scripted scenario violation: \(reason)")
         }
     }
-
-    private static let loginMethod = "flipcash.account.v1.Account/Login"
 
     /// Stops the server.
     public func stop() {

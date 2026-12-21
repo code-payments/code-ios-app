@@ -232,20 +232,6 @@ class AccountManager {
         records[owner.base58] = .required
         Keychain.accessKeyBackups = records
     }
-
-    /// Removes the accounts a scripted UI-test run stored, and no others. See
-    /// ``ScriptedSessionMarker/scrub(current:historical:)`` for which accounts go.
-    static func removeScriptedAccounts(_ marker: ScriptedSessionMarker) {
-        let current = Keychain.userAccount
-        let historical = Keychain.historicalAccounts
-        let kept = marker.scrub(current: current, historical: historical)
-        if kept.current != current {
-            Keychain.userAccount = kept.current
-        }
-        if kept.historical.map({ Set($0.keys) }) != historical.map({ Set($0.keys) }) {
-            Keychain.historicalAccounts = kept.historical
-        }
-    }
     #endif
 }
 

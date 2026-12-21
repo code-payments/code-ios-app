@@ -12,7 +12,7 @@ import FlipcashAPI
 @testable import Flipcash
 
 /// The scripted UI-test server: launch arguments, the bundled scenario, the responder's script,
-/// and the marker that lets a plain launch remove the scripted account.
+/// the process-memory keychain and the login trigger.
 @MainActor
 @Suite("Scripted scenario")
 struct ScriptedScenarioTests {
@@ -61,6 +61,31 @@ struct ScriptedScenarioTests {
         func badID_throws(id: String) {
             #expect(throws: ScriptedLaunchError.unknownScenario(id)) {
                 try ScriptedMode.parse(arguments: ["app", "--ui-testing", "--e2e-scenario", id])
+            }
+        }
+
+        @Test("Another spelling of the flag is refused, with or without the exact flag", arguments: [
+            ["app", "--ui-testing", "--e2e-scenario=chat-send-retry"],
+            ["app", "--ui-testing", "--e2e-scenario="],
+            ["app", "--e2e-scenario=chat-send-retry"],
+            ["app", "--ui-testing", "--e2e-scenarios", "chat-send-retry"],
+            ["app", "--ui-testing", "--e2e-scenario", "chat-send-retry", "--e2e-scenario=other"],
+        ])
+        func malformedFlag_throws(arguments: [String]) {
+            let malformed = arguments.first { $0 != ScriptedMode.argument && $0.hasPrefix(ScriptedMode.argument) }!
+            #expect(throws: ScriptedLaunchError.malformedFlag(malformed)) {
+                try ScriptedMode.parse(arguments: arguments)
+            }
+        }
+
+        @Test("The flag twice is refused, even naming the same scenario", arguments: [
+            ["app", "--ui-testing", "--e2e-scenario", "chat-send-retry", "--e2e-scenario", "chat-send-retry"],
+            ["app", "--ui-testing", "--e2e-scenario", "chat-send-retry", "--e2e-scenario", "other"],
+            ["app", "--ui-testing", "--e2e-scenario", "--e2e-scenario"],
+        ])
+        func duplicateFlag_throws(arguments: [String]) {
+            #expect(throws: ScriptedLaunchError.duplicateFlag) {
+                try ScriptedMode.parse(arguments: arguments)
             }
         }
     }
@@ -164,6 +189,76 @@ struct ScriptedScenarioTests {
             #expect(responder.respond(method: sendMessage, request: request).outcome == "violation")
         }
 
+        private func sendRequest(clientID: Data, chatID: Data? = nil) throws -> [UInt8] {
+            let chatID = try chatID ?? ScriptedFixtures.scenario().chat.id.data
+            return try Flipcash_Messaging_V1_SendMessageRequest.with {
+                $0.chatID = .with { $0.value = chatID }
+                $0.content = [.with { $0.text = .with { $0.text = "Scripted hello" } }]
+                $0.clientMessageID = .with { $0.value = clientID }
+            }.serializedBytes()
+        }
+
+        @Test("A retry with a different client message id than the failed send is a violation")
+        func sendMessage_retryWithNewClientID_isViolation() throws {
+            let responder = try ScriptedFixtures.responder()
+
+            let first = responder.respond(method: sendMessage, request: try sendRequest(clientID: Data(repeating: 7, count: 16)))
+            let retry = responder.respond(method: sendMessage, request: try sendRequest(clientID: Data(repeating: 8, count: 16)))
+
+            #expect(first == .failure(.unavailable))
+            guard case .violation = retry else {
+                Issue.record("a retry with a new client message id was answered: \(retry)")
+                return
+            }
+        }
+
+        @Test("A SendMessage with no client message id is a violation, before the script fails it")
+        func sendMessage_withoutClientID_isViolation() throws {
+            let responder = try ScriptedFixtures.responder()
+
+            let reply = responder.respond(method: sendMessage, request: try sendRequest(clientID: Data()))
+
+            guard case .violation = reply else {
+                Issue.record("a SendMessage without a client message id was answered: \(reply)")
+                return
+            }
+        }
+
+        @Test("A SendMessage to another chat is a violation, before the script fails it")
+        func sendMessage_otherChat_isViolation() throws {
+            let responder = try ScriptedFixtures.responder()
+
+            let reply = responder.respond(
+                method: sendMessage,
+                request: try sendRequest(clientID: Data(repeating: 7, count: 16), chatID: Data(repeating: 1, count: 16))
+            )
+
+            guard case .violation = reply else {
+                Issue.record("a SendMessage to another chat was answered: \(reply)")
+                return
+            }
+        }
+
+        @Test("Concurrent sends agree on one client message id: exactly one call is answered by the script")
+        func sendMessage_concurrentClientIDs_oneWins() async throws {
+            let responder = try ScriptedFixtures.responder()
+            let requests = try (1...8).map { try sendRequest(clientID: Data(repeating: UInt8($0), count: 16)) }
+
+            let replies = await withTaskGroup(of: ScriptedReply.self) { group in
+                for request in requests {
+                    group.addTask { responder.respond(method: "flipcash.messaging.v1.Messaging/SendMessage", request: request) }
+                }
+                var replies: [ScriptedReply] = []
+                for await reply in group {
+                    replies.append(reply)
+                }
+                return replies
+            }
+
+            #expect(replies.filter { $0 == .failure(.unavailable) }.count == 1)
+            #expect(replies.filter { $0.outcome == "violation" }.count == 7)
+        }
+
         @Test("SubmitIntent accepts an open-accounts intent")
         func submitIntent_openAccounts_ok() throws {
             let request = try Ocp_Transaction_V1_SubmitIntentRequest.with {
@@ -179,15 +274,54 @@ struct ScriptedScenarioTests {
             #expect(try Ocp_Transaction_V1_SubmitIntentResponse(serializedBytes: bytes).success.code == .ok)
         }
 
-        @Test("SubmitIntent refuses any payment intent")
-        func submitIntent_payment_isViolation() throws {
+        @Test("SubmitIntent refuses a payment intent with PERMISSION_DENIED and logs a violation")
+        func submitIntent_payment_isRefused() throws {
             let request = try Ocp_Transaction_V1_SubmitIntentRequest.with {
                 $0.submitActions = .with { $0.metadata = .with { $0.sendPublicPayment = .init() } }
             }.serializedBytes() as [UInt8]
 
             let reply = try ScriptedFixtures.responder().respond(method: "ocp.transaction.v1.Transaction/SubmitIntent", request: request)
 
+            guard case .refused = reply else {
+                Issue.record("a payment intent was not refused: \(reply)")
+                return
+            }
             #expect(reply.outcome == "violation")
+        }
+
+        @Test("A payment intent after the scripted open-accounts call is still refused, not a crash")
+        func submitIntent_paymentAfterScript_isRefused() throws {
+            let responder = try ScriptedFixtures.responder()
+            let method = "ocp.transaction.v1.Transaction/SubmitIntent"
+            let open = try Ocp_Transaction_V1_SubmitIntentRequest.with {
+                $0.submitActions = .with { $0.metadata = .with { $0.openAccounts = .init() } }
+            }.serializedBytes() as [UInt8]
+            let payment = try Ocp_Transaction_V1_SubmitIntentRequest.with {
+                $0.submitActions = .with { $0.metadata = .with { $0.sendPublicPayment = .init() } }
+            }.serializedBytes() as [UInt8]
+
+            #expect(responder.respond(method: method, request: open).outcome == "ok")
+            let reply = responder.respond(method: method, request: payment)
+
+            guard case .refused = reply else {
+                Issue.record("a payment intent after open-accounts was not refused: \(reply)")
+                return
+            }
+        }
+
+        @Test("A second open-accounts intent is past the script")
+        func submitIntent_secondOpenAccounts_isViolation() throws {
+            let responder = try ScriptedFixtures.responder()
+            let method = "ocp.transaction.v1.Transaction/SubmitIntent"
+            let open = try Ocp_Transaction_V1_SubmitIntentRequest.with {
+                $0.submitActions = .with { $0.metadata = .with { $0.openAccounts = .init() } }
+            }.serializedBytes() as [UInt8]
+
+            #expect(responder.respond(method: method, request: open).outcome == "ok")
+            guard case .violation = responder.respond(method: method, request: open) else {
+                Issue.record("a second open-accounts intent was answered")
+                return
+            }
         }
 
         @Test("A method neither scripted nor allowlisted is a violation")
@@ -274,86 +408,99 @@ struct ScriptedScenarioTests {
         }
     }
 
+    /// The scripted account lives only in process memory. These tests use their own
+    /// ``Keychain/MemoryStore`` instances and never switch the shared keychain over, so the other
+    /// tests in this host keep the device keychain.
     @MainActor
-    @Suite("Scripted session marker")
-    struct ScriptedSessionMarkerTests {
+    @Suite("Scripted keychain")
+    struct ScriptedKeychainTests {
 
-        private func makeAccount() -> KeyAccount {
-            let mnemonic = MnemonicPhrase.generate(.words12)
-            return KeyAccount(mnemonic: mnemonic, derivedKey: DerivedKey(path: .solana, keyPair: mnemonic.solanaKeyPair()))
-        }
+        @Test("The memory store reads back what it stored, and a delete removes it")
+        func memoryStore_roundTrips() {
+            let store = Keychain.MemoryStore()
 
-        /// Built the way the keychain stores it, since its memberwise init is private to AccountManager.
-        private func description(_ account: KeyAccount, userID: UUID) throws -> AccountDescription {
-            let json = """
-            {
-              "account": \(String(decoding: try JSONEncoder().encode(account), as: UTF8.self)),
-              "creationDate": 0,
-              "lastSeen": 0,
-              "userID": "\(userID.uuidString)"
+            #expect(store.set(Data([1, 2, 3]), for: "key"))
+            guard case .found(let data) = store.read("key") else {
+                Issue.record("stored item was not found")
+                return
             }
-            """
-            return try JSONDecoder().decode(AccountDescription.self, from: Data(json.utf8))
+            #expect(data == Data([1, 2, 3]))
+
+            #expect(store.set(Data([4]), for: "key"))
+            guard case .found(let replaced) = store.read("key") else {
+                Issue.record("replaced item was not found")
+                return
+            }
+            #expect(replaced == Data([4]))
+
+            #expect(store.delete("key"))
+            guard case .notFound = store.read("key") else {
+                Issue.record("deleted item was still found")
+                return
+            }
+            #expect(!store.delete("key"))
         }
 
-        @Test("A scripted account goes and a real account stays")
-        func scrub_keepsRealAccount() throws {
-            let scriptedUserID = UUID(uuid: (15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15))
-            let real = makeAccount()
-            let scripted = makeAccount()
-            let realUserID = UUID()
-            let marker = ScriptedSessionMarker(userID: scriptedUserID, owners: [scripted.ownerPublicKey.base58])
-            let historical = [
-                real.ownerPublicKey.base58: try description(real, userID: realUserID),
-                scripted.ownerPublicKey.base58: try description(scripted, userID: scriptedUserID),
-            ]
+        @Test("A new memory store holds nothing another one stored")
+        func memoryStore_startsEmpty() {
+            let first = Keychain.MemoryStore()
+            first.set(Data([1]), for: "com.flipcash.currentUserAccount")
 
-            let kept = marker.scrub(current: UserAccount(userID: scriptedUserID, keyAccount: scripted), historical: historical)
-
-            #expect(kept.current == nil)
-            #expect(kept.historical.map { Set($0.keys) } == [real.ownerPublicKey.base58])
+            guard case .notFound = Keychain.MemoryStore().read("com.flipcash.currentUserAccount") else {
+                Issue.record("a new store saw another store's item")
+                return
+            }
         }
 
-        @Test("A signed-in real account is never cleared")
-        func scrub_keepsSignedInRealAccount() {
-            let real = makeAccount()
-            let current = UserAccount(userID: UUID(), keyAccount: real)
-            let marker = ScriptedSessionMarker(userID: UUID(), owners: [makeAccount().ownerPublicKey.base58])
+        @Test("The unit-test host is not armed: the keychain is the device's and no server runs")
+        func unitTestHost_isNotArmed() {
+            #expect(!Keychain.usesProcessMemory)
+            #expect(ScriptedMode.server == nil)
+            #expect(!ScriptedMode.isArmed)
+        }
+    }
 
-            let kept = marker.scrub(current: current, historical: nil)
+    @MainActor
+    @Suite("Scripted login trigger")
+    struct ScriptedLoginTriggerTests {
 
-            #expect(kept.current == current)
-            #expect(kept.historical == nil)
+        @Test("The trigger carries no key")
+        func trigger_carriesNoKey() {
+            let url = ScriptedMode.loginTriggerURL
+            #expect(url.fragment == nil)
+            #expect(url.query == nil)
+            #expect(url.absoluteString == "flipcash://e2e-scripted-login")
         }
 
-        @Test("An entry with the scenario's user id goes even when its owner was not recorded")
-        func scrub_removesByUserID() throws {
-            let scriptedUserID = UUID()
-            let orphan = makeAccount()
-            let marker = ScriptedSessionMarker(userID: scriptedUserID, owners: [])
+        @Test("An armed launch makes a new throwaway key on each trigger")
+        func armed_makesFreshKey() throws {
+            let first = try #require(ScriptedMode.loginMnemonic(for: ScriptedMode.loginTriggerURL, isArmed: true))
+            let second = try #require(ScriptedMode.loginMnemonic(for: ScriptedMode.loginTriggerURL, isArmed: true))
 
-            let kept = marker.scrub(
-                current: UserAccount(userID: scriptedUserID, keyAccount: orphan),
-                historical: [orphan.ownerPublicKey.base58: try description(orphan, userID: scriptedUserID)]
-            )
-
-            #expect(kept.current == nil)
-            #expect(kept.historical?.isEmpty == true)
+            #expect(first.words.count == 12)
+            #expect(first != second)
         }
 
-        /// `AccountManager.removeScriptedAccounts` writes the Keychain only when the scrub changes something.
-        @Test("A marker that matches no stored account changes nothing")
-        func scrub_matchingNothing_keepsEverything() throws {
-            let real = makeAccount()
-            let realUserID = UUID()
-            let current = UserAccount(userID: realUserID, keyAccount: real)
-            let historical = [real.ownerPublicKey.base58: try description(real, userID: realUserID)]
-            let marker = ScriptedSessionMarker(userID: UUID(), owners: [makeAccount().ownerPublicKey.base58])
+        @Test("A launch that is not armed makes no key")
+        func notArmed_makesNoKey() {
+            #expect(ScriptedMode.loginMnemonic(for: ScriptedMode.loginTriggerURL, isArmed: false) == nil)
+            #expect(ScriptedMode.loginMnemonic(for: ScriptedMode.loginTriggerURL) == nil)
+        }
 
-            let kept = marker.scrub(current: current, historical: historical)
+        @Test("Only the exact trigger makes a key", arguments: [
+            "flipcash://e2e-scripted-login/",
+            "flipcash://e2e-scripted-login#e=1",
+            "flipcash://login",
+            "https://app.flipcash.com/e2e-scripted-login",
+        ])
+        func otherURL_makesNoKey(urlString: String) {
+            #expect(ScriptedMode.loginMnemonic(for: URL(string: urlString)!, isArmed: true) == nil)
+        }
 
-            #expect(kept.current == current)
-            #expect(kept.historical.map { Set($0.keys) } == Set(historical.keys))
+        @Test("The deep-link handler names no action for the trigger outside scripted mode")
+        func deepLink_notArmed_namesNoAction() {
+            let controller = DeepLinkController(sessionAuthenticator: SessionAuthenticator(container: Container()))
+            #expect(controller.handle(open: ScriptedMode.loginTriggerURL) == nil)
         }
     }
 }

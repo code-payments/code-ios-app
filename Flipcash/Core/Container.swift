@@ -89,6 +89,10 @@ class Container {
     static var network: Network {
         #if DEBUG
         if let server = ScriptedMode.server {
+            // The throwaway account must never reach the device keychain or iCloud.
+            guard Keychain.usesProcessMemory else {
+                fatalError("Scripted server running with the device keychain")
+            }
             return .scripted(port: server.port)
         }
         #endif

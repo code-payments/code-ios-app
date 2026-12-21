@@ -44,7 +44,8 @@
       "reply": "profile"
     },
     "ocp.transaction.v1.Transaction/SubmitIntent": {
-      "reply": "openAccountsOnly"
+      "reply": "openAccountsOnly",
+      "script": ["ok"]
     },
     "ocp.account.v1.Account/GetTokenAccountInfos": {
       "reply": "balance"
@@ -71,7 +72,8 @@
       "reply": "messages"
     },
     "flipcash.messaging.v1.Messaging/GetDelta": {
-      "reply": "unchanged"
+      "reply": "unchanged",
+      "optional": true
     },
     "flipcash.messaging.v1.Messaging/SendMessage": {
       "reply": "echo",

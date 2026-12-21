@@ -24,6 +24,11 @@ enum ScriptedLaunchError: Error, Equatable {
     case missingUITestingFlag
     /// `--e2e-scenario` with no value after it.
     case missingScenarioID
+    /// An argument that starts with `--e2e-scenario` but is not exactly it, such as
+    /// `--e2e-scenario=chat-send-retry`.
+    case malformedFlag(String)
+    /// `--e2e-scenario` more than once.
+    case duplicateFlag
     /// No bundled scenario, or no bundled allowlist, has this id.
     case unknownScenario(String)
     /// The bundled scenario or allowlist does not decode or validate.
@@ -45,10 +50,37 @@ enum ScriptedMode {
     /// The running server, or nil when the app was not launched in scripted mode.
     nonisolated(unsafe) private(set) static var server: ScriptedServer?
 
+    /// The URL a scripted UI test opens to sign in. It carries no key: the app makes a fresh
+    /// throwaway one and signs in with it through the access-key login a login link uses.
+    static let loginTriggerURL = URL(string: "flipcash://e2e-scripted-login")!
+
+    /// Whether the scripted server runs and the keychain is in process memory, which the login
+    /// trigger needs.
+    static var isArmed: Bool {
+        server != nil && Keychain.usesProcessMemory
+    }
+
+    /// A fresh throwaway mnemonic when `url` is ``loginTriggerURL`` and scripted mode is armed,
+    /// and nil otherwise.
+    static func loginMnemonic(for url: URL, isArmed: Bool = ScriptedMode.isArmed) -> MnemonicPhrase? {
+        guard url == loginTriggerURL, isArmed else {
+            return nil
+        }
+        return .generate(.words12)
+    }
+
     /// Reads the launch arguments. Without `--e2e-scenario` the launch is ``ScriptedLaunch/off``.
+    /// Any other spelling of the flag, or the flag twice, is refused rather than ignored.
     static func parse(arguments: [String]) throws(ScriptedLaunchError) -> ScriptedLaunch {
-        guard let index = arguments.firstIndex(of: argument) else {
+        if let malformed = arguments.first(where: { $0 != argument && $0.hasPrefix(argument) }) {
+            throw .malformedFlag(malformed)
+        }
+        let flagIndices = arguments.indices.filter { arguments[$0] == argument }
+        guard let index = flagIndices.first else {
             return .off
+        }
+        guard flagIndices.count == 1 else {
+            throw .duplicateFlag
         }
         guard arguments.contains("--ui-testing") else {
             throw .missingUITestingFlag
@@ -90,9 +122,10 @@ enum ScriptedMode {
 
     /// Call once, before `Container` is built, so nothing has sent an RPC yet.
     ///
-    /// A scripted launch starts the server and waits until it listens, so ``Container/network``
-    /// can read its port. A normal launch removes what an earlier scripted run left in the
-    /// keychain, and nothing else.
+    /// A scripted launch first moves the keychain into process memory, so the throwaway account
+    /// it signs in with is never written to the device keychain or synced, and is gone when the
+    /// process exits. It then starts the server and waits until it listens, so
+    /// ``Container/network`` can read its port. A normal launch changes nothing.
     static func prepareLaunch(arguments: [String] = CommandLine.arguments, bundle: Bundle = .main) {
         let launch: ScriptedLaunch
         do {
@@ -103,9 +136,10 @@ enum ScriptedMode {
 
         switch launch {
         case .off:
-            ScriptedSession.removeLeftovers()
+            break
 
         case .scenario(let id, let recording):
+            Keychain.useProcessMemory()
             let scenario: ScriptedScenario
             let allowlist: ScriptedAllowlist
             do {
@@ -113,7 +147,6 @@ enum ScriptedMode {
             } catch {
                 fatalError("Scripted launch refused: \(error)")
             }
-            ScriptedSession.begin(userID: scenario.account.userId.data)
             ScriptedCallLog.reset()
             let responder = ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: recording)
             server = startServer(responder: responder)
@@ -129,9 +162,7 @@ enum ScriptedMode {
         let result = ResultBox()
         Task.detached {
             do {
-                result.value = .success(try await ScriptedServer.start(responder: responder) { owner in
-                    ScriptedSession.recordOwner(owner)
-                })
+                result.value = .success(try await ScriptedServer.start(responder: responder))
             } catch {
                 result.value = .failure(error)
             }
@@ -157,103 +188,4 @@ nonisolated private final class ResultBox: @unchecked Sendable {
     var value: Result<ScriptedServer, any Error>?
 }
 
-// MARK: - Session marker -
-
-/// The accounts a scripted run signed in with, kept in a device-only keychain item so the next
-/// normal launch can remove them.
-///
-/// A scripted run signs in with a throwaway key, and the app stores that account like any other.
-/// Without the marker, a developer who runs the UI test and then the app on the same simulator
-/// would open the scripted account against production.
-nonisolated struct ScriptedSessionMarker: Codable, Equatable {
-
-    /// The scenario's user id, which the server returns from Login.
-    var userID: UUID
-
-    /// Base58 owner keys the run logged in with.
-    var owners: [String]
-
-    /// What is left of the stored accounts after removing the scripted ones. An account stays
-    /// unless its user id is the scenario's or its owner key is one the run logged in with.
-    func scrub(
-        current: UserAccount?,
-        historical: [String: AccountDescription]?
-    ) -> (current: UserAccount?, historical: [String: AccountDescription]?) {
-        let ownerSet = Set(owners)
-        let keepCurrent = current.flatMap { account in
-            account.userID == userID || ownerSet.contains(account.keyAccount.ownerPublicKey.base58) ? nil : account
-        }
-        let keepHistorical = historical?.filter { key, description in
-            !ownerSet.contains(key)
-                && !ownerSet.contains(description.account.ownerPublicKey.base58)
-                && description.userID != userID
-        }
-        return (keepCurrent, keepHistorical)
-    }
-}
-
-enum ScriptedSession {
-
-    /// The keychain item holding the ``ScriptedSessionMarker``. A literal rather than a
-    /// `SecureKey` case, so Release builds carry no trace of it.
-    nonisolated static let markerKey = "com.flipcash.debug.scriptedSession"
-
-    nonisolated private static let lock = NSLock()
-
-    /// Writes the marker before a scripted run sends anything, keeping owners from an earlier
-    /// run that was never cleaned up.
-    nonisolated static func begin(userID: Data) {
-        guard userID.count == 16 else {
-            fatalError("Scripted user id must be 16 bytes")
-        }
-        let uuid = userID.withUnsafeBytes { UUID(uuid: $0.load(as: uuid_t.self)) }
-        lock.withLock {
-            var marker = readMarker() ?? ScriptedSessionMarker(userID: uuid, owners: [])
-            marker.userID = uuid
-            writeMarker(marker)
-        }
-    }
-
-    /// Adds the owner key of a Login request to the marker, before the server answers it.
-    nonisolated static func recordOwner(_ publicKey: Data) {
-        guard let key = try? PublicKey(publicKey) else {
-            fatalError("Scripted Login carried no owner key")
-        }
-        lock.withLock {
-            guard var marker = readMarker() else {
-                fatalError("Scripted Login with no session marker")
-            }
-            if !marker.owners.contains(key.base58) {
-                marker.owners.append(key.base58)
-                writeMarker(marker)
-            }
-        }
-    }
-
-    /// Removes the accounts an earlier scripted run stored, then the marker. Does nothing when
-    /// there is no marker.
-    static func removeLeftovers() {
-        guard let marker = readMarker() else { return }
-        AccountManager.removeScriptedAccounts(marker)
-        _ = Keychain.delete(markerKey)
-        logger.info("Removed scripted session", metadata: ["owners": "\(marker.owners.count)"])
-    }
-
-    nonisolated private static func readMarker() -> ScriptedSessionMarker? {
-        guard let data = Keychain.data(for: markerKey) else { return nil }
-        guard let marker = try? JSONDecoder().decode(ScriptedSessionMarker.self, from: data) else {
-            fatalError("Scripted session marker does not decode")
-        }
-        return marker
-    }
-
-    nonisolated private static func writeMarker(_ marker: ScriptedSessionMarker) {
-        guard
-            let data = try? JSONEncoder().encode(marker),
-            Keychain.set(data, for: markerKey)
-        else {
-            fatalError("Scripted session marker could not be written")
-        }
-    }
-}
 #endif

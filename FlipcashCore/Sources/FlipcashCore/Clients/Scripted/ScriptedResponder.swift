@@ -23,6 +23,9 @@ public enum ScriptedReply: Sendable, Equatable {
     case unscripted
     /// A call the scenario forbids. The caller logs it and stops the app.
     case violation(String)
+    /// A call the scenario forbids that is answered PERMISSION_DENIED instead of stopping the app,
+    /// such as a payment intent. The call log records it as a violation.
+    case refused(String)
 
     /// The outcome the call log writes for this reply.
     public var outcome: String {
@@ -32,7 +35,7 @@ public enum ScriptedReply: Sendable, Equatable {
         case .hold: "held"
         case .unimplemented: "unimplemented"
         case .unscripted: "unscripted"
-        case .violation: "violation"
+        case .violation, .refused: "violation"
         }
     }
 }
@@ -53,6 +56,8 @@ public final class ScriptedResponder: @unchecked Sendable {
     private let allowlisted: Set<String>
     private let lock = NSLock()
     private var calls: [String: Int] = [:]
+    /// The client message id of the first echoed SendMessage, which every later one must repeat.
+    private var firstClientMessageID: Data?
 
     public init(scenario: ScriptedScenario, allowlist: ScriptedAllowlist, isRecording: Bool) {
         self.scenario = scenario
@@ -86,18 +91,19 @@ public final class ScriptedResponder: @unchecked Sendable {
             return .hold
         }
 
-        let call = nextCall(method)
-        if let script = entry.script {
-            guard call <= script.count else {
-                return .violation("\(method) call \(call) is past its script of \(script.count)")
-            }
-            if case .status(let code) = script[call - 1] {
-                return .failure(code)
-            }
-        }
-
         do {
+            let call = try admit(method: method, reply: entry.reply, request: request)
+            if let script = entry.script {
+                guard call <= script.count else {
+                    return .violation("\(method) call \(call) is past its script of \(script.count)")
+                }
+                if case .status(let code) = script[call - 1] {
+                    return .failure(code)
+                }
+            }
             return try answer(entry.reply, request: request, call: call)
+        } catch let refusal as ScriptedRefusal {
+            return .refused(refusal.reason)
         } catch let error as ScriptedViolation {
             return .violation(error.reason)
         } catch {
@@ -105,12 +111,56 @@ public final class ScriptedResponder: @unchecked Sendable {
         }
     }
 
-    private func nextCall(_ method: String) -> Int {
-        lock.withLock {
-            let call = (calls[method] ?? 0) + 1
-            calls[method] = call
-            return call
+    /// Checks what a request must carry before its call counts, then counts it. Runs before the
+    /// script, so a call the script fails is checked too.
+    private func admit(method: String, reply: ScriptedScenario.Reply, request: [UInt8]) throws -> Int {
+        switch reply {
+        case .openAccountsOnly:
+            // Accepts only the open-accounts intent a login submits, without verifying it, so no
+            // payment can look like it went through.
+            let request = try Ocp_Transaction_V1_SubmitIntentRequest(serializedBytes: request)
+            guard
+                case .submitActions(let actions) = request.request,
+                case .openAccounts = actions.metadata.type
+            else {
+                throw ScriptedRefusal(reason: "SubmitIntent accepts only open-accounts intents")
+            }
+            return nextCall(method)
+
+        case .echo:
+            // A retry must resend the message it retries, so every call carries the first one's
+            // client message id. Capture and compare happen under the counter's lock.
+            let request = try Flipcash_Messaging_V1_SendMessageRequest(serializedBytes: request)
+            try requireChat(request.chatID)
+            let clientID = request.clientMessageID.value
+            guard !clientID.isEmpty else {
+                throw ScriptedViolation(reason: "SendMessage carries no client message id")
+            }
+            return try lock.withLock {
+                if let first = firstClientMessageID {
+                    guard first == clientID else {
+                        throw ScriptedViolation(reason: "SendMessage client message id differs from the first call's")
+                    }
+                } else {
+                    firstClientMessageID = clientID
+                }
+                return countCall(method)
+            }
+
+        default:
+            return nextCall(method)
         }
+    }
+
+    private func nextCall(_ method: String) -> Int {
+        lock.withLock { countCall(method) }
+    }
+
+    /// Call with `lock` held.
+    private func countCall(_ method: String) -> Int {
+        let call = (calls[method] ?? 0) + 1
+        calls[method] = call
+        return call
     }
 
     // MARK: - Replies -
@@ -144,15 +194,7 @@ public final class ScriptedResponder: @unchecked Sendable {
             }
 
         case .openAccountsOnly:
-            // Accepts only the open-accounts intent a login submits, without verifying it, so no
-            // payment can look like it went through.
-            let request = try Ocp_Transaction_V1_SubmitIntentRequest(serializedBytes: request)
-            guard
-                case .submitActions(let actions) = request.request,
-                case .openAccounts = actions.metadata.type
-            else {
-                throw ScriptedViolation(reason: "SubmitIntent accepts only open-accounts intents")
-            }
+            // ``admit(method:reply:request:)`` already refused anything but open-accounts.
             response = Ocp_Transaction_V1_SubmitIntentResponse.with {
                 $0.success = .with { $0.code = .ok }
             }
@@ -315,8 +357,13 @@ public final class ScriptedResponder: @unchecked Sendable {
     }
 }
 
-/// A request the scenario refuses, with the reason the call log's caller reports.
+/// A request the scenario forbids, with the reason the call log's caller reports.
 private struct ScriptedViolation: Error {
+    let reason: String
+}
+
+/// A request the scenario refuses with PERMISSION_DENIED rather than stopping the app.
+private struct ScriptedRefusal: Error {
     let reason: String
 }
 #endif

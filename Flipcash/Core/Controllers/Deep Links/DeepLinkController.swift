@@ -95,7 +95,14 @@ final class DeepLinkController {
         if let container = sessionAuthenticator.loggedInContainer {
             container.walletConnection.didReceiveURL(url: url)
         }
-        
+
+        #if DEBUG
+        // The scripted UI test's sign-in. Outside scripted mode it names no action.
+        if url == ScriptedMode.loginTriggerURL {
+            return ScriptedMode.loginMnemonic(for: url).map { action(.accessKey($0)) }
+        }
+        #endif
+
         // Handle jump subdomains by forwarding the underlying
         // URL to the correct handler. Don't perform any
         // other action on jump subdomains.
