@@ -340,6 +340,21 @@ struct ScriptedScenarioTests {
             #expect(kept.current == nil)
             #expect(kept.historical?.isEmpty == true)
         }
+
+        /// `AccountManager.removeScriptedAccounts` writes the Keychain only when the scrub changes something.
+        @Test("A marker that matches no stored account changes nothing")
+        func scrub_matchingNothing_keepsEverything() throws {
+            let real = makeAccount()
+            let realUserID = UUID()
+            let current = UserAccount(userID: realUserID, keyAccount: real)
+            let historical = [real.ownerPublicKey.base58: try description(real, userID: realUserID)]
+            let marker = ScriptedSessionMarker(userID: UUID(), owners: [makeAccount().ownerPublicKey.base58])
+
+            let kept = marker.scrub(current: current, historical: historical)
+
+            #expect(kept.current == current)
+            #expect(kept.historical.map { Set($0.keys) } == Set(historical.keys))
+        }
     }
 }
 
