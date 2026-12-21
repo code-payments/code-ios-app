@@ -104,7 +104,23 @@ protocol ConversationViewerSettings: AnyObject, Sendable {
     func unarchiveChat(owner: KeyPair, conversationID: ConversationID) async throws -> (viewerState: ConversationViewerState, conversation: Conversation?)
 }
 
+/// The last check on a pending DM's first message, run on the main actor after the seal is ready and
+/// right before the send RPC, so nothing awaits between it and the send.
+typealias SendMayGo = @MainActor @Sendable () -> Bool
+
+/// A gated send whose check failed once the seal was ready. Nothing reached the server, so the
+/// message can be retried.
+struct SendStoppedBeforeRPC: Error {}
+
 extension ConversationMessaging {
+    func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID) async throws -> ConversationMessage {
+        try await sendMessage(owner: owner, conversationID: conversationID, text: text, repliedTo: repliedTo, linkPreview: linkPreview, clientMessageID: clientMessageID, mayGo: nil)
+    }
+
+    func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID) async throws -> ConversationMessage {
+        try await sendMediaMessage(owner: owner, conversationID: conversationID, photo: photo, caption: caption, repliedTo: repliedTo, clientMessageID: clientMessageID, mayGo: nil)
+    }
+
     /// One message in full, the read every transcript path makes.
     func getMessage(owner: KeyPair, conversationID: ConversationID, messageID: MessageID) async throws -> ConversationMessage? {
         try await getMessage(owner: owner, conversationID: conversationID, messageID: messageID, viewMode: .full)
@@ -130,11 +146,14 @@ protocol ConversationMessaging: AnyObject, Sendable {
         afterSequence: UInt64,
         onBatch: @MainActor @Sendable @escaping (_ messages: [ConversationMessage], _ checkpoint: UInt64?) -> Void
     ) async throws -> UInt64
-    /// Sends `text` carrying `linkPreview`, as a reply to `repliedTo` when set.
-    func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID) async throws -> ConversationMessage
+    /// Sends `text` carrying `linkPreview`, as a reply to `repliedTo` when set. With `mayGo`, the
+    /// send must go sealed (else `ErrorSendMessage.encryptionRequired`) and `mayGo` must still pass
+    /// once the seal is ready (else ``SendStoppedBeforeRPC``), checked before the server is reached.
+    func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID, mayGo: SendMayGo?) async throws -> ConversationMessage
     /// Sends the finalized `photo` as one media message, with `caption` under it; a sealed photo
-    /// goes out inside `EncryptedContent`.
-    func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID) async throws -> ConversationMessage
+    /// goes out inside `EncryptedContent`. `mayGo` gates the send the way it does for
+    /// ``sendMessage(owner:conversationID:text:repliedTo:linkPreview:clientMessageID:mayGo:)``.
+    func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID, mayGo: SendMayGo?) async throws -> ConversationMessage
     /// Sends a widget naming the payment request `id`; it always goes out inside `EncryptedContent`.
     func sendPaymentRequestMessage(owner: KeyPair, conversationID: ConversationID, paymentRequestID id: PaymentRequestID, clientMessageID: UUID) async throws -> ConversationMessage
     /// The seal a photo sent into `conversationID` is encrypted with, nil when it goes out in

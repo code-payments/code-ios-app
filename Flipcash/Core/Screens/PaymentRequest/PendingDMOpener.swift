@@ -90,7 +90,17 @@ struct PendingDMOpener {
     /// it started, even when it arrived through the feed, so it needs the same checks. Returns nil,
     /// logged, when any check fails, the start fails or another chat comes back. A DM the server made
     /// before a later check failed stays unseated, and a retry checks again before using it.
-    func open(recipient: UserID, rosterProof: ConversationID, owner: UserID, idempotencyKey: UUID, attempt: PendingDMAttempt) async -> Opened? {
+    ///
+    /// `stillWanted` runs right before the start, after every wait, so content the user changed while
+    /// the roster was read (the cash amount's token or currency, say) starts no DM it won't fill.
+    func open(
+        recipient: UserID,
+        rosterProof: ConversationID,
+        owner: UserID,
+        idempotencyKey: UUID,
+        attempt: PendingDMAttempt,
+        stillWanted: () -> Bool = { true }
+    ) async -> Opened? {
         guard isClear(recipient: recipient, owner: owner) else {
             logger.info("Pending DM stopped: account or block state not clear")
             return nil
@@ -117,6 +127,10 @@ struct PendingDMOpener {
             return Opened(id: existing, startedWith: rosterProof)
         }
 
+        guard stillWanted() else {
+            logger.info("Pending DM stopped before start: its content changed during the checks")
+            return nil
+        }
         attempt.markStartRequested()
         let conversation: Conversation
         do {
@@ -133,9 +147,10 @@ struct PendingDMOpener {
             return nil
         }
 
-        // The content names the derived DM ID, so any other chat coming back stops it.
+        // The content names the derived DM ID, so any other chat, another type, or a member list
+        // naming anyone else stops it.
         let chatID = ConversationID.tipDm(between: owner, and: recipient)
-        guard conversation.id == chatID else {
+        guard isCanonicalDM(conversation, recipient: recipient, owner: owner) else {
             logger.error("Started DM doesn't match the pending DM", metadata: [
                 "chatID": "\(chatID)",
                 "startedID": "\(conversation.id)",
@@ -181,6 +196,68 @@ struct PendingDMOpener {
         return seal
     }
 
+    /// The last check before one of the DM's first photos posts, run again for every retry and for
+    /// one restored after a relaunch: the DM is still ready and its record still names exactly the
+    /// viewer and `recipient`, with a policy that encrypts.
+    func photoMayGo(into chatID: ConversationID, recipient: UserID, startedWith: ConversationID?, owner: UserID) -> Bool {
+        isReady(Opened(id: chatID, startedWith: startedWith), recipient: recipient, owner: owner)
+            && holdsEncryptedDM(chatID, recipient: recipient, owner: owner)
+    }
+
+    /// Reads what ``photoMayGo(into:recipient:startedWith:owner:)`` needs and may not hold after a
+    /// cold launch: the blocklist, once, when it hasn't been read, and the roster of the private group
+    /// that proved the DM. Decides nothing: the check still runs after it.
+    func loadPhotoProof(recipient: UserID, startedWith: ConversationID?) async {
+        if MemberTrayBlockState.of(recipient, in: blocklist) == .unknown {
+            await blocklist.refresh()
+        }
+        guard let startedWith else { return }
+        _ = await membershipIsReadConfirmed(recipient: recipient, rosterProof: startedWith)
+    }
+
+    /// A first photo stopped because its DM no longer passes the checks or has no seal. Either can
+    /// change back, so this classifies as transient: the upload error stays retryable, and the row
+    /// and its JPEG stay for a retry, which checks again before anything uploads.
+    struct PhotoStopped: ServerError {
+        let reason: PhotoSealUnavailable
+        var reportingLevel: ErrorReportingLevel { .suppressed }
+    }
+
+    /// The uploader `dm`'s first photos go through, which a failed photo's retry reuses. Each upload
+    /// requires ``requiredPhotoSeal(for:recipient:owner:)``, and each store attempt, including an
+    /// automatic retry after a backoff, first requires ``photoMayGo(into:recipient:startedWith:owner:)``,
+    /// since the upload policy read and every backoff come after the seal. A refusal throws
+    /// ``PhotoStopped`` before any bytes leave. The failed row keeps the uploader, so it holds the
+    /// session, controller, blocklist and rosters weakly and refuses once any of them is gone.
+    func photoUploader(blob: any ChatMediaBlobStoring, for dm: Opened, recipient: UserID, owner: UserID) -> ChatMediaUploader {
+        let current = { [weak session, weak conversationController, weak blocklist, weak rosters] () -> PendingDMOpener? in
+            guard let session, let conversationController, let blocklist, let rosters else { return nil }
+            return PendingDMOpener(
+                session: session,
+                conversationController: conversationController,
+                blocklist: blocklist,
+                rosters: rosters,
+                starter: NoDMStarter()
+            )
+        }
+        var uploader = ChatMediaUploader(blob: blob)
+        uploader.seal = {
+            guard let opener = current() else { throw PhotoStopped(reason: .notReady) }
+            do {
+                return try await opener.requiredPhotoSeal(for: dm, recipient: recipient, owner: owner)
+            } catch let reason as PhotoSealUnavailable {
+                throw PhotoStopped(reason: reason)
+            }
+        }
+        uploader.storeMayGo = {
+            guard let opener = current(),
+                  opener.photoMayGo(into: dm.id, recipient: recipient, startedWith: dm.startedWith, owner: owner) else {
+                throw PhotoStopped(reason: .notReady)
+            }
+        }
+        return uploader
+    }
+
     /// Whether the store holds `chatID` as the tip DM between `owner` and `recipient`, with those two
     /// as its only members and a policy that encrypts it.
     private func holdsEncryptedDM(_ chatID: ConversationID, recipient: UserID, owner: UserID) -> Bool {
@@ -194,6 +271,99 @@ struct PendingDMOpener {
             && Set(memberIDs) == [owner, recipient]
     }
 
+    // MARK: - Text -
+
+    /// Starts `start`'s DM for its first text. Before the start, the account and block state are
+    /// clear and the viewer is still in the proof group, with both people confirmed from a fresh
+    /// roster read when that group is private. After it, the same holds again and what came back
+    /// is the tip DM between exactly the viewer and the recipient. Any check that fails stops the
+    /// try as failed, logged, and nothing is seated.
+    func startForText(_ start: PendingDMStart, owner: UserID) async -> Conversation? {
+        let recipient = start.dm.recipient
+        let rosterProof = start.dm.rosterProof
+        return await start.start(
+            using: starter,
+            before: {
+                guard isClear(recipient: recipient, owner: owner),
+                      await textProofIsReadConfirmed(recipient: recipient, rosterProof: rosterProof),
+                      textProofIsConfirmed(recipient: recipient, rosterProof: rosterProof),
+                      isClear(recipient: recipient, owner: owner) else {
+                    logger.info("Pending DM text stopped before start: membership or account not confirmed")
+                    return false
+                }
+                return true
+            },
+            accepting: { conversation in
+                guard isCanonicalDM(conversation, recipient: recipient, owner: owner),
+                      isClear(recipient: recipient, owner: owner),
+                      textProofIsConfirmed(recipient: recipient, rosterProof: rosterProof) else {
+                    logger.info("Pending DM text stopped after start: wrong chat, or membership or account changed", metadata: [
+                        "startedID": "\(conversation.id)",
+                    ])
+                    return false
+                }
+                return true
+            }
+        )
+    }
+
+    /// The last check before the first text goes into `chatID`: still clear, still in the proof
+    /// group, with both confirmed when it is private, and the DM is the visible tip DM with the
+    /// recipient once hidden chats are reconciled.
+    func textMayGo(into chatID: ConversationID, recipient: UserID, rosterProof: ConversationID, owner: UserID) -> Bool {
+        guard isClear(recipient: recipient, owner: owner),
+              textProofIsConfirmed(recipient: recipient, rosterProof: rosterProof) else { return false }
+        conversationController.reconcileHidden()
+        return chatID == ConversationID.tipDm(between: owner, and: recipient)
+            && visibleDMID(with: recipient) == chatID
+    }
+
+    /// ``textMayGo(into:recipient:rosterProof:owner:)`` as a check the controller can keep on a
+    /// failed row. It holds the session, controller, blocklist and rosters weakly, since the
+    /// controller stores it, and refuses once any of them is gone.
+    func textSendGate(into chatID: ConversationID, recipient: UserID, rosterProof: ConversationID, owner: UserID) -> SendMayGo {
+        { [weak session, weak conversationController, weak blocklist, weak rosters] in
+            guard let session, let conversationController, let blocklist, let rosters else { return false }
+            return PendingDMOpener(
+                session: session,
+                conversationController: conversationController,
+                blocklist: blocklist,
+                rosters: rosters,
+                starter: NoDMStarter()
+            ).textMayGo(into: chatID, recipient: recipient, rosterProof: rosterProof, owner: owner)
+        }
+    }
+
+    /// Whether `conversation` is the tip DM between `owner` and `recipient`. A member list that came
+    /// back must name exactly those two.
+    private func isCanonicalDM(_ conversation: Conversation, recipient: UserID, owner: UserID) -> Bool {
+        guard conversation.id == ConversationID.tipDm(between: owner, and: recipient),
+              conversation.type == .tipDm else { return false }
+        guard !conversation.members.isEmpty else { return true }
+        let memberIDs = conversation.members.compactMap(\.userID)
+        return conversation.members.count == 2
+            && memberIDs.count == 2
+            && Set(memberIDs) == [owner, recipient]
+    }
+
+    /// Whether the viewer is still in the proof group and, when it is private, the held roster
+    /// confirms both people. Pay Another Way's proof can be a community, whose roster isn't read.
+    private func textProofIsConfirmed(recipient: UserID, rosterProof: ConversationID) -> Bool {
+        guard let group = conversationController.conversation(withID: rosterProof),
+              conversationController.isMember(of: group) else { return false }
+        guard group.isPrivate else { return true }
+        return membershipIsConfirmed(recipient: recipient, rosterProof: rosterProof)
+    }
+
+    /// ``textProofIsConfirmed(recipient:rosterProof:)``, reading a private group's roster when it
+    /// isn't held.
+    private func textProofIsReadConfirmed(recipient: UserID, rosterProof: ConversationID) async -> Bool {
+        guard let group = conversationController.conversation(withID: rosterProof),
+              conversationController.isMember(of: group) else { return false }
+        guard group.isPrivate else { return true }
+        return await membershipIsReadConfirmed(recipient: recipient, rosterProof: rosterProof)
+    }
+
     /// Reads the group's roster when it isn't held, then whether it confirms both people.
     private func membershipIsReadConfirmed(recipient: UserID, rosterProof: ConversationID) async -> Bool {
         guard let group = conversationController.conversation(withID: rosterProof),
@@ -201,5 +371,15 @@ struct PendingDMOpener {
               conversationController.isMember(of: group) else { return false }
         guard await rosters.checkMembership(of: recipient, in: group) == .confirmed else { return false }
         return await rosters.checkMembership(of: session.userID, in: group) == .confirmed
+    }
+}
+
+/// The starter behind a text check rebuilt from weak references. A check never starts a DM, so this
+/// one refuses.
+private struct NoDMStarter: DMStarting {
+    struct Refused: Error {}
+
+    func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> Conversation {
+        throw Refused()
     }
 }

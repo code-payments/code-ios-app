@@ -5,6 +5,8 @@
 
 import Foundation
 import Testing
+import UIKit
+import SharedCore
 import FlipcashAPI
 @testable import FlipcashCore
 @testable import Flipcash
@@ -581,6 +583,59 @@ struct SendAmountViewModelTests {
         #expect(container.session.dialogItem?.title == "Balance Unavailable")
     }
 
+    // MARK: - Warmed rate proof
+
+    @Test("A rate proof warmed for one currency is not sent after switching to another")
+    func warmedProofForPreviousCurrency() async throws {
+        let limit = FiatAmount(value: 1000, currency: .usd)
+        let supplyFromBonding: UInt64 = 10_000 * 10_000_000_000
+        let container = try SessionContainer.makeTest(
+            holdings: [
+                .init(mint: .usdf, quarks: 100_000_000),
+                .init(
+                    mint: .makeLaunchpad(address: .jeffy, supplyFromBonding: supplyFromBonding),
+                    quarks: 1_000_000_000_000
+                ),
+            ],
+            limits: Limits(
+                sinceDate: .now,
+                fetchDate: .now,
+                sendLimits: [.usd: SendLimit(nextTransaction: limit, maxPerTransaction: limit, maxPerDay: limit)]
+            )
+        )
+        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [Rate(fx: 1.0, currency: .usd)])
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in }
+        let viewModel = SendAmountViewModel(
+            sessionContainer: container,
+            target: .tip(TipRecipient(userID: UUID(), displayName: "Fred", origin: .tipcard)),
+            mint: .jeffy,
+            sender: mock,
+            resolver: mock,
+            pendingDMOpener: Self.makeClearOpener(container: container)
+        )
+        #expect(viewModel.selectedBalance?.stored.mint == .jeffy)
+
+        // No proof is cached yet, so the warm-up for the community currency keeps polling.
+        let warming = Task { await viewModel.prewarmVerifiedRate() }
+        try await Task.sleep(for: .milliseconds(100))
+        let dollars = try #require(viewModel.paymentOptions.first { $0.stored.mint == .usdf })
+        viewModel.selectCurrencyAction(exchangedBalance: dollars)
+        await container.ratesController.verifiedProtoService.saveRates([.freshRate(currencyCode: "USD", rate: 1.0)])
+        await container.ratesController.verifiedProtoService.saveReserveStates([
+            .freshReserve(mint: .jeffy, supplyFromBonding: supplyFromBonding)
+        ])
+        await warming.value
+
+        viewModel.enteredAmount = "1"
+        let outcome = await viewModel.sendAction()
+
+        #expect(outcome == .success)
+        #expect(mock.sendCalls.count == 1)
+        #expect(mock.sendCalls.first?.verifiedState.reserveProto == nil)
+    }
+
     // MARK: - Tip targets
 
     @Test("A Flipcard-scan payment that opens the DM resolves by user id and sends a tip")
@@ -742,6 +797,1076 @@ struct SendAmountViewModelTests {
         let outcome = await viewModel.sendAction()
 
         #expect(outcome == .success)
+        #expect(mock.sendCalls.count == 1)
+    }
+
+    // MARK: - First sends from a private group
+
+    @MainActor
+    private struct Starter: DMStarting {
+        let start: @MainActor (UserID, ConversationID, UUID) throws -> Conversation
+
+        func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> Conversation {
+            try start(recipient, rosterProof, idempotencyKey)
+        }
+    }
+
+    private func pendingEntry(_ recipient: UserID) -> PendingDMStart {
+        PendingDMStart(dm: PendingDM(
+            recipient: recipient, recipientName: "Fred", rosterProof: .test(7), draft: "", source: .memberTray
+        ))
+    }
+
+    private func makeOpener(
+        in container: SessionContainer,
+        feed: MockConversations,
+        rosters: GroupRosters = .fixture { _ in [] },
+        starter: Starter = Starter { _, _, _ in
+            Issue.record("An existing DM must not be started again")
+            throw ErrorStartChat.denied
+        }
+    ) async -> PendingDMOpener {
+        let blocklist = BlocklistController(fetching: BlocklistControllerTests.FakeBlocklisting(), database: container.database)
+        await blocklist.refresh()
+        let controller = ConversationController(
+            fetching: feed, membership: feed, viewerSettings: feed, messaging: feed, streaming: feed,
+            contactNaming: MockDMContactNaming(), database: container.database,
+            owner: container.session.ownerKeyPair, selfUserID: container.session.userID
+        )
+        await controller.loadFeed(type: .tipDm)
+        return PendingDMOpener(
+            session: container.session, conversationController: controller, blocklist: blocklist,
+            rosters: rosters, starter: starter
+        )
+    }
+
+    private func cashSheet(
+        _ entry: PendingDMStart, container: SessionContainer, opener: PendingDMOpener, sender: MockSession
+    ) throws -> SendAmountViewModel {
+        let target = try #require(entry.cashTarget(owner: container.session.userID, loadingPhotos: 0))
+        let model = SendAmountViewModel(
+            sessionContainer: container, target: target,
+            mint: .usdf, sender: sender, resolver: sender, pendingDMOpener: opener
+        )
+        model.enteredAmount = "1"
+        return model
+    }
+
+    private func tipDM(owner: UserID, peer: UserID) -> Conversation {
+        Conversation(
+            id: .tipDm(between: owner, and: peer),
+            members: [ConversationMember(userID: owner, displayName: "Me"), ConversationMember(userID: peer, displayName: "Fred")],
+            lastMessage: nil, lastActivity: .now, type: .tipDm, useE2Ee: true
+        )
+    }
+
+    @Test(
+        "A feed arrival after a lost or invalidated start still needs both memberships for cash",
+        arguments: [true, false], [true, false]
+    )
+    func retryCashAfterStart(lostResponse: Bool, removeOwner: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let feed = MockConversations()
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        let removed = removeOwner ? owner : peer
+        var calls = 0
+        let starter = Starter { recipient, proof, key in
+            calls += 1
+            #expect(entry.attempt.startRequested)
+            #expect(recipient == peer)
+            #expect(proof == group)
+            #expect(key == entry.idempotencyKey)
+            if lostResponse { throw ErrorStartChat.transportFailure }
+            rosters.remove(removed, from: group)
+            return dm
+        }
+        let opener = await makeOpener(in: container, feed: feed, rosters: rosters, starter: starter)
+        opener.conversationController.seatCreatedGroup(Conversation(
+            id: group, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: true
+        ))
+        let opened = await entry.run {
+            await opener.open(
+                recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+            )?.id
+        }
+        #expect(opened == nil)
+        #expect(opener.visibleDMID(with: peer) == nil)
+        try #require(calls == 1)
+        feed.feed = [dm]
+        await opener.conversationController.loadFeed(type: .tipDm)
+        try #require(opener.visibleDMID(with: peer) == dm.id)
+        if lostResponse { rosters.remove(removed, from: group) }
+
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in }
+        let retry = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        #expect(await retry.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(calls == 1)
+
+        // A genuinely pre-existing DM does not depend on this group's membership.
+        let existing = try cashSheet(pendingEntry(peer), container: container, opener: opener, sender: sender)
+        #expect(await existing.sendAction() == .success)
+        #expect(sender.sendCalls.compactMap { $0.chat?.chatID } == [dm.id])
+        #expect(calls == 1)
+    }
+
+    @Test("An unconfirmed first payment stays closed after another recipient is paid")
+    func unconfirmedCashSurvivesSecondPayment() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let first = pendingEntry(UUID())
+        let second = pendingEntry(UUID())
+        let feed = MockConversations()
+        feed.feed = [first, second].map { tipDM(owner: owner, peer: $0.dm.recipient) }
+        let opener = await makeOpener(in: container, feed: feed)
+        let sender = MockSession()
+        let secondOwner = PublicKey.generate()!
+        sender.resolveUserIDHandler = { $0 == first.dm.recipient ? Self.recipient : secondOwner }
+        sender.sendHandler = { _, _, _ in throw URLError(.timedOut) }
+        let firstSheet = try cashSheet(first, container: container, opener: opener, sender: sender)
+        #expect(await firstSheet.sendAction() == .unconfirmed)
+        #expect(first.attempt.cashOutcome == .unconfirmed)
+        #expect(container.session.dialogItem == nil)
+        #expect(first.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(second.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+
+        sender.sendHandler = { _, _, _ in }
+        let secondSheet = try cashSheet(second, container: container, opener: opener, sender: sender)
+        #expect(await secondSheet.sendAction() == .success)
+        #expect(second.attempt.cashOutcome == .sent)
+        #expect(second.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(first.attempt.cashOutcome == .unconfirmed)
+        #expect(first.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(sender.sendCalls.map(\.destination) == [Self.recipient, secondOwner])
+        #expect(sender.sendCalls.compactMap { $0.chat?.chatID } == feed.feed.map(\.id))
+    }
+
+    // MARK: - First text
+
+    private func seatGroup(_ id: ConversationID, isPrivate: Bool, in opener: PendingDMOpener) {
+        opener.conversationController.seatCreatedGroup(Conversation(
+            id: id, members: [], lastMessage: nil, lastActivity: .now, type: .group, isPrivate: isPrivate
+        ))
+    }
+
+    @Test(
+        "A first text stops when the roster drops either person, or the wrong chat comes back, during its start",
+        arguments: ["dropPeer", "dropOwner", "otherChat", "strangerMember"]
+    )
+    func firstTextRechecksAfterStart(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        var calls = 0
+        let starter = Starter { _, _, _ in
+            calls += 1
+            switch change {
+            case "dropPeer":
+                rosters.remove(peer, from: group)
+                return dm
+            case "dropOwner":
+                rosters.remove(owner, from: group)
+                return dm
+            case "otherChat":
+                return self.tipDM(owner: owner, peer: UUID())
+            default:
+                return Conversation(
+                    id: dm.id,
+                    members: [ConversationMember(userID: owner, displayName: "Me"), ConversationMember(userID: UUID(), displayName: "Eve")],
+                    lastMessage: nil, lastActivity: .now, type: .tipDm, useE2Ee: true
+                )
+            }
+        }
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: starter)
+        seatGroup(group, isPrivate: true, in: opener)
+
+        #expect(await opener.startForText(entry, owner: owner) == nil)
+        #expect(calls == 1)
+        #expect(entry.state == .failed)
+        #expect(opener.visibleDMID(with: peer) == nil)
+    }
+
+    @Test("A first text checks the proof group before its start: private needs both confirmed, a community needs the viewer in it")
+    func firstTextChecksBeforeStart() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let dm = tipDM(owner: owner, peer: peer)
+        var calls = 0
+        let starter = Starter { _, _, _ in
+            calls += 1
+            return dm
+        }
+
+        // The viewer left the proof group: nothing starts.
+        let left = pendingEntry(peer)
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: .fixture { _ in [] }, starter: starter)
+        #expect(await opener.startForText(left, owner: owner) == nil)
+        #expect(left.state == .failed)
+        #expect(calls == 0)
+
+        // A private group whose roster doesn't hold the recipient: nothing starts.
+        seatGroup(left.dm.rosterProof, isPrivate: true, in: opener)
+        #expect(await opener.startForText(pendingEntry(peer), owner: owner) == nil)
+        #expect(calls == 0)
+
+        // Pay Another Way from a community keeps working without a roster.
+        let community = PendingDMStart(dm: PendingDM(
+            recipient: peer, recipientName: "Fred", rosterProof: .test(8), draft: "Hey", source: .paymentRequest
+        ))
+        seatGroup(community.dm.rosterProof, isPrivate: false, in: opener)
+        #expect(await opener.startForText(community, owner: owner)?.id == dm.id)
+        #expect(community.state == .idle)
+        #expect(calls == 1)
+    }
+
+    @Test("A first text is checked again where it goes, after the DM is seated")
+    func firstTextRechecksAtDispatch() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: Starter { _, _, _ in dm })
+        seatGroup(group, isPrivate: true, in: opener)
+
+        let started = try #require(await opener.startForText(entry, owner: owner))
+        opener.conversationController.seatCreatedGroup(started)
+        #expect(opener.textMayGo(into: started.id, recipient: peer, rosterProof: group, owner: owner))
+        #expect(!opener.textMayGo(into: started.id, recipient: peer, rosterProof: group, owner: UUID()))
+
+        rosters.remove(peer, from: group)
+        #expect(!opener.textMayGo(into: started.id, recipient: peer, rosterProof: group, owner: owner))
+    }
+
+    @Test("A first text's kept check holds neither the controller nor the opener, and refuses once they are gone")
+    func failedFirstTextCheckDoesNotRetainController() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        weak var weakController: ConversationController?
+        weak var weakRosters: GroupRosters?
+        var gate: SendMayGo?
+        do {
+            let rosters = GroupRosters.fixture { _ in dm.members }
+            let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: Starter { _, _, _ in dm })
+            weakController = opener.conversationController
+            weakRosters = rosters
+            seatGroup(group, isPrivate: true, in: opener)
+            let started = try #require(await opener.startForText(entry, owner: owner))
+            opener.conversationController.seatCreatedGroup(started)
+            let passing = opener.textSendGate(into: started.id, recipient: peer, rosterProof: group, owner: owner)
+            #expect(passing())
+
+            // The account changed: the first text fails and its row keeps the check for retries.
+            let refusing = opener.textSendGate(into: started.id, recipient: peer, rosterProof: group, owner: UUID())
+            #expect(!(await opener.conversationController.send("hi", to: started.id, mayGo: refusing)))
+            gate = passing
+        }
+        for _ in 0..<500 where weakController != nil || weakRosters != nil {
+            await Task.yield()
+        }
+
+        #expect(weakController == nil)
+        #expect(weakRosters == nil)
+        #expect(gate?() == false)
+    }
+
+    @MainActor private final class ReadCount { var value = 0 }
+
+    @Test(
+        "After a cold launch a restored first photo's check passes once its proof is read, and not when the roster read fails",
+        arguments: [true, false]
+    )
+    func coldLaunchPhotoProofLoads(rosterReads: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let group = ConversationID.test(7)
+        let dm = tipDM(owner: owner, peer: peer)
+        let reads = ReadCount()
+        let rosters = GroupRosters.fixture { _ in
+            reads.value += 1
+            guard rosterReads else { throw ErrorGetChat.transportFailure }
+            return dm.members
+        }
+        // A cold launch: neither the blocklist nor the group's roster has been read.
+        let blocklist = BlocklistController(fetching: BlocklistControllerTests.FakeBlocklisting(), database: container.database)
+        let feed = MockConversations()
+        let controller = ConversationController(
+            fetching: feed, membership: feed, viewerSettings: feed, messaging: feed, streaming: feed,
+            contactNaming: MockDMContactNaming(), database: container.database,
+            owner: container.session.ownerKeyPair, selfUserID: owner
+        )
+        let opener = PendingDMOpener(
+            session: container.session, conversationController: controller, blocklist: blocklist,
+            rosters: rosters, starter: SessionDMStarter(session: container.session, flipClient: container.flipClient)
+        )
+        seatGroup(group, isPrivate: true, in: opener)
+        controller.seatCreatedGroup(dm)
+        #expect(!opener.photoMayGo(into: dm.id, recipient: peer, startedWith: group, owner: owner))
+
+        await opener.loadPhotoProof(recipient: peer, startedWith: group)
+
+        #expect(blocklist.hasRefreshed)
+        #expect(reads.value == 1)
+        #expect(opener.photoMayGo(into: dm.id, recipient: peer, startedWith: group, owner: owner) == rosterReads)
+        #expect(!opener.photoMayGo(into: dm.id, recipient: peer, startedWith: group, owner: UUID()))
+    }
+
+    @Test(
+        "A DM started for cash or photos stops when what came back isn't the tip DM with exactly the two of them",
+        arguments: ["group", "strangerMember"]
+    )
+    func openRejectsWrongStartedChat(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        var returned = dm
+        if change == "group" {
+            returned = Conversation(id: dm.id, members: dm.members, lastMessage: nil, lastActivity: .now, type: .group, useE2Ee: true)
+        } else {
+            returned.members = [ConversationMember(userID: owner, displayName: "Me"), ConversationMember(userID: UUID(), displayName: "Eve")]
+        }
+        var calls = 0
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: Starter { _, _, _ in
+            calls += 1
+            return returned
+        })
+        seatGroup(group, isPrivate: true, in: opener)
+
+        let opened = await opener.open(
+            recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+        )
+        #expect(opened == nil)
+        #expect(calls == 1)
+        #expect(opener.conversationController.conversation(withID: dm.id) == nil)
+    }
+
+    @Test("A first photo is checked again where it posts: account, roster proof and the DM's two members")
+    func firstPhotoRechecksAtPost() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let rosters = GroupRosters.fixture { _ in dm.members }
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: Starter { _, _, _ in dm })
+        seatGroup(group, isPrivate: true, in: opener)
+
+        let opened = try #require(await opener.open(
+            recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+        ))
+        #expect(opener.photoMayGo(into: opened.id, recipient: peer, startedWith: group, owner: owner))
+        #expect(!opener.photoMayGo(into: opened.id, recipient: peer, startedWith: group, owner: UUID()))
+        #expect(!opener.photoMayGo(into: .test(9), recipient: peer, startedWith: group, owner: owner))
+
+        // The peer left the group that proved this start; a DM that was already there keeps its standing.
+        rosters.remove(peer, from: group)
+        #expect(!opener.photoMayGo(into: opened.id, recipient: peer, startedWith: group, owner: owner))
+        #expect(opener.photoMayGo(into: opened.id, recipient: peer, startedWith: nil, owner: owner))
+
+        // A record that gained a member no longer holds the DM.
+        var widened = dm
+        widened.members.append(ConversationMember(userID: UUID(), displayName: "Eve"))
+        opener.conversationController.seatCreatedGroup(widened)
+        #expect(!opener.photoMayGo(into: opened.id, recipient: peer, startedWith: nil, owner: owner))
+    }
+
+    @Test(
+        "A live first photo whose DM stops passing during the policy read or a store backoff stores nothing, keeps its JPEG through a retry while still stopped, and goes once the DM passes",
+        arguments: ["policy", "backoff"]
+    )
+    func livePhotoRechecksBeforeEachStore(revokedDuring: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let feed = MockConversations()
+        let opener = await makeOpener(in: container, feed: feed, rosters: .fixture { _ in dm.members }, starter: Starter { _, _, _ in dm })
+        seatGroup(group, isPrivate: true, in: opener)
+        let opened = try #require(await opener.open(
+            recipient: peer, rosterProof: group, owner: owner, idempotencyKey: entry.idempotencyKey, attempt: entry.attempt
+        ))
+        let controller = opener.conversationController
+        feed.photoSealResult = ChatSeal(
+            cipher: DefaultChatCipher.shared, groupKey: Data(repeating: 9, count: 32), conversationID: opened.id, selfUserID: owner
+        )
+        // The check where the photo posts, wired the way the session wires it.
+        controller.sealedDMSendMayGo = { sealed, chatID in
+            guard let recipient = sealed.recipient else { return false }
+            return opener.photoMayGo(into: chatID, recipient: recipient, startedWith: sealed.startedWith, owner: owner)
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("live-first-photo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingMediaStore(directory: directory, owner: try PublicKey(Data(repeating: 7, count: 32)))
+        controller.pendingMedia = store
+
+        // A member added to the DM's record stops its checks; seating the DM again clears them.
+        var widened = dm
+        widened.members.append(ConversationMember(userID: UUID(), displayName: "Eve"))
+        let blob = MockChatMediaBlobStore(policy: UploadPolicy(version: "v1", ttl: nil, constraints: [
+            .init(pattern: "image/*", maxSizeBytes: 5_000_000, image: .init(maxWidth: 2048, maxHeight: 2048, maxPixels: 0)),
+        ], encrypted: .init(maxSizeBytes: 2_000_000, image: .init(maxWidth: 1000, maxHeight: 1000, maxPixels: 0))))
+        switch revokedDuring {
+        case "policy":
+            blob.onPolicy = { controller.seatCreatedGroup(widened) }
+        default:
+            blob.storeResults = [.failure(ErrorBlob.network(URLError(.networkConnectionLost)))]
+            blob.onStore = { controller.seatCreatedGroup(widened) }
+        }
+        var uploader = opener.photoUploader(blob: blob, for: opened, recipient: peer, owner: owner)
+        uploader.backoff = [.zero]
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 6), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 6))
+        }
+        let chip = ComposerChip(image: image)
+        chip.startUpload(using: uploader)
+        let pendingRows = { controller.messages(for: opened.id).filter { $0.clientMessageID != nil && $0.id == .unassigned } }
+
+        #expect(!(await controller.sendMedia(
+            [chip], caption: nil, to: opened.id, sealedFor: .init(recipient: peer, startedWith: opened.startedWith)
+        )))
+
+        // The seal was read while the checks passed; the store attempt after the wait is refused.
+        let storesBefore = revokedDuring == "policy" ? 0 : 1
+        #expect(blob.storeAttempts == storesBefore)
+        #expect(blob.encryptedStores.isEmpty)
+        #expect(feed.sentMedia.isEmpty)
+        #expect(pendingRows().map(\.status) == [.failed])
+        let held = try #require(store.entries.first)
+        let jpeg = try #require(store.imageData(for: held))
+
+        // A retry while the DM still fails its checks uploads nothing and keeps the photo.
+        blob.onPolicy = nil
+        blob.onStore = nil
+        await controller.retry(clientMessageID: held.clientMessageID, in: opened.id)
+        #expect(blob.storeAttempts == storesBefore)
+        #expect(feed.sentMedia.isEmpty)
+        #expect(pendingRows().map(\.status) == [.failed])
+        #expect(store.entries.map(\.clientMessageID) == [held.clientMessageID])
+        #expect(store.imageData(for: held) == jpeg)
+
+        // Once the DM passes again, the retry stores the kept bytes and posts.
+        controller.seatCreatedGroup(dm)
+        await controller.retry(clientMessageID: held.clientMessageID, in: opened.id)
+        #expect(blob.encryptedStores.count == 1)
+        #expect(feed.sentMedia.map(\.clientMessageID) == [held.clientMessageID])
+        #expect(store.entries.isEmpty)
+        #expect(pendingRows().isEmpty)
+    }
+
+    @Test("A cancelled sheet and a pre-submission failure leave the pending entry editable")
+    func cashStoppedBeforeTransfer() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let entry = pendingEntry(UUID())
+        let feed = MockConversations()
+        let opener = await makeOpener(in: container, feed: feed)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in throw Session.Error.verifiedStateStale }
+        _ = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        feed.feed = [tipDM(owner: container.session.userID, peer: entry.dm.recipient)]
+        await opener.conversationController.loadFeed(type: .tipDm)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+        let sheet = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem != nil)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+    }
+
+    // MARK: - Opening payment outcomes and last checks
+
+    /// A blocklist backed by `fake`, refreshed from it when `refreshed`.
+    private func blocklist(_ fake: BlocklistControllerTests.FakeBlocklisting, in container: SessionContainer, refreshed: Bool) async -> BlocklistController {
+        let blocklist = BlocklistController(fetching: fake, database: container.database)
+        if refreshed { await blocklist.refresh() }
+        return blocklist
+    }
+
+    /// A scanned-card payment to `recipient`, who has no DM yet, so the payment opens it.
+    private func openingTipSheet(
+        to recipient: UserID, container: SessionContainer, blocklist: BlocklistController, sender: MockSession
+    ) -> SendAmountViewModel {
+        let opener = PendingDMOpener(
+            session: container.session, conversationController: container.conversationController,
+            blocklist: blocklist, rosters: container.groupRosters,
+            starter: SessionDMStarter(session: container.session, flipClient: container.flipClient)
+        )
+        let model = SendAmountViewModel(
+            sessionContainer: container,
+            target: .tip(TipRecipient(userID: recipient, displayName: "Fred", origin: .tipcard)),
+            mint: .usdf, sender: sender, resolver: sender, pendingDMOpener: opener
+        )
+        model.enteredAmount = "1"
+        return model
+    }
+
+    nonisolated static let serverRefusals: [ErrorSubmitIntent] = [
+        .denied([], messages: ["denied"]), .invalidIntent(["invalid"]), .signatureError, .staleState(["stale"], kinds: []),
+    ]
+
+    @Test(
+        "A first payment the server refuses frees its recipient and fails, and a retry submits again",
+        arguments: serverRefusals, [false, true]
+    )
+    func refusedOpeningPaymentRetries(refusal: ErrorSubmitIntent, pending: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in throw refusal }
+
+        let attempt: PendingDMAttempt
+        let first: SendAmountViewModel
+        let retry: () throws -> SendAmountViewModel
+        if pending {
+            let entry = pendingEntry(peer)
+            let feed = MockConversations()
+            feed.feed = [tipDM(owner: owner, peer: peer)]
+            let opener = await makeOpener(in: container, feed: feed)
+            attempt = entry.attempt
+            first = try cashSheet(entry, container: container, opener: opener, sender: sender)
+            retry = { try self.cashSheet(entry, container: container, opener: opener, sender: sender) }
+            #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+        } else {
+            let blocklist = await blocklist(.init(), in: container, refreshed: true)
+            attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+            first = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+            retry = { first }
+        }
+
+        #expect(await first.sendAction() == .failed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem != nil)
+        #expect(attempt.cashOutcome == nil)
+        #expect(!attempt.isCashInFlight)
+
+        sender.sendHandler = { _, _, _ in }
+        container.session.dialogItem = nil
+        #expect(try await retry().sendAction() == .success)
+        #expect(sender.sendCalls.count == 2)
+        #expect(attempt.cashOutcome == .sent)
+    }
+
+    @Test("A Pay Another Way sheet built for another account neither starts the DM nor pays")
+    func pendingOpeningPaymentForAnotherAccountStops() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let sender = MockSession()
+        sender.sendHandler = { _, _, _ in }
+        let entry = pendingEntry(peer)
+        // No DM in the feed, so any open would start one; the default starter fails the test if it runs.
+        let opener = await makeOpener(in: container, feed: MockConversations())
+        let target = try #require(entry.cashTarget(owner: UUID(), loadingPhotos: 0))
+        let sheet = SendAmountViewModel(
+            sessionContainer: container, target: target,
+            mint: .usdf, sender: sender, resolver: sender, pendingDMOpener: opener
+        )
+        sheet.enteredAmount = "1"
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(!entry.attempt.startRequested)
+        #expect(!entry.attempt.isCashInFlight)
+    }
+
+    @Test("A first payment that fails without a server answer holds its recipient and offers no retry")
+    func ambiguousOpeningPaymentHolds() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in throw ErrorSubmitIntent.unknown }
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(container.session.dialogItem == nil)
+        #expect(attempt.cashOutcome == .unconfirmed)
+
+        sender.sendHandler = { _, _, _ in }
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+    }
+
+    /// The server's answer when an earlier submit of the same intent was accepted, parsed the way
+    /// the submit stream parses it.
+    private static func intentAlreadyExists() -> ErrorSubmitIntent {
+        var details = Ocp_Transaction_V1_ErrorDetails()
+        details.reasonString = .with { $0.reason = "intent already exists" }
+        var error = Ocp_Transaction_V1_SubmitIntentResponse.Error()
+        error.code = .staleState
+        error.errorDetails = [details]
+        return ErrorSubmitIntent(error: error)
+    }
+
+    @Test(
+        "A first payment the server reports as an existing intent holds its recipient and offers no retry",
+        arguments: [false, true]
+    )
+    func existingIntentOpeningPaymentHolds(pending: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        let existing = Self.intentAlreadyExists()
+        sender.sendHandler = { _, _, _ in throw existing }
+
+        let attempt: PendingDMAttempt
+        let sheet: SendAmountViewModel
+        var entry: PendingDMStart?
+        if pending {
+            let start = pendingEntry(peer)
+            let feed = MockConversations()
+            feed.feed = [tipDM(owner: owner, peer: peer)]
+            let opener = await makeOpener(in: container, feed: feed)
+            attempt = start.attempt
+            sheet = try cashSheet(start, container: container, opener: opener, sender: sender)
+            entry = start
+        } else {
+            let blocklist = await blocklist(.init(), in: container, refreshed: true)
+            attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+            sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        }
+
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem == nil)
+        #expect(attempt.cashOutcome == .unconfirmed)
+        // The pending DM offers no new payment sheet for the held recipient.
+        if let entry {
+            #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        }
+
+        sender.sendHandler = { _, _, _ in }
+        #expect(await sheet.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(attempt.cashOutcome == .unconfirmed)
+    }
+
+    @Test(
+        "A first payment rechecks the account and block state after the recipient lookup",
+        arguments: ["clear", "blockedDuringLookup", "loggedOutDuringLookup", "unrefreshedBlocked", "refreshFails"]
+    )
+    func openingPaymentRechecksAfterLookup(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let fake = BlocklistControllerTests.FakeBlocklisting()
+        switch change {
+        case "unrefreshedBlocked":
+            fake.page = [BlockedUserProfile(userID: peer, blockedAt: .now, displayName: "Fred", avatarBlurhash: nil)]
+        case "refreshFails":
+            fake.error = URLError(.notConnectedToInternet)
+        default:
+            break
+        }
+        let refreshed = change == "blockedDuringLookup" || change == "loggedOutDuringLookup"
+        let blocklist = await blocklist(fake, in: container, refreshed: refreshed)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in
+            switch change {
+            case "blockedDuringLookup":
+                try await blocklist.block(userID: peer, displayName: "Fred", avatarBlurhash: nil)
+            case "loggedOutDuringLookup":
+                container.session.prepareForLogout()
+            default:
+                break
+            }
+            return Self.recipient
+        }
+        sender.sendHandler = { _, _, _ in }
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+
+        let outcome = await sheet.sendAction()
+
+        if change == "clear" {
+            #expect(outcome == .success)
+            #expect(fake.calls == 1)
+            #expect(sender.sendCalls.count == 1)
+        } else {
+            #expect(outcome == .failed)
+            #expect(sender.sendCalls.isEmpty)
+            #expect(attempt.cashOutcome == nil)
+            #expect(!attempt.isCashInFlight)
+        }
+    }
+
+    @Test(
+        "A DM that lands while a first-payment sheet is open still leaves the account and block checks on",
+        arguments: ["clear", "blockedDuringLookup", "loggedOutDuringLookup"]
+    )
+    func dmArrivingAfterSheetOpensKeepsChecks(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in
+            switch change {
+            case "blockedDuringLookup":
+                try await blocklist.block(userID: peer, displayName: "Fred", avatarBlurhash: nil)
+            case "loggedOutDuringLookup":
+                container.session.prepareForLogout()
+            default:
+                break
+            }
+            return Self.recipient
+        }
+        sender.sendHandler = { _, _, _ in }
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        try #require(sheet.opensTipDM)
+        container.conversationController.seatCreatedGroup(tipDM(owner: owner, peer: peer))
+        try #require(!sheet.opensTipDM)
+
+        let outcome = await sheet.sendAction()
+
+        if change == "clear" {
+            #expect(outcome == .success)
+            #expect(sender.sendCalls.count == 1)
+        } else {
+            #expect(outcome == .failed)
+            #expect(sender.sendCalls.isEmpty)
+        }
+    }
+
+    @Test("A payment into a DM that was there when the sheet opened sends without reading the blocklist")
+    func existingDMPaymentSkipsBlockRead() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let fake = BlocklistControllerTests.FakeBlocklisting()
+        fake.error = URLError(.notConnectedToInternet)
+        let blocklist = await blocklist(fake, in: container, refreshed: false)
+        container.conversationController.seatCreatedGroup(tipDM(owner: container.session.userID, peer: peer))
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in }
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        try #require(!sheet.opensTipDM)
+
+        #expect(await sheet.sendAction() == .success)
+        #expect(fake.calls == 0)
+        #expect(sender.sendCalls.count == 1)
+    }
+
+    @MainActor private final class RosterReadHook { var run: (() -> Void)? }
+
+    @Test(
+        "A token or currency change while a pending DM's roster is read starts no DM, and a later swipe still opens it",
+        arguments: ["token", "currency"]
+    )
+    func pendingDMStopsOnChangeDuringRosterRead(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        defer { container.ratesController.balanceCurrency = .usd }
+        let owner = container.session.userID
+        let peer = UUID()
+        let entry = pendingEntry(peer)
+        let group = entry.dm.rosterProof
+        let dm = tipDM(owner: owner, peer: peer)
+        let hook = RosterReadHook()
+        let rosters = GroupRosters.fixture { _ in
+            hook.run?()
+            hook.run = nil
+            return dm.members
+        }
+        var starts = 0
+        let starter = Starter { _, _, _ in
+            starts += 1
+            return dm
+        }
+        let opener = await makeOpener(in: container, feed: MockConversations(), rosters: rosters, starter: starter)
+        seatGroup(group, isPrivate: true, in: opener)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        sender.sendHandler = { _, _, _ in }
+        let sheet = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        let swiped = try #require(sheet.selectedBalance)
+        hook.run = {
+            switch change {
+            case "token":
+                sheet.selectCurrencyAction(exchangedBalance: ExchangedBalance.makeTest(
+                    mint: .jeffy, quarks: 1_000_000_000_000, supplyQuarks: 10_000 * 10_000_000_000
+                ))
+            default:
+                container.ratesController.balanceCurrency = .cad
+            }
+        }
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(starts == 0)
+        #expect(!entry.attempt.startRequested)
+        #expect(entry.attempt.cashOutcome == nil)
+        #expect(!entry.attempt.isCashInFlight)
+        #expect(sender.sendCalls.isEmpty)
+
+        // Back on what the user swiped, the next swipe opens the DM and pays into it.
+        sheet.selectCurrencyAction(exchangedBalance: swiped)
+        container.ratesController.balanceCurrency = .usd
+        sheet.enteredAmount = "1"
+        #expect(await sheet.sendAction() == .success)
+        #expect(starts == 1)
+        #expect(sender.sendCalls.compactMap { $0.chat?.chatID } == [dm.id])
+    }
+
+    @Test("A token change while a first payment waits stops the payment and frees its recipient")
+    func openingPaymentStopsOnTokenChange() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let sender = MockSession()
+        sender.sendHandler = { _, _, _ in }
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        sender.resolveUserIDHandler = { _ in
+            sheet.selectCurrencyAction(exchangedBalance: ExchangedBalance.makeTest(
+                mint: .jeffy, quarks: 1_000_000_000_000, supplyQuarks: 10_000 * 10_000_000_000
+            ))
+            return Self.recipient
+        }
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(attempt.cashOutcome == nil)
+        #expect(!attempt.isCashInFlight)
+    }
+
+    @Test("A currency change while a first payment waits stops the payment and frees its recipient")
+    func openingPaymentStopsOnCurrencyChange() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        defer { container.ratesController.balanceCurrency = .usd }
+        let peer = UUID()
+        let blocklist = await blocklist(.init(), in: container, refreshed: true)
+        let sender = MockSession()
+        sender.sendHandler = { _, _, _ in }
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: peer)
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: blocklist, sender: sender)
+        sender.resolveUserIDHandler = { _ in
+            container.ratesController.balanceCurrency = .cad
+            return Self.recipient
+        }
+
+        #expect(await sheet.sendAction() == .failed)
+        #expect(sender.sendCalls.isEmpty)
+        #expect(attempt.cashOutcome == nil)
+        #expect(!attempt.isCashInFlight)
+    }
+
+    @Test("A partial photo selection blocks both Send and Send Cash until the last load settles")
+    func outstandingPhotoLoads() {
+        let owner = UUID()
+        let entry = pendingEntry(UUID())
+        for remaining in [2, 1] {
+            #expect(!entry.canSend(hasContent: true, loadingPhotos: remaining))
+            #expect(entry.cashTarget(owner: owner, loadingPhotos: remaining) == nil)
+        }
+        #expect(entry.canSend(hasContent: true, loadingPhotos: 0))
+        #expect(!entry.canSend(hasContent: false, loadingPhotos: 0))
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) != nil)
+    }
+
+    @Test("A pending photo needs exactly the DM participants, encryption enabled and a nonempty seal")
+    func photoPreflightFailsClosed() async throws {
+        let container = try SessionContainer.makeTest(holdings: [])
+        let owner = container.session.userID
+        let peer = UUID()
+        let feed = MockConversations()
+        let opener = await makeOpener(in: container, feed: feed)
+        let dm = tipDM(owner: owner, peer: peer)
+        let opened = PendingDMOpener.Opened(id: dm.id, startedWith: nil)
+
+        @MainActor func check(_ ids: [UserID?], encrypt: Bool = true, expected: PendingDMOpener.PhotoSealUnavailable) async throws {
+            var record = dm
+            record.members = ids.map { ConversationMember(userID: $0, displayName: "Member") }
+            record.useE2Ee = encrypt
+            feed.feed = [record]
+            await opener.conversationController.loadFeed(type: .tipDm)
+            do {
+                _ = try await opener.requiredPhotoSeal(for: opened, recipient: peer, owner: owner)
+                Issue.record("The photo should have been refused")
+            } catch let error as PendingDMOpener.PhotoSealUnavailable {
+                #expect(error == expected)
+            }
+        }
+
+        try await check([], expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, nil], expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, UUID()], expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, peer], encrypt: false, expected: .membersOrPolicyUnconfirmed)
+        try await check([owner, peer], expected: .plaintext)
+    }
+
+    /// Waits, a bounded number of turns, until `condition` holds.
+    private func eventually(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<500 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test("A second swipe, a stale sheet or a reopened entry can't pay while the first payment runs")
+    func cashRefusedWhileFirstPaymentRuns() async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let owner = container.session.userID
+        let peer = UUID()
+        let attempts = FirstSendAttempts()
+        let dm = PendingDM(recipient: peer, recipientName: "Fred", rosterProof: .test(7), draft: "", source: .memberTray)
+        let entry = PendingDMStart(dm: dm, attempt: attempts.attempt(for: peer))
+        let feed = MockConversations()
+        feed.feed = [tipDM(owner: owner, peer: peer)]
+        let opener = await makeOpener(in: container, feed: feed)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in Self.recipient }
+        let gate = AsyncStream<Void>.makeStream()
+        sender.sendHandler = { _, _, _ in
+            for await _ in gate.stream { return }
+        }
+        let first = try cashSheet(entry, container: container, opener: opener, sender: sender)
+        // Opened before the first swipe and left behind the dismissal, like a sheet closed mid-send.
+        let stale = try cashSheet(entry, container: container, opener: opener, sender: sender)
+
+        let running = Task { await first.sendAction() }
+        await eventually { sender.sendCalls.count == 1 }
+        try #require(sender.sendCalls.count == 1)
+        #expect(entry.attempt.isCashInFlight)
+
+        // The member tray opens the same recipient again: a fresh entry reads the session's attempt.
+        let reopened = PendingDMStart(dm: dm, attempt: attempts.attempt(for: peer))
+        #expect(reopened.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(entry.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(await stale.sendAction() == .unconfirmed)
+        #expect(await first.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+        #expect(container.session.dialogItem == nil)
+
+        gate.continuation.yield(())
+        #expect(await running.value == .success)
+        #expect(reopened.attempt.cashOutcome == .sent)
+        #expect(reopened.cashTarget(owner: owner, loadingPhotos: 0) == nil)
+        #expect(await stale.sendAction() == .unconfirmed)
+        #expect(sender.sendCalls.count == 1)
+    }
+
+    @Test("Leaving a profile after paying its fee and coming back can't pay the fee again before the DM arrives")
+    func profileFeeRefusedAfterReentry() async throws {
+        let container = try await Self.makeFloorContainer()
+        let first = UUID()
+        let other = UUID()
+        for recipient in [first, other] {
+            container.session.cacheUserProfile(Self.makeRecipientProfile(fee: .usd(5)), for: recipient)
+        }
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in }
+        @MainActor func profileSheet(for recipient: UserID) -> SendAmountViewModel {
+            // Each visit to a profile builds its sheet afresh.
+            let model = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+            model.enteredAmount = "5"
+            return model
+        }
+
+        let a = profileSheet(for: first)
+        #expect(a.opensTipDM)
+        #expect(await a.sendAction() == .success)
+        #expect(await profileSheet(for: other).sendAction() == .success)
+
+        // Back on the first profile with its DM still on the way.
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: first)
+        #expect(attempt.cashOutcome == .sent)
+        #expect(ProfilePinnedAction.resolve(
+            isSelf: false, isBlocked: false, dmID: nil, fee: .usd(5), paymentHoldsChat: attempt.holdsCash
+        ) == .none)
+        let again = profileSheet(for: first)
+        #expect(again.opensTipDM)
+        #expect(await again.sendAction() == .unconfirmed)
+        #expect(mock.sendCalls.count == 2)
+        #expect(container.session.dialogItem == nil)
+
+        // Once the DM arrives, a payment into it is an ordinary send.
+        try await Self.seedTipDM(in: container, with: first)
+        let later = profileSheet(for: first)
+        #expect(!later.opensTipDM)
+        #expect(await later.sendAction() == .success)
+        #expect(mock.sendCalls.count == 3)
+    }
+
+    @Test("A profile payment that stops before its transfer leaves Start Chatting available")
+    func profileFeeFailureKeepsRetry() async throws {
+        let container = try await Self.makeFloorContainer()
+        let recipient = UUID()
+        container.session.cacheUserProfile(Self.makeRecipientProfile(fee: .usd(5)), for: recipient)
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in throw Session.Error.verifiedStateStale }
+        let model = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+        model.enteredAmount = "5"
+        #expect(await model.sendAction() == .failed)
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: recipient)
+        #expect(!attempt.holdsCash)
+
+        mock.sendHandler = { _, _, _ in }
+        #expect(await model.sendAction() == .success)
+        #expect(mock.sendCalls.count == 2)
+    }
+
+    @Test("A profile payment that fails after submitting gets no retry until its DM arrives")
+    func profileFeeAmbiguousFailureHoldsRetry() async throws {
+        struct TransportLost: Swift.Error {}
+        let container = try await Self.makeFloorContainer()
+        let recipient = UUID()
+        container.session.cacheUserProfile(Self.makeRecipientProfile(fee: .usd(5)), for: recipient)
+        let mock = MockSession()
+        mock.resolveUserIDHandler = { _ in Self.recipient }
+        mock.sendHandler = { _, _, _ in throw TransportLost() }
+        let model = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+        model.enteredAmount = "5"
+        #expect(model.opensTipDM)
+        #expect(await model.sendAction() == .unconfirmed)
+        #expect(container.session.dialogItem == nil)
+        let attempt = container.conversationController.firstSendAttempts.attempt(for: recipient)
+        #expect(attempt.cashOutcome == .unconfirmed)
+        #expect(attempt.holdsCash)
+
+        // Neither the same sheet nor a fresh one pays again under a new intent.
+        mock.sendHandler = { _, _, _ in }
+        #expect(await model.sendAction() == .unconfirmed)
+        let fresh = Self.makeTipViewModel(container: container, recipientID: recipient, origin: .chat, mock: mock)
+        fresh.enteredAmount = "5"
+        #expect(await fresh.sendAction() == .unconfirmed)
         #expect(mock.sendCalls.count == 1)
     }
 
@@ -915,6 +2040,17 @@ struct SendAmountViewModelTests {
         )
     }
 
+    /// An opener whose block list refreshes to empty, so a payment that opens a DM
+    /// passes the block check the send makes before its transfer.
+    static func makeClearOpener(container: SessionContainer) -> PendingDMOpener {
+        PendingDMOpener(
+            session: container.session, conversationController: container.conversationController,
+            blocklist: BlocklistController(fetching: BlocklistControllerTests.FakeBlocklisting(), database: container.database),
+            rosters: container.groupRosters,
+            starter: SessionDMStarter(session: container.session, flipClient: container.flipClient)
+        )
+    }
+
     static func makeTipViewModel(
         container: SessionContainer,
         recipientID: UserID,
@@ -926,7 +2062,8 @@ struct SendAmountViewModelTests {
             target: .tip(TipRecipient(userID: recipientID, displayName: "Fred", origin: origin)),
             mint: .usdf,
             sender: mock,
-            resolver: mock
+            resolver: mock,
+            pendingDMOpener: makeClearOpener(container: container)
         )
     }
 
@@ -1243,9 +2380,19 @@ struct SendAmountViewModelTests {
         #expect(dmSend.properties["Fiat"] as? Double == 5)
         #expect(dmSend.properties["Error"] == nil)
 
+        // A second first payment to the same recipient is refused until its DM
+        // lands in the feed, so the failure leg pays someone new. A timeout may
+        // follow the transfer, so the sheet closes without a retry prompt.
         mock.sendHandler = { _, _, _ in throw URLError(.timedOut) }
+        let failingViewModel = Self.makeTipViewModel(
+            container: container,
+            recipientID: UUID(),
+            origin: .chat,
+            mock: mock
+        )
+        failingViewModel.enteredAmount = "5"
         let failure = await Analytics.recordingSendsAsync {
-            #expect(await viewModel.sendAction() == .failed)
+            #expect(await failingViewModel.sendAction() == .unconfirmed)
         }
         #expect(failure.filter { $0.name == "Sent Cash" }.count == 1)
         let failDM = try failure.filter { $0.name == "DM Send: Sent" }.single

@@ -16,11 +16,20 @@ nonisolated enum ProfilePinnedAction: Equatable {
     case startChattingUnpriced
 
     /// Blocked beats everything but the viewer's own profile: a blocked person's DM is hidden, and
-    /// opening or starting a chat with them would undo the block.
-    static func resolve(isSelf: Bool, isBlocked: Bool, dmID: ConversationID?, fee: FiatAmount?) -> ProfilePinnedAction {
+    /// opening or starting a chat with them would undo the block. While a payment that opens the DM
+    /// runs or may have gone out (`paymentHoldsChat`), nothing is pinned until the DM arrives, so the
+    /// fee can't be paid twice.
+    static func resolve(
+        isSelf: Bool,
+        isBlocked: Bool,
+        dmID: ConversationID?,
+        fee: FiatAmount?,
+        paymentHoldsChat: Bool = false
+    ) -> ProfilePinnedAction {
         if isSelf { return .none }
         if isBlocked { return .unblock }
         if let dmID { return .openChat(dmID) }
+        if paymentHoldsChat { return .none }
         if let fee { return .startChatting(fee) }
         return .startChattingUnpriced
     }

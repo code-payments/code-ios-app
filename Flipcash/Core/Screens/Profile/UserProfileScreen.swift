@@ -106,7 +106,13 @@ private struct UserProfileContent: View {
     }
 
     private var pinnedAction: ProfilePinnedAction {
-        ProfilePinnedAction.resolve(isSelf: isSelf, isBlocked: isBlocked, dmID: dmID, fee: fee)
+        ProfilePinnedAction.resolve(
+            isSelf: isSelf,
+            isBlocked: isBlocked,
+            dmID: dmID,
+            fee: fee,
+            paymentHoldsChat: conversationController.firstSendAttempts.attempt(for: model.userID).holdsCash
+        )
     }
 
     /// Whether the bottom bar gives way because Open Chat would only go back to the DM underneath.
@@ -238,7 +244,9 @@ private struct UserProfileContent: View {
             }
         }) { request in
             StartChattingSheet(target: request.target, fee: request.fee) {
-                postPayment.paymentSucceeded()
+                if let id = postPayment.paymentArmedChat(dmID: dmID, isScreenInFront: isScreenInFront) {
+                    router.push(.tipConversation(id))
+                }
             }
         }
         .onChange(of: dmID) { _, id in
@@ -424,6 +432,7 @@ private struct UserProfileContent: View {
             router.presentSendAmount(sendTarget)
         case .startChatting(let fee):
             guard passesGiveCashGate() else { return }
+            postPayment.sheetOpened()
             startChattingRequest = StartChattingRequest(target: sendTarget, fee: fee)
         }
     }

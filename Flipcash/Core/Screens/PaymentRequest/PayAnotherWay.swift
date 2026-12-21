@@ -123,20 +123,32 @@ final class PendingDMStart {
 
     private(set) var state: State = .idle
 
+    /// What first sends to this recipient have done so far, shared with every Send Cash this entry
+    /// opens and, through ``FirstSendAttempts``, with any later entry for the same recipient.
+    @ObservationIgnored let attempt: PendingDMAttempt
+
     /// Minted once, so a retry after a lost response returns the DM the first try created.
     @ObservationIgnored let idempotencyKey = UUID()
 
-    /// What this entry's first sends have done so far, shared with every Send Cash it opens.
-    @ObservationIgnored let attempt = PendingDMAttempt()
-
-    nonisolated init(dm: PendingDM) {
+    nonisolated init(dm: PendingDM, attempt: PendingDMAttempt = PendingDMAttempt()) {
         self.dm = dm
+        self.attempt = attempt
     }
 
-    /// Starts the DM and returns it, or `nil` when it fails or a try is already running.
-    func start(using starter: some DMStarting) async -> Conversation? {
+    /// Starts the DM and returns it, or `nil` when it fails or a try is already running. `before`
+    /// runs first and `accepting` checks what came back, both under this try: either saying no
+    /// stops it as failed, keeping the text for a retry.
+    func start(
+        using starter: some DMStarting,
+        before: @MainActor () async -> Bool = { true },
+        accepting: @MainActor (Conversation) -> Bool = { _ in true }
+    ) async -> Conversation? {
         guard state != .starting else { return nil }
         state = .starting
+        guard await before() else {
+            state = .failed
+            return nil
+        }
         attempt.markStartRequested()
         do {
             let conversation = try await starter.startDM(
@@ -144,6 +156,10 @@ final class PendingDMStart {
                 rosterProof: dm.rosterProof,
                 idempotencyKey: idempotencyKey
             )
+            guard accepting(conversation) else {
+                state = .failed
+                return nil
+            }
             state = .idle
             return conversation
         } catch {
@@ -168,12 +184,13 @@ final class PendingDMStart {
     }
 }
 
-/// What one pending DM's first sends have done: whether any of them sent `StartChat`, and how a Send
-/// Cash from it ended. Shared by the composer's sends and every send amount sheet the entry opens,
-/// so a DM that turns up after a start of its own is never taken for one that was already there.
-nonisolated final class PendingDMAttempt: Hashable, Sendable {
+/// What first sends to one recipient have done: whether any of them sent `StartChat`, whether a
+/// payment that opens the DM is running, and how it ended. Shared by the composer's sends and every
+/// send amount sheet that could open the DM, so a DM that turns up after a start of its own is never
+/// taken for one that was already there, and a second payment can't go while the first is unsettled.
+nonisolated final class PendingDMAttempt: Hashable, Sendable, Observable {
 
-    /// How a Send Cash from the pending DM ended, once its final swipe ran.
+    /// How a payment that opens the DM ended, once its final swipe ran.
     enum CashOutcome: Equatable, Sendable {
         /// The transfer went.
         case sent
@@ -183,10 +200,12 @@ nonisolated final class PendingDMAttempt: Hashable, Sendable {
 
     private struct State {
         var startRequested = false
+        var cashInFlight = false
         var cashOutcome: CashOutcome?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let registrar = ObservationRegistrar()
 
     init() {}
 
@@ -195,9 +214,21 @@ nonisolated final class PendingDMAttempt: Hashable, Sendable {
         state.withLock { $0.startRequested }
     }
 
-    /// How the entry's Send Cash ended; nil while none reached its transfer.
+    /// Whether a payment that opens the DM has claimed this attempt and not yet settled.
+    var isCashInFlight: Bool {
+        registrar.access(self, keyPath: \.isCashInFlight)
+        return state.withLock { $0.cashInFlight }
+    }
+
+    /// How the payment that opens the DM ended; nil while none reached its transfer.
     var cashOutcome: CashOutcome? {
-        state.withLock { $0.cashOutcome }
+        registrar.access(self, keyPath: \.cashOutcome)
+        return state.withLock { $0.cashOutcome }
+    }
+
+    /// Whether a payment holds this attempt: running, or ended in a way that may have moved money.
+    var holdsCash: Bool {
+        isCashInFlight || cashOutcome != nil
     }
 
     /// Records that a `StartChat` is about to go out; called before the request is sent.
@@ -205,14 +236,55 @@ nonisolated final class PendingDMAttempt: Hashable, Sendable {
         state.withLock { $0.startRequested = true }
     }
 
-    /// Records how the entry's Send Cash ended.
-    func recordCash(_ outcome: CashOutcome) {
-        state.withLock { $0.cashOutcome = outcome }
+    /// Claims the attempt for one payment. False, changing nothing, while another payment is running
+    /// or after one ended in a way that may have moved money.
+    func beginCash() -> Bool {
+        let claimed = state.withLock { state in
+            guard !state.cashInFlight, state.cashOutcome == nil else { return false }
+            state.cashInFlight = true
+            return true
+        }
+        if claimed {
+            registrar.withMutation(of: self, keyPath: \.isCashInFlight) {}
+        }
+        return claimed
+    }
+
+    /// Settles the payment `beginCash` claimed: `outcome` when it may have moved money, nil when it
+    /// stopped before anything could move, which frees the attempt for another try.
+    func finishCash(_ outcome: CashOutcome?) {
+        registrar.withMutation(of: self, keyPath: \.cashOutcome) {
+            registrar.withMutation(of: self, keyPath: \.isCashInFlight) {
+                state.withLock { state in
+                    state.cashInFlight = false
+                    if let outcome { state.cashOutcome = outcome }
+                }
+            }
+        }
     }
 
     static func == (lhs: PendingDMAttempt, rhs: PendingDMAttempt) -> Bool { lhs === rhs }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(ObjectIdentifier(self))
+    }
+}
+
+/// The session's first-send attempts, one per recipient. A member tray's pending DM, the same entry
+/// opened again, and the profile's Start Chatting all read the one attempt for a recipient, so
+/// leaving a screen and coming back can't start a second payment before the first one's DM arrives.
+@MainActor
+final class FirstSendAttempts {
+
+    private var attempts: [UserID: PendingDMAttempt] = [:]
+
+    nonisolated init() {}
+
+    /// The attempt for `recipient`, made on first use and kept for the session.
+    func attempt(for recipient: UserID) -> PendingDMAttempt {
+        if let attempt = attempts[recipient] { return attempt }
+        let attempt = PendingDMAttempt()
+        attempts[recipient] = attempt
+        return attempt
     }
 }

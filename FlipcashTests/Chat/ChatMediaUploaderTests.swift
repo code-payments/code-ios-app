@@ -124,6 +124,49 @@ struct ChatMediaUploaderTests {
         #expect(blob.storeAttempts == 2)
     }
 
+    @Test("The store check runs before every store attempt, and a refusal after a backoff stops the upload, retryably")
+    func storeCheckRunsBeforeEachAttempt() async {
+        let blob = MockChatMediaBlobStore()
+        blob.storeResults = [.failure(ErrorBlob.network(URLError(.networkConnectionLost)))]
+        var checks = 0
+        let uploader = ChatMediaUploader(blob: blob, backoff: [.zero, .zero], storeMayGo: {
+            checks += 1
+            // Passes before the first attempt, refused once the backoff ends.
+            if checks > 1 { throw StoreRefused() }
+        })
+
+        let error = await Self.uploadError(uploader)
+
+        #expect(checks == 2)
+        #expect(blob.storeAttempts == 1)
+        #expect(blob.finalizedBlobIDs.isEmpty)
+        guard case .sealUnavailable(let reason) = error else {
+            Issue.record("Expected sealUnavailable, got \(String(describing: error))")
+            return
+        }
+        #expect(reason is StoreRefused)
+        #expect(error?.isRetryable == true)
+        #expect(error?.isTerminal == false)
+    }
+
+    @Test("A store check that keeps passing leaves the upload and its retries unchanged")
+    func passingStoreCheckUploads() async throws {
+        let blob = MockChatMediaBlobStore()
+        blob.storeResults = [.failure(ErrorBlob.network(URLError(.timedOut)))]
+        var checks = 0
+        let uploader = ChatMediaUploader(blob: blob, backoff: [.zero], storeMayGo: { checks += 1 })
+
+        let photo = try await uploader.upload(Self.image(width: 40, height: 30)) { _, _ in }
+
+        #expect(photo == .plain(MockChatMediaBlobStore.blobID))
+        #expect(checks == 2)
+        #expect(blob.storeAttempts == 2)
+    }
+
+    private struct StoreRefused: ServerError {
+        var reportingLevel: ErrorReportingLevel { .suppressed }
+    }
+
     @Test("A finalization timeout is retryable")
     func finalizationTimeoutIsRetryable() async {
         let blob = MockChatMediaBlobStore()

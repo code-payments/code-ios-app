@@ -33,15 +33,17 @@ struct StartChattingSheet: View {
     /// opened for once the send lands and the floor no longer applies.
     let fee: FiatAmount
 
-    /// Called once the payment lands, before the sheet's success hold and dismissal.
-    var didSucceed: () -> Void = {}
+    /// Called once the payment that opens the chat goes out, whether it landed or its result never
+    /// came back, before the sheet closes. Also called when the result arrives after the user has
+    /// closed the sheet, so the screen behind can still go to the chat.
+    var opensChat: () -> Void = {}
 
     var body: some View {
         StartChattingSheetContent(
             sessionContainer: sessionContainer,
             target: target,
             fee: fee,
-            onSuccess: didSucceed
+            onOpensChat: opensChat
         )
     }
 }
@@ -55,7 +57,7 @@ private struct StartChattingSheetContent: View {
     @State private var didSucceed: Bool = false
 
     private let fee: FiatAmount
-    private let onSuccess: () -> Void
+    private let onOpensChat: () -> Void
 
     // MARK: - Init -
 
@@ -63,10 +65,10 @@ private struct StartChattingSheetContent: View {
         sessionContainer: SessionContainer,
         target: SendTarget,
         fee: FiatAmount,
-        onSuccess: @escaping () -> Void
+        onOpensChat: @escaping () -> Void
     ) {
         self.fee = fee
-        self.onSuccess = onSuccess
+        self.onOpensChat = onOpensChat
         _viewModel = State(initialValue: SendAmountViewModel(
             sessionContainer: sessionContainer,
             target: target
@@ -114,10 +116,13 @@ private struct StartChattingSheetContent: View {
                 }
 
                 SwipeControl(text: "Swipe to Send") {
-                    switch await viewModel.submit(entered: amount.value) {
+                    let outcome = await viewModel.submit(entered: amount.value)
+                    // Before the dismissal below, so the screen behind sees the chat armed when the
+                    // sheet goes; an unconfirmed send arms it without the success checkmark.
+                    if outcome.opensChat { onOpensChat() }
+                    switch outcome {
                     case .success:
                         didSucceed = true
-                        onSuccess()
                     case .recipientNotFound, .unconfirmed:
                         dismiss()
                         throw StartChattingDismissed()
