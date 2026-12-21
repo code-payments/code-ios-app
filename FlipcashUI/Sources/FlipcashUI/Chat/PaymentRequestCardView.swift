@@ -322,12 +322,22 @@ struct PaymentRequestTicketHead: View {
 public struct PaymentRequestTicketTopRow: View {
 
     let headline: PaymentRequestTicket.Headline
+    /// Which end of a tray's amount morph the headline is, if any.
+    let morph: TrayTextMorphEnd?
 
     /// The title under the top row, the ticket's largest text.
     public static let titleFont = AppFont.default(size: 24, weight: .semibold)
 
-    public init(headline: PaymentRequestTicket.Headline) {
+    /// The headline's type: the closed stamp is smaller than an amount.
+    private var headlineFont: AppFont {
+        headline == .closed ? AppFont.default(size: 14, weight: .semibold) : AppFont.default(size: 17, weight: .semibold)
+    }
+
+    /// `morph` marks the headline as an end of a tray's amount morph; see
+    /// ``View/trayTextMorph(active:isEnabled:)``.
+    public init(headline: PaymentRequestTicket.Headline, morph: TrayTextMorphEnd? = nil) {
         self.headline = headline
+        self.morph = morph
     }
 
     public var body: some View {
@@ -338,9 +348,14 @@ public struct PaymentRequestTicketTopRow: View {
                 .ticketElement(.label)
             Spacer(minLength: 0)
             Text(headline.text)
-                .font(headline == .closed ? AppFont.default(size: 14, weight: .semibold) : AppFont.default(size: 17, weight: .semibold))
+                .font(headlineFont)
                 .foregroundStyle(headline == .closed ? Color.success : Color.textMain)
                 .contentTransition(.numericText())
+                .trayTextMorphEnd(
+                    morph,
+                    glyphs: morph == nil ? [] : headline.text.map { TrayMorphGlyph(character: $0, opacity: 1) },
+                    font: headlineFont
+                )
                 .ticketElement(.headline)
         }
     }

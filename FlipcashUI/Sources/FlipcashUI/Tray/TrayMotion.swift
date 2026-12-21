@@ -39,6 +39,10 @@ nonisolated enum TrayMotion {
     /// lifting into the chat: quicker than a hand-off, so the ticket reads as left behind.
     static let exit = ChatSpring(duration: 0.26, bounce: 0)
 
+    /// The amount flying between the amount page and the ticket headline: on the card's resize
+    /// spring, so the two arrive together.
+    static let textMorph = resize
+
     /// The incoming page fading and unblurring into place.
     static let contentIn = ChatSpring(duration: 0.27, bounce: 0)
 

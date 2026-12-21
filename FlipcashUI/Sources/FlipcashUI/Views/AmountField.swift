@@ -21,6 +21,8 @@ public struct AmountField: View {
     public let font: AppFont
     /// Height of the amount line — must fit `font`.
     public let height: CGFloat
+    /// Which end of a tray's amount morph these digits are, if any; see ``morphs(as:)``.
+    private var morphEnd: TrayTextMorphEnd?
 
     private let insertionOffset: CGFloat = 30
     
@@ -87,6 +89,7 @@ public struct AmountField: View {
                 }
             }
             .animation(.springFastestDamped, value: content)
+            .trayTextMorphEnd(morphEnd, glyphs: morphEnd == nil ? [] : morphGlyphs, font: font)
             .minimumScaleFactor(0.1)
             .scaledToFit()
             .font(font)
@@ -94,6 +97,21 @@ public struct AmountField: View {
         }
     }
     
+    /// Marks the digits as `end` of a tray's amount morph, so they fly to the matching text on
+    /// the next page; see ``View/trayTextMorph(active:isEnabled:)``.
+    public func morphs(as end: TrayTextMorphEnd) -> AmountField {
+        var field = self
+        field.morphEnd = end
+        return field
+    }
+
+    /// The digits as drawn, ghost decimals at their 0.2 opacity.
+    var morphGlyphs: [TrayMorphGlyph] {
+        chars(content: content).flatMap { char in
+            char.value.map { TrayMorphGlyph(character: $0, opacity: char.isGhost ? 0.2 : 1) }
+        }
+    }
+
     nonisolated private static func transition(for char: Char, rising: Bool, offset: CGFloat, fade: Animation) -> AnyTransition {
         if char.isNumeric {
             return AnyTransition

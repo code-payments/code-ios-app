@@ -33,6 +33,15 @@ enum PaymentRequestCreateStep: Hashable {
         self == .amount ? .amount : .review
     }
 
+    /// Where the step shows the amount: typed large on Request Amount, then in the ticket's top
+    /// row, which the amount flies to and back from as the page changes.
+    var morphEnd: TrayTextMorphEnd {
+        switch self {
+        case .amount:          .entry
+        case .title, .review:  .headline
+        }
+    }
+
     /// The page Next moves to: a group goes amount, title, review; a DM, which has no title, goes
     /// amount, review. Nil on the last page.
     func next(asksForTitle: Bool) -> PaymentRequestCreateStep? {
@@ -154,6 +163,8 @@ private struct PaymentRequestCreateTrayContent: View {
         ) { step in
             page(for: step)
         }
+        // Reduce Motion keeps each page's plain fade; nothing flies.
+        .trayTextMorph(active: flow.current.morphEnd, isEnabled: !reduceMotion)
         .interactiveDismissDisabled(viewModel.isSending)
         .swipeLeavesOnSuccess()
         // A tray closed mid-send never lands, so whatever the chat held goes through as it is.

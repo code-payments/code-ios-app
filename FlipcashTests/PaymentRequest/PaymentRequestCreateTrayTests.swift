@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 import FlipcashCore
+import FlipcashUI
 @testable import Flipcash
 
 @MainActor
@@ -37,6 +38,17 @@ struct PaymentRequestCreateTrayTests {
     func sharedTicketPage() {
         #expect(PaymentRequestCreateStep.title.page == PaymentRequestCreateStep.review.page)
         #expect(PaymentRequestCreateStep.amount.page != PaymentRequestCreateStep.title.page)
+    }
+
+    @Test("The amount flies between Request Amount and the ticket, and stays put from What's It For? to New Request")
+    func morphEnds() {
+        #expect(PaymentRequestCreateStep.amount.morphEnd == .entry)
+        #expect(PaymentRequestCreateStep.title.morphEnd == .headline)
+        #expect(PaymentRequestCreateStep.review.morphEnd == .headline)
+        // A move flies only when the end changes: amount to title (group) or review (DM), and back.
+        #expect(PaymentRequestCreateStep.amount.morphEnd != PaymentRequestCreateStep.amount.next(asksForTitle: true)?.morphEnd)
+        #expect(PaymentRequestCreateStep.amount.morphEnd != PaymentRequestCreateStep.amount.next(asksForTitle: false)?.morphEnd)
+        #expect(PaymentRequestCreateStep.title.morphEnd == PaymentRequestCreateStep.title.next(asksForTitle: true)?.morphEnd)
     }
 
     // MARK: - Title -

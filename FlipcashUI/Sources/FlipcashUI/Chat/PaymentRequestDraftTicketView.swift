@@ -92,7 +92,7 @@ public struct PaymentRequestDraftTicketView: View {
     /// one slot.
     private var head: some View {
         VStack(alignment: .leading, spacing: 6) {
-            PaymentRequestTicketTopRow(headline: headline)
+            PaymentRequestTicketTopRow(headline: headline, morph: .headline)
             if !isUnfolded || ticket?.title != nil {
                 TitleSlot(showsText: isUnfolded) {
                     TextField(text: $title, axis: .vertical) {
