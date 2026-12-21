@@ -801,13 +801,32 @@ public struct ConversationStore: Sendable {
         var conversation = keepingViewerState(keepingPinSummary(keepingCoverPicture(keepingNewerActivity(keepingSelfReadPointer(seated(conversation))))))
         if let index = position(of: conversation.id) {
             if conversation.type == .group {
-                conversation.members = mergedMembers(conversation.members, over: conversations[index].members)
+                conversation = keepingNewerRoster(conversation, over: conversations[index])
             }
             conversations[index] = conversation
         } else {
             conversations.append(conversation)
         }
         sort()
+    }
+
+    /// A roster version belongs to the group across leaves and rejoins. An older snapshot cannot
+    /// tell a member the store hasn't seen from one the stream already removed.
+    private func keepingNewerRoster(_ incoming: Conversation, over held: Conversation) -> Conversation {
+        var group = incoming
+        guard incoming.rosterSummary.version < held.rosterSummary.version else {
+            group.members = mergedMembers(incoming.members, over: held.members)
+            return group
+        }
+        group.rosterSummary = held.rosterSummary
+        group.members = held.members
+        // The viewer's read pointer advances independently of the roster version.
+        if let selfUserID,
+           let viewer = incoming.members.first(where: { $0.userID == selfUserID }),
+           let index = group.members.firstIndex(where: { $0.userID == selfUserID }) {
+            group.members[index] = group.members[index].keepingReadPointer(of: viewer)
+        }
+        return group
     }
 
     /// A group's `incoming` roster laid over the one the store holds: incoming wins per user, and
