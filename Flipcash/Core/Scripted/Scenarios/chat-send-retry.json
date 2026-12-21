@@ -83,5 +83,18 @@
   "hold": [
     "flipcash.event.v1.EventStreaming/StreamEvents",
     "ocp.currency.v1.Currency/StreamLiveMintData"
-  ]
+  ],
+  "platforms": {
+    "android": {
+      "rpc": {
+        "flipcash.account.v1.Account/GetUserFlags": {
+          "reply": "registeredUserFlags"
+        }
+      },
+      "optional": [
+        "flipcash.account.v1.Account/GetUnauthenticatedUserFlags",
+        "ocp.transaction.v1.Transaction/SubmitIntent"
+      ]
+    }
+  }
 }
