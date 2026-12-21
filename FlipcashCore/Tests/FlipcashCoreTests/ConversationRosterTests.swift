@@ -457,4 +457,122 @@ struct ConversationRosterTests {
 
         #expect(store.conversations[0].members.map(\.userID) == [userID(1)])
     }
+
+    // MARK: - Stale rosters
+
+    @Test("A stale group feed keeps the newer roster summary and doesn't bring back a member who left")
+    func staleGroupFeedKeepsNewerRoster() {
+        var store = ConversationStore()
+        store.setGroupFeed([group(1, lastActivity: 100, members: [member(1), member(2)], memberCount: 2, version: 4)])
+        let mark = store.groupFeedMark
+        store.applyRosterUpdates([left(userID(2), memberCount: 1, version: 5)], in: conversationID(1))
+
+        store.setGroupFeed([group(1, lastActivity: 200, members: [member(1), member(2)], memberCount: 2, version: 4)], requestedAt: mark)
+
+        let conversation = store.conversations[0]
+        #expect(conversation.rosterSummary == ConversationRosterSummary(memberCount: 1, version: 5))
+        #expect(conversation.members.map(\.userID) == [userID(1)])
+        // Only the roster is held back.
+        #expect(conversation.lastActivity == Date(timeIntervalSince1970: 200))
+    }
+
+    @Test("A stale metadata refresh or folder read keeps the newer roster", arguments: [4, 0] as [UInt64])
+    func staleCopyKeepsNewerRoster(staleVersion: UInt64) {
+        var store = ConversationStore()
+        store.setGroupFeed([group(1, members: [member(1), member(2)], memberCount: 2, version: 4)])
+        store.applyRosterUpdates([left(userID(2), memberCount: 1, version: 5)], in: conversationID(1))
+        let stale = group(1, members: [member(1), member(2)], memberCount: 2, version: staleVersion)
+
+        store.apply(.metadataRefresh(stale))
+        store.mergeGroupFeed([stale])
+
+        #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 1, version: 5))
+        #expect(store.conversations[0].members.map(\.userID) == [userID(1)])
+    }
+
+    @Test("A newer fetched roster replaces the held summary and adds its members")
+    func newerRosterWins() {
+        var store = ConversationStore()
+        store.setGroupFeed([group(1, members: [member(1)], memberCount: 1, version: 4)])
+
+        store.setGroupFeed([group(1, members: [member(2)], memberCount: 2, version: 5)])
+
+        #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 2, version: 5))
+        #expect(Set(store.conversations[0].members.compactMap(\.userID)) == [userID(1), userID(2)])
+    }
+
+    @Test("At an equal version, or with no version on either side, the fetched roster applies", arguments: [4, 0] as [UInt64])
+    func equalVersionApplies(version: UInt64) {
+        var store = ConversationStore()
+        store.setGroupFeed([group(1, members: [member(1)], memberCount: 1, version: version)])
+
+        store.setGroupFeed([group(1, members: [member(2)], memberCount: 2, version: version)])
+
+        #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 2, version: version))
+        #expect(Set(store.conversations[0].members.compactMap(\.userID)) == [userID(1), userID(2)])
+    }
+
+    @Test("A stale partial roster refreshes the members it shares, except one who joined after it")
+    func stalePartialRosterRefreshesSharedMembers() {
+        var store = ConversationStore()
+        store.setGroupFeed([group(1, members: [member(1, name: "Old"), member(2), member(3)], memberCount: 3, version: 4)])
+        let rejoined = ConversationMember(userID: userID(2), displayName: "Rejoined", version: 6)
+        store.applyRosterUpdates([
+            left(userID(2), memberCount: 2, version: 5),
+            joined(rejoined, memberCount: 3, version: 6),
+        ], in: conversationID(1))
+
+        store.apply(.metadataRefresh(group(1, members: [member(1, name: "New"), member(2, name: "Before")], memberCount: 3, version: 4)))
+
+        let names = store.conversations[0].members.map(\.displayName)
+        #expect(Set(names) == ["New", "Rejoined", "member-3"])
+        #expect(names.count == 3)
+    }
+
+    @Test("A stale feed doesn't put the viewer back on a roster they left")
+    func staleFeedKeepsViewerOut() {
+        var store = ConversationStore(selfUserID: userID(1))
+        let joinedGroup = group(1, members: [member(1), member(2)], memberCount: 2, version: 4)
+        store.setGroupFeed([joinedGroup])
+        let mark = store.groupFeedMark
+        store.applyRosterUpdates([left(userID(1), memberCount: 1, version: 5)], in: conversationID(1))
+        store.setMembership(false, in: conversationID(1))
+
+        store.setGroupFeed([joinedGroup], requestedAt: mark)
+
+        #expect(store.joinedGroups.isEmpty)
+        #expect(store.conversations[0].members.map(\.userID) == [userID(2)])
+        #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 1, version: 5))
+    }
+
+    @Test("A join response older than the held roster still adds the viewer, and nobody else")
+    func staleJoinResponseAddsViewer() {
+        var store = ConversationStore(selfUserID: userID(1))
+        store.setFeed([group(1, members: [member(2)], memberCount: 1, version: 4)])
+        // The change after the viewer's join (v5) lands ahead of the join's own response.
+        store.applyRosterUpdates([
+            DecodedRosterUpdate(rosterSummary: ConversationRosterSummary(memberCount: 3, version: 6), change: .membershipChanged)
+        ], in: conversationID(1))
+
+        store.setMembership(true, in: conversationID(1))
+        store.apply(.metadataRefresh(group(1, members: [member(1), member(3)], memberCount: 2, version: 5)))
+
+        #expect(Set(store.conversations[0].members.compactMap(\.userID)) == [userID(1), userID(2)])
+        #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 3, version: 6))
+    }
+
+    @Test("A stale feed still advances the viewer's READ pointer")
+    func staleFeedAdvancesSelfReadPointer() {
+        var store = ConversationStore(selfUserID: userID(1))
+        let viewer = { (value: UInt64) in
+            ConversationMember(userID: self.userID(1), displayName: "me", readPointer: MessageID(value: value))
+        }
+        store.setGroupFeed([group(1, members: [viewer(3), member(2)], memberCount: 2, version: 4)])
+        store.applyRosterUpdates([left(userID(2), memberCount: 1, version: 5)], in: conversationID(1))
+
+        store.apply(.metadataRefresh(group(1, members: [viewer(7), member(2)], memberCount: 2, version: 4)))
+
+        #expect(store.selfReadPointer(for: conversationID(1), selfUserID: userID(1)) == MessageID(value: 7))
+        #expect(store.conversations[0].members.map(\.userID) == [userID(1)])
+    }
 }

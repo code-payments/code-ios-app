@@ -801,7 +801,13 @@ public struct ConversationStore: Sendable {
         var conversation = keepingViewerState(keepingPinSummary(keepingCoverPicture(keepingNewerActivity(keepingSelfReadPointer(seated(conversation))))))
         if let index = position(of: conversation.id) {
             if conversation.type == .group {
-                conversation.members = mergedMembers(conversation.members, over: conversations[index].members)
+                let held = conversations[index]
+                if conversation.rosterSummary.version < held.rosterSummary.version {
+                    conversation.members = heldMembers(of: held, refreshedBy: conversation)
+                    conversation.rosterSummary = held.rosterSummary
+                } else {
+                    conversation.members = mergedMembers(conversation.members, over: held.members)
+                }
             }
             conversations[index] = conversation
         } else {
@@ -825,6 +831,26 @@ public struct ConversationStore: Sendable {
             return !incomingIDs.contains(userID)
         }
         return incoming + retained
+    }
+
+    /// The members of a `held` group when `stale`, a server copy with an older roster version, lands
+    /// over it. A roster update applied while the copy was in flight is newer than its member list, so
+    /// a member only the copy lists may have left since and is not added. A member on both takes the
+    /// copy's record, unless they joined after it was made.
+    ///
+    /// The viewer follows ``isMember(of:)`` instead: their own join response can be older than the
+    /// held roster, and their entry carries the READ pointer.
+    private func heldMembers(of held: Conversation, refreshedBy stale: Conversation) -> [ConversationMember] {
+        let copies = Dictionary(stale.members.compactMap { member in member.userID.map { ($0, member) } }, uniquingKeysWith: { first, _ in first })
+        var members = held.members.map { member in
+            guard let userID = member.userID, let copy = copies[userID] else { return member }
+            return userID == selfUserID || member.version <= stale.rosterSummary.version ? copy : member
+        }
+        if let selfUserID, let viewer = copies[selfUserID], isMember(of: held),
+           !members.contains(where: { $0.userID == selfUserID }) {
+            members.append(viewer)
+        }
+        return members
     }
 
     /// `conversation` with a feed preview the row can actually draw: the newest message that still
