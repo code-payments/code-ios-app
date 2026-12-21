@@ -561,6 +561,36 @@ struct ConversationRosterTests {
         #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 3, version: 6))
     }
 
+    @Test("A partial group feed older than the held roster still adds the viewer it marks joined")
+    func stalePartialFeedAddsViewer() {
+        var store = ConversationStore(selfUserID: userID(1))
+        store.apply(.metadataRefresh(group(1, members: [member(2)], memberCount: 3, version: 6)))
+        let viewer = ConversationMember(userID: userID(1), displayName: "me", readPointer: MessageID(value: 7))
+
+        store.mergeGroupFeed([group(1, members: [viewer, member(3)], memberCount: 2, version: 5)])
+
+        #expect(store.joinedGroups == [conversationID(1)])
+        #expect(Set(store.conversations[0].members.compactMap(\.userID)) == [userID(1), userID(2)])
+        #expect(store.selfReadPointer(for: conversationID(1), selfUserID: userID(1)) == MessageID(value: 7))
+        #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 3, version: 6))
+    }
+
+    @Test("A partial group feed requested before the viewer left doesn't put them back")
+    func stalePartialFeedKeepsViewerOut() {
+        var store = ConversationStore(selfUserID: userID(1))
+        let joinedGroup = group(1, members: [member(1), member(2)], memberCount: 2, version: 4)
+        store.setGroupFeed([joinedGroup])
+        let mark = store.groupFeedMark
+        store.applyRosterUpdates([left(userID(1), memberCount: 1, version: 5)], in: conversationID(1))
+        store.setMembership(false, in: conversationID(1))
+
+        store.mergeGroupFeed([joinedGroup], requestedAt: mark)
+
+        #expect(store.joinedGroups.isEmpty)
+        #expect(store.conversations[0].members.map(\.userID) == [userID(2)])
+        #expect(store.conversations[0].rosterSummary == ConversationRosterSummary(memberCount: 1, version: 5))
+    }
+
     @Test("A stale feed still advances the viewer's READ pointer")
     func staleFeedAdvancesSelfReadPointer() {
         var store = ConversationStore(selfUserID: userID(1))

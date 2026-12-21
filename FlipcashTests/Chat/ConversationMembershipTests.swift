@@ -342,11 +342,14 @@ struct ConversationMembershipTests {
         mock.groupFeed = [group(1, lastActivity: 100, version: 1)]
         let controller = makeController(mock, selfUserID: me, database: database)
         try await controller.join(conversationID: .test(1))
+        // A later activity than the joined copy's, so the feed can be told from the cache.
+        mock.groupFeed = [group(1, lastActivity: 200, version: 1)]
         controller.start()
         try await waitUntil { mock.streamOpened }
         // start()'s feed load still lists the group. A leave applied before that load is marked as
-        // requested would read as older than the feed, which would join the group again.
-        try await waitUntil { controller.hasResolvedFeed && !controller.isLoadingFeed }
+        // requested would read as older than the feed, which would join the group again. The cached
+        // chat sets `hasResolvedFeed` before the load begins, so wait for what only the feed carries.
+        try await waitUntil { controller.conversation(withID: .test(1))?.lastActivity == Date(timeIntervalSince1970: 200) }
 
         mock.emit(.rosterChanged(conversationID: .test(1), updates: [
             DecodedRosterUpdate(
@@ -368,11 +371,14 @@ struct ConversationMembershipTests {
         mock.groupFeed = [group(1, lastActivity: 100, version: 1)]
         let controller = makeController(mock, selfUserID: me, database: database)
         try await controller.join(conversationID: .test(1))
+        // A later activity than the joined copy's, so the feed can be told from the cache.
+        mock.groupFeed = [group(1, lastActivity: 200, version: 1)]
         controller.start()
         try await waitUntil { mock.streamOpened }
         // start()'s feed load carries the roster at version 1. Emitted before it lands, the update would
-        // race it, and this test is about membership rather than which of the two wins.
-        try await waitUntil { controller.hasResolvedFeed && !controller.isLoadingFeed }
+        // race it, and this test is about membership rather than which of the two wins. The cached chat
+        // sets `hasResolvedFeed` before the load begins, so wait for what only the feed carries.
+        try await waitUntil { controller.conversation(withID: .test(1))?.lastActivity == Date(timeIntervalSince1970: 200) }
 
         mock.emit(.rosterChanged(conversationID: .test(1), updates: [
             DecodedRosterUpdate(

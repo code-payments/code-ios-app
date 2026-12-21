@@ -146,10 +146,11 @@ public struct ConversationStore: Sendable {
         let mark = mark ?? membershipGeneration
         let leftSince = Set(membershipChangedAt.filter { $0.value > mark }.keys).subtracting(joinedGroupIDs)
         for group in groups where group.type == .group {
-            upsert(group)
+            // Before the upsert, which keeps the viewer from an older roster only when they are a member.
             if !leftSince.contains(group.id) {
                 joinedGroupIDs.insert(group.id)
             }
+            upsert(group)
         }
     }
 
