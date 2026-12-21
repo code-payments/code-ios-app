@@ -41,6 +41,15 @@ nonisolated struct TrayMorphEndpoint: Equatable, Sendable {
     var glyphs: [TrayMorphGlyph]
     /// The point size the glyphs render at, after any shrink to fit.
     var pointSize: CGFloat
+    /// False once the text wraps (large Dynamic Type, a long amount): the flier draws one line,
+    /// so a wrapped end doesn't morph.
+    var isOneLine = true
+
+    /// Whether a measured frame holds one line of text at `naturalHeight` a line, with room for
+    /// layout rounding but not for a second line.
+    static func holdsOneLine(measuredHeight: CGFloat, naturalHeight: CGFloat) -> Bool {
+        naturalHeight <= 0 || measuredHeight <= naturalHeight * 1.5
+    }
 
     /// The point size an end renders at: `nominal`, unless the measured line is shorter than a
     /// full line, which means the text was shrunk to fit and renders that much smaller.
@@ -57,7 +66,8 @@ nonisolated struct TrayMorphEndpoint: Equatable, Sendable {
 /// What the flier draws between the entry and the headline: one string covering both ends,
 /// cut into runs that fade between each end's opacity, sized and placed between the two
 /// measured frames. `nil` when the two strings differ beyond one extending the other (a
-/// currency placed after the number, say), so unrelated text never morphs.
+/// currency placed after the number, say), so unrelated text never morphs, and when either end
+/// wraps onto a second line.
 nonisolated struct TrayTextMorphPlan: Equatable, Sendable {
 
     /// A stretch of the string whose glyphs share an opacity at each end.
@@ -72,7 +82,7 @@ nonisolated struct TrayTextMorphPlan: Equatable, Sendable {
     /// The flier's state at one position between the ends.
     struct Layout: Equatable, Sendable {
         var pointSize: CGFloat
-        var leadingX: CGFloat
+        var leftX: CGFloat
         var centerY: CGFloat
         var opacities: [Double]
     }
@@ -84,7 +94,7 @@ nonisolated struct TrayTextMorphPlan: Equatable, Sendable {
     init?(entry: TrayMorphEndpoint, headline: TrayMorphEndpoint) {
         let from = entry.glyphs.map(\.character)
         let to = headline.glyphs.map(\.character)
-        guard !from.isEmpty, !to.isEmpty else { return nil }
+        guard !from.isEmpty, !to.isEmpty, entry.isOneLine, headline.isOneLine else { return nil }
         let shared = min(from.count, to.count)
         guard Array(from.prefix(shared)) == Array(to.prefix(shared)) else { return nil }
 
@@ -104,9 +114,9 @@ nonisolated struct TrayTextMorphPlan: Equatable, Sendable {
         self.headline = headline
     }
 
-    /// The flier at `position`, 0 at the entry and 1 at the headline. Glyphs only one end draws
-    /// stay hidden while the flier is far from that end's size, so the large amount never
-    /// carries the headline's extra text (or the reverse).
+    /// The flier at `position`, 0 at the entry and 1 at the headline, its left edge between the
+    /// ends' left edges. Glyphs only one end draws stay hidden while the flier is far from that
+    /// end's size, so the large amount never carries the headline's extra text (or the reverse).
     func layout(at position: Double) -> Layout {
         let t = min(max(position, 0), 1)
         func lerp(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
@@ -120,7 +130,7 @@ nonisolated struct TrayTextMorphPlan: Equatable, Sendable {
         }
         return Layout(
             pointSize: lerp(entry.pointSize, headline.pointSize),
-            leadingX: lerp(entry.frame.minX, headline.frame.minX),
+            leftX: lerp(entry.frame.minX, headline.frame.minX),
             centerY: lerp(entry.frame.midY, headline.frame.midY),
             opacities: opacities
         )
@@ -204,6 +214,12 @@ final class TrayTextMorphModel {
             if let plan = makePlan() {
                 flight.plan = plan
                 self.flight = flight
+            } else {
+                // It no longer matches the other end (a digit typed during the flight back):
+                // drop the flier and show the end as it is now.
+                self.flight = nil
+                settled = end
+                position = end.position
             }
             return
         }
@@ -343,27 +359,74 @@ private struct TrayTextMorphTag: ViewModifier {
     @Environment(\.trayTextMorphHidden) private var hidden
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var instance = UUID()
+    @State private var lastReport = TrayTextMorphLastReport()
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        // Untagged text (every ticket in a chat transcript) and text outside a tray measure nothing.
+        if let end, let model {
+            let isHidden = hidden.contains(end)
+            content
+                .opacity(isHidden ? 0 : 1)
+                .animation(nil, value: isHidden)
+                .onGeometryChange(for: TrayMorphEndpoint.self) { proxy in
+                    let frame = proxy.frame(in: .named(TrayTextMorph.space))
+                    let natural = font.lineHeight(at: dynamicTypeSize)
+                    return TrayMorphEndpoint(
+                        frame: frame,
+                        glyphs: glyphs,
+                        pointSize: TrayMorphEndpoint.fittedPointSize(
+                            nominal: font.pointSize(at: dynamicTypeSize),
+                            measuredHeight: frame.height,
+                            naturalHeight: natural
+                        ),
+                        isOneLine: TrayMorphEndpoint.holdsOneLine(measuredHeight: frame.height, naturalHeight: natural)
+                    )
+                } action: { endpoint in
+                    lastReport.endpoint = endpoint
+                    model.report(end, endpoint, from: instance)
+                }
+                .onChange(of: isHidden) { _, isHidden in
+                    // Hidden while the model waits for this end's measurement. A view that comes
+                    // back unmoved (its page reversed partway through fading out) reports no new
+                    // geometry, so it repeats its last one rather than staying hidden.
+                    guard isHidden, let endpoint = lastReport.endpoint else { return }
+                    model.report(end, endpoint, from: instance)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// A tag's latest measurement, kept outside view state so recording it doesn't redraw the tag.
+private final class TrayTextMorphLastReport {
+    var endpoint: TrayMorphEndpoint?
+}
+
+extension View {
+
+    /// Places this text with its left edge at `leftX` and its vertical centre at `centerY` of the
+    /// morph's space. The ends measure their frames left to right whatever the layout direction,
+    /// so the placement is pinned left to right too; the text inside keeps the tray's direction.
+    func trayTextMorphPlaced(leftX: CGFloat, centerY: CGFloat) -> some View {
+        modifier(TrayTextMorphPlacement(leftX: leftX, centerY: centerY))
+    }
+}
+
+private struct TrayTextMorphPlacement: ViewModifier {
+    let leftX: CGFloat
+    let centerY: CGFloat
+
+    @Environment(\.layoutDirection) private var layoutDirection
 
     func body(content: Content) -> some View {
-        let isHidden = end.map { hidden.contains($0) } ?? false
         content
-            .opacity(isHidden ? 0 : 1)
-            .animation(nil, value: isHidden)
-            .onGeometryChange(for: TrayMorphEndpoint.self) { proxy in
-                let frame = proxy.frame(in: .named(TrayTextMorph.space))
-                return TrayMorphEndpoint(
-                    frame: frame,
-                    glyphs: glyphs,
-                    pointSize: TrayMorphEndpoint.fittedPointSize(
-                        nominal: font.pointSize(at: dynamicTypeSize),
-                        measuredHeight: frame.height,
-                        naturalHeight: font.lineHeight(at: dynamicTypeSize)
-                    )
-                )
-            } action: { endpoint in
-                guard let end, let model else { return }
-                model.report(end, endpoint, from: instance)
-            }
+            .environment(\.layoutDirection, layoutDirection)
+            .fixedSize()
+            .frame(width: 0, height: 0, alignment: .leading)
+            .position(x: leftX, y: centerY)
+            .environment(\.layoutDirection, .leftToRight)
     }
 }
 
@@ -384,9 +447,7 @@ private struct TrayTextMorphFlier: View, Animatable {
             Text(attributed(plan: plan, layout: layout))
                 .font(.system(size: layout.pointSize, weight: .semibold))
                 .lineLimit(1)
-                .fixedSize()
-                .frame(width: 0, height: 0, alignment: .leading)
-                .position(x: layout.leadingX, y: layout.centerY)
+                .trayTextMorphPlaced(leftX: layout.leftX, centerY: layout.centerY)
         }
     }
 

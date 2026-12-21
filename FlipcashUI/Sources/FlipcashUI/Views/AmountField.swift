@@ -55,6 +55,7 @@ public struct AmountField: View {
     }
     
     public var body: some View {
+        let drawn = chars(content: content)
         HStack(spacing: prefix.spacing) {
             HStack(spacing: 5) {
                 Group {
@@ -82,14 +83,14 @@ public struct AmountField: View {
                 let rising = hasValue
                 let offset = insertionOffset
                 let fade = Animation.easeOutFastest
-                ForEach(chars(content: content), id: \.id) { @Sendable char in
+                ForEach(drawn, id: \.id) { @Sendable char in
                     Text(char.value)
                         .opacity(char.isGhost ? 0.2 : 1.0)
                         .transition(Self.transition(for: char, rising: rising, offset: offset, fade: fade))
                 }
             }
             .animation(.springFastestDamped, value: content)
-            .trayTextMorphEnd(morphEnd, glyphs: morphEnd == nil ? [] : morphGlyphs, font: font)
+            .trayTextMorphEnd(morphEnd, glyphs: morphEnd == nil ? [] : Self.morphGlyphs(drawn), font: font)
             .minimumScaleFactor(0.1)
             .scaledToFit()
             .font(font)
@@ -98,8 +99,9 @@ public struct AmountField: View {
     }
     
     /// Marks the digits as `end` of a tray's amount morph, so they fly to the matching text on
-    /// the next page; see ``View/trayTextMorph(active:isEnabled:)``.
-    public func morphs(as end: TrayTextMorphEnd) -> AmountField {
+    /// the next page; see ``View/trayTextMorph(active:isEnabled:)``. Only the digits are measured,
+    /// so a field with a separate `prefix` never matches a headline that includes it, and doesn't morph.
+    func morphs(as end: TrayTextMorphEnd) -> AmountField {
         var field = self
         field.morphEnd = end
         return field
@@ -107,7 +109,11 @@ public struct AmountField: View {
 
     /// The digits as drawn, ghost decimals at their 0.2 opacity.
     var morphGlyphs: [TrayMorphGlyph] {
-        chars(content: content).flatMap { char in
+        Self.morphGlyphs(chars(content: content))
+    }
+
+    private static func morphGlyphs(_ chars: [Char]) -> [TrayMorphGlyph] {
+        chars.flatMap { char in
             char.value.map { TrayMorphGlyph(character: $0, opacity: char.isGhost ? 0.2 : 1) }
         }
     }
