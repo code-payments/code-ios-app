@@ -139,7 +139,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                 )
             }
 
-            TrayFittingPage { pageRegion }
+            TrayFittingPage(hasKeyboardSteps: self.expectsKeyboard != nil) { pageRegion }
             .padding(.top, showsHeader ? TrayMetrics.iconToTitle : 0)
             // VoiceOver reads the title first, then the actions, then the X.
             .accessibilitySortPriority(3)

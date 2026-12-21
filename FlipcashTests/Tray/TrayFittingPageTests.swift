@@ -28,6 +28,32 @@ struct TrayFittingPageTests {
         #expect(branch == .whole)
     }
 
+    @Test("The amount page at AX5 scrolls to its last row in a short tray")
+    func amountPageScrolls() async throws {
+        let root = TrayFittingPage(hasKeyboardSteps: false) {
+            TrayPage {
+                TrayAmountEntry(amount: .constant(""), currency: .usd, caption: "$1,250.00 available")
+            }
+        }
+        .frame(width: 340, height: 300)
+        .dynamicTypeSize(.accessibility5)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: root)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await waitUntil(timeout: .seconds(5)) {
+            window.layoutIfNeeded()
+            guard let page = TrayFittingPageHost.scrollView(in: window) else { return false }
+            return page.bounds.height > 0 && page.contentSize.height > page.bounds.height
+        }
+        let page = try #require(TrayFittingPageHost.scrollView(in: window))
+        let end = page.contentSize.height - page.bounds.height
+        page.setContentOffset(CGPoint(x: 0, y: end), animated: false)
+        window.layoutIfNeeded()
+        #expect(abs(page.contentOffset.y - end) < 0.5)
+    }
+
     @Test("A page a point taller than the room scrolls")
     func overflowScrolls() async throws {
         let branch = try await TrayFittingPageHost.branch(page: Self.titlePage, room: Self.titlePage - 1)
@@ -43,7 +69,7 @@ private enum TrayFittingPageHost {
     /// Whether a page `page` points tall draws whole or in a scroll view in `room` points, read
     /// from the live window's views.
     static func branch(page: CGFloat, room: CGFloat) async throws -> TrayFittingPageBranch {
-        let root = TrayFittingPage { Color.red.frame(width: 100, height: page) }
+        let root = TrayFittingPage(hasKeyboardSteps: true) { Color.red.frame(width: 100, height: page) }
             .frame(width: 100, height: room)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         let window: UIWindow
@@ -59,10 +85,15 @@ private enum TrayFittingPageHost {
         window.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
         window.layoutIfNeeded()
-        return containsScrollView(window) ? .scrolls : .whole
+        return scrollView(in: window) == nil ? .whole : .scrolls
     }
 
-    private static func containsScrollView(_ view: UIView) -> Bool {
-        view is UIScrollView || view.subviews.contains(where: containsScrollView)
+    /// The live scroll view hosting the page when it exceeds its room.
+    static func scrollView(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView { return scroll }
+        for child in view.subviews {
+            if let found = scrollView(in: child) { return found }
+        }
+        return nil
     }
 }

@@ -9,15 +9,24 @@ import SwiftUI
 /// is taller than the screen allows, as at accessibility sizes.
 struct TrayFittingPage<Content: View>: View {
 
+    let hasKeyboardSteps: Bool
     @ViewBuilder let content: Content
 
     var body: some View {
-        TrayPageRoom {
-            ViewThatFits(in: .vertical) {
-                content
-                ScrollView { content }
-                    .scrollBounceBehavior(.basedOnSize)
-            }
+        // Keep the same layout across a keyboard tray's steps. Even one extra ULP on an
+        // ordinary amount tray hides its keypad from the Dynamic Type audit.
+        if hasKeyboardSteps {
+            TrayPageRoom { page }
+        } else {
+            page
+        }
+    }
+
+    private var page: some View {
+        ViewThatFits(in: .vertical) {
+            content
+            ScrollView { content }
+                .scrollBounceBehavior(.basedOnSize)
         }
     }
 }
