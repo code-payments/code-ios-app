@@ -669,7 +669,12 @@ final class ConversationController {
     /// the backfill so it doesn't re-fetch what the open chat is already loading; `loadMessages`
     /// itself never short-circuits, because the opening screen awaits the fresh page it returns.
     @ObservationIgnored private var messageLoadsInFlight: Set<ConversationID> = []
-    @ObservationIgnored private let receiptSettle = ReceiptSettleGate()
+    @ObservationIgnored private let receiptSettle: ReceiptSettleGate
+    /// Holds the one-time notification ask after a request sent from the creation tray, until its
+    /// ticket lands in the chat. Built on first use, since it calls back into the controller.
+    @ObservationIgnored private lazy var promptHold = PaymentRequestPromptHold(receiptSettle: receiptSettle) { [weak self] in
+        self?.notifyMessageAccepted()
+    }
     @ObservationIgnored private let watermarkStamps = ReadWatermarkStamps()
     @ObservationIgnored private let unreadReads = UnreadReadMemo()
 
@@ -767,8 +772,10 @@ final class ConversationController {
         archiveFollowAckTimeout: Duration = .seconds(5),
         reconcileTiming: FeedReconcileTiming = .launch,
         receipts: ConversationReceiptReporter? = nil,
+        receiptSettleDelay: Duration = ReceiptSettleGate.defaultDelay,
         backgroundTasks: any BackgroundTaskAsserting = UIApplicationBackgroundTasks(name: "chat.photo.send")
     ) {
+        self.receiptSettle = ReceiptSettleGate(delay: receiptSettleDelay)
         self.reconcileTiming = reconcileTiming
         self.backgroundTasks = backgroundTasks
         self.fetching = fetching
@@ -1518,6 +1525,7 @@ final class ConversationController {
         }
         typing.stop()
         receiptSettle.cancel()
+        promptHold.cancelAll()
         streaming.closeConversationStream()
     }
 
@@ -3687,8 +3695,13 @@ final class ConversationController {
     /// Sends the widget for the payment request `id` into `conversationID` as a pending row, retrying a
     /// failed send with the same request; returns whether it was delivered. A final failure leaves the
     /// row failed in the transcript, where a tap retries it like any message.
+    ///
+    /// - Parameter awaitsLanding: the sender's ticket will fly to the new row (see ``TicketFlight``).
+    ///   The one-time notification ask then waits for ``paymentRequestTicketDidLand(_:)`` as well as
+    ///   for the server's acceptance, so the system prompt does not cover the landing. A send that
+    ///   fails never asks.
     @discardableResult
-    func sendPaymentRequest(_ id: PaymentRequestID, in conversationID: ConversationID, attempts: Int = 3) async -> Bool {
+    func sendPaymentRequest(_ id: PaymentRequestID, in conversationID: ConversationID, attempts: Int = 3, awaitsLanding: Bool = false) async -> Bool {
         let clientMessageID = UUID()
         let pending = ConversationMessage(
             id: .unassigned,
@@ -3702,7 +3715,16 @@ final class ConversationController {
         let anchor = (try? database.newestMessageID(conversationID: conversationID)).flatMap { $0 }?.value ?? 0
         store.insertPending(pending, anchoredTo: anchor, into: conversationID)
         receiptSettle.hold(clientMessageID.uuidString)
+        if awaitsLanding {
+            promptHold.begin(id, receiptID: clientMessageID.uuidString)
+        }
         return await deliverPaymentRequest(id, clientMessageID: clientMessageID, to: conversationID, attempts: attempts)
+    }
+
+    /// The ticket of request `id`, sent with `awaitsLanding`, finished landing in the chat (or had no
+    /// row to land on); see ``PaymentRequestPromptHold``.
+    func paymentRequestTicketDidLand(_ id: PaymentRequestID) {
+        promptHold.landed(id)
     }
 
     private func deliverPaymentRequest(_ id: PaymentRequestID, clientMessageID: UUID, to conversationID: ConversationID, attempts: Int) async -> Bool {
@@ -3732,7 +3754,8 @@ final class ConversationController {
                 refreshFeedPreview(for: conversationID)
                 persistConversation(conversationID)
                 Analytics.sentMessage(chatType: chatType)
-                notifyMessageAccepted()
+                // Released at once for a send with no landing to wait for (a manual retry).
+                promptHold.accepted(id)
                 return true
             } catch {
                 lastError = error
@@ -3743,6 +3766,7 @@ final class ConversationController {
                 ])
             }
         }
+        promptHold.abandon(id)
         store.markPending(clientMessageID: clientMessageID, status: .failed, refused: lastError as? ErrorSendMessage == .denied, in: conversationID)
         ErrorReporting.captureError(lastError, reason: "Failed to send payment request message")
         Analytics.sentMessage(chatType: chatType, error: lastError)

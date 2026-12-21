@@ -51,6 +51,10 @@ final class PaymentRequestCreateViewModel {
     @ObservationIgnored private var sealedTitle: (key: Data, text: GroupPaymentRequest.Text)?
     /// The request a confirm created, kept so a retry only resends the message.
     @ObservationIgnored private var created: GroupPaymentRequest?
+    /// The request the last send posted, so a landing reported afterwards finds its notification hold.
+    @ObservationIgnored private var sentRequestID: PaymentRequestID?
+    /// Whether the ticket's landing already ended (or was abandoned) for the send under way.
+    @ObservationIgnored private var landingSettled = false
 
     @ObservationIgnored private let ratesController: RatesController
     @ObservationIgnored private let conversationController: ConversationController
@@ -126,12 +130,17 @@ final class PaymentRequestCreateViewModel {
     /// Creates a collection of ``amount`` from each member who pays (in a DM, the other member), with
     /// no deadline, and posts it to the chat. A group's carries ``title`` sealed with the chat key; a
     /// DM's has no text. A retry after a failed post reuses the created request.
-    func sendCollection() async -> Outcome {
+    ///
+    /// - Parameter awaitsLanding: the sender's ticket will fly to the posted row, and report
+    ///   ``landingDidSettle()`` when it is done; the chat's one-time notification ask waits for that.
+    func sendCollection(awaitsLanding: Bool = false) async -> Outcome {
         guard let amount else { return .failed(Self.genericError) }
         prepareConfirm()
         guard let idempotencyKey else { return .failed(Self.genericError) }
         isSending = true
         defer { isSending = false }
+        landingSettled = false
+        sentRequestID = nil
 
         let analyticsAmount: FiatAmount? = switch audience {
         case .group:       nil
@@ -182,9 +191,19 @@ final class PaymentRequestCreateViewModel {
             }
         }
 
-        await conversationController.sendPaymentRequest(request.id, in: conversationID)
+        sentRequestID = request.id
+        // A landing that ended before the post began (the tray closed first) has nothing left to wait for.
+        await conversationController.sendPaymentRequest(request.id, in: conversationID, awaitsLanding: awaitsLanding && !landingSettled)
         finish()
         return .sent
+    }
+
+    /// The ticket's landing is over: the row is fully shown, or there was nothing to land on.
+    func landingDidSettle() {
+        landingSettled = true
+        if let sentRequestID {
+            conversationController.paymentRequestTicketDidLand(sentRequestID)
+        }
     }
 
     /// What sealing a create's title came to: the text to send (nil for a DM), or why it can't be sent.

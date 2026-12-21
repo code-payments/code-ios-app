@@ -2329,14 +2329,19 @@ extension ChatViewController: TicketFlightSlot {
         return cell.liftPreviewView
     }
 
-    func finishLanding(fade: TimeInterval, receiptFade: TimeInterval) {
-        guard let id = landingRowID else { return }
+    func finishLanding(fade: TimeInterval, receiptFade: TimeInterval, completion: (@MainActor @Sendable () -> Void)? = nil) {
+        guard let id = landingRowID else {
+            completion?()
+            return
+        }
         landingRowID = nil
         landingSpring = nil
         isHoldingForLanding = false
         if let row = items.firstIndex(where: { $0.id == id }),
            let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatColumnCell {
-            cell.revealLanding(fade: fade, receiptFade: receiptFade)
+            cell.revealLanding(fade: fade, receiptFade: receiptFade, completion: completion)
+        } else {
+            completion?()
         }
         guard let held = landingHeld else { return }
         landingHeld = nil

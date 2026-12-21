@@ -23,8 +23,9 @@ protocol TicketFlightSlot: AnyObject {
     /// pushes wait for ``finishLanding(fade:receiptFade:)``.
     func releaseLanding(on spring: ChatSpring) -> UIView?
     /// Shows the landed row: fading it in over `fade` (Reduce Motion), then its receipt over
-    /// `receiptFade`. Applies the pushes held since the release.
-    func finishLanding(fade: TimeInterval, receiptFade: TimeInterval)
+    /// `receiptFade`. Applies the pushes held since the release. `completion` runs once the row and
+    /// its receipt are fully shown, on every path (at once when there is nothing to animate).
+    func finishLanding(fade: TimeInterval, receiptFade: TimeInterval, completion: (@MainActor @Sendable () -> Void)?)
     /// Stops holding pushes and applies the held ones. A landing row already opened stays hidden,
     /// and later pushes ride its spring, until ``finishLanding(fade:receiptFade:)``.
     func cancelLandingHold()
@@ -48,12 +49,24 @@ public final class TicketFlight {
     weak var slot: (any TicketFlightSlot)?
     private var safety: Task<Void, Never>?
     private var flight: Task<Void, Never>?
+    /// Runs once when the episode `arm` began is over: the ticket has landed and settled, or there
+    /// was nothing to land. Nil outside an episode.
+    private var settled: (@MainActor () -> Void)?
+    /// True from the moment the landed row starts to fade in until the fade ends.
+    private var isRevealing = false
 
     public init() {}
 
     /// Holds the chat's pushes, so the row a send is about to insert waits for its ticket.
-    public func arm() {
+    ///
+    /// - Parameter settled: runs once, when this arming ends: the landed row and its receipt are fully
+    ///   shown (in normal motion and under Reduce Motion), or the landing was abandoned (``disarm()``,
+    ///   the safety limit, no row or window to land on). It never runs while a landing is under way.
+    public func arm(settled: @escaping @MainActor () -> Void = {}) {
         guard flight == nil else { return }
+        // An earlier arming nobody resolved ends here, so its owner is not left waiting.
+        endEpisode()
+        self.settled = settled
         slot?.holdForLanding()
         safety?.cancel()
         safety = Task { [weak self] in
@@ -70,6 +83,24 @@ public final class TicketFlight {
         safety?.cancel()
         safety = nil
         slot?.cancelLandingHold()
+        // A landed row still fading in ends its own arming when the fade does.
+        if !isRevealing { endEpisode() }
+    }
+
+    /// Ends the current arming, once.
+    private func endEpisode() {
+        guard let settled else { return }
+        self.settled = nil
+        settled()
+    }
+
+    /// Shows the landed row, and ends the arming when it is fully shown.
+    private func reveal(on slot: any TicketFlightSlot, fade: TimeInterval, receiptFade: TimeInterval) {
+        isRevealing = true
+        slot.finishLanding(fade: fade, receiptFade: receiptFade) { [weak self] in
+            self?.isRevealing = false
+            self?.endEpisode()
+        }
     }
 
     /// Lands `ticket`, drawn at `frame` (window coordinates) on `fill`, on its row, which draws it
@@ -99,6 +130,9 @@ public final class TicketFlight {
         flight = task
         await task.value
         flight = nil
+        // A landing that never reached the row (no slot, no window, no card) has nothing left to
+        // show; one that is revealing ends its arming when the reveal does.
+        if !isRevealing { endEpisode() }
     }
 
     private func fly(
@@ -158,7 +192,7 @@ public final class TicketFlight {
         guard let landing else {
             await exited
             dismiss()
-            slot.finishLanding(fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
+            reveal(on: slot, fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
             return
         }
         let timeline = TicketFlightTimeline(
@@ -176,7 +210,11 @@ public final class TicketFlight {
         dismiss()
 
         try? await Task.sleep(until: settleEnd)
-        Self.swap(overlay, to: slot)
+        isRevealing = true
+        Self.swap(overlay, to: slot) { [weak self] in
+            self?.isRevealing = false
+            self?.endEpisode()
+        }
     }
 
     /// Reduce Motion's landing: the normal one without the flier. The tray fades out while the
@@ -201,15 +239,15 @@ public final class TicketFlight {
         dismiss()
         guard opened else { return }
         try? await Task.sleep(until: roomMade)
-        slot.finishLanding(fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
+        reveal(on: slot, fade: TicketFlightTimeline.reducedFade, receiptFade: TicketFlightTimeline.receiptFade)
     }
 
     /// Hands a landed ticket over from the flier to its row in one frame, then fades the row's
     /// receipt in and applies the pushes held through the flight.
-    static func swap(_ overlay: UIView, to slot: any TicketFlightSlot) {
+    static func swap(_ overlay: UIView, to slot: any TicketFlightSlot, completion: (@MainActor @Sendable () -> Void)? = nil) {
         // Both changes commit together in this turn; a disabled-actions transaction would snap the held reflow into place.
         overlay.removeFromSuperview()
-        slot.finishLanding(fade: 0, receiptFade: TicketFlightTimeline.receiptFade)
+        slot.finishLanding(fade: 0, receiptFade: TicketFlightTimeline.receiptFade, completion: completion)
     }
 
     // MARK: - Fill -

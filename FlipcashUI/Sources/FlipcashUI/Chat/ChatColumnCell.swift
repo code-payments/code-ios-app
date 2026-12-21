@@ -329,16 +329,29 @@ public class ChatColumnCell: UICollectionViewCell {
     }
 
     /// Shows a landed row: fading it in over `fade`, or at once when it is 0, then its receipt over
-    /// `receiptFade`.
-    func revealLanding(fade: TimeInterval, receiptFade: TimeInterval) {
+    /// `receiptFade`. `completion` runs when the last of those fades ends (at once when none runs),
+    /// including when an animation is cut short.
+    final func revealLanding(fade: TimeInterval, receiptFade: TimeInterval, completion: (@MainActor @Sendable () -> Void)? = nil) {
         receipt.alpha = receiptFade > 0 ? 0 : 1
+        let fadesReceipt = receiptFade > 0
         if fade > 0 {
-            UIView.animate(withDuration: fade) { self.contentView.alpha = 1 }
+            UIView.animate(withDuration: fade) {
+                self.contentView.alpha = 1
+            } completion: { _ in
+                if !fadesReceipt { completion?() }
+            }
         } else {
             contentView.alpha = 1
         }
-        guard receiptFade > 0 else { return }
-        UIView.animate(withDuration: receiptFade, delay: fade) { self.receipt.alpha = 1 }
+        guard fadesReceipt else {
+            if fade <= 0 { completion?() }
+            return
+        }
+        UIView.animate(withDuration: receiptFade, delay: fade) {
+            self.receipt.alpha = 1
+        } completion: { _ in
+            completion?()
+        }
     }
 
     /// Sets the status line and hugs the column to the sender's edge. Call from `configure`. The line

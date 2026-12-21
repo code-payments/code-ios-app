@@ -187,6 +187,8 @@ private struct PaymentRequestCreateTrayContent: View {
     /// sheet's stock slide doesn't play over a tray that has already left.
     private func finish() async {
         guard flow.upcoming.isEmpty else {
+            // No ticket flies here, so the chat's hold ends now rather than at its safety limit.
+            ticketFlight?.disarm()
             flow.finish { dismiss() }
             return
         }
@@ -196,6 +198,7 @@ private struct PaymentRequestCreateTrayContent: View {
             withTransaction(transaction) { dismiss() }
         }
         guard let ticketFlight, let ticket, let sentTicket else {
+            self.ticketFlight?.disarm()
             await trayExit(reduceMotion: reduceMotion)
             dismissQuietly()
             return
@@ -225,8 +228,10 @@ private struct PaymentRequestCreateTrayContent: View {
     private func send() async throws {
         error = nil
         // The row this send inserts waits for the ticket to fly to it.
-        ticketFlight?.arm()
-        let outcome = await viewModel.sendCollection()
+        // Its settling is also when the one-time notification ask may appear: after the ticket has
+        // landed, not over its flight.
+        ticketFlight?.arm(settled: { [viewModel] in viewModel.landingDidSettle() })
+        let outcome = await viewModel.sendCollection(awaitsLanding: ticketFlight != nil)
         if let copy = PaymentRequestCreateSwipe.errorCopy(for: outcome) {
             ticketFlight?.disarm()
             error = copy

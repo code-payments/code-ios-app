@@ -21,7 +21,8 @@ struct ConversationControllerTests {
         typingHeartbeatInterval: Duration = .seconds(3),
         incomingTypingExpiry: Duration = .seconds(10),
         typingStoppedLinger: Duration = .zero,
-        typingExpiryClock: TypingExpiryClock = .continuous
+        typingExpiryClock: TypingExpiryClock = .continuous,
+        receiptSettleDelay: Duration = ReceiptSettleGate.defaultDelay
     ) -> ConversationController {
         ConversationController(
             fetching: mock, membership: mock, viewerSettings: mock, messaging: mock, streaming: mock,
@@ -31,7 +32,8 @@ struct ConversationControllerTests {
             typingHeartbeatInterval: typingHeartbeatInterval,
             incomingTypingExpiry: incomingTypingExpiry,
             typingStoppedLinger: typingStoppedLinger,
-            typingExpiryClock: typingExpiryClock
+            typingExpiryClock: typingExpiryClock,
+            receiptSettleDelay: receiptSettleDelay
         )
     }
 
@@ -981,6 +983,152 @@ struct ConversationControllerTests {
         let messages = controller.messages(for: ConversationID.test(1))
         #expect(messages.count == 2)
         #expect(messages.contains { $0.stableID == clientID.uuidString && $0.status == .failed })
+    }
+
+    // MARK: Notification ask after a payment request
+
+    /// Lets the controller's unstructured `messageAccepted` task run, so a "not fired yet" assertion
+    /// cannot pass only because the task has not been scheduled.
+    private func drain() async {
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    @Test("a request sent for landing does not make the notification ask eligible until its ticket lands")
+    func requestAskWaitsForLanding() async {
+        let mock = MockConversations()
+        let controller = makeController(mock, selfUserID: UUID(), receiptSettleDelay: .zero)
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+
+        let ok = await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1, awaitsLanding: true)
+        await drain()
+        #expect(ok)
+        #expect(accepted == 0)
+
+        controller.paymentRequestTicketDidLand(id)
+        await drain()
+        #expect(accepted == 1)
+    }
+
+    @Test("a repeated landing report asks once")
+    func requestAskNotDuplicated() async {
+        let mock = MockConversations()
+        let controller = makeController(mock, selfUserID: UUID(), receiptSettleDelay: .zero)
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+
+        await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1, awaitsLanding: true)
+        controller.paymentRequestTicketDidLand(id)
+        controller.paymentRequestTicketDidLand(id)
+        await drain()
+
+        #expect(accepted == 1)
+    }
+
+    @Test("a failed request send never makes the ask eligible, even if a ticket lands on its failed row")
+    func requestAskFailureNeverAsks() async {
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: UUID(), receiptSettleDelay: .zero)
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+
+        let ok = await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1, awaitsLanding: true)
+        controller.paymentRequestTicketDidLand(id)
+        await drain()
+
+        #expect(!ok)
+        #expect(accepted == 0)
+    }
+
+    @Test("a manual retry of a failed request asks on acceptance: no ticket flies for it")
+    func requestAskManualRetryAsksImmediately() async throws {
+        let me = UUID()
+        let mock = MockConversations()
+        mock.sendError = ErrorSendMessage.transportFailure
+        let controller = makeController(mock, selfUserID: me, receiptSettleDelay: .zero)
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+        await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1, awaitsLanding: true)
+        let clientID = try #require(controller.messages(for: ConversationID.test(1)).first?.clientMessageID)
+        await drain()
+        #expect(accepted == 0)
+
+        mock.sendError = nil
+        await controller.retry(clientMessageID: clientID, in: ConversationID.test(1))
+        await drain()
+
+        #expect(accepted == 1)
+    }
+
+    @Test("a request sent without a landing asks on acceptance")
+    func requestAskWithoutLandingAsksImmediately() async {
+        let mock = MockConversations()
+        let controller = makeController(mock, selfUserID: UUID(), receiptSettleDelay: .zero)
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+
+        await controller.sendPaymentRequest(PaymentRequestID(data: Data([1, 2, 3])), in: ConversationID.test(1), attempts: 1)
+        await drain()
+
+        #expect(accepted == 1)
+    }
+
+    @Test("a normal text message asks on acceptance, unaffected by request holds")
+    func textAskUnaffected() async {
+        let mock = MockConversations()
+        let controller = makeController(mock, selfUserID: UUID(), receiptSettleDelay: .zero)
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+        await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1, awaitsLanding: true)
+        await drain()
+        #expect(accepted == 0)
+
+        await controller.send("hi", to: ConversationID.test(1))
+        await drain()
+
+        #expect(accepted == 1)
+    }
+
+    @Test("a request whose receipt is still held waits for the receipt to settle")
+    func requestAskWaitsForReceiptSettle() async {
+        let mock = MockConversations()
+        // Long enough that only the second send's replacement of the gate's held id can release it.
+        let controller = makeController(mock, selfUserID: UUID(), receiptSettleDelay: .seconds(60))
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+        await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1, awaitsLanding: true)
+        controller.paymentRequestTicketDidLand(id)
+        await drain()
+        #expect(accepted == 0)
+
+        await controller.send("next", to: ConversationID.test(1))
+        await drain()
+
+        // The text send asked for itself; the request's own ask is released too once its receipt frees.
+        #expect(accepted == 2)
+    }
+
+    @Test("tearing the controller down drops a held ask without prompting")
+    func requestAskDroppedOnStop() async {
+        let mock = MockConversations()
+        let controller = makeController(mock, selfUserID: UUID(), receiptSettleDelay: .zero)
+        var accepted = 0
+        controller.messageAccepted = { accepted += 1 }
+        let id = PaymentRequestID(data: Data([1, 2, 3]))
+        await controller.sendPaymentRequest(id, in: ConversationID.test(1), attempts: 1, awaitsLanding: true)
+
+        controller.stop()
+        controller.paymentRequestTicketDidLand(id)
+        await drain()
+
+        #expect(accepted == 0)
     }
 
     private struct ReadPointerRejected: Error {}
