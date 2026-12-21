@@ -124,7 +124,8 @@ enum ScriptedMode {
     ///
     /// A scripted launch first moves the keychain into process memory, so the throwaway account
     /// it signs in with is never written to the device keychain or synced, and is gone when the
-    /// process exits. It then starts the server and waits until it listens, so
+    /// process exits. It shows balances in USD for the process without touching the device's
+    /// stored currency choice. It then starts the server and waits until it listens, so
     /// ``Container/network`` can read its port. A normal launch changes nothing.
     static func prepareLaunch(arguments: [String] = CommandLine.arguments, bundle: Bundle = .main) {
         let launch: ScriptedLaunch
@@ -140,6 +141,7 @@ enum ScriptedMode {
 
         case .scenario(let id, let recording):
             Keychain.useProcessMemory()
+            Defaults<CurrencyCode>.shadowForProcess(.balanceCurrency, with: .usd)
             let scenario: ScriptedScenario
             let allowlist: ScriptedAllowlist
             do {

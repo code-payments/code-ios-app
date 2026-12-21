@@ -503,6 +503,147 @@ struct ScriptedScenarioTests {
             #expect(controller.handle(open: ScriptedMode.loginTriggerURL) == nil)
         }
     }
+
+    /// A scripted run shares the install's UserDefaults with plain launches. A `wasLoggedIn` it
+    /// left behind would make the next plain launch sign in to whichever real account the device
+    /// keychain holds, and its test reset removed the device's currency choices.
+    @MainActor
+    @Suite("Scripted launch leaves the device's defaults")
+    struct ScriptedDefaultsIsolationTests {
+
+        private static let wasLoggedInKey = DefaultsKey.wasLoggedIn.rawValue
+        private static let currencyKeys: [DefaultsKey] = [.balanceCurrency, .recentCurrencies, .localCurrencyAdded]
+
+        /// Sets the stored values of `keys`, runs `body`, then puts back what was there before.
+        private func withStored(_ values: [String: Data?], _ body: () throws -> Void) rethrows {
+            let defaults = UserDefaults.standard
+            let prior = values.keys.map { ($0, defaults.object(forKey: $0)) }
+            defer {
+                for (key, value) in prior {
+                    defaults.set(value, forKey: key)
+                }
+            }
+            for (key, value) in values {
+                defaults.set(value, forKey: key)
+            }
+            try body()
+        }
+
+        private func encoded<T: Encodable>(_ value: T) -> Data {
+            try! JSONEncoder().encode(value)
+        }
+
+        private func makeAuthenticator(recordsLoginState: Bool) -> SessionAuthenticator {
+            let authenticator = SessionAuthenticator(container: .mock)
+            authenticator.systemTraces = SystemTraces(removeDeliveredNotifications: {}, deleteDonatedInteractions: {})
+            authenticator.recordsLoginState = recordsLoginState
+            return authenticator
+        }
+
+        @Test("Outside scripted mode, login and logout still record the signed-in state")
+        func unitTestHost_recordsLoginState() {
+            #expect(SessionAuthenticator(container: .mock).recordsLoginState)
+        }
+
+        @Test("A scripted login leaves the stored wasLoggedIn as it was, with no logout after it")
+        func scriptedLogin_leavesWasLoggedIn() {
+            withStored([Self.wasLoggedInKey: nil]) {
+                let authenticator = makeAuthenticator(recordsLoginState: false)
+                let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+                defer {
+                    authenticator.logout()
+                    CoinbaseOrderEmail.unverifiedEmail = priorEmail
+                }
+
+                authenticator.completeLogin(with: InitializedAccount(keyAccount: .mock, userID: UUID()))
+
+                #expect(authenticator.isLoggedIn)
+                #expect(UserDefaults.standard.object(forKey: Self.wasLoggedInKey) == nil)
+            }
+        }
+
+        @Test("A scripted logout leaves the stored wasLoggedIn as it was")
+        func scriptedLogout_leavesWasLoggedIn() {
+            let stored = encoded(true)
+            withStored([Self.wasLoggedInKey: stored]) {
+                let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+                defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
+
+                makeAuthenticator(recordsLoginState: false).logout()
+
+                #expect(UserDefaults.standard.data(forKey: Self.wasLoggedInKey) == stored)
+            }
+        }
+
+        @Test("A plain logout still records that no one is signed in")
+        func plainLogout_recordsWasLoggedInFalse() {
+            withStored([Self.wasLoggedInKey: encoded(true)]) {
+                let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+                defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
+
+                makeAuthenticator(recordsLoginState: true).logout()
+
+                #expect(UserDefaults.standard.data(forKey: Self.wasLoggedInKey) == encoded(false))
+            }
+        }
+
+        @Test("The scripted test reset keeps the stored currency choices")
+        func scriptedReset_keepsCurrencyDefaults() {
+            let seeded = Dictionary(uniqueKeysWithValues: Self.currencyKeys.map { ($0.rawValue, Optional(encoded("seed-\($0.rawValue)"))) })
+            withStored(seeded) {
+                AccountManager().nukeForUITesting(clearsCurrencyDefaults: false)
+
+                for key in Self.currencyKeys {
+                    #expect(UserDefaults.standard.data(forKey: key.rawValue) == seeded[key.rawValue]!)
+                }
+            }
+        }
+
+        @Test("The plain test reset still removes the stored currency choices")
+        func plainReset_removesCurrencyDefaults() {
+            let seeded = Dictionary(uniqueKeysWithValues: Self.currencyKeys.map { ($0.rawValue, Optional(encoded("seed-\($0.rawValue)"))) })
+            withStored(seeded) {
+                AccountManager().nukeForUITesting()
+
+                for key in Self.currencyKeys {
+                    #expect(UserDefaults.standard.object(forKey: key.rawValue) == nil)
+                }
+            }
+        }
+
+        /// `RatesController` stores every currency it is given, the one it reads at launch included,
+        /// so a shadow that only covered reads was written back to the device on the first launch.
+        @Test("The USD shadow wins every read, keeps writes in the process, and leaves the stored currency and launch arguments in place")
+        func shadow_readsUSD_keepsStoredValue() throws {
+            let defaults = UserDefaults.standard
+            let priorArguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+            defer {
+                Defaults<CurrencyCode>.endProcessShadow(.balanceCurrency)
+                defaults.setVolatileDomain(priorArguments, forName: UserDefaults.argumentDomain)
+            }
+
+            let key = DefaultsKey.balanceCurrency.rawValue
+            let stored = encoded(CurrencyCode.cad)
+            let bundleID = try #require(Bundle.main.bundleIdentifier)
+            try withStored([key: stored]) {
+                var arguments = priorArguments
+                arguments["com.flipcash.test.launchArgument"] = "kept"
+                defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+
+                Defaults<CurrencyCode>.shadowForProcess(.balanceCurrency, with: .usd)
+                var currency = Defaults<CurrencyCode>(.balanceCurrency)
+
+                #expect(currency.wrappedValue == .usd)
+                currency.wrappedValue = currency.wrappedValue
+                #expect(defaults.persistentDomain(forName: bundleID)?[key] as? Data == stored)
+
+                currency.wrappedValue = .eur
+                #expect(currency.wrappedValue == .eur)
+                #expect(defaults.persistentDomain(forName: bundleID)?[key] as? Data == stored)
+                #expect(defaults.volatileDomain(forName: UserDefaults.argumentDomain)["com.flipcash.test.launchArgument"] as? String == "kept")
+            }
+        }
+    }
 }
 
 enum ScriptedFixtures {
