@@ -43,7 +43,7 @@ struct PaymentRequestDetailsContent: Hashable {
     let payableShare: GroupPaymentRequest.Share?
     /// "Pay $20" for ``payableShare``.
     let payTitle: String?
-    /// Whether the "•••" menu with Close Request shows.
+    /// Whether the "•••" button that opens the Close Request confirmation shows.
     let canClose: Bool
     let isEnded: Bool
 
