@@ -46,6 +46,17 @@ struct TicketSnapshotTests {
         try #require(TicketSnapshot(ticket: ticket, width: width, traits: traits, scale: 3))
     }
 
+    @Test("At the largest size Request and the amount each get a full line")
+    func stackedAmount() throws {
+        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+        let snapshot = try #require(TicketSnapshot(ticket: Self.sent, width: ChatStyle.ticketWidth, traits: traits, scale: 3))
+        let label = try #require(snapshot.parts[.label]).frame
+        let headline = try #require(snapshot.parts[.headline]).frame
+        #expect(label.maxY <= headline.minY)
+        #expect(headline.height <= AppFont.default(size: 17, weight: .semibold).lineHeight(at: .accessibility5).rounded(.up) + 1)
+        #expect(headline.maxX <= ChatStyle.ticketWidth - 15)
+    }
+
     @Test("The draft at the tray's width has every part but the From line, inset 16 from each edge")
     func draftParts() throws {
         let draft = try snapshot(Self.draft, width: 338)

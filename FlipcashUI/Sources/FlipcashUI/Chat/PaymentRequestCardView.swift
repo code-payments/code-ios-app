@@ -341,23 +341,40 @@ public struct PaymentRequestTicketTopRow: View {
     }
 
     public var body: some View {
-        HStack(spacing: 8) {
-            Text(PaymentRequestTicket.label)
-                .font(AppFont.default(size: 13, weight: .semibold))
-                .foregroundStyle(Color.textSecondary)
-                .ticketElement(.label)
-            Spacer(minLength: 0)
-            Text(headline.text)
-                .font(headlineFont)
-                .foregroundStyle(headline == .closed ? Color.success : Color.textMain)
-                .contentTransition(.numericText())
-                .trayTextMorphEnd(
-                    morph,
-                    glyphs: morph == nil ? [] : headline.text.map { TrayMorphGlyph(character: $0, opacity: 1) },
-                    font: headlineFont
-                )
-                .ticketElement(.headline)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                label
+                Spacer(minLength: 0)
+                amount
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                label
+                amount
+                    .minimumScaleFactor(0.5)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .lineLimit(1)
+    }
+
+    private var label: some View {
+        Text(PaymentRequestTicket.label)
+            .font(AppFont.default(size: 13, weight: .semibold))
+            .foregroundStyle(Color.textSecondary)
+            .ticketElement(.label)
+    }
+
+    private var amount: some View {
+        Text(headline.text)
+            .font(headlineFont)
+            .foregroundStyle(headline == .closed ? Color.success : Color.textMain)
+            .contentTransition(.numericText())
+            .trayTextMorphEnd(
+                morph,
+                glyphs: morph == nil ? [] : headline.text.map { TrayMorphGlyph(character: $0, opacity: 1) },
+                font: headlineFont
+            )
+            .ticketElement(.headline)
     }
 }
 
