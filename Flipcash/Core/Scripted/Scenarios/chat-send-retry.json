@@ -1,0 +1,46 @@
+{
+  "schema": 2,
+  "id": "chat-send-retry",
+  "base": "scripted-base",
+  "seeds": {
+    "default": {
+      "id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+      "title": "Scripted Group",
+      "isPrivate": false,
+      "rules": [],
+      "createdAt": "2026-12-20T12:00:00Z",
+      "members": [
+        {
+          "userId": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+          "displayName": "Scripted User"
+        },
+        {
+          "userId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+          "displayName": "Scripted Peer"
+        }
+      ],
+      "messages": [
+        {
+          "id": 1,
+          "senderId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+          "text": "Welcome",
+          "sentAt": "2026-12-20T12:00:00Z"
+        }
+      ]
+    }
+  },
+  "rpc": {
+    "flipcash.chat.v1.Chat/GetGroupChatFeed": {},
+    "flipcash.chat.v1.Chat/GetChat": {},
+    "flipcash.messaging.v1.Messaging/GetMessages": {},
+    "flipcash.messaging.v1.Messaging/GetDelta": {
+      "optional": true
+    },
+    "flipcash.messaging.v1.Messaging/SendMessage": {
+      "script": [
+        "unavailable",
+        "ok"
+      ]
+    }
+  }
+}

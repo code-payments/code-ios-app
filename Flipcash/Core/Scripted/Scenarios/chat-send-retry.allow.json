@@ -1,0 +1,10 @@
+{
+  "scenario": "chat-send-retry",
+  "unimplemented": [
+    "flipcash.chat.v1.Chat/GetPinnedMessages",
+    "flipcash.messaging.v1.Messaging/AdvancePointer",
+    "flipcash.messaging.v1.Messaging/GetReactionSummaries",
+    "flipcash.messaging.v1.Messaging/NotifyIsTyping",
+    "flipcash.paymentrequest.v1.PaymentRequest/GetChatPaymentRequests"
+  ]
+}

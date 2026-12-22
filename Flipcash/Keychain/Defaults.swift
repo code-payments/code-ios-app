@@ -64,6 +64,12 @@ struct Defaults<T>: Sendable where T: Codable & Sendable {
             decode(UserDefaults.standard.data(forKey: key.rawValue))
         }
         set {
+            #if DEBUG
+            if processShadowedKeys.contains(key.rawValue) {
+                Self.setShadow(encode(newValue), for: key)
+                return
+            }
+            #endif
             if let newValue = encode(newValue) {
                 UserDefaults.standard.setValue(newValue, forKey: key.rawValue)
             } else {
@@ -98,3 +104,29 @@ struct Defaults<T>: Sendable where T: Codable & Sendable {
         return try? defaultsDecoder.decode(T.self, from: data)
     }
 }
+
+#if DEBUG
+private var processShadowedKeys: Set<String> = []
+
+extension Defaults {
+    /// Makes `key` read `value` until the process exits, and keeps every later write of `key` in
+    /// this process, so the stored defaults keep what they held.
+    static func shadowForProcess(_ key: DefaultsKey, with value: T) {
+        processShadowedKeys.insert(key.rawValue)
+        setShadow(try? defaultsEncoder.encode(value), for: key)
+    }
+
+    /// Ends ``shadowForProcess(_:with:)`` for `key`: reads and writes reach the stored defaults again.
+    static func endProcessShadow(_ key: DefaultsKey) {
+        processShadowedKeys.remove(key.rawValue)
+        setShadow(nil, for: key)
+    }
+
+    private static func setShadow(_ data: Data?, for key: DefaultsKey) {
+        // The argument domain also holds the launch's `-key value` pairs, so merge rather than replace.
+        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments[key.rawValue] = data
+        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+    }
+}
+#endif
