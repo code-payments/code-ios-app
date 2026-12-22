@@ -122,6 +122,12 @@ public final class ScriptedResponder: @unchecked Sendable {
         try lock.withLock { try body(state) }
     }
 
+    /// Builds the initial message for a held stream, if the feature provides one.
+    func firstMessage(for method: String) throws -> [UInt8]? {
+        guard case .hold(let first) = handlers[method] else { return nil }
+        return try first?(self)
+    }
+
     /// Checks the request even when the script will fail or refuse this call.
     public func respond(method: String, request: [UInt8]) -> ScriptedReply {
         guard let handler = handlers[method] else {

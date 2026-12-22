@@ -15,7 +15,11 @@ if [[ ! $scenario =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
 fi
 
 app=com.flipcash.app.ios
-loupe launch "$target" "$app" -with none -args --ui-testing -args --e2e-scenario -args "$scenario:record"
+if [[ $scenario == request-pay ]]; then
+    loupe launch "$target" "$app" -with none -args --ui-testing -args --e2e-scenario -args "$scenario" -args --manual-payment-dwell
+else
+    loupe launch "$target" "$app" -with none -args --ui-testing -args --e2e-scenario -args "$scenario:record"
+fi
 
 # Wait for the launched process to accept the link before sending it.
 wait_for_text() {

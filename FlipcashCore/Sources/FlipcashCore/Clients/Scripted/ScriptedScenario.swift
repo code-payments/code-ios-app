@@ -224,7 +224,8 @@ public struct ScriptedAllowlist: Sendable {
                   let names = object.values["unimplemented"] as? [String],
                   names.allSatisfy({ name in
                       name.wholeMatch(of: /[A-Za-z0-9_.]+\/[A-Za-z0-9_]+/) != nil &&
-                          (scenario.rpc[name] == nil || (id == ScriptedScenario.baseID && scenario.featureMethods.contains(name)))
+                          (scenario.rpc[name] == nil || (id == ScriptedScenario.baseID && scenario.id == "request-pay"
+                              && name == "ocp.transaction.v1.Transaction/GetLimits" && scenario.featureMethods.contains(name)))
                   }) else {
                 throw ScriptedScenarioError.invalid("invalid or overlapping allowlist for \(id)")
             }

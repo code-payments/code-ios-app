@@ -1,9 +1,10 @@
 #if DEBUG
 import Foundation
+import notify
 import FlipcashAPI
 import SwiftProtobuf
 
-/// Serves one open group collection through the Pay tray, before the swipe.
+/// Serves a group collection and one payment from the scripted wallet.
 struct RequestPayFeature: ScriptedFeature {
     let id = "request-pay"
 
@@ -114,33 +115,56 @@ struct RequestPayFeature: ScriptedFeature {
             }.serializedBytes()
         }
 
+        func currentRequest(_ state: ScriptedState) -> Flipcash_Paymentrequest_V1_PaymentRequestMetadata {
+            guard state.payment.paid != nil else { return request }
+            var paid = request
+            paid.version += 1
+            paid.payerSummary.payerCount = 1
+            paid.payerSummary.paidCount = 1
+            paid.payerSummary.nativeAmountPaid = amount
+            return paid
+        }
+        func payer(_ state: ScriptedState) -> Flipcash_Paymentrequest_V1_Payer {
+            .with {
+                $0.userID.value = state.account.userId.data
+                if let intent = state.payment.paid {
+                    $0.paid.intent.value = intent
+                    $0.nativeAmountPaid = amount
+                } else {
+                    $0.unpaid = .init()
+                }
+            }
+        }
+
         let service = "flipcash.paymentrequest.v1.PaymentRequest/"
         calls.reply(service + "GetChatPaymentRequests") { call in
             let query = try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest(serializedBytes: call.request)
             return try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsResponse.with {
                 $0.result = .ok
-                if query.section == .open { $0.paymentRequests = [request] }
+                if query.section == .open { $0.paymentRequests = [currentRequest(call.state)] }
             }.serializedBytes()
         }
         calls.reply(service + "GetPaymentRequest") { call in
             try Flipcash_Paymentrequest_V1_GetPaymentRequestResponse.with {
                 $0.result = .ok
-                $0.paymentRequest = request
-                $0.callerPayer.userID.value = call.state.account.userId.data
-                $0.callerPayer.unpaid = .init()
+                $0.paymentRequest = currentRequest(call.state)
+                $0.callerPayer = payer(call.state)
             }.serializedBytes()
         }
-        calls.reply(service + "GetPayers") { _ in
-            try Flipcash_Paymentrequest_V1_GetPayersResponse.with {
+        calls.reply(service + "GetPayers") { call in
+            let query = try Flipcash_Paymentrequest_V1_GetPayersRequest(serializedBytes: call.request)
+            return try Flipcash_Paymentrequest_V1_GetPayersResponse.with {
                 $0.result = .ok
-                $0.version = request.version
+                $0.version = currentRequest(call.state).version
+                if query.section == .paid, call.state.payment.paid != nil {
+                    $0.payers = [payer(call.state)]
+                }
             }.serializedBytes()
         }
         calls.reply(service + "GetPaymentIntentId") { call in
             let query = try Flipcash_Paymentrequest_V1_GetPaymentIntentIdRequest(serializedBytes: call.request)
-            // One id per payer, so a retry of the payment reuses it.
             guard query.paymentRequestID.value == seed.request.id.data,
-                  let id = call.state.payment.issued.first ?? Data.randomSeed(count: 32) else {
+                  let id = Data.randomSeed(count: 32) else {
                 throw ScriptedViolation(reason: "unknown payment request or missing intent id")
             }
             call.state.payment.issued.insert(id)
@@ -181,12 +205,29 @@ struct RequestPayFeature: ScriptedFeature {
                 }]
             }.serializedBytes()
         }
-        // Integration: a `.hold` handler gets no call or state, so whatever writes the first
-        // live-data message must also run `responder.withState { try $0.payment.recordServed(rate) }`
-        // with the same rate, or rule 8 refuses every payment.
-        calls.hold("ocp.currency.v1.Currency/StreamLiveMintData")
-        // Integration: set `calls.state.payment.release` to the Paying hold (Darwin release or
-        // `payingDwellMs`). Until then the conversation answers an error, never success.
+        calls.hold("ocp.currency.v1.Currency/StreamLiveMintData") { responder in
+            let rate = Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate.with {
+                $0.exchangeRate.currencyCode = "usd"
+                $0.exchangeRate.exchangeRate = 1.0
+                $0.exchangeRate.timestamp = .init(date: .now)
+                $0.signature.value = Data(repeating: 0, count: 64)
+            }
+            try responder.withState { try $0.payment.recordServed(rate) }
+            return try Ocp_Currency_V1_StreamLiveMintDataResponse.with {
+                $0.data.coreMintFiatExchangeRates.exchangeRates = [rate]
+            }.serializedBytes()
+        }
+        if CommandLine.arguments.contains("--manual-payment-dwell") {
+            calls.state.payment.release = {
+                do {
+                    try await Task.sleep(for: .milliseconds(seed.payingDwellMs))
+                    return !Task.isCancelled
+                } catch { return false }
+            }
+        } else {
+            let hold = try ScriptedPayingHold()
+            calls.state.payment.release = { await hold.wait() }
+        }
         calls.reply(ScriptedPaymentConversation.method) { _ in
             throw ScriptedViolation(reason: "payments are served by the SubmitIntent conversation")
         }
@@ -215,5 +256,44 @@ private struct Seed: Decodable {
     let creatorOwner: HexBytes
     let vmAuthority: HexBytes
     let sendLimitUsd: Float
+    let payingDwellMs: Int
+}
+
+/// Buffers the test's signal if the tray appears before the signatures arrive.
+final class ScriptedPayingHold: Sendable {
+    private let signals: AsyncStream<Void>
+    private let token: Int32
+
+    /// Starts listening for one test's release signal.
+    init(name: String = "com.flipcash.scripted.release") throws {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        var token: Int32 = 0
+        let status = notify_register_dispatch(name, &token, .global()) { _ in
+            continuation.yield(())
+            continuation.finish()
+        }
+        guard status == NOTIFY_STATUS_OK else { throw ScriptedScenarioError.invalid("cannot arm Paying hold") }
+        self.token = token
+        signals = stream
+    }
+
+    deinit { notify_cancel(token) }
+
+    /// Returns true only for a release received before cancellation or timeout.
+    func wait(timeout: Duration = .seconds(30)) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { [signals] in
+                for await _ in signals { return true }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            defer { group.cancelAll() }
+            let released = await group.next()
+            return released == true && !Task.isCancelled
+        }
+    }
 }
 #endif

@@ -176,6 +176,27 @@ struct ScriptedScenarioTests {
             }
         }
 
+        @Test("Only request-pay takes GetLimits out of the base allowlist")
+        func paymentLimits() throws {
+            let method = "ocp.transaction.v1.Transaction/GetLimits"
+            let (payment, allowed) = try ScriptedMode.load(id: "request-pay", from: .main)
+            #expect(payment.rpc.keys.contains(method))
+            #expect(!allowed.unimplemented.contains(method))
+            for id in ["scripted-base", "chat-send-retry"] {
+                let (scenario, list) = try ScriptedMode.load(id: id, from: .main)
+                #expect(!scenario.rpc.keys.contains(method))
+                #expect(list.unimplemented.contains(method))
+            }
+            let overlap = #"{"scenario":"request-pay","unimplemented":["ocp.transaction.v1.Transaction/GetLimits"]}"#
+            #expect(throws: ScriptedScenarioError.self) {
+                try ScriptedAllowlist(json: Data(overlap.utf8), scenario: payment)
+            }
+            let wrongMethod = #"{"scenario":"scripted-base","unimplemented":["flipcash.chat.v1.Chat/GetChat"]}"#
+            #expect(throws: ScriptedScenarioError.self) {
+                try ScriptedAllowlist(scenario: payment, files: ["scripted-base": Data(wrongMethod.utf8)])
+            }
+        }
+
         @Test("A base allowlist cannot mask a feature's scripted method")
         func baseOverlap_throws() throws {
             let scenario = try ScriptedFixtures.scenario()

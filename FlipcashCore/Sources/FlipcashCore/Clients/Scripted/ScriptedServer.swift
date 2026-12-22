@@ -106,6 +106,9 @@ public final class ScriptedServer: Sendable {
         case .failure(let code):
             throw RPCError(code: code, message: "scripted failure")
         case .hold:
+            if let bytes = try responder.firstMessage(for: method) {
+                try await writer.write(bytes)
+            }
             // Open until the client cancels: drain what it sends, then wait.
             while try await iterator.next() != nil {}
             while true {
