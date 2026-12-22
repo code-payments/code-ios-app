@@ -1438,6 +1438,7 @@
 				DEVELOPMENT_ASSET_PATHS = "\"Flipcash/Preview Content\"";
 				DEVELOPMENT_TEAM = SC677X4LH6;
 				ENABLE_PREVIEWS = NO;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(SRCROOT)/Flipcash/Core/Scripted/Scenarios/*.json";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Vendor",
@@ -1488,6 +1489,7 @@
 				DEVELOPMENT_ASSET_PATHS = "\"Flipcash/Preview Content\"";
 				DEVELOPMENT_TEAM = SC677X4LH6;
 				ENABLE_PREVIEWS = NO;
+				EXCLUDED_SOURCE_FILE_NAMES = "$(SRCROOT)/Flipcash/Core/Scripted/Scenarios/*.json";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Vendor",

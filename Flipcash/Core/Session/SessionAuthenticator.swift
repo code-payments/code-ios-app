@@ -89,6 +89,19 @@ final class SessionAuthenticator {
     /// What logout clears from the system outside the app's own storage. A seam for tests.
     @ObservationIgnored var systemTraces: SystemTraces = .live
 
+    /// Whether login and logout record that a user is signed in, which the next launch reads to
+    /// sign back in. A seam for tests; false in a scripted launch, whose account lives only in
+    /// process memory.
+    @ObservationIgnored var recordsLoginState: Bool = !SessionAuthenticator.isScriptedLaunch
+
+    private static var isScriptedLaunch: Bool {
+        #if DEBUG
+        ScriptedMode.isArmed
+        #else
+        false
+        #endif
+    }
+
     /// Whether the server-gate poller is running.
     var isPolling: Bool { poller != nil }
     
@@ -120,7 +133,8 @@ final class SessionAuthenticator {
         // leftover state from a previous run can't quietly fire
         // `login + createAccounts` and trip the OCP antispam guard.
         guard !Container.isRunningTests else {
-            accountManager.nukeForUITesting()
+            // A scripted launch's keychain is in process memory, but these defaults are the device's.
+            accountManager.nukeForUITesting(clearsCurrencyDefaults: !Self.isScriptedLaunch)
             state = .loggedOut
             return
         }
@@ -644,7 +658,9 @@ final class SessionAuthenticator {
         pendingOnboarding = nil
         state = .loggedIn(session)
         session.quickActionsController.configure()
-        UserDefaults.wasLoggedIn = true
+        if recordsLoginState {
+            UserDefaults.wasLoggedIn = true
+        }
 
         Analytics.setIdentity(initializedAccount.userID)
 
@@ -739,7 +755,9 @@ final class SessionAuthenticator {
         pendingOnboarding = nil
         state = .loggedOut
         requiresForceLogout = false
-        UserDefaults.wasLoggedIn = false
+        if recordsLoginState {
+            UserDefaults.wasLoggedIn = false
+        }
 
         logger.debug("Logged out")
     }

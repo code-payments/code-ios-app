@@ -34,6 +34,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         ])
         // Started before Container() so the symbol table is built off main before the first rows format amounts.
         Task.detached(priority: .userInitiated) { CurrencyCode.prewarmSymbols() }
+        #if DEBUG
+        // Before Container(), whose clients read the scripted server's port, and before any RPC,
+        // so a normal launch never sends one as an account a scripted run left behind.
+        ScriptedMode.prepareLaunch()
+        #endif
         self.container = Container()
         super.init()
     }

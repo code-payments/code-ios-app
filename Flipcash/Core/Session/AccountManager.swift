@@ -159,9 +159,14 @@ class AccountManager {
     /// - Warning: Only intended for UI testing. This permanently deletes
     /// all local account references — users who haven't backed up their
     /// Access Key will lose access to their funds.
-    func nukeForUITesting() {
+    /// - Parameter clearsCurrencyDefaults: Whether the stored currency choices are removed too.
+    func nukeForUITesting(clearsCurrencyDefaults: Bool = true) {
         resetForLogout()
         Keychain.historicalAccounts = nil
+
+        guard clearsCurrencyDefaults else {
+            return
+        }
 
         let currencyKeys: [DefaultsKey] = [
             .balanceCurrency,
