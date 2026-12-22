@@ -250,6 +250,15 @@ struct PaymentRequestPayTrayTests {
         #expect(!spoken.contains("$"))
     }
 
+    @Test("A newly failed top-up payment holds the ring until failure feedback finishes")
+    func failureHoldsRing() {
+        let page = PaymentRequestPayTrayPage.phase(
+            isPaid: false, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: "$5.00"
+        )
+        #expect(page == .finishing)
+        #expect(page?.holdsTray == true)
+    }
+
     // MARK: - Phase
 
     @Test("Paid wins over running, which wins over a top-up on its way, which wins over a retry")
@@ -258,7 +267,7 @@ struct PaymentRequestPayTrayTests {
         #expect(Page.phase(isPaid: true, isRunning: true, topUpStillOnItsWay: "$5.00", topUpSafe: "$5.00") == .paid)
         #expect(Page.phase(isPaid: false, isRunning: true, topUpStillOnItsWay: "$5.00", topUpSafe: "$5.00") == .finishing)
         #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: "$5.00", topUpSafe: "$5.00") == .topUpPending(topUp: "$5.00"))
-        #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: "$5.00")
+        #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: "$5.00", failureFeedbackComplete: true)
             == .retry(topUp: "$5.00", currencyName: CollectionFundingDisplay.dollarsName))
         #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: nil) == nil)
     }

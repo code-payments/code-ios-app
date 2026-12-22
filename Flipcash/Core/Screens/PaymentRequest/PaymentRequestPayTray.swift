@@ -312,12 +312,16 @@ extension PaymentRequestPayTrayPage {
         isPaid: Bool,
         isRunning: Bool,
         topUpStillOnItsWay: String?,
-        topUpSafe: String?
+        topUpSafe: String?,
+        failureFeedbackComplete: Bool = false
     ) -> PaymentRequestPayTrayPage? {
         if isPaid { return .paid }
         if isRunning { return .finishing }
         if let topUpStillOnItsWay { return .topUpPending(topUp: topUpStillOnItsWay) }
-        if let topUpSafe { return .retry(topUp: topUpSafe, currencyName: CollectionFundingDisplay.dollarsName) }
+        if let topUpSafe {
+            guard failureFeedbackComplete else { return .finishing }
+            return .retry(topUp: topUpSafe, currencyName: CollectionFundingDisplay.dollarsName)
+        }
         return nil
     }
 

@@ -21,6 +21,10 @@ final class PaymentRequestPayTrayModel {
     var paidBySwipe = false
     /// True while the pay button's top-up, or the pickup as the tray opens, is running.
     var isAdding = false
+    /// The failure shake advances once for each credited top-up that did not pay.
+    var shakePhase = 0.0
+    /// The retry page can appear once the shake finishes or Reduce Motion skips it.
+    var failureFeedbackComplete = false
 }
 
 /// The one Pay tray for a group collection (design node 15890:14953, accessibility node
@@ -30,6 +34,7 @@ final class PaymentRequestPayTrayModel {
 struct PaymentRequestPayTrayView: View {
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(Session.self) private var session
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(VerificationCoordinator.self) private var verificationCoordinator
@@ -59,7 +64,8 @@ struct PaymentRequestPayTrayView: View {
             isPaid: isPaid,
             isRunning: payment.isRunning,
             topUpStillOnItsWay: payment.topUpStillOnItsWay,
-            topUpSafe: payment.topUpSafe
+            topUpSafe: payment.topUpSafe,
+            failureFeedbackComplete: model.failureFeedbackComplete
         )
     }
 
@@ -126,7 +132,22 @@ struct PaymentRequestPayTrayView: View {
             AccessibilityNotification.Announcement(announcement).post()
         }
         .sensoryFeedback(.success, trigger: isPaid) { _, paid in paid }
-        .sensoryFeedback(.error, trigger: payment.topUpSafe) { _, safe in safe != nil }
+        .onChange(of: payment.topUpSafe, initial: true) { _, safe in
+            guard safe != nil else {
+                model.failureFeedbackComplete = false
+                return
+            }
+            Haptics.vibrate()
+            if reduceMotion {
+                model.failureFeedbackComplete = true
+            } else {
+                withAnimation(.paymentFailureShake) {
+                    model.shakePhase += 1
+                } completion: {
+                    model.failureFeedbackComplete = true
+                }
+            }
+        }
         // Paid holds for 500 ms, then the tray closes into the ticket.
         .task(id: isPaid) {
             guard isPaid else { return }
@@ -167,6 +188,7 @@ struct PaymentRequestPayTrayView: View {
             ) {
                 PaymentRequestPayRing(userID: payeeID, member: payee, isPaid: isPaid)
             }
+            .paymentFailureShake(phase: model.shakePhase)
         case .topUpPending(let topUp):
             TrayPage(
                 title: String(localized: "Your \(topUp) is still on its way"),
