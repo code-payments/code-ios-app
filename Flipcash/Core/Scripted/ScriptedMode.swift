@@ -5,6 +5,7 @@
 
 #if DEBUG
 import Foundation
+import notify
 import FlipcashCore
 
 private let logger = Logger(label: "flipcash.scripted-mode")
@@ -156,6 +157,14 @@ enum ScriptedMode {
                 fatalError("Scripted launch refused: \(error)")
             }
             server = startServer(responder: responder)
+            if recording && arguments.contains("--probe-payment-notification") {
+                var token: Int32 = 0
+                let status = notify_register_dispatch("com.flipcash.scripted.release", &token, .main) { token in
+                    notify_cancel(token)
+                    notify_post("com.flipcash.scripted.received")
+                }
+                precondition(status == NOTIFY_STATUS_OK)
+            }
             logger.info("Scripted mode on", metadata: [
                 "scenario": "\(id)",
                 "recording": "\(recording)",
