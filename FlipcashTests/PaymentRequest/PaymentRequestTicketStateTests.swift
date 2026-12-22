@@ -7,6 +7,8 @@ import Foundation
 import Testing
 import FlipcashCore
 import FlipcashStore
+import SwiftUI
+@testable import FlipcashUI
 @testable import Flipcash
 
 /// The ticket a payer sees through the store, as the reads that feed it land.
@@ -97,6 +99,29 @@ struct PaymentRequestTicketStateTests {
         await reopened.hydrate(chat)
         #expect(try ticket(reopened) == ticket(first))
         #expect(reopened.payers.hasPaid(requestID, viewer: viewer) == nil)
+    }
+
+    @Test("Failed payer lookup leaves the count and Pay visible")
+    func payerFailure() async throws {
+        let server = Server()
+        server.paidCount = 1
+        let store = PaymentRequests(
+            getChatPage: { _, _, _ in [] },
+            getRequest: { _ in (self.collection(server), nil, nil) },
+            getPaidPayers: { _, _ in throw URLError(.timedOut) }
+        )
+        try await store.refreshDetails(requestID)
+        let card = try ticket(store)
+        #expect(card.status.text == "1 paid")
+        #expect(card.action == .pay(label: "Pay $46.60"))
+        let rendered = try #require(TicketSnapshot(ticket: card, width: ChatStyle.ticketWidth,
+            traits: UITraitCollection(userInterfaceStyle: .light), scale: 1))
+        for element in [TicketElement.status, .action] {
+            let image = try #require(rendered.images[element])
+            let pixels = try #require(image.dataProvider?.data)
+            let bytes = try #require(CFDataGetBytePtr(pixels))
+            #expect((0..<CFDataGetLength(pixels)).contains { bytes[$0] != 0 }, "Missing \(element)")
+        }
     }
 
     @Test("A relaunch draws the complete paid ticket before the next read")

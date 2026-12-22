@@ -236,27 +236,30 @@ struct PaymentRequestTicketFoot: View {
                 if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
                     PaidFaces(faces: PaymentRequestTicketView.faces(of: Array(paidPayers.prefix(PaymentRequestTicketView.maxFaces)), named: paidFaces), avatars: avatars)
                         .ticketElement(.faces)
-                    Spacer(minLength: 0)
                 }
+                if hasPayments { Spacer(minLength: 0) }
                 Text(ticket.status.text)
                     .font(.appTextCaption)
                     .foregroundStyle(Color.textSecondary)
                     .ticketElement(.status)
             }
-            // Replace the faces and count together, including in a reused host with Reduce Motion.
+            // A positive count keeps its trailing position even while the faces are unavailable.
             .id(ticket.status)
             .transition(.identity)
             .transaction { $0.animation = nil }
-            .frame(minHeight: waitingForFaces ? PaidFaces.size : nil)
+            .frame(minHeight: hasPayments ? PaidFaces.size : nil)
             if waitingForFaces, ticket.action == .none {
-                paidLine(amount: ticket.headline.text, paidOn: nil)
+                paidLine(amount: ticket.headline.text, paidOn: nil).hidden()
             } else {
                 action
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(waitingForFaces ? 0 : 1)
-        .allowsHitTesting(!waitingForFaces)
+    }
+
+    private var hasPayments: Bool {
+        guard case .group(let count, _) = ticket.status else { return false }
+        return count > 0
     }
 
     private var waitingForFaces: Bool {

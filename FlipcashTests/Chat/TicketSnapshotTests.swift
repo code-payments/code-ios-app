@@ -57,6 +57,22 @@ struct TicketSnapshotTests {
         #expect(headline.maxX <= ChatStyle.ticketWidth - 15)
     }
 
+    @Test("Waiting for group faces keeps Pay visible at the final position")
+    func waitingPay() throws {
+        let ticket = PaymentRequestTicket(audience: .group, headline: .amount("$10.00 each"),
+            title: nil, from: "From Sam", status: .group(paidCount: 1, paidPayers: []), action: .pay(label: "Pay $10.00"))
+        let loaded = PaymentRequestTicket(audience: .group, headline: ticket.headline,
+            title: nil, from: ticket.from, status: .group(paidCount: 1, paidPayers: [UUID()]), action: ticket.action)
+        let waiting = try snapshot(ticket, width: ChatStyle.ticketWidth)
+        let ready = try snapshot(loaded, width: ChatStyle.ticketWidth)
+        #expect(waiting.parts[.action]?.frame == ready.parts[.action]?.frame)
+        #expect(waiting.parts[.status]?.frame == ready.parts[.status]?.frame)
+        let image = try #require(waiting.images[.action])
+        let data = try #require(image.dataProvider?.data)
+        let bytes = try #require(CFDataGetBytePtr(data))
+        #expect((0..<CFDataGetLength(data)).contains { bytes[$0] != 0 })
+    }
+
     @Test("A paid ticket reserves the same foot before its first payer page arrives")
     func waitingForFaces() throws {
         func draw(_ ids: [UserID], action: PaymentRequestTicket.Action) throws -> TicketSnapshot {
