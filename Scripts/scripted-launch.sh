@@ -15,13 +15,53 @@ if [[ ! $scenario =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
 fi
 
 app=com.flipcash.app.ios
-loupe launch "$target" "$app" -with none -args --ui-testing -args --e2e-scenario -args "$scenario:record"
 
 # Wait for the launched process to accept the link before sending it.
 wait_for_text() {
     loupe sequence "$target" "[{\"action\":\"wait\",\"match\":{\"text\":\"$1\",\"waitMs\":$2}}]" -noScreen >/dev/null
 }
 
+wait_with_prompts() {
+    local screen=$1 deadline=$((SECONDS + 30)) prompt
+    shift
+    until wait_for_text "$screen" 1000 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            echo "Timed out waiting for $screen" >&2
+            return 1
+        fi
+        for prompt in "$@"; do
+            if wait_for_text "$prompt" 250 2>/dev/null; then
+                loupe tap "$target" -text "$prompt"
+                break
+            fi
+        done
+    done
+}
+
+if [[ $scenario == request-pay ]]; then
+    pid=$(loupe launch "$target" "$app" -with none -args --ui-testing -args --e2e-scenario -args "$scenario" -args --manual-payment-dwell | plutil -extract pid raw -)
+    wait_with_prompts "Log In" Allow
+    if [[ $(loupe app-pid "$target" "$app" | plutil -extract pid raw -) != "$pid" ]]; then
+        echo "The scripted Flipcash process exited before login." >&2
+        exit 1
+    fi
+    loupe open "$target" flipcash://e2e-scripted-login
+    wait_with_prompts Money Open OK Allow
+    loupe sequence "$target" - -noScreen <<'STEPS'
+    [
+        {"action":"tap","match":{"text":"Money"}},
+        {"action":"wait","match":{"id":"balance-header","text":"$25.00","waitMs":20000}},
+        {"action":"tap","match":{"text":"Groups"}},
+        {"action":"tap","match":{"id":"chat-row-group","text":"Scripted Group","contains":true,"waitMs":20000}},
+        {"action":"tap","match":{"text":"$10.00 each, From Sam","contains":true,"waitMs":20000}},
+        {"action":"wait","match":{"id":"payment-request-pay-button","text":"Pay $10.00","waitMs":20000}}
+    ]
+STEPS
+    echo "Sam's request is open. Tap Pay \$10.00 and swipe to pay."
+    exit 0
+fi
+
+loupe launch "$target" "$app" -with none -args --ui-testing -args --e2e-scenario -args "$scenario:record"
 if ! wait_for_text "Log In" 3000 2>/dev/null; then
     if wait_for_text Allow 1000 2>/dev/null; then
         echo "Answer the notification alert to continue to Log In."

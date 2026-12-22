@@ -117,6 +117,17 @@ public final class ScriptedResponder: @unchecked Sendable {
         handlers[method] != nil || allowlisted.contains(method)
     }
 
+    /// Runs `body` on the session state under the lock that serializes every handler.
+    func withState<T>(_ body: (ScriptedState) throws -> T) rethrows -> T {
+        try lock.withLock { try body(state) }
+    }
+
+    /// Builds the initial message for a held stream, if the feature provides one.
+    func firstMessage(for method: String) throws -> [UInt8]? {
+        guard case .hold(let first) = handlers[method] else { return nil }
+        return try first?(self)
+    }
+
     /// Checks the request even when the script will fail or refuse this call.
     public func respond(method: String, request: [UInt8]) -> ScriptedReply {
         guard let handler = handlers[method] else {
@@ -144,6 +155,10 @@ public final class ScriptedResponder: @unchecked Sendable {
                     return .refused(refusal.reason)
                 } catch let violation as ScriptedViolation {
                     return .violation(violation.reason)
+                } catch is BinaryDecodingError where method == ScriptedCalls.submitIntent
+                            && handlers[ScriptedPaymentConversation.method] != nil {
+                    // A payment scenario refuses a garbled intent like any other bad payment.
+                    return .refused("SubmitIntent did not decode")
                 } catch {
                     return .violation("\(method) request or response does not decode")
                 }
@@ -168,7 +183,11 @@ private extension ScriptedCalls {
         }
 
         reply("flipcash.account.v1.Account/Login") { call in
-            _ = try Flipcash_Account_V1_LoginRequest(serializedBytes: call.request)
+            let request = try Flipcash_Account_V1_LoginRequest(serializedBytes: call.request)
+            // The first valid login key is the payer; a later login cannot replace or clear it.
+            if call.state.payment.owner == nil {
+                call.state.payment.owner = try? PublicKey(request.auth.keyPair.pubKey.value)
+            }
             return try Flipcash_Account_V1_LoginResponse.with {
                 $0.result = .ok
                 $0.userID = .with { $0.value = call.state.account.userId.data }

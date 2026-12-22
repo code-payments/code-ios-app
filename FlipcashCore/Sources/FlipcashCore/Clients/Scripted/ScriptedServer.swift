@@ -50,13 +50,15 @@ public final class ScriptedServer: Sendable {
                 forMethod: descriptor,
                 deserializer: RawBytesCodec(),
                 serializer: RawBytesCodec()
-            ) { request, _ in
+            ) { request, context in
                 StreamingServerResponse(of: [UInt8].self) { writer in
+                    // The transport reports a client's cancel here and does not cancel this task.
                     try await serve(
                         method: method,
                         requests: request.messages,
                         writer: writer,
-                        responder: responder
+                        responder: responder,
+                        cancellation: context.cancellation
                     )
                     return [:]
                 }
@@ -84,14 +86,20 @@ public final class ScriptedServer: Sendable {
     }
 
     /// Answers one call from the client's first message, whatever the RPC's shape.
-    private static func serve(
+    static func serve(
         method: String,
         requests: RPCAsyncSequence<[UInt8], any Error>,
         writer: RPCWriter<[UInt8]>,
-        responder: ScriptedResponder
+        responder: ScriptedResponder,
+        cancellation: ServerContext.RPCCancellationHandle
     ) async throws {
         var iterator = requests.makeAsyncIterator()
         let first = try await iterator.next() ?? []
+        if ScriptedPaymentConversation.claims(method: method, first: first, responder: responder) {
+            try await ScriptedPaymentConversation.serve(first: first, iterator: &iterator, writer: writer,
+                                                       responder: responder, cancellation: cancellation)
+            return
+        }
 
         let reply = responder.respond(method: method, request: first)
         ScriptedCallLog.append(method: method, outcome: reply.outcome)
@@ -102,6 +110,9 @@ public final class ScriptedServer: Sendable {
         case .failure(let code):
             throw RPCError(code: code, message: "scripted failure")
         case .hold:
+            if let bytes = try responder.firstMessage(for: method) {
+                try await writer.write(bytes)
+            }
             // Open until the client cancels: drain what it sends, then wait.
             while try await iterator.next() != nil {}
             while true {

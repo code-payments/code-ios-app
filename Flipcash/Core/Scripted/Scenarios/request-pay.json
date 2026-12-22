@@ -1,0 +1,71 @@
+{
+  "schema": 2,
+  "id": "request-pay",
+  "base": "scripted-base",
+  "seeds": {
+    "default": {
+      "id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+      "title": "Scripted Group",
+      "isPrivate": false,
+      "rules": [],
+      "createdAt": "2026-12-20T12:00:00Z",
+      "members": [
+        {
+          "userId": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+          "displayName": "Scripted User"
+        },
+        {
+          "userId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+          "displayName": "Sam"
+        }
+      ],
+      "request": {
+        "id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+        "creatorId": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+        "amountUsd": "10.00"
+      },
+      "creatorOwner": "7d3ef3ecba544db38d0e9540bf3b22e1ffe748a63fb0a6f089f5177660a711be",
+      "vmAuthority": "8b75cffc906719921429acf2c310984574c3952207e50da252e16a4e6cf555d8",
+      "sendLimitUsd": 100,
+      "payingDwellMs": 5000
+    }
+  },
+  "rpc": {
+    "flipcash.chat.v1.Chat/GetGroupChatFeed": {},
+    "flipcash.chat.v1.Chat/GetChat": {},
+    "flipcash.chat.v1.Chat/GetRoster": {},
+    "flipcash.chat.v1.Chat/GetPinnedMessages": {},
+    "flipcash.messaging.v1.Messaging/GetMessages": {},
+    "flipcash.messaging.v1.Messaging/GetReactionSummaries": {},
+    "flipcash.messaging.v1.Messaging/AdvancePointer": {},
+    "flipcash.messaging.v1.Messaging/GetDelta": {
+      "optional": true
+    },
+    "flipcash.paymentrequest.v1.PaymentRequest/GetChatPaymentRequests": {},
+    "flipcash.paymentrequest.v1.PaymentRequest/GetPaymentRequest": {},
+    "flipcash.paymentrequest.v1.PaymentRequest/GetPayers": {},
+    "flipcash.paymentrequest.v1.PaymentRequest/GetPaymentIntentId": {},
+    "flipcash.resolver.v1.Resolver/Resolve": {},
+    "ocp.transaction.v1.Transaction/GetLimits": {},
+    "ocp.currency.v1.Currency/GetMints": {},
+    "ocp.currency.v1.Currency/StreamLiveMintData": {},
+    "ocp.transaction.v1.Transaction/SubmitIntentPayment": {
+      "script": [
+        "ok"
+      ]
+    }
+  },
+  "hold": [
+    "ocp.currency.v1.Currency/StreamLiveMintData"
+  ],
+  "platforms": {
+    "android": {
+      "rpc": {
+        "flipcash.chat.v1.Chat/SampleChatters": {}
+      },
+      "optional": [
+        "flipcash.messaging.v1.Messaging/GetReactionSummaries"
+      ]
+    }
+  }
+}

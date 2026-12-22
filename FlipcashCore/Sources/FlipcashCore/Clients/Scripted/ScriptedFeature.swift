@@ -18,6 +18,8 @@ public final class ScriptedState {
     public var profiles: [Data: String]
     /// The user signed in for this run.
     public let account: ScriptedScenario.Account
+    /// The one payment this session may take, and what it has served toward it.
+    public let payment = ScriptedPaymentLedger()
 
     init(scenario: ScriptedScenario) {
         account = scenario.account
@@ -49,7 +51,7 @@ public struct ScriptedCalls {
     public let state: ScriptedState
 
     enum Handler {
-        case hold
+        case hold(first: ((ScriptedResponder) throws -> [UInt8])?)
         case answer(RPCError.Code?, Admission, Builder)
     }
 
@@ -74,7 +76,12 @@ public struct ScriptedCalls {
 
     /// Accepts a stream without sending a response.
     public mutating func hold(_ method: String) {
-        add(method, .hold)
+        add(method, .hold(first: nil))
+    }
+
+    /// Sends one message when the stream opens, then holds it until cancellation.
+    mutating func hold(_ method: String, first: @escaping (ScriptedResponder) throws -> [UInt8]) {
+        add(method, .hold(first: first))
     }
 
     private mutating func add(_ method: String, _ handler: Handler) {

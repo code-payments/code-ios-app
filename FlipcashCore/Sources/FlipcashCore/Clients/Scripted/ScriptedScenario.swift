@@ -222,10 +222,14 @@ public struct ScriptedAllowlist: Sendable {
             try object.check(["scenario", "unimplemented"])
             guard id == scenario.id || id == ScriptedScenario.baseID, object.values["scenario"] as? String == id,
                   let names = object.values["unimplemented"] as? [String],
-                  names.allSatisfy({ $0.wholeMatch(of: /[A-Za-z0-9_.]+\/[A-Za-z0-9_]+/) != nil && scenario.rpc[$0] == nil }) else {
+                  names.allSatisfy({ name in
+                      name.wholeMatch(of: /[A-Za-z0-9_.]+\/[A-Za-z0-9_]+/) != nil &&
+                          (scenario.rpc[name] == nil || (id == ScriptedScenario.baseID && scenario.id == "request-pay"
+                              && name == "ocp.transaction.v1.Transaction/GetLimits" && scenario.featureMethods.contains(name)))
+                  }) else {
                 throw ScriptedScenarioError.invalid("invalid or overlapping allowlist for \(id)")
             }
-            methods.formUnion(names)
+            methods.formUnion(names.filter { scenario.rpc[$0] == nil })
         }
         unimplemented = methods.sorted()
     }
