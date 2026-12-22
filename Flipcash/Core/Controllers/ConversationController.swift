@@ -2740,7 +2740,7 @@ final class ConversationController {
         persistChanges(operation: "upsert-conversation", scope: scope) { try database.upsertConversation(withStoreMembers(conversation)) }
     }
 
-    /// A server copy carrying the store's group roster and its summary, or another chat's self READ
+    /// A server copy carrying the store's members: a group's whole list, and any other chat's self READ
     /// pointer merged over the held one. A group's server list is only part of the roster, and the store
     /// merges it over the members this device already knows; the database replaces a conversation's
     /// members on every write, so writing the server list would drop those members from the cache, and
@@ -2753,7 +2753,6 @@ final class ConversationController {
         }
         var conversation = conversation
         conversation.members = stored.members
-        conversation.rosterSummary = stored.rosterSummary
         return conversation
     }
 

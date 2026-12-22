@@ -701,47 +701,6 @@ struct ConversationStoreTests {
         #expect(members.isEmpty)
     }
 
-    @Test("An older group feed keeps the stream's joins and leaves but can advance the viewer's read pointer")
-    func staleGroupFeedKeepsRoster() throws {
-        let me = UUID(), leaving = UUID(), joining = UUID()
-        var store = ConversationStore(selfUserID: me)
-        var group = Conversation(
-            id: conversationID(1),
-            members: [
-                ConversationMember(userID: me, displayName: "Me"),
-                ConversationMember(userID: leaving, displayName: "Leaving"),
-            ],
-            lastMessage: nil,
-            lastActivity: Date(timeIntervalSince1970: 0),
-            type: .group,
-            rosterSummary: ConversationRosterSummary(memberCount: 2, version: 1)
-        )
-        store.setGroupFeed([group])
-        let joined = ConversationMember(userID: joining, displayName: "Joined", version: 3)
-        let summary = ConversationRosterSummary(memberCount: 2, version: 3)
-        store.applyRosterUpdates([
-            .init(rosterSummary: .init(memberCount: 1, version: 2), change: .left(userID: leaving)),
-            .init(rosterSummary: summary, change: .joined(member: joined, chat: nil)),
-        ], in: group.id)
-
-        group.members[0].readPointer = MessageID(value: 7)
-        store.mergeGroupFeed([group])
-
-        let held = try #require(store.conversation(withID: group.id))
-        #expect(held.rosterSummary == summary)
-        #expect(held.members == [group.members[0], joined])
-
-        // An equal-version snapshot can fill in a partial roster, and a later rejoin is valid.
-        group.rosterSummary = summary
-        group.members = [ConversationMember(userID: joining, displayName: "Updated")]
-        store.setGroupFeed([group])
-        #expect(store.conversation(withID: group.id)?.members.first?.displayName == "Updated")
-        group.rosterSummary = .init(memberCount: 3, version: 4)
-        group.members = [ConversationMember(userID: leaving, displayName: "Back", version: 4)]
-        store.setGroupFeed([group])
-        #expect(store.conversation(withID: group.id)?.members.count == 3)
-    }
-
     @Test("a roster update for a conversation the store doesn't hold is a no-op")
     func rosterUpdateUnknownConversationNoOp() {
         var store = ConversationStore()

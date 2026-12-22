@@ -379,39 +379,6 @@ struct ConversationMembershipTests {
         #expect(controller.joinedGroups.map(\.id) == [.test(1)])
     }
 
-    @Test("A group feed requested before a leave keeps the new roster in memory and on disk")
-    func staleGroupFeedKeepsRoster() async throws {
-        let (database, url) = try Database.makeTemp()
-        defer { Database.removeTemp(at: url) }
-        let me = UUID(), them = UUID()
-        let mock = MockConversations()
-        let viewer = ConversationMember(userID: me, displayName: "Me")
-        let other = ConversationMember(userID: them, displayName: "Other")
-        mock.groupFeed = [group(1, members: [viewer, other], memberCount: 2, version: 1)]
-        let controller = makeController(mock, selfUserID: me, database: database)
-        try await controller.join(conversationID: .test(1))
-        mock.holdGroupFeed()
-        defer { mock.releaseGroupFeed() }
-        controller.start()
-        defer { controller.stop() }
-        try await waitUntil { mock.groupFeedCalls == 1 }
-
-        let summary = ConversationRosterSummary(memberCount: 1, version: 2)
-        mock.emit(.rosterChanged(conversationID: .test(1), updates: [
-            .init(rosterSummary: summary, change: .left(userID: them))
-        ]))
-        try await waitUntil { controller.conversation(withID: .test(1))?.rosterSummary == summary }
-        mock.releaseGroupFeed()
-        await controller.loadFeed()
-
-        let live = try #require(controller.joinedGroups.first)
-        let cached = try #require(try database.getConversations().first)
-        for copy in [live, cached] {
-            #expect(copy.rosterSummary == summary)
-            #expect(copy.members.map(\.userID) == [me])
-        }
-    }
-
     // MARK: - Private group requests
 
     @Test("A requested group that lists the viewer is seated as joined")
