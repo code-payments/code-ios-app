@@ -115,7 +115,9 @@ extension PaymentRequestCopy {
         paidPayers: [GroupPaymentRequest.Payer],
         viewerPayer: GroupPaymentRequest.Payer?,
         cachedPayments: [PaymentRequestTicket.Payment] = [],
-        now: Date = .now
+        now: Date = .now,
+        locale: Locale = .autoupdatingCurrent,
+        timeZone: TimeZone = .autoupdatingCurrent
     ) -> PaymentRequestTicket? {
         guard request.collection != nil, let amount = collectionAmount(request) else { return nil }
 
@@ -163,7 +165,8 @@ extension PaymentRequestCopy {
         } else if viewerHasPaid {
             // The request's own amount, not what the row recorded (spec inconsistency 1).
             let paidAt = viewerPayer?.paidAt ?? payment?.paidAt
-            let date = isOpen ? nil : paidAt?.formatted(.dateTime.month(.abbreviated).day())
+            let format = Date.FormatStyle(locale: locale, timeZone: timeZone).month(.abbreviated).day()
+            let date = isOpen ? nil : paidAt?.formatted(format)
             action = .paid(amount: amountText, paidOn: date)
         } else if isOpen && (audience == .dm ? request.payerSummary != nil : viewerPayer != nil) {
             action = .pay(label: "Pay \(amountText)")

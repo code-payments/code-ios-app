@@ -57,7 +57,8 @@ struct PaymentRequestTicketTests {
         viewerPayer: GroupPaymentRequest.Payer? = nil
     ) throws -> PaymentRequestTicket {
         try #require(copy.ticket(request, viewer: me, requesterFirstName: "Sam", title: title,
-                                 paidPayers: paidPayers, viewerPayer: viewerPayer, now: now))
+                                 paidPayers: paidPayers, viewerPayer: viewerPayer, now: now,
+                                 locale: Locale(identifier: "en_US"), timeZone: TimeZone(secondsFromGMT: -5 * 3600)!))
     }
 
     // MARK: - Owe -
@@ -154,11 +155,14 @@ struct PaymentRequestTicketTests {
 
     @Test("Only a closed ticket dates the viewer's own payment", arguments: [GroupPaymentRequest.Kind.groupChat, .dm])
     func closedPaymentDate(kind: GroupPaymentRequest.Kind) throws {
-        let date = now.addingTimeInterval(-7 * 86400)
+        // Nov 22 in UTC, still Nov 21 in the viewer's time zone.
+        let date = try #require(ISO8601DateFormatter().date(from: "2026-11-22T02:00:00Z"))
         let row = GroupPaymentRequest.Payer(userID: me, nativeAmountDue: 0, nativeAmountPaid: 46.60,
                                             status: .paid(paidAt: date, settlement: .manual))
         let closed = request(kind: kind, creator: sam, status: .closed, paidCount: 1)
-        let expected = date.formatted(.dateTime.month(.abbreviated).day())
+        let expected = "Nov 21"
+        let expired = request(kind: kind, creator: sam, endsAt: now.addingTimeInterval(-1), paidCount: 1)
+        #expect(try ticket(expired, viewerPayer: row).action == .paid(amount: "$46.60", paidOn: expected))
         #expect(try ticket(closed, viewerPayer: row).action == .paid(amount: "$46.60", paidOn: expected))
         #expect(try ticket(closed, paidPayers: [paid(alex), row], viewerPayer: paid(me)).action == .paid(amount: "$46.60", paidOn: expected))
         #expect(try ticket(closed, paidPayers: [paid(alex)], viewerPayer: paid(me)).action == .paid(amount: "$46.60", paidOn: nil))
