@@ -44,9 +44,10 @@ struct PendingDMScreen: View {
     @State private var showsCamera = false
     @State private var warmUp = AttachWarmUp()
 
-    /// Creates the screen for `dm`, its composer holding `dm.draft`.
-    init(dm: PendingDM) {
-        _start = State(initialValue: PendingDMStart(dm: dm))
+    /// Creates the screen for `dm`, its composer holding `dm.draft`. `attempt` is the session's
+    /// attempt for the recipient, so opening the entry again keeps a payment that already went.
+    init(dm: PendingDM, attempt: PendingDMAttempt) {
+        _start = State(initialValue: PendingDMStart(dm: dm, attempt: attempt))
         _text = State(initialValue: dm.draft)
     }
 
@@ -139,7 +140,7 @@ struct PendingDMScreen: View {
     }
 
     private var canSend: Bool {
-        (!trimmedText.isEmpty || !chips.isEmpty) && start.state != .starting && loadingPhotos == 0
+        start.canSend(hasContent: !trimmedText.isEmpty || !chips.isEmpty, loadingPhotos: loadingPhotos)
     }
 
     // MARK: - Actions -
@@ -151,18 +152,37 @@ struct PendingDMScreen: View {
             return
         }
         let message = trimmedText
-        let starter = SessionDMStarter(session: session, flipClient: container.flipClient)
+        let owner = session.userID
+        let recipient = start.dm.recipient
+        let rosterProof = start.dm.rosterProof
+        let opener = makeOpener()
         Task {
-            guard let conversation = await start.start(using: starter) else { return }
+            guard let conversation = await opener.startForText(start, owner: owner) else { return }
 
             // Seated before the swap so the DM's screen reads it from the store, the way a created
             // group is.
             conversationController.seatCreatedGroup(conversation)
             Task {
+                // Checked again where the text goes, with no await in between.
+                guard opener.textMayGo(into: conversation.id, recipient: recipient, rosterProof: rosterProof, owner: owner) else {
+                    logger.info("Pending DM text stopped: the DM is no longer ready", metadata: [
+                        "chatID": "\(conversation.id)",
+                    ])
+                    // Kept as the DM's draft, so the words aren't lost with this screen.
+                    if sessionContainer.chatDrafts.draft(for: conversation.id) == nil {
+                        sessionContainer.chatDrafts.save(ChatDraft(text: message), for: conversation.id)
+                    }
+                    return
+                }
+                // The same check runs again inside the send after its seal wait, and on every retry.
+                // The controller keeps it on a failed row, so it holds nothing strongly.
                 await conversationController.send(
                     message,
                     to: conversation.id,
-                    restoringOnFailure: ChatDraft(text: message)
+                    restoringOnFailure: ChatDraft(text: message),
+                    mayGo: opener.textSendGate(
+                        into: conversation.id, recipient: recipient, rosterProof: rosterProof, owner: owner
+                    )
                 )
             }
             showStartedDM(conversation.id)
@@ -173,24 +193,13 @@ struct PendingDMScreen: View {
     /// DM's `$`. The sheet starts the DM only on its final confirmation, with this screen's key.
     /// Offered once per payment: after one has gone out, sure or not, the DM shows it instead.
     private func sendCash() {
-        guard takesFirstContent, start.state != .starting, loadingPhotos == 0,
-              start.attempt.cashOutcome == nil else { return }
+        guard let target = start.cashTarget(owner: session.userID, loadingPhotos: loadingPhotos) else { return }
         let rate = ratesController.rateForBalanceCurrency()
         if let dialog = giveCashGate(session: session, rate: rate).blockingDialog(router: router, addMoneySource: .chat, context: .sendTips) {
             session.dialogItem = dialog
             return
         }
-        router.presentSendAmount(.tip(TipRecipient(
-            userID: start.dm.recipient,
-            displayName: start.dm.recipientName,
-            origin: .chat,
-            pendingStart: PendingDMPaymentStart(
-                rosterProof: start.dm.rosterProof,
-                idempotencyKey: start.idempotencyKey,
-                ownerUserID: session.userID,
-                attempt: start.attempt
-            )
-        )))
+        router.presentSendAmount(target)
     }
 
     /// The DM a Send Cash payment went into, once it is in the store and visible; nil until a
@@ -224,15 +233,22 @@ struct PendingDMScreen: View {
         sessionContainer.chatDrafts.save(ChatDraft(text: text), for: id)
     }
 
+    private func makeOpener() -> PendingDMOpener {
+        PendingDMOpener(
+            session: session,
+            conversationController: conversationController,
+            blocklist: sessionContainer.blocklistController,
+            rosters: sessionContainer.groupRosters,
+            starter: SessionDMStarter(session: session, flipClient: container.flipClient)
+        )
+    }
+
     // MARK: - Photos -
 
     /// Whether cash or photos may be the first content: only from a member's tray. Pay Another Way
     /// keeps its text draft as the only first send.
     private var takesFirstContent: Bool {
-        switch start.dm.source {
-        case .memberTray:       true
-        case .paymentRequest:   false
-        }
+        start.takesFirstContent
     }
 
     /// Opens what the attach menu's `item` leads to: Send Cash, the photo picker or the camera.
@@ -278,13 +294,7 @@ struct PendingDMScreen: View {
         let rosterProof = start.dm.rosterProof
         let idempotencyKey = start.idempotencyKey
         let attempt = start.attempt
-        let opener = PendingDMOpener(
-            session: session,
-            conversationController: conversationController,
-            blocklist: sessionContainer.blocklistController,
-            rosters: sessionContainer.groupRosters,
-            starter: SessionDMStarter(session: session, flipClient: container.flipClient)
-        )
+        let opener = makeOpener()
         Task {
             let posted = await start.run {
                 guard let opened = await opener.open(
@@ -306,7 +316,7 @@ struct PendingDMScreen: View {
     /// Posts `photos` into the DM once its seal is confirmed: the DM is ready, its record names
     /// exactly the payer and the recipient, its policy encrypts, and the seal builds. Uploads start
     /// only then, through an uploader that requires the same seal for every upload and retry, so a
-    /// photo never goes up in plaintext.
+    /// photo never goes up in plaintext, and runs the DM's checks again before every store attempt.
     private func post(
         _ photos: [ComposerChip],
         caption: String?,
@@ -332,19 +342,50 @@ struct PendingDMScreen: View {
             ErrorReporting.captureError(error, reason: "Failed to read a started DM's photo seal")
             return false
         }
-        var uploader = ChatMediaUploader(blob: SessionChatMediaBlobStore(session: session, flipClient: container.flipClient))
-        uploader.seal = {
-            try await opener.requiredPhotoSeal(for: dm, recipient: recipient, owner: owner)
-        }
+        let uploader = opener.photoUploader(
+            blob: SessionChatMediaBlobStore(session: session, flipClient: container.flipClient),
+            for: dm, recipient: recipient, owner: owner
+        )
         for photo in photos {
             photo.startUpload(using: uploader)
         }
         // A photo that fails stays in the DM's transcript, and a retry there reuses this uploader.
-        // One restored after the app was killed is marked to require a seal, so it never uploads plain.
+        // Each photo is checked again where it posts, and one restored after the app was killed
+        // keeps who it goes to, so it never uploads plain or posts once the DM stops passing.
+        let sealed = ConversationController.SealedDMSend(recipient: recipient, startedWith: dm.startedWith)
         Task {
-            _ = await conversationController.sendMedia(photos, caption: caption, to: chatID, requiresSeal: true)
+            _ = await conversationController.sendMedia(photos, caption: caption, to: chatID, sealedFor: sealed)
         }
         return true
+    }
+}
+
+extension PendingDMStart {
+    /// Whether this entry accepts cash or photos as its first content.
+    fileprivate var takesFirstContent: Bool {
+        switch dm.source {
+        case .memberTray:       true
+        case .paymentRequest:   false
+        }
+    }
+
+    /// Whether the composer may dispatch while the picker settles.
+    func canSend(hasContent: Bool, loadingPhotos: Int) -> Bool {
+        hasContent && state != .starting && loadingPhotos == 0
+    }
+
+    /// The sheet's recipient and shared attempt, or nil when another swipe isn't available: while a
+    /// payment from any entry for the recipient runs, or after one may have moved money.
+    func cashTarget(owner: UserID, loadingPhotos: Int) -> SendTarget? {
+        guard takesFirstContent, state != .starting, loadingPhotos == 0, !attempt.holdsCash else { return nil }
+        return .tip(TipRecipient(
+            userID: dm.recipient,
+            displayName: dm.recipientName,
+            origin: .chat,
+            pendingStart: PendingDMPaymentStart(
+                rosterProof: dm.rosterProof, idempotencyKey: idempotencyKey, ownerUserID: owner, attempt: attempt
+            )
+        ))
     }
 }
 

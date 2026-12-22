@@ -191,6 +191,20 @@ struct ErrorSubmitIntentTests {
         #expect(payload.kinds == [.alreadyClaimed])
     }
 
+    @Test(
+        "staleState parses .intentAlreadyExists (case-insensitive)",
+        arguments: ["intent already exists", "Intent Already Exists"]
+    )
+    func staleStateParsesIntentAlreadyExists(reason: String) throws {
+        var details = Ocp_Transaction_V1_ErrorDetails()
+        details.reasonString = .with { $0.reason = reason }
+
+        let proto = makeError(code: .staleState, details: [details])
+
+        let payload = try #require(ErrorSubmitIntent(error: proto).staleStatePayload)
+        #expect(payload.kinds == [.intentAlreadyExists])
+    }
+
     @Test("StaleStateKind.init returns nil for an unrecognized reason")
     func staleStateKindReturnsNilForUnknownReason() {
         #expect(ErrorSubmitIntent.StaleStateKind(serverReason: "something unrelated") == nil)
