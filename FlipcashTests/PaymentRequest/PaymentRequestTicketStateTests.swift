@@ -82,6 +82,23 @@ struct PaymentRequestTicketStateTests {
         #expect(try session.database.paymentRequestTickets(in: chat).first?.payers == [])
     }
 
+    @Test("A poll advancing the summary keeps the known payments on relaunch")
+    func pollBeforeRelaunch() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let server = Server()
+        server.isPaid = true
+        server.paidCount = 1
+        let first = store(server, database: database)
+        try await first.refreshDetails(requestID)
+        server.version = 2
+        first.ingest([collection(server)])
+        let reopened = store(server, database: database)
+        await reopened.hydrate(chat)
+        #expect(try ticket(reopened) == ticket(first))
+        #expect(reopened.payers.hasPaid(requestID, viewer: viewer) == nil)
+    }
+
     @Test("A relaunch draws the complete paid ticket before the next read")
     func paidOnRelaunch() async throws {
         let (database, url) = try Database.makeTemp()

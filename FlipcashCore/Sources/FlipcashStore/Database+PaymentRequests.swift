@@ -25,7 +25,10 @@ nonisolated extension Database {
             .compactMap { row in
                 guard let request = GroupPaymentRequest(serializedMetadata: row[p.metadata]) else { return nil }
                 let payers = row[p.ticketPayers].flatMap { try? JSONDecoder().decode([PaymentRequestTicket.Payment].self, from: $0) }
-                return (request, payers ?? [])
+                // A poll may advance only the summary. Keep known faces until a fresh page
+                // replaces them, unless the new summary contradicts that many payments.
+                let count = request.payerSummary?.paidCount ?? 0
+                return (request, (payers?.count ?? 0) <= count ? payers ?? [] : [])
             }
     }
 
@@ -73,7 +76,7 @@ nonisolated extension Database {
                             status = excluded.status,
                             endsAt = excluded.endsAt,
                             createdAt = excluded.createdAt,
-                            ticketPayers = CASE WHEN excluded.version = paymentRequest.version THEN paymentRequest.ticketPayers END,
+                            ticketPayers = CASE WHEN ? > 0 THEN paymentRequest.ticketPayers END,
                             metadata = excluded.metadata
                         WHERE excluded.version > paymentRequest.version
                            OR (excluded.version = paymentRequest.version
@@ -86,6 +89,7 @@ nonisolated extension Database {
                         request.endsAt?.timeIntervalSinceReferenceDate,
                         request.createdAt?.timeIntervalSinceReferenceDate,
                         metadata.datatypeValue,
+                        request.payerSummary?.paidCount ?? 0,
                         expired,
                         open
                     )

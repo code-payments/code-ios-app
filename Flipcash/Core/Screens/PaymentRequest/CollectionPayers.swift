@@ -38,9 +38,13 @@ final class CollectionPayers {
         previews[id] = (version, payments)
     }
 
-    /// The saved faces and dates for this exact version, until the first live page.
+    /// A summary poll can advance the version before any new payer rows arrive.
     func preview(for request: GroupPaymentRequest) -> [PaymentRequestTicket.Payment] {
-        guard let preview = previews[request.id], preview.version == request.version else { return [] }
+        guard let preview = previews[request.id], preview.version <= request.version,
+              preview.payments.count <= (request.payerSummary?.paidCount ?? 0) else { return [] }
+        if let row = callers[request.id]?.payer, !row.isPaid {
+            return preview.payments.filter { $0.userID != row.userID }
+        }
         return preview.payments
     }
 
