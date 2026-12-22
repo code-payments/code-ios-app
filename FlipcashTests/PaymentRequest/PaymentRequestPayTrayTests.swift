@@ -281,6 +281,11 @@ struct PaymentRequestPayTrayTests {
 
     // MARK: - Phase
 
+    @Test("The retry title reassures the payer without repeating the currency")
+    func retryTitle() {
+        #expect(PaymentRequestPayTrayContent.retryTitle(topUp: "$5.00") == "Your $5.00 is safe")
+    }
+
     @Test("Paid wins over running, which wins over a top-up on its way, which wins over a retry")
     func phasePriority() {
         typealias Page = PaymentRequestPayTrayPage
@@ -288,7 +293,7 @@ struct PaymentRequestPayTrayTests {
         #expect(Page.phase(isPaid: false, isRunning: true, topUpStillOnItsWay: "$5.00", topUpSafe: "$5.00") == .finishing)
         #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: "$5.00", topUpSafe: "$5.00") == .topUpPending(topUp: "$5.00"))
         #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: "$5.00", failureFeedbackComplete: true)
-            == .retry(topUp: "$5.00", currencyName: CollectionFundingDisplay.dollarsName))
+            == .retry(topUp: "$5.00"))
         #expect(Page.phase(isPaid: false, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: nil) == nil)
     }
 
@@ -299,7 +304,7 @@ struct PaymentRequestPayTrayTests {
         let paid = Page.phase(isPaid: true, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: nil)
         #expect(paid?.holdsTray == true)
         #expect(Page.finishing.holdsTray)
-        let open: [Page] = [.pay, .paymentDetails, .addMoney, .topUpPending(topUp: "$5.00"), .retry(topUp: "$5.00", currencyName: "Dollars")]
+        let open: [Page] = [.pay, .paymentDetails, .addMoney, .topUpPending(topUp: "$5.00"), .retry(topUp: "$5.00")]
         #expect(open.allSatisfy { !$0.holdsTray })
     }
 
@@ -308,7 +313,7 @@ struct PaymentRequestPayTrayTests {
         typealias Page = PaymentRequestPayTrayPage
         #expect(Page.finishing.announcement(payee: "Sam") == "Paying Sam")
         #expect(Page.paid.announcement(payee: "Sam") == "Paid. Payment sent.")
-        let quiet: [Page] = [.pay, .paymentDetails, .addMoney, .topUpPending(topUp: "$5.00"), .retry(topUp: "$5.00", currencyName: "Dollars")]
+        let quiet: [Page] = [.pay, .paymentDetails, .addMoney, .topUpPending(topUp: "$5.00"), .retry(topUp: "$5.00")]
         #expect(quiet.allSatisfy { $0.announcement(payee: "Sam") == nil })
     }
 

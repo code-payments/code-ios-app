@@ -25,10 +25,10 @@ enum PaymentRequestPayTrayPage: Hashable {
     /// Added money hasn't arrived: "Your `topUp` is still on its way" over "You won’t be charged
     /// again.", with the slot ``PaymentRequestPayTraySlot/tryAgain``.
     case topUpPending(topUp: String)
-    /// The top-up arrived but the payment failed: "Your `topUp` is safe in your `currencyName`" over
+    /// The top-up arrived but the payment failed: "Your `topUp` is safe" over
     /// "Sam wasn’t paid. Swipe to try again.", with the slot
     /// ``PaymentRequestPayTraySlot/swipeToPay``.
-    case retry(topUp: String, currencyName: String)
+    case retry(topUp: String)
 }
 
 /// What fills the Pay page's slot.
@@ -154,6 +154,11 @@ struct PaymentRequestPayTrayContent: Hashable {
     /// "Pay Sam".
     static func payTitle(payee: String) -> String {
         String(localized: "Pay \(payee)")
+    }
+
+    /// The balance reassurance after a failed payment.
+    static func retryTitle(topUp: String) -> String {
+        String(localized: "Your \(topUp) is safe")
     }
 
     /// The note's text: "For Dinner", "You’re $7.90 short" or "Over today’s limit".
@@ -320,7 +325,7 @@ extension PaymentRequestPayTrayPage {
         if let topUpStillOnItsWay { return .topUpPending(topUp: topUpStillOnItsWay) }
         if let topUpSafe {
             guard failureFeedbackComplete else { return .finishing }
-            return .retry(topUp: topUpSafe, currencyName: CollectionFundingDisplay.dollarsName)
+            return .retry(topUp: topUpSafe)
         }
         return nil
     }

@@ -123,7 +123,7 @@ final class PaymentRequestPayment {
     /// of the "Money Still on Its Way" dialog; nil otherwise.
     private(set) var topUpStillOnItsWay: String?
     /// The added amount, as "$5.00", when its Dollars landed but the payment after them failed and
-    /// the tray reads "Your $5.00 is safe in your Dollars"; nil otherwise. Set only when the Dollars
+    /// the tray reads "Your $5.00 is safe"; nil otherwise. Set only when the Dollars
     /// are known to be unspent: nothing converted them and the server refused the payment from them.
     /// A payment that stopped before it was sent (no rate, short funds) keeps its own dialog (R25).
     private(set) var topUpSafe: String?

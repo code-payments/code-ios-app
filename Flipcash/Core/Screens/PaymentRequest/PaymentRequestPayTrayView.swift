@@ -200,9 +200,9 @@ struct PaymentRequestPayTrayView: View {
                 title: String(localized: "Your \(topUp) is still on its way"),
                 message: String(localized: "You won’t be charged again.")
             )
-        case .retry(let topUp, let currencyName):
+        case .retry(let topUp):
             TrayPage(
-                title: String(localized: "Your \(topUp) is safe in your \(currencyName)"),
+                title: PaymentRequestPayTrayContent.retryTitle(topUp: topUp),
                 message: String(localized: "\(payeeName) wasn’t paid. Swipe to try again.")
             )
         }
