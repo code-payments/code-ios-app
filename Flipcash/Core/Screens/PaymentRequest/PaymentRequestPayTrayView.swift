@@ -24,7 +24,26 @@ final class PaymentRequestPayTrayModel {
     /// The failure shake advances once for each credited top-up that did not pay.
     var shakePhase = 0.0
     /// The retry page can appear once the shake finishes or Reduce Motion skips it.
-    var failureFeedbackComplete = false
+    private(set) var failureFeedbackComplete = false
+    private var startedFeedback = false
+
+    /// A cancelled view task also unlocks retry. A reappearance during the same failure
+    /// must not replay the notification.
+    func failureFeedback(safe: Bool, reduceMotion: Bool, haptic: @MainActor () -> Void = { Haptics.vibrate() }) async {
+        guard safe else {
+            startedFeedback = false
+            failureFeedbackComplete = false
+            return
+        }
+        guard !startedFeedback else { return }
+        startedFeedback = true
+        haptic()
+        if !reduceMotion {
+            withAnimation(.paymentFailureShake) { shakePhase += 1 }
+            try? await Task.sleep(for: .seconds(Animation.paymentFailureShakeDuration))
+        }
+        failureFeedbackComplete = true
+    }
 }
 
 /// The one Pay tray for a group collection (design node 15890:14953, accessibility node
@@ -132,21 +151,8 @@ struct PaymentRequestPayTrayView: View {
             AccessibilityNotification.Announcement(announcement).post()
         }
         .sensoryFeedback(.success, trigger: isPaid) { _, paid in paid }
-        .onChange(of: payment.topUpSafe, initial: true) { _, safe in
-            guard safe != nil else {
-                model.failureFeedbackComplete = false
-                return
-            }
-            Haptics.vibrate()
-            if reduceMotion {
-                model.failureFeedbackComplete = true
-            } else {
-                withAnimation(.paymentFailureShake) {
-                    model.shakePhase += 1
-                } completion: {
-                    model.failureFeedbackComplete = true
-                }
-            }
+        .task(id: payment.topUpSafe) {
+            await model.failureFeedback(safe: payment.topUpSafe != nil, reduceMotion: reduceMotion)
         }
         // Paid holds for 500 ms, then the tray closes into the ticket.
         .task(id: isPaid) {

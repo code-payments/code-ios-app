@@ -179,5 +179,6 @@ public extension View {
 
 public extension Animation {
     /// The timing of the swipe control's failure shake.
-    static var paymentFailureShake: Animation { .linear(duration: SwipeMetrics.shakeDuration) }
+    static var paymentFailureShakeDuration: TimeInterval { SwipeMetrics.shakeDuration }
+    static var paymentFailureShake: Animation { .linear(duration: paymentFailureShakeDuration) }
 }

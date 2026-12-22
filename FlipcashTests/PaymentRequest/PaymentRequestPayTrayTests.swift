@@ -250,6 +250,26 @@ struct PaymentRequestPayTrayTests {
         #expect(!spoken.contains("$"))
     }
 
+    @Test("One failure gives one haptic and releases retry even if the shake is interrupted",
+          arguments: [false, true])
+    func interruptedFeedback(reduced: Bool) async {
+        let model = PaymentRequestPayTrayModel()
+        var haptics = 0
+        let task = Task {
+            await model.failureFeedback(safe: true, reduceMotion: reduced) {
+                haptics += 1
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        await task.value
+        #expect(model.failureFeedbackComplete)
+        await model.failureFeedback(safe: true, reduceMotion: reduced) { haptics += 1 }
+        #expect(haptics == 1)
+        #expect(model.shakePhase == (reduced ? 0 : 1))
+        await model.failureFeedback(safe: false, reduceMotion: reduced)
+        #expect(!model.failureFeedbackComplete)
+    }
+
     @Test("A newly failed top-up payment holds the ring until failure feedback finishes")
     func failureHoldsRing() {
         let page = PaymentRequestPayTrayPage.phase(
