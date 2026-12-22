@@ -65,6 +65,23 @@ struct PaymentRequestTicketStateTests {
         return try #require(card.ticket)
     }
 
+    @Test("Logout through the authenticator clears the signed-in ticket preview")
+    func logoutClearsTicketPreview() throws {
+        let session = SessionContainer.mock
+        let server = Server()
+        server.paidCount = 1
+        let payment = try #require(PaymentRequestTicket.Payment(paidRow()))
+        try session.database.upsertPaymentRequests([collection(server)])
+        try session.database.storeTicketPayers([payment], for: requestID, version: server.version)
+        try #require(session.database.paymentRequestTickets(in: chat).first?.payers == [payment])
+
+        let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+        defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
+        SessionAuthenticator(container: .mock, loggedIn: session).logout()
+
+        #expect(try session.database.paymentRequestTickets(in: chat).first?.payers == [])
+    }
+
     @Test("A relaunch draws the complete paid ticket before the next read")
     func paidOnRelaunch() async throws {
         let (database, url) = try Database.makeTemp()

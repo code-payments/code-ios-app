@@ -688,6 +688,14 @@ final class SessionAuthenticator {
         }
     }
     
+    #if DEBUG
+    /// Installs a local session for logout tests without starting login or account sync.
+    convenience init(container: Container, loggedIn session: SessionContainer) {
+        self.init(container: container)
+        state = .loggedIn(session)
+    }
+    #endif
+
     func logout() {
         if let container = loggedInContainer {
             container.paymentRequests.prepareForLogout()
