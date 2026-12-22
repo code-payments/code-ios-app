@@ -342,8 +342,14 @@ struct ConversationMembershipTests {
         mock.groupFeed = [group(1, lastActivity: 100, version: 1)]
         let controller = makeController(mock, selfUserID: me, database: database)
         try await controller.join(conversationID: .test(1))
+        // A later activity than the joined copy's, so the feed can be told from the cache.
+        mock.groupFeed = [group(1, lastActivity: 200, version: 1)]
         controller.start()
         try await waitUntil { mock.streamOpened }
+        // start()'s feed load still lists the group. A leave applied before that load is marked as
+        // requested would read as older than the feed, which would join the group again. The cached
+        // chat sets `hasResolvedFeed` before the load begins, so wait for what only the feed carries.
+        try await waitUntil { controller.conversation(withID: .test(1))?.lastActivity == Date(timeIntervalSince1970: 200) }
 
         mock.emit(.rosterChanged(conversationID: .test(1), updates: [
             DecodedRosterUpdate(
@@ -365,8 +371,14 @@ struct ConversationMembershipTests {
         mock.groupFeed = [group(1, lastActivity: 100, version: 1)]
         let controller = makeController(mock, selfUserID: me, database: database)
         try await controller.join(conversationID: .test(1))
+        // A later activity than the joined copy's, so the feed can be told from the cache.
+        mock.groupFeed = [group(1, lastActivity: 200, version: 1)]
         controller.start()
         try await waitUntil { mock.streamOpened }
+        // start()'s feed load carries the roster at version 1. Emitted before it lands, the update would
+        // race it, and this test is about membership rather than which of the two wins. The cached chat
+        // sets `hasResolvedFeed` before the load begins, so wait for what only the feed carries.
+        try await waitUntil { controller.conversation(withID: .test(1))?.lastActivity == Date(timeIntervalSince1970: 200) }
 
         mock.emit(.rosterChanged(conversationID: .test(1), updates: [
             DecodedRosterUpdate(
@@ -377,6 +389,59 @@ struct ConversationMembershipTests {
 
         try await waitUntil { controller.conversation(withID: .test(1))?.rosterSummary.version == 2 }
         #expect(controller.joinedGroups.map(\.id) == [.test(1)])
+    }
+
+    @Test("A group feed requested before a roster change keeps the newer roster, on screen and in the cache")
+    func staleGroupFeedKeepsNewerRoster() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID(), them = UUID()
+        let members = [ConversationMember(userID: me, displayName: "me"), ConversationMember(userID: them, displayName: "them")]
+        let mock = MockConversations()
+        mock.groupFeed = [group(1, lastActivity: 100, members: members, memberCount: 2, version: 1)]
+        let controller = makeController(mock, selfUserID: me, database: database)
+        try await controller.join(conversationID: .test(1))
+        mock.groupFeed = [group(1, lastActivity: 200, members: members, memberCount: 2, version: 1)]
+        mock.holdGroupFeed()
+        controller.start()
+        try await waitUntil { mock.streamOpened && mock.groupFeedCalls == 1 }
+
+        mock.emit(.rosterChanged(conversationID: .test(1), updates: [
+            DecodedRosterUpdate(
+                rosterSummary: ConversationRosterSummary(memberCount: 1, version: 2),
+                change: .left(userID: them)
+            )
+        ]))
+        try await waitUntil { controller.conversation(withID: .test(1))?.rosterSummary.version == 2 }
+        mock.releaseGroupFeed()
+
+        // The feed's later activity shows it has landed in both places.
+        let landed = Date(timeIntervalSince1970: 200)
+        try await waitUntil { try database.getConversations().first?.lastActivity == landed }
+        let shown = try #require(controller.conversation(withID: .test(1)))
+        let cached = try #require(try database.getConversations().first)
+        for conversation in [shown, cached] {
+            #expect(conversation.lastActivity == landed)
+            #expect(conversation.rosterSummary == ConversationRosterSummary(memberCount: 1, version: 2))
+            #expect(conversation.members.map(\.userID) == [me])
+        }
+    }
+
+    @Test("A join response older than the held roster still seats the viewer on it")
+    func staleJoinResponseSeatsViewer() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let me = UUID()
+        let mock = MockConversations()
+        mock.groupFeed = [group(1, members: [ConversationMember(userID: me, displayName: "me")], memberCount: 2, version: 5)]
+        let controller = makeController(mock, selfUserID: me, database: database)
+        controller.hold(group(1, memberCount: 3, version: 6))
+
+        try await controller.join(conversationID: .test(1))
+
+        let conversation = try #require(controller.joinedGroups.first)
+        #expect(conversation.members.map(\.userID) == [me])
+        #expect(conversation.rosterSummary == ConversationRosterSummary(memberCount: 3, version: 6))
     }
 
     // MARK: - Private group requests

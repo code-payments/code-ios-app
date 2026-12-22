@@ -2001,8 +2001,9 @@ final class ConversationController {
 
     private func seatJoined(_ conversation: Conversation, in conversationID: ConversationID) {
         lobbyRequests?.consume(conversationID)
-        store.apply(.metadataRefresh(conversation))
+        // Membership first: a response older than the held roster adds only a viewer who is a member.
         store.setMembership(true, in: conversationID)
+        store.apply(.metadataRefresh(conversation))
         persistConversation(conversation)
         persistMembership(true, in: conversationID)
         refreshFeedPreview(for: conversationID)
@@ -2015,8 +2016,8 @@ final class ConversationController {
     /// the creator already seated, and the metadata it returns is the same shape `joinChat` gives
     /// back, so everything after the RPC is identical.
     func seatCreatedGroup(_ conversation: Conversation) {
-        store.apply(.metadataRefresh(conversation))
         store.setMembership(true, in: conversation.id)
+        store.apply(.metadataRefresh(conversation))
         persistConversation(conversation)
         persistMembership(true, in: conversation.id)
         refreshFeedPreview(for: conversation.id)
@@ -2144,6 +2145,7 @@ final class ConversationController {
                 let inFlightInvite = inviteJoinsInFlight.contains(conversationID)
                 let hadPendingRequest = !wasMember && !inFlightInvite && (lobbyRequests?.consume(conversationID) ?? false)
                 let wasInLobby = (existing?.inLobby == true) || hadPendingRequest
+                store.setMembership(true, in: conversationID)
                 if var chat {
                     // `RosterUpdate.roster_summary` is authoritative for versioning; the summary
                     // embedded in the snapshot is never compared separately, so it is overwritten.
@@ -2151,7 +2153,6 @@ final class ConversationController {
                     store.apply(.metadataRefresh(chat))
                     persistConversation(chat)
                 }
-                store.setMembership(true, in: conversationID)
                 persistMembership(true, in: conversationID)
                 if !inFlightInvite, wasInLobby, !wasMember {
                     let resolved = self.conversation(withID: conversationID) ?? chat
@@ -2752,10 +2753,11 @@ final class ConversationController {
         persistChanges(operation: "upsert-conversation", scope: scope) { try database.upsertConversation(withStoreMembers(conversation)) }
     }
 
-    /// A server copy carrying the store's members: a group's whole list, and any other chat's self READ
-    /// pointer merged over the held one. A group's server list is only part of the roster, and the store
-    /// merges it over the members this device already knows; the database replaces a conversation's
-    /// members on every write, so writing the server list would drop those members from the cache, and
+    /// A server copy carrying the store's roster: a group's whole member list and its summary, and any
+    /// other chat's self READ pointer merged over the held one. A group's server list is only part of
+    /// the roster, and the store merges it over the members this device already knows; the database
+    /// replaces a conversation's members on every write, so writing the server list would drop those
+    /// members from the cache, writing an older summary would load the old count at the next launch, and
     /// a copy behind the held pointer would roll the cached one back until the next feed sync. Call
     /// after the copy has been applied to the store.
     private func withStoreMembers(_ conversation: Conversation) -> Conversation {
@@ -2765,6 +2767,7 @@ final class ConversationController {
         }
         var conversation = conversation
         conversation.members = stored.members
+        conversation.rosterSummary = stored.rosterSummary
         return conversation
     }
 
