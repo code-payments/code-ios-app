@@ -154,12 +154,10 @@ struct PaymentRequestPayTrayView: View {
         .task(id: payment.topUpSafe) {
             await model.failureFeedback(safe: payment.topUpSafe != nil, reduceMotion: reduceMotion)
         }
-        // Paid holds for 500 ms, then the tray closes into the ticket.
+        // Keep Paid visible for the same hold as the other payment sheets.
         .task(id: isPaid) {
             guard isPaid else { return }
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            dismiss()
+            await PaymentSuccess.release { dismiss() }
         }
         .interactiveDismissDisabled(payment.blocksDismiss || payment.isRunning || shown.holdsTray)
     }

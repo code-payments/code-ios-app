@@ -300,7 +300,7 @@ struct PaymentRequestPayTrayTests {
     @Test("R18/R19: the ring holds the tray open through Paying and Paid, and no other page does")
     func ringHoldsTray() {
         typealias Page = PaymentRequestPayTrayPage
-        // Paid with the payment no longer running still holds: the X must not flash in the 500 ms hold.
+        // The X must stay hidden during the Paid hold even after the payment stops running.
         let paid = Page.phase(isPaid: true, isRunning: false, topUpStillOnItsWay: nil, topUpSafe: nil)
         #expect(paid?.holdsTray == true)
         #expect(Page.finishing.holdsTray)
