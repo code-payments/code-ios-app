@@ -241,9 +241,12 @@ struct PaymentRequestTicketFoot: View {
                 Text(ticket.status.text)
                     .font(.appTextCaption)
                     .foregroundStyle(Color.textSecondary)
-                    .contentTransition(.numericText())
                     .ticketElement(.status)
             }
+            // Replace the faces and count together, including in a reused host with Reduce Motion.
+            .id(ticket.status)
+            .transition(.identity)
+            .transaction { $0.animation = nil }
             action
         }
         .frame(maxWidth: .infinity, alignment: .leading)
