@@ -235,16 +235,26 @@ struct PaymentRequestTicketFoot: View {
             HStack(spacing: 6) {
                 if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
                     PaidFaces(faces: PaymentRequestTicketView.faces(of: Array(paidPayers.prefix(PaymentRequestTicketView.maxFaces)), named: paidFaces), avatars: avatars)
+                        .id(paidPayers)
+                        .transition(.identity)
                         .ticketElement(.faces)
                 }
                 if hasPayments { Spacer(minLength: 0) }
-                Text(ticket.status.text)
-                    .font(.appTextCaption)
-                    .foregroundStyle(Color.textSecondary)
-                    .ticketElement(.status)
+                Group {
+                    if hasPayments {
+                        Text(ticket.status.text)
+                            .contentTransition(.numericText())
+                            .requestMotion(value: ticket.status.text)
+                    } else {
+                        Text(ticket.status.text)
+                    }
+                }
+                .font(.appTextCaption)
+                .foregroundStyle(Color.textSecondary)
+                .ticketElement(.status)
             }
             // A positive count keeps its trailing position even while the faces are unavailable.
-            .id(ticket.status)
+            .id(hasPayments)
             .transition(.identity)
             .transaction { $0.animation = nil }
             .frame(minHeight: hasPayments ? PaidFaces.size : nil)
