@@ -32,7 +32,7 @@ struct PaymentRequestDraftTicketTests {
     private static let width: CGFloat = 338
 
     /// Each tagged part's frame, and the whole view's size, as `content` lays out at the tray's width.
-    private func layout(_ content: some View) throws -> (size: CGSize, frames: [TicketElement: CGRect]) {
+    private func layout(_ content: some View, size: DynamicTypeSize = .large) throws -> (size: CGSize, frames: [TicketElement: CGRect]) {
         let recorder = FrameRecorder()
         let renderer = ImageRenderer(content: content
             .frame(width: Self.width)
@@ -44,10 +44,41 @@ struct PaymentRequestDraftTicketTests {
                 }
             }
             .environment(\.colorScheme, .light)
-            .environment(\.dynamicTypeSize, .large))
+            .environment(\.dynamicTypeSize, size))
         renderer.scale = 3
         let image = try #require(renderer.cgImage)
         return (CGSize(width: CGFloat(image.width) / 3, height: CGFloat(image.height) / 3), recorder.frames)
+    }
+
+    @Test("At maximum text the draft and sent amount match and only a long amount scales",
+          arguments: ["$10.00 each", "$123,456.78 each"])
+    func stackedDraft(amount: String) throws {
+        let ticket = PaymentRequestTicket(audience: .group, headline: .amount(amount), title: "Dinner",
+            from: "", status: .group(paidCount: 0, paidPayers: []), action: .collected(total: "$0.00"))
+        let sent = try layout(PaymentRequestTicketView(ticket: ticket), size: .accessibility5)
+        let draft = try layout(PaymentRequestDraftTicketView(
+            headline: ticket.headline, title: .constant("Dinner"), ticket: ticket, isUnfolded: true,
+            fill: .paymentRequestRowFillForTests, prompt: "What's It For?"
+        ), size: .accessibility5)
+        let label = try #require(sent.frames[.label])
+        let headline = try #require(sent.frames[.headline])
+        #expect(draft.frames[.label] == label)
+        #expect(draft.frames[.headline] == headline)
+        #expect(label.maxY <= headline.minY)
+        let font = AppFont.default(size: 17, weight: .semibold).uiFont(
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge))
+        let natural = (amount as NSString).size(withAttributes: [.font: font])
+        let available = Self.width - 2 * PaymentRequestTicketView.padding
+        #expect(abs(headline.width - min(natural.width, available)) < 2)
+        #expect(headline.height <= font.lineHeight.rounded(.up) + 1)
+        if amount == "$10.00 each" {
+            #expect(natural.width < available)
+            #expect(abs(headline.height - font.lineHeight) < 2)
+        } else {
+            #expect(natural.width > available)
+            #expect(available / natural.width > 0.5)
+            #expect(headline.height >= font.lineHeight * 0.5)
+        }
     }
 
     @Test("Unfolded, the draft lays out part for part as the ticket the flight snapshots", arguments: [
