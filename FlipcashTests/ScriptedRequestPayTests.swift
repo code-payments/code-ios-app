@@ -189,8 +189,14 @@ struct ScriptedRequestPayTests {
         let call = try start(bytes(intent.requestToSubmitActions(owner: owner)))
         try await pay(call)
         try await call.task.value
-        let success = try Ocp_Transaction_V1_SubmitIntentResponse(serializedBytes: #require(call.wire.messages.last))
-        #expect(call.wire.messages.count == 2 && success.success.code == .ok)
+        #expect(call.wire.messages.count == 2)
+        let response = try Ocp_Transaction_V1_SubmitIntentResponse(serializedBytes: #require(call.wire.messages.last))
+        switch response.response {
+        case .success(let success):
+            #expect(success.code == .ok)
+        case .serverParameters, .error, nil:
+            Issue.record("Expected a successful SubmitIntent response")
+        }
         #expect(try intentLines() == [ScriptedPaymentConversation.method + " ok"])
         #expect(throws: ScriptedPaymentRefusal.self) { try admit(intent.requestToSubmitActions(owner: owner)) }
         let wallet = try ScriptedFixtures.response(responder, "ocp.account.v1.Account/GetTokenAccountInfos", [])
