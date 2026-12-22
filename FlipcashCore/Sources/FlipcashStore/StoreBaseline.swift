@@ -406,5 +406,20 @@ nonisolated public enum StoreBaseline {
               index sqlite_autoindex_paymentRequest_1 unique=1 origin=pk partial=0
                 on id desc=0 coll=BINARY
             """),
+        Entry(.paymentRequest, version: 2, """
+            table paymentRequest type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column conversationID type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              column version type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column status type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column endsAt type=REAL notnull=0 pk=0 hidden=0 default=<null>
+              column createdAt type=REAL notnull=0 pk=0 hidden=0 default=<null>
+              column metadata type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column ticketPayers type=BLOB notnull=0 pk=0 hidden=0 default=<null>
+              index index_paymentrequest_on_conversationid unique=0 origin=c partial=0
+                on conversationID desc=0 coll=BINARY
+              index sqlite_autoindex_paymentRequest_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+            """),
     ]
 }

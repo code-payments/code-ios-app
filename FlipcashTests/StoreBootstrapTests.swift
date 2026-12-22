@@ -47,6 +47,19 @@ struct StoreBootstrapTests: StoreTesting {
         try expectFixtureTypedReads(in: database)
     }
 
+    @Test("The payer cache upgrade rebuilds only payment requests")
+    func rebuildsRequestCache() throws {
+        let copy = try StoreFixtureCopy()
+        defer { copy.remove() }
+        try stampEveryUnit(at: copy.url, overriding: [.paymentRequest: (version: 1, compatible: 1)])
+
+        let database = try Database(url: copy.url)
+        #expect(database.bootstrap.rebuilt == [.paymentRequest])
+        #expect(try columns(of: "paymentRequest", in: database.reader).contains("ticketPayers"))
+        #expect(try rowCount("blocklist", in: database.reader) > 0)
+        try expectFixtureDurableRows(in: database)
+    }
+
     @Test("bumping one cache unit empties only that unit")
     func bumpedCacheUnitIsRebuiltAlone() throws {
         let copy = try StoreFixtureCopy()

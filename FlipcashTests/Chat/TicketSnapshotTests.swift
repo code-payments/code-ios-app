@@ -57,6 +57,20 @@ struct TicketSnapshotTests {
         #expect(headline.maxX <= ChatStyle.ticketWidth - 15)
     }
 
+    @Test("A paid ticket reserves the same foot before its first payer page arrives")
+    func waitingForFaces() throws {
+        func draw(_ ids: [UserID], action: PaymentRequestTicket.Action) throws -> TicketSnapshot {
+            try snapshot(PaymentRequestTicket(
+                audience: .group, headline: .amount("$10.00 each"), title: "Lift tickets", from: "From Sam",
+                status: .group(paidCount: 3, paidPayers: ids), action: action
+            ), width: ChatStyle.ticketWidth)
+        }
+        let waiting = try draw([], action: .none)
+        let loaded = try draw([UUID(), UUID(), UUID()], action: .paid(amount: "$10.00", paidOn: nil))
+        #expect(waiting.size == loaded.size)
+        #expect(waiting.perforation == loaded.perforation)
+    }
+
     @Test("The draft at the tray's width has every part but the From line, inset 16 from each edge")
     func draftParts() throws {
         let draft = try snapshot(Self.draft, width: 338)

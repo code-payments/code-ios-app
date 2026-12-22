@@ -88,7 +88,7 @@ final class PaymentRequests {
     @ObservationIgnored private let closeRequest: Close
     @ObservationIgnored private let markPaidShare: MarkPaid
     @ObservationIgnored private let getPage: GetPage
-    @ObservationIgnored private let database: Database?
+    @ObservationIgnored private var database: Database?
     @ObservationIgnored private let readCap: Duration
     @ObservationIgnored private var inFlight: Set<PaymentRequestID> = []
     /// Each chat's running seal read, which a second ``loadSeal(for:)`` awaits instead of returning early.
@@ -217,6 +217,7 @@ final class PaymentRequests {
                 title: text(of: request)?.title,
                 paidPayers: payers.paidPayers(of: id) ?? [],
                 viewerPayer: payers.viewerPayer(of: id, viewer: viewer),
+                cachedPayments: payers.preview(for: request),
                 now: now
             )
             guard let card = ChatPaymentRequestContent.Card(collection: request, copy: copy, now: now, ticket: ticket) else { return .unsupported }
@@ -445,17 +446,21 @@ final class PaymentRequests {
     ) -> @Sendable () -> StoredChatRead {
         {
             var stored: [GroupPaymentRequest] = []
+            var previews: [PaymentRequestID: [PaymentRequestTicket.Payment]] = [:]
             var succeeded = true
             if readsRequests {
                 do {
-                    stored = try database.paymentRequests(in: conversationID)
+                    for row in try database.paymentRequestTickets(in: conversationID) {
+                        stored.append(row.request)
+                        if !row.payers.isEmpty { previews[row.request.id] = row.payers }
+                    }
                 } catch {
                     logger.warning("Failed to read a chat's stored payment requests", metadata: ["error": "\(error)"])
                     succeeded = false
                 }
             }
             let needsSeal = wantsSeal && (holdsEncrypted || stored.contains { $0.hasEncryptedText })
-            return StoredChatRead(requests: stored, seal: needsSeal ? storedSeal(conversationID) : nil, succeeded: succeeded)
+            return StoredChatRead(requests: stored, previews: previews, seal: needsSeal ? storedSeal(conversationID) : nil, succeeded: succeeded)
         }
     }
 
@@ -465,7 +470,13 @@ final class PaymentRequests {
 
     private func apply(_ read: StoredChatRead, to conversationID: ConversationID, epoch: Int) {
         guard forgetEpoch(conversationID) == epoch else { return }
+        guard database != nil else { return }
         merge(read.requests)
+        for request in read.requests {
+            if let preview = read.previews[request.id], requests[request.id]?.version == request.version {
+                payers.restore(preview, for: request.id, version: request.version)
+            }
+        }
         if read.succeeded {
             hydratedChats.insert(conversationID)
         }
@@ -532,6 +543,7 @@ final class PaymentRequests {
                 case .applied(let applied):
                     requests[update.id] = applied
                     persist([applied])
+                    persistPayers(of: update.id, version: version)
                 case .refetch:
                     if !refetch.contains(update.id) { refetch.append(update.id) }
                 }
@@ -685,6 +697,27 @@ final class PaymentRequests {
     private func refreshPayers(_ id: PaymentRequestID) async throws {
         let page = try await getPaidPayers(id, Self.payersPageSize)
         payers.record(page: page.payers, version: page.version, for: id)
+        persistPayers(of: id, version: page.version)
+    }
+
+    private func persistPayers(of id: PaymentRequestID, version: UInt64) {
+        guard let database, let payments = payers.payments(for: id, version: version) else { return }
+        do {
+            try database.storeTicketPayers(payments, for: id, version: version)
+        } catch {
+            logger.warning("Failed to store ticket payers", metadata: ["error": "\(error)"])
+        }
+    }
+
+    /// Clears saved faces and prevents late responses from writing them back after logout.
+    func prepareForLogout() {
+        defer { database = nil }
+        payers.forget(requests.keys)
+        do {
+            try database?.clearTicketPayers()
+        } catch {
+            logger.warning("Failed to clear ticket payers", metadata: ["error": "\(error)"])
+        }
     }
 
     /// The intent id the viewer pays the collection `id` under. A `DENIED` or `NOT_FOUND` answer
@@ -732,6 +765,7 @@ private extension GroupPaymentRequest {
 /// A chat's stored requests and, when their text is encrypted, the seal its kept chat key opens.
 private nonisolated struct StoredChatRead: Sendable {
     let requests: [GroupPaymentRequest]
+    let previews: [PaymentRequestID: [PaymentRequestTicket.Payment]]
     let seal: ChatSeal?
     let succeeded: Bool
 }

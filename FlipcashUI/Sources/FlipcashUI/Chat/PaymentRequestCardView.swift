@@ -247,9 +247,21 @@ struct PaymentRequestTicketFoot: View {
             .id(ticket.status)
             .transition(.identity)
             .transaction { $0.animation = nil }
-            action
+            .frame(minHeight: waitingForFaces ? PaidFaces.size : nil)
+            if waitingForFaces, ticket.action == .none {
+                paidLine(amount: ticket.headline.text, paidOn: nil)
+            } else {
+                action
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(waitingForFaces ? 0 : 1)
+        .allowsHitTesting(!waitingForFaces)
+    }
+
+    private var waitingForFaces: Bool {
+        guard case .group(let count, let ids) = ticket.status else { return false }
+        return count > 0 && ids.isEmpty
     }
 
     @ViewBuilder
@@ -262,16 +274,7 @@ struct PaymentRequestTicketFoot: View {
                 .accessibilityIdentifier("payment-request-ticket-pay")
                 .ticketElement(.action)
         case .paid(let amount, let paidOn):
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 16, height: 16)
-                    .foregroundStyle(ticket.headline == .closed ? Color.textSecondary : Color.success)
-                Text((["You paid \(amount)", paidOn].compactMap { $0 }).joined(separator: " · "))
-                    .font(AppFont.default(size: 14))
-                    .foregroundStyle(Color.textSecondary)
-            }
-            .ticketElement(.action)
+            paidLine(amount: amount, paidOn: paidOn)
         case .collected(let total):
             HStack(spacing: 6) {
                 Text("Collected")
@@ -288,6 +291,19 @@ struct PaymentRequestTicketFoot: View {
         case .none:
             EmptyView()
         }
+    }
+
+    private func paidLine(amount: String, paidOn: String?) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 16, height: 16)
+                .foregroundStyle(ticket.headline == .closed ? Color.textSecondary : Color.success)
+            Text((["You paid \(amount)", paidOn].compactMap { $0 }).joined(separator: " · "))
+                .font(AppFont.default(size: 14))
+                .foregroundStyle(Color.textSecondary)
+        }
+        .ticketElement(.action)
     }
 }
 

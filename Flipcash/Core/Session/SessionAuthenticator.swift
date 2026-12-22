@@ -690,6 +690,7 @@ final class SessionAuthenticator {
     
     func logout() {
         if let container = loggedInContainer {
+            container.paymentRequests.prepareForLogout()
             container.session.prepareForLogout()
             container.pushController.prepareForLogout()
             container.usdcSweepOperation.cancel()

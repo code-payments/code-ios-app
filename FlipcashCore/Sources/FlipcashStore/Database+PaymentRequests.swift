@@ -15,9 +15,18 @@ nonisolated extension Database {
 
     /// The stored requests of one chat, in no particular order. A row that no longer decodes is skipped.
     public func paymentRequests(in conversationID: ConversationID) throws -> [GroupPaymentRequest] {
+        try paymentRequestTickets(in: conversationID).map(\.request)
+    }
+
+    /// Reads each request and its ticket's paid members from the same row.
+    public func paymentRequestTickets(in conversationID: ConversationID) throws -> [(request: GroupPaymentRequest, payers: [PaymentRequestTicket.Payment])] {
         let p = PaymentRequestTable()
         return try reader.prepareRowIterator(p.table.filter(p.conversationID == conversationID.data))
-            .compactMap { GroupPaymentRequest(serializedMetadata: $0[p.metadata]) }
+            .compactMap { row in
+                guard let request = GroupPaymentRequest(serializedMetadata: row[p.metadata]) else { return nil }
+                let payers = row[p.ticketPayers].flatMap { try? JSONDecoder().decode([PaymentRequestTicket.Payment].self, from: $0) }
+                return (request, payers ?? [])
+            }
     }
 
     /// The stored copy of one request, if any.
@@ -29,6 +38,19 @@ nonisolated extension Database {
     }
 
     // MARK: - Write -
+
+    /// Attaches paid members only to the summary at the version their page describes.
+    public func storeTicketPayers(_ payers: [PaymentRequestTicket.Payment], for id: PaymentRequestID, version: UInt64) throws {
+        let p = PaymentRequestTable()
+        let data = try JSONEncoder().encode(payers)
+        try write { try $0.run(p.table.filter(p.id == id.data && p.version == version).update(p.ticketPayers <- data)) }
+    }
+
+    /// Removes the signed-in account's ticket previews on logout.
+    public func clearTicketPayers() throws {
+        let p = PaymentRequestTable()
+        try write { try $0.run(p.table.filter(p.ticketPayers != nil).update(p.ticketPayers <- nil)) }
+    }
 
     /// Stores each request under the merge rule the contract gives a client: the greater version wins,
     /// and at an equal version EXPIRED beats OPEN. It is one statement per request, evaluated against
@@ -51,6 +73,7 @@ nonisolated extension Database {
                             status = excluded.status,
                             endsAt = excluded.endsAt,
                             createdAt = excluded.createdAt,
+                            ticketPayers = CASE WHEN excluded.version = paymentRequest.version THEN paymentRequest.ticketPayers END,
                             metadata = excluded.metadata
                         WHERE excluded.version > paymentRequest.version
                            OR (excluded.version = paymentRequest.version

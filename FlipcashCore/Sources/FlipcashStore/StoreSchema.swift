@@ -170,7 +170,7 @@ nonisolated public struct StoreSchema: Sendable {
             .baseline(.userFlags),
             .baseline(.blocklist),
             .baseline(.flipcashContact),
-            .baseline(.paymentRequest),
+            .baseline(.paymentRequest, version: 2),
         ]
     )
 }

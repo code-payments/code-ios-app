@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 import FlipcashCore
+import FlipcashStore
 @testable import Flipcash
 
 /// The ticket a payer sees through the store, as the reads that feed it land.
@@ -46,11 +47,12 @@ struct PaymentRequestTicketStateTests {
         .init(userID: viewer, nativeAmountDue: 0, nativeAmountPaid: 46.60, status: .paid(paidAt: now, settlement: .intent(Data(repeating: 9, count: 32))))
     }
 
-    private func store(_ server: Server) -> PaymentRequests {
+    private func store(_ server: Server, database: Database? = nil) -> PaymentRequests {
         PaymentRequests(
             getChatPage: { _, _, _ in [] },
             getRequest: { _ in (self.collection(server), nil, server.isPaid ? self.paidRow() : nil) },
-            getPaidPayers: { _, _ in (server.isPaid ? [self.paidRow()] : [], server.version) }
+            getPaidPayers: { _, _ in (server.isPaid ? [self.paidRow()] : [], server.version) },
+            database: database
         )
     }
 
@@ -61,6 +63,55 @@ struct PaymentRequestTicketStateTests {
             throw CancellationError()
         }
         return try #require(card.ticket)
+    }
+
+    @Test("A relaunch draws the complete paid ticket before the next read")
+    func paidOnRelaunch() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let server = Server()
+        server.isPaid = true
+        server.paidCount = 1
+        let first = store(server, database: database)
+        try await first.refreshDetails(requestID)
+
+        let reopened = store(server, database: database)
+        await reopened.hydrate(chat)
+        #expect(try ticket(reopened) == ticket(first))
+        #expect(reopened.payers.hasPaid(requestID, viewer: viewer) == nil)
+
+        server.version = 2
+        server.isPaid = false
+        server.paidCount = 0
+        try await reopened.refreshDetails(requestID)
+        #expect(try ticket(reopened).action == .pay(label: "Pay $46.60"))
+        #expect(try ticket(reopened).status == .group(paidCount: 0, paidPayers: []))
+    }
+
+    @Test("A stale page cannot replace new ticket rows, and logout removes the preview")
+    func previewLifetime() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let server = Server()
+        server.isPaid = true
+        server.paidCount = 1
+        server.version = 2
+        let active = store(server, database: database)
+        try await active.refreshDetails(requestID)
+        try database.storeTicketPayers([], for: requestID, version: 1)
+        let preview = try #require(database.paymentRequestTickets(in: chat).first)
+        #expect(preview.payers.map(\.userID) == [viewer])
+
+        let other = store(server, database: database)
+        await other.hydrate(chat)
+        other.payers.record(page: [], version: 3, for: requestID)
+        #expect(try ticket(other).status == .group(paidCount: 1, paidPayers: []))
+        #expect(try ticket(other).action == .none)
+
+        active.prepareForLogout()
+        try await active.refreshDetails(requestID)
+        let cleared = try #require(database.paymentRequestTickets(in: chat).first)
+        #expect(cleared.payers.isEmpty)
     }
 
     @Test("A stored copy offers no Pay until a read says the viewer hasn't paid, then offers Pay")

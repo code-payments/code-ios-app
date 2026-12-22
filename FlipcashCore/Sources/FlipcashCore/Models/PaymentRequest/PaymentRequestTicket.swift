@@ -25,6 +25,19 @@ public struct PaymentRequestTicket: Hashable, Sendable, Codable {
         case dm
     }
 
+    /// A paid member's display data, without settlement or intent details.
+    public struct Payment: Codable, Hashable, Sendable {
+        public let userID: UserID
+        public let paidAt: Date?
+
+        /// Takes only a recorded payment with a known payer.
+        public init?(_ payer: GroupPaymentRequest.Payer) {
+            guard payer.isPaid, let userID = payer.userID else { return nil }
+            self.userID = userID
+            self.paidAt = payer.paidAt
+        }
+    }
+
     /// The ticket's headline.
     public enum Headline: Hashable, Sendable, Codable {
         /// The amount each payer pays, two decimals: "$46.60 each" in a group, "$46.60" in a DM.
@@ -101,6 +114,7 @@ extension PaymentRequestCopy {
         title: String?,
         paidPayers: [GroupPaymentRequest.Payer],
         viewerPayer: GroupPaymentRequest.Payer?,
+        cachedPayments: [PaymentRequestTicket.Payment] = [],
         now: Date = .now
     ) -> PaymentRequestTicket? {
         guard request.collection != nil, let amount = collectionAmount(request) else { return nil }
@@ -108,7 +122,8 @@ extension PaymentRequestCopy {
         let amountText = amount.formatted(minimumFractionDigits: 2)
         let isCreator = viewer != nil && viewer == request.creator
         let isOpen = request.effectiveStatus(at: now) == .open
-        let paidCount = request.payerSummary?.paidCount ?? paidPayers.count
+        let payments = paidPayers.isEmpty ? cachedPayments : paidPayers.compactMap(PaymentRequestTicket.Payment.init)
+        let paidCount = request.payerSummary?.paidCount ?? payments.count
         let audience: PaymentRequestTicket.Audience = request.kind == .dm ? .dm : .group
         let isDmPaid = audience == .dm && paidCount >= 1
 
@@ -124,13 +139,14 @@ extension PaymentRequestCopy {
 
         let status: PaymentRequestTicket.Status
         switch audience {
-        case .group: status = .group(paidCount: paidCount, paidPayers: paidPayers.compactMap(\.userID))
+        case .group: status = .group(paidCount: paidCount, paidPayers: payments.map(\.userID))
         case .dm:    status = .dm(isPaid: isDmPaid)
         }
 
         // The viewer paid when their own row says so; in a DM the viewer is the one payer, so a
         // paid summary is enough.
-        let viewerHasPaid = viewerPayer?.isPaid == true || (!isCreator && isDmPaid)
+        let payment = payments.first { $0.userID == viewer }
+        let viewerHasPaid = viewerPayer?.isPaid == true || payment != nil || (!isCreator && isDmPaid)
 
         let action: PaymentRequestTicket.Action
         if viewer == nil {
@@ -146,7 +162,7 @@ extension PaymentRequestCopy {
             }
         } else if viewerHasPaid {
             // The request's own amount, not what the row recorded (spec inconsistency 1).
-            let paidAt = viewerPayer?.paidAt ?? paidPayers.first { $0.userID == viewer }?.paidAt
+            let paidAt = viewerPayer?.paidAt ?? payment?.paidAt
             let date = isOpen ? nil : paidAt?.formatted(.dateTime.month(.abbreviated).day())
             action = .paid(amount: amountText, paidOn: date)
         } else if isOpen && (audience == .dm ? request.payerSummary != nil : viewerPayer != nil) {
