@@ -59,7 +59,7 @@ final class ScriptedRequestPaySmokeTests: BaseUITestCase {
     }
 
     private func sawPaidTray() throws -> Bool {
-        // Both labels disappear after 500 ms, before the first waitForExistence poll.
+        // Both labels disappear after the 1 s `PaymentSuccess.hold`, before the first waitForExistence poll.
         let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {
             var nodes = [try app.snapshot()]
