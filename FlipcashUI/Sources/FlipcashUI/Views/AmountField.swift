@@ -21,6 +21,8 @@ public struct AmountField: View {
     public let font: AppFont
     /// Height of the amount line — must fit `font`.
     public let height: CGFloat
+    /// Which end of a tray's amount morph these digits are, if any; see ``morphs(as:)``.
+    private var morphEnd: TrayTextMorphEnd?
 
     private let insertionOffset: CGFloat = 30
     
@@ -53,6 +55,7 @@ public struct AmountField: View {
     }
     
     public var body: some View {
+        let drawn = chars(content: content)
         HStack(spacing: prefix.spacing) {
             HStack(spacing: 5) {
                 Group {
@@ -74,13 +77,20 @@ public struct AmountField: View {
             .animation(.springFastestDamped, value: content)
             
             HStack(spacing: 0) {
-                ForEach(chars(content: content), id: \.id) { char in
+                // `@Sendable` keeps the row builder off the main actor: inside a tray on iOS 26,
+                // SwiftUI's async renderer builds these rows on its own thread, and a main-actor
+                // closure traps there on its isolation check.
+                let rising = hasValue
+                let offset = insertionOffset
+                let fade = Animation.easeOutFastest
+                ForEach(drawn, id: \.id) { @Sendable char in
                     Text(char.value)
                         .opacity(char.isGhost ? 0.2 : 1.0)
-                        .transition(transition(for: char))
+                        .transition(Self.transition(for: char, rising: rising, offset: offset, fade: fade))
                 }
             }
             .animation(.springFastestDamped, value: content)
+            .trayTextMorphEnd(morphEnd, glyphs: morphEnd == nil ? [] : Self.morphGlyphs(drawn), font: font)
             .minimumScaleFactor(0.1)
             .scaledToFit()
             .font(font)
@@ -88,16 +98,36 @@ public struct AmountField: View {
         }
     }
     
-    private func transition(for char: Char) -> AnyTransition {
+    /// Marks the digits as `end` of a tray's amount morph, so they fly to the matching text on
+    /// the next page; see ``View/trayTextMorph(active:isEnabled:)``. Only the digits are measured,
+    /// so a field with a separate `prefix` never matches a headline that includes it, and doesn't morph.
+    func morphs(as end: TrayTextMorphEnd) -> AmountField {
+        var field = self
+        field.morphEnd = end
+        return field
+    }
+
+    /// The digits as drawn, ghost decimals at their 0.2 opacity.
+    var morphGlyphs: [TrayMorphGlyph] {
+        Self.morphGlyphs(chars(content: content))
+    }
+
+    private static func morphGlyphs(_ chars: [Char]) -> [TrayMorphGlyph] {
+        chars.flatMap { char in
+            char.value.map { TrayMorphGlyph(character: $0, opacity: char.isGhost ? 0.2 : 1) }
+        }
+    }
+
+    nonisolated private static func transition(for char: Char, rising: Bool, offset: CGFloat, fade: Animation) -> AnyTransition {
         if char.isNumeric {
             return AnyTransition
                 .opacity
-                .combined(with: .offset(x: 0, y: hasValue ? -insertionOffset : insertionOffset))
-                .animation(.easeOutFastest)
+                .combined(with: .offset(x: 0, y: rising ? -offset : offset))
+                .animation(fade)
         } else {
             return AnyTransition
                 .opacity
-                .animation(.easeOutFastest)
+                .animation(fade)
         }
     }
     
@@ -250,7 +280,7 @@ extension AmountField {
 // MARK: - Char -
 
 private extension AmountField {
-    struct Char {
+    nonisolated struct Char: Sendable {
         
         var id: String {
             "\(value)\(isGhost ? "g" : "") - \(direction.rawValue)\(occurance)"
@@ -298,7 +328,7 @@ private extension AmountField {
 }
 
 private extension AmountField.Char {
-    enum IndexingDirection: String {
+    nonisolated enum IndexingDirection: String, Sendable {
         case forward  = "f"
         case backward = "b"
     }

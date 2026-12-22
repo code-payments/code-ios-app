@@ -102,7 +102,11 @@ struct CollectionFundingExecutorTests {
         /// Whether each quoted swap was planned to drain its balance, in quote order.
         private(set) var quotedDrains: [Bool] = []
 
+        /// Runs before each quote answers, as the server taking its time would.
+        var whileQuoting: () async -> Void = {}
+
         func quote(_ swap: CollectionFundingSwap, drainsBalance: Bool) async throws -> CollectionLegQuote {
+            await whileQuoting()
             quoted.append(swap)
             quotedDrains.append(drainsBalance)
             if let quoteError { throw quoteError }
@@ -115,6 +119,13 @@ struct CollectionFundingExecutorTests {
     }
 
     private struct TestError: Error {}
+
+    /// Balances a test's plan reads, shared with the tasks it runs.
+    @MainActor
+    private final class Balances {
+        var value: [CollectionFundingBalance]
+        init(_ value: [CollectionFundingBalance]) { self.value = value }
+    }
 
     private func makeStore() -> CollectionFundingStore {
         let suite = "CollectionFundingExecutorTests.\(UUID().uuidString)"
@@ -175,6 +186,32 @@ struct CollectionFundingExecutorTests {
         #expect(swapper.events == ["start \(dollars.prefix(4))", "wait", "start \(bogey.base58.prefix(4))", "wait", "refresh"])
         #expect(swapper.started.map(\.swap.destination) == [jeffy, jeffy])
         #expect(swapper.started[0].swap.amount == FiatAmount(value: 2, currency: .usd))
+    }
+
+    @Test("Two payments for one request funding at once start one conversion, and the second pays from it")
+    func concurrentExecutorsStartOneConversion() async {
+        let swapper = FakeSwapper()
+        let store = makeStore()
+        let balances = Balances([balance(.usdf, 10_000_000), balance(jeffy, 0)])
+        swapper.onRefresh = { balances.value = [self.balance(.usdf, 0), self.balance(self.jeffy, 10_000_000)] }
+        // A slow quote leaves room for the other payment to reach the same leg.
+        swapper.whileQuoting = { for _ in 0..<50 { await Task.yield() } }
+        // The Request screen's payment and the chat's each hold their own executor over the
+        // session's one store.
+        let requestScreen = CollectionFundingExecutor(swapper: swapper, store: store)
+        let chat = CollectionFundingExecutor(swapper: swapper, store: store)
+
+        let first = Task { @MainActor in
+            await requestScreen.fund(requestID, currency: .usd) { self.plan(paying: self.jeffy, balances.value) }
+        }
+        let second = Task { @MainActor in
+            await chat.fund(requestID, currency: .usd) { self.plan(paying: self.jeffy, balances.value) }
+        }
+        let outcomes = [await first.value, await second.value]
+
+        #expect(outcomes == [.funded, .funded])
+        #expect(swapper.started.count == 1)
+        #expect(swapper.started.map(\.swap.source) == [.usdf])
     }
 
     @Test("The paying currency already covering the amount runs no swap")

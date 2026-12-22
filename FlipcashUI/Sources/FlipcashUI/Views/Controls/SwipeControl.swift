@@ -49,6 +49,7 @@ public struct SwipeControl: View {
 
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.swipeLeavesOnSuccess) private var leavesOnSuccess
 
     @State private var commit = SwipeCommit()
     @State private var shakePhase: Double = 0
@@ -136,7 +137,7 @@ public struct SwipeControl: View {
     }
 
     private func start() {
-        commit.start(retries: retry != nil, action: action, completion: completion)
+        commit.start(retries: retry != nil, leavesOnSuccess: leavesOnSuccess, action: action, completion: completion)
     }
 
     private func playFailure(_ oldCount: Int, _ newCount: Int) {
@@ -191,6 +192,7 @@ private struct SwipingTrack: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.swipeHoldsStill) private var holdsStill
+    @Environment(\.swipeLeavesOnSuccess) private var leavesOnSuccess
 
     @GestureState private var dragOffset: CGFloat? = nil
     @State private var isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -214,7 +216,7 @@ private struct SwipingTrack: View {
         let wantsLift = (isPressed || isTouching) && isNormal && isEnabled
         let position = knobX + (dragOffset ?? 0)
         let nudgeX: CGFloat = (isNormal && isEnabled && dragOffset == nil && isNudging && !reduceMotion) ? SwipeMetrics.nudgeDistance : 0
-        let snap = SwipeMetrics.snapBack.animation(reduceMotion: reduceMotion)
+        let snap = SwipeMetrics.thumbSpring(parked: !isNormal, leavesOnSuccess: leavesOnSuccess).animation(reduceMotion: reduceMotion)
         let nudge = SwipeMetrics.nudge.animation(reduceMotion: reduceMotion)
         let press = SwipeMetrics.press.animation(reduceMotion: reduceMotion)
 

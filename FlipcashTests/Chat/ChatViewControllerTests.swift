@@ -454,6 +454,28 @@ struct ChatViewControllerCardLayoutWidthTests {
         #expect(ChatViewController.cardLayoutWidth(720) == ChatViewController.maxCardLayoutWidth)
     }
 
+    @MainActor
+    @Test("A request ticket is the message's 264 pt, and a split request keeps the cash card's width")
+    func requestTicket_isMessageWidth() {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let ticket = PaymentRequestTicket(
+            audience: .group,
+            headline: .amount("$1.00 each"),
+            title: "Motion check",
+            from: "From you",
+            status: .group(paidCount: 0, paidPayers: []),
+            action: .collected(total: "$0.00")
+        )
+        func card(_ ticket: PaymentRequestTicket?) -> ChatPaymentRequestContent {
+            ChatPaymentRequestContent(requestID: Data([1]), card: .init(
+                title: "Motion check", progressLine: "", fraction: nil, statusLine: "", isEnded: false, ticket: ticket
+            ))
+        }
+        #expect(ChatViewController.requestCardWidth(for: card(ticket), available: 402, traits: traits) == 264)
+        #expect(ChatViewController.requestCardWidth(for: card(nil), available: 402, traits: traits) == ChatStyle.cardWidth)
+        #expect(ChatViewController.requestCardWidth(for: card(ticket), available: 280, traits: traits) == 280 - ChatColumnCell.rowInset * 2)
+    }
+
     @Test("The gutter a photo prefetch sizes against is the avatar plus its 8 pt of space")
     func authorGutter_matchesTheAvatar() {
         #expect(ChatPhotoBubbleLayout.authorGutterWidth == ChatAuthorAvatarView.size + 8)

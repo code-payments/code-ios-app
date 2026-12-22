@@ -16,10 +16,32 @@ nonisolated enum TrayMotion {
     /// The card's height, and the chrome and page with it, as a step changes.
     static let resize = ChatSpring(duration: 0.35, bounce: 0)
 
+    /// The spring UIKit moves the keyboard on when it announces a change over `duration`, for a
+    /// card that resizes with the keyboard. Measured on iOS 26: the keyboard's 0.3833 s animation
+    /// is a `CASpringAnimation` of mass 1, stiffness 555.03 and damping 47.12, which is critically
+    /// damped, and reads in SwiftUI's terms as 0.2667 s with no bounce.
+    static func keyboard(duration: TimeInterval) -> ChatSpring {
+        ChatSpring(duration: duration * keyboardSpringShare, bounce: 0)
+    }
+
+    /// A keyboard spring's duration as a share of the duration the keyboard announces.
+    private static let keyboardSpringShare = 0.6958
+
+    /// The keyboard arriving, for content that moves with it before its announcement is in.
+    static let keyboardShow = keyboard(duration: 0.3833)
+
     /// The sheet sliding off and back up as it hands off to a queued tray, so the hand-off reads as
     /// a dismiss and then a present. The system sheet's spring (mass 3, stiffness 1000, damping 500)
     /// is overdamped; this keeps its duration, as SwiftUI's `Spring` reports it, with bounce 0.
     static let sheetHandOff = ChatSpring(duration: 0.344, bounce: 0)
+
+    /// The sheet and its dim leaving for good ahead of what the tray sent, such as a request's ticket
+    /// lifting into the chat: quicker than a hand-off, so the ticket reads as left behind.
+    static let exit = ChatSpring(duration: 0.26, bounce: 0)
+
+    /// The amount flying between the amount page and the ticket headline: on the card's resize
+    /// spring, so the two arrive together.
+    static let textMorph = resize
 
     /// The incoming page fading and unblurring into place.
     static let contentIn = ChatSpring(duration: 0.27, bounce: 0)
@@ -89,8 +111,9 @@ struct TrayFade: ViewModifier {
             .offset(y: offset)
             .opacity(opacity)
             .blur(radius: blur)
-            .frame(height: collapses ? 0 : nil, alignment: .top)
-            .animation(nil, value: collapses)
+            // Only the height snaps: a nil animation over the whole chain also snaps the fade,
+            // which drops a leaving page from the first frame of its removal.
+            .animation(nil) { $0.frame(height: collapses ? 0 : nil, alignment: .top) }
             .transformPreference(TrayTitleKey.self) { title in
                 if collapses { title = nil }
             }

@@ -729,6 +729,43 @@ struct ChatMessageMappingTests {
         #expect(rows.map(\.receipt) == [nil, nil, .delivered])
     }
 
+    private func requestSend(_ id: UInt64, _ clientID: UUID, after offset: TimeInterval, status: SendStatus = .sent) -> ConversationMessage {
+        ConversationMessage(
+            id: MessageID(value: status == .sent ? id : .max), senderID: me,
+            content: .widget(.paymentRequest(PaymentRequestID(data: Data(repeating: UInt8(id), count: 32)))),
+            date: base.addingTimeInterval(offset), unreadSeq: status == .sent ? id : 0,
+            status: status, clientMessageID: clientID
+        )
+    }
+
+    @Test("A request still sending or settling holds room for the line it will take", arguments: [true, false])
+    func settlingRequestReservesReceipt(confirmed: Bool) {
+        let clientID = UUID()
+        let send = requestSend(2, clientID, after: 60, status: confirmed ? .sent : .sending)
+        let rows = messageRows(ChatItem.from(
+            [text(1, me, "a", after: 0), send],
+            selfUserID: me,
+            suppressReceiptFor: clientID.uuidString
+        ))
+        #expect(rows.map { $0.receipt } == [.delivered, nil])
+        #expect(rows.map { $0.reservesReceipt } == [false, true])
+    }
+
+    @Test("A text send holds no room, and a request that has its line needs none")
+    func onlyAWaitingRequestReserves() {
+        let clientID = UUID()
+        let textRows = messageRows(ChatItem.from(
+            [text(1, me, "a", after: 0), confirmedSend(2, clientID, "b", after: 60)],
+            selfUserID: me,
+            suppressReceiptFor: clientID.uuidString
+        ))
+        #expect(textRows.map { $0.reservesReceipt } == [false, false])
+
+        let released = messageRows(ChatItem.from([text(1, me, "a", after: 0), requestSend(2, clientID, after: 60)], selfUserID: me))
+        #expect(released.map { $0.receipt } == [nil, .delivered])
+        #expect(released.map { $0.reservesReceipt } == [false, false])
+    }
+
     @Test("The held line reads as whatever the previous row has earned, Read included")
     func settlingSendKeepsPreviousRead() {
         let clientID = UUID()

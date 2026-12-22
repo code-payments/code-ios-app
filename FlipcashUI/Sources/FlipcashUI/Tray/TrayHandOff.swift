@@ -104,9 +104,9 @@ final class TrayHandOff<Step: Hashable> {
 @MainActor @Observable
 final class TraySheetCycle {
 
-    /// Whether the sheet is cycling; the host holds off taps and dismissal while it is, until the
-    /// incoming tray reads as at rest.
-    private(set) var isRunning = false
+    /// Whether the sheet is cycling or leaving; the host holds off taps and dismissal while it is,
+    /// until the incoming tray reads as at rest.
+    fileprivate(set) var isRunning = false
 
     /// The sheet the cycle slides; without one, a cycle swaps in place.
     @ObservationIgnored weak var driver: TraySheetDriver?
@@ -124,7 +124,36 @@ final class TraySheetCycle {
     }
 }
 
+extension TraySheetCycle {
+
+    /// Carries the sheet off for good, sliding it down or with `reduceMotion` fading it, and returns
+    /// once it is out of sight. Taps and dismissal stay held meanwhile, as in a hand-off.
+    func exit(reduceMotion: Bool) async {
+        isRunning = true
+        defer { isRunning = false }
+        await driver?.exit(reduceMotion: reduceMotion)
+    }
+}
+
+/// Takes the enclosing tray off screen ahead of its dismissal, on the tray's exit spring, so what it
+/// sent can stay on screen as the sheet leaves. Read it from `\.trayExit`; outside `.tray(…)` it
+/// returns at once.
+public struct TrayExitAction {
+
+    fileprivate weak var cycle: TraySheetCycle?
+
+    /// Slides the sheet and its dim off, or with `reduceMotion` fades them, and returns once they are
+    /// out of sight. Dismiss the tray straight after with animations disabled.
+    @MainActor
+    public func callAsFunction(reduceMotion: Bool) async {
+        await cycle?.exit(reduceMotion: reduceMotion)
+    }
+}
+
 extension EnvironmentValues {
     /// The enclosing tray sheet's cycle; set by `.tray(…)`.
     @Entry var traySheetCycle: TraySheetCycle?
+
+    /// Takes the enclosing tray off screen ahead of its dismissal; see ``TrayExitAction``.
+    public var trayExit: TrayExitAction { TrayExitAction(cycle: traySheetCycle) }
 }

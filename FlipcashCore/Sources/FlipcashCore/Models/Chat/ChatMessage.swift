@@ -107,6 +107,9 @@ public struct ChatMessage: Hashable, Sendable, Codable, Identifiable {
     /// message — not a separate transcript row — so a send stays a clean insert instead of tearing
     /// the line down and rebuilding it.
     public let receipt: ChatReceipt?
+    /// Whether the row holds room for a status line it doesn't show yet, so the line arriving later
+    /// doesn't resize the row under a ticket that just landed on it.
+    public let reservesReceipt: Bool
     /// Whether this row failed to send: turns the status line red and makes the row tappable to retry.
     /// Other states (sending, delivered, received) render the same.
     public var isFailed: Bool { receipt?.isFailed ?? false }
@@ -230,6 +233,7 @@ public struct ChatMessage: Hashable, Sendable, Codable, Identifiable {
         joinsBubbleBelow: Bool = false,
         isEmojiOnly: Bool = false,
         receipt: ChatReceipt? = nil,
+        reservesReceipt: Bool = false,
         linkPreview: LinkPreview? = nil,
         isEdited: Bool = false,
         actions: [MessageCapability] = [],
@@ -254,6 +258,7 @@ public struct ChatMessage: Hashable, Sendable, Codable, Identifiable {
         self.joinsBubbleBelow = joinsBubbleBelow
         self.isEmojiOnly = isEmojiOnly
         self.receipt = receipt
+        self.reservesReceipt = reservesReceipt
         self.linkPreview = linkPreview
         self.isEdited = isEdited
         self.actions = actions
@@ -525,13 +530,17 @@ public struct ChatPaymentRequestContent: Hashable, Sendable, Codable {
         public let statusLine: String
         /// Whether the request has ended, which greys the card.
         public let isEnded: Bool
+        /// Set for a collection: the card draws as a ticket from it, and the lines above are only
+        /// what rows and banners read. `nil` for a split, which keeps the card.
+        public let ticket: PaymentRequestTicket?
 
-        public init(title: String, progressLine: String, fraction: Double?, statusLine: String, isEnded: Bool) {
+        public init(title: String, progressLine: String, fraction: Double?, statusLine: String, isEnded: Bool, ticket: PaymentRequestTicket? = nil) {
             self.title = title
             self.progressLine = progressLine
             self.fraction = fraction
             self.statusLine = statusLine
             self.isEnded = isEnded
+            self.ticket = ticket
         }
     }
 
@@ -540,10 +549,25 @@ public struct ChatPaymentRequestContent: Hashable, Sendable, Codable {
     /// title opens. The rest of `card` is already true. `nil` once the title is known.
     public let placeholderTitle: String?
 
-    public init(requestID: Data, card: Card?, placeholderTitle: String? = nil) {
+    /// The name and BlurHash of each of a group ticket's paid payers, in the ticket's order, as the
+    /// chat's roster or the device's known members name them. A payer neither names has an empty
+    /// name and draws as a plain face. Empty for every other card.
+    public let paidFaces: [ChatAuthor]
+
+    public init(requestID: Data, card: Card?, placeholderTitle: String? = nil, paidFaces: [ChatAuthor] = []) {
         self.requestID = requestID
         self.card = card
         self.placeholderTitle = placeholderTitle
+        self.paidFaces = paidFaces
+    }
+
+    // A notification preview cached before `paidFaces` existed still decodes, with no faces.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestID = try container.decode(Data.self, forKey: .requestID)
+        card = try container.decodeIfPresent(Card.self, forKey: .card)
+        placeholderTitle = try container.decodeIfPresent(String.self, forKey: .placeholderTitle)
+        paidFaces = try container.decodeIfPresent([ChatAuthor].self, forKey: .paidFaces) ?? []
     }
 }
 

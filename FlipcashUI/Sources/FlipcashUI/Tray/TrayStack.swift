@@ -30,6 +30,10 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     private let style: TrayStyle
     private let actions: (Step) -> [TrayAction]
     private let page: (Step) -> Page
+    /// Whether a step brings the keyboard up, for a tray that says; nil for one that doesn't.
+    private let expectsKeyboard: ((Step) -> Bool)?
+    /// Which steps share one page, for a tray that says; nil gives each step its own.
+    private let pageIdentity: ((Step) -> AnyHashable)?
 
     @State private var title: String?
     @State private var isSending = false
@@ -39,6 +43,8 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     /// Set while a tray that just took the old one's place resizes, so a tap meant for the old one
     /// can't land on the new one.
     @State private var isSettling = false
+    /// Whether the step last on screen brought the keyboard up.
+    @State private var keyboardWasExpected = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.trayIsDismissable) private var isDismissable
@@ -63,11 +69,22 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     /// needs the height; a change of icon crossfades with the page, and no icon closes its space.
     /// A step with no icon and a `headerTitle` shows that title in the icon's corner, level with
     /// the X, over a page made with ``TrayPage/init(content:)``.
+    ///
+    /// A tray with a step whose page takes the keyboard as it shows says which with
+    /// `expectsKeyboard`. In a floating `.tray(…)` sheet its card then runs down under the
+    /// keyboard and resizes with it on the keyboard's own spring, instead of riding above it.
+    ///
+    /// Steps that `pageIdentity` maps to the same value share one page: moving between them keeps
+    /// its views and changes their layout in place, on the tray's resize, instead of crossfading
+    /// to a new page. Their `page` must build the same view for each of them. The header and the
+    /// actions still change per step.
     public init(
         flow: TrayFlow<Step>,
         icon: @escaping (Step) -> TrayIcon?,
         headerTitle: @escaping (Step) -> String? = { _ in nil },
         style: TrayStyle = .standard,
+        expectsKeyboard: ((Step) -> Bool)? = nil,
+        pageIdentity: ((Step) -> AnyHashable)? = nil,
         actions: @escaping (Step) -> [TrayAction],
         @ViewBuilder page: @escaping (Step) -> Page
     ) {
@@ -78,6 +95,15 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         self.style = style
         self.actions = actions
         self.page = page
+        self.expectsKeyboard = expectsKeyboard
+        self.pageIdentity = pageIdentity
+    }
+
+    /// The card a floating sheet's host draws and resizes for a tray that declares its keyboard
+    /// steps, or nil where the tray draws its own.
+    private func keyboardCard(at step: Step) -> TrayKeyboardCard? {
+        guard let expectsKeyboard, cycle != nil, #available(iOS 26, *) else { return nil }
+        return TrayKeyboardCard(style: style, expectsKeyboard: expectsKeyboard(step))
     }
 
     /// The tray on screen: in a sheet, the outgoing tray until its hand-off swaps the next one in.
@@ -97,6 +123,11 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
             alongsideSecondary: showsCloseWithSecondary
         )
         let showsHeader = currentIcon != nil || currentHeaderTitle != nil || closeVisible
+        let keyboardCard = keyboardCard(at: shown.current)
+        let expectsKeyboard = keyboardCard?.expectsKeyboard ?? false
+        // A step that brings the keyboard up or sends it away resizes on the keyboard's spring,
+        // as its sheet does, so the keyboard can't pass the actions.
+        let resize = expectsKeyboard != keyboardWasExpected ? TrayMotion.keyboardShow : TrayMotion.resize
         return VStack(alignment: .leading, spacing: 0) {
             if showsHeader {
                 header(
@@ -108,13 +139,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
                 )
             }
 
-            // A page taller than the screen allows, as at accessibility sizes, scrolls between the
-            // header and the actions.
-            ViewThatFits(in: .vertical) {
-                pageRegion
-                ScrollView { pageRegion }
-                    .scrollBounceBehavior(.basedOnSize)
-            }
+            TrayFittingPage(hasKeyboardSteps: self.expectsKeyboard != nil) { pageRegion }
             .padding(.top, showsHeader ? TrayMetrics.iconToTitle : 0)
             // VoiceOver reads the title first, then the actions, then the X.
             .accessibilitySortPriority(3)
@@ -136,9 +161,13 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
         .padding(TrayMetrics.padding)
         // Inside the resize animation with the content: outside it, the surface snaps to the new
         // height while the content springs.
-        .background { TrayFill(style: style) }
-        .animation(TrayMotion.resize.animation, value: shown.path)
+        .background {
+            if keyboardCard == nil { TrayFill(style: style) }
+        }
+        .preference(key: TrayKeyboardCardKey.self, value: keyboardCard)
+        .animation(resize.animation, value: shown.path)
         .animation(TrayMotion.resize.animation, value: shown.generation)
+        .onChange(of: expectsKeyboard, initial: true) { keyboardWasExpected = expectsKeyboard }
         .allowsHitTesting(!isSettling)
         .environment(\.traySendInFlight, isSending)
         .onPreferenceChange(TrayTitleKey.self) { title = $0 }
@@ -158,7 +187,7 @@ public struct TrayStack<Step: Hashable, Page: View>: View {
     private var pageRegion: some View {
         ZStack(alignment: .topLeading) {
             page(shown.current)
-                .id(TrayStepIdentity(generation: shown.generation, step: shown.current))
+                .id(TrayStepIdentity(generation: shown.generation, step: pageIdentity?(shown.current) ?? AnyHashable(shown.current)))
                 .transition(pageTransition)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -377,8 +406,9 @@ struct TrayStepIdentity<Step: Hashable>: Hashable {
 }
 
 extension EnvironmentValues {
-    /// Whether the presented tray can be dismissed; set by `.tray(…)`.
-    @Entry var trayIsDismissable = true
+    /// Whether the presented tray can be dismissed; set by `.tray(…)`. A tray's content can turn it
+    /// off for a step that must not be closed, which also hides the root step's X.
+    @Entry public var trayIsDismissable = true
 
     /// Whether the root step shows its X even beside a secondary action; set by `.tray(item:…)`
     /// for an item that asks for it.

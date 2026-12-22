@@ -19,7 +19,6 @@ struct PaymentRequestDetailsScreen: View {
     @Environment(ConversationController.self) private var conversationController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(VerificationCoordinator.self) private var verificationCoordinator
 
     let requestID: PaymentRequestID
     /// Whether the screen is pushed onto an existing navigation stack, which then supplies the back
@@ -36,14 +35,6 @@ struct PaymentRequestDetailsScreen: View {
     @State private var hasPaymentIntent = false
     @State private var payFlow = PaymentRequestPayFlow()
     @State private var isUpdating = false
-    @State private var verificationViewModel: OnrampVerification?
-    /// The Select Payment Method tray, opened when Pay finds the balances short and Apple Pay isn't
-    /// offered (1.2).
-    @State private var paymentMethods: PaymentMethodOffer?
-    /// The tray's row, acted on once the tray is gone.
-    @State private var chosenMethod: ChosenPaymentMethod?
-    /// The Deposit USDC screen pushed from the tray (1.3).
-    @State private var requestDeposit: RequestDeposit?
 
     var body: some View {
         Group {
@@ -75,26 +66,12 @@ struct PaymentRequestDetailsScreen: View {
         .task(id: requestID) {
             // Wherever the send limit stops the payment, its dialog offers the requester's DM.
             payFlow.payAnotherWay = {
-                payAnotherWayDM.map { dm in { chosenMethod = .payAnotherWay(dm); actOnChosenMethod() } }
+                payAnotherWayDM.map { dm in { openPayAnotherWay(dm) } }
             }
             await payFlow.attach(requestID, sessionContainer: sessionContainer)
         }
         .dialog(item: $dialogItem)
-        .sheet(item: $verificationViewModel.cancellingOnDismiss()) { viewModel in
-            VerifyInfoScreen(viewModel: viewModel)
-        }
         .paymentRequestPaySheet(payFlow)
-        .tray(item: $paymentMethods, onDismiss: actOnChosenMethod) { offer in
-            SelectPaymentMethodSheet(
-                balanceLine: offer.deposit.suggestion?.balanceLine(currency: offer.deposit.currency),
-                requesterName: offer.anotherWay?.recipientName
-            ) { choice in
-                switch choice {
-                case .deposit: chosenMethod = .deposit(offer.deposit)
-                case .payAnotherWay: chosenMethod = offer.anotherWay.map { .payAnotherWay($0) }
-                }
-            }
-        }
     }
 
     private var screen: some View {
@@ -113,11 +90,6 @@ struct PaymentRequestDetailsScreen: View {
             }
         }
         .background(Color.backgroundMain)
-        .navigationDestination(item: $requestDeposit) { deposit in
-            UsdcDepositScreen.owner(sessionContainer, deposit: deposit) { held in
-                await payFlow.payment?.refreshedDepositQuote(after: held)
-            }
-        }
         .depositReceiptHost(sessionContainer.depositWait)
         .navigationTitle("Request")
         .navigationBarTitleDisplayMode(.inline)
@@ -125,13 +97,13 @@ struct PaymentRequestDetailsScreen: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if content(at: .now)?.canClose == true {
                     Button {
-                        presentCloseOptions()
+                        presentCloseConfirm()
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.appBarButton)
                             .foregroundStyle(Color.textMain)
                     }
-                    .accessibilityLabel("Options")
+                    .accessibilityLabel("Close Request")
                 }
                 if !isPushed {
                     CloseButton(action: { dismiss() })
@@ -183,25 +155,14 @@ struct PaymentRequestDetailsScreen: View {
                 }
             }
             if let payTitle = content.payTitle {
-                let topUp = payFlow.inPlaceTopUp(for: requestID)
-                let isBusy = payFlow.isPreparing || payFlow.isToppingUp
-                VStack(spacing: 16) {
-                    Button {
-                        pay(topUp: topUp)
-                    } label: {
-                        ButtonStateLabel(topUp?.title ?? payTitle, state: isBusy ? .loading : .normal)
-                    }
-                    .buttonStyle(.filled)
-                    .disabled(isBusy)
-                    // A top-up opens Apple Pay straight from this button, so it is told apart from Pay.
-                    .accessibilityIdentifier(topUp == nil ? "payment-request-pay-button" : "payment-request-topup-button")
-                    if let footnote = topUp?.footnote {
-                        Text(footnote)
-                            .font(.appTextSmall)
-                            .foregroundStyle(Color.textSecondary)
-                            .multilineTextAlignment(.center)
-                    }
+                Button {
+                    pay()
+                } label: {
+                    ButtonStateLabel(payTitle, state: payFlow.isPreparing ? .loading : .normal)
                 }
+                .buttonStyle(.filled)
+                .disabled(payFlow.isPreparing)
+                .accessibilityIdentifier("payment-request-pay-button")
                 .padding(.horizontal, 20)
                 .bottomEdgePadding()
             }
@@ -339,78 +300,43 @@ struct PaymentRequestDetailsScreen: View {
         }
     }
 
-    /// Refetches for the intent ID right before the swipe sheet, as the spec requires. When no
-    /// balance funds a collection, `topUp` is what the button showed, and the tap adds that with
-    /// Apple Pay and pays, with no sheet.
-    private func pay(topUp: CollectionPaymentSheetContent.RequestTopUp?) {
-        guard !payFlow.isToppingUp else { return }
+    /// Pay opens what the chat ticket's Pay opens: the Pay tray for a collection, in every state it
+    /// draws (short, over the send limit), and the swipe sheet for a Split share (R23, R28).
+    private func pay() {
         Task {
-            let result = await payFlow.payFromRequestScreen(
-                requestID,
-                topUp: topUp,
-                sessionContainer: sessionContainer,
-                router: router,
-                verified: { await verificationCoordinator.verified(for: session, bind: { verificationViewModel = $0 }) },
-                refreshed: { await refresh() }
-            )
-            guard case .prepared(let preparation) = result else { return }
-            switch preparation {
-            // The flow showed the limit dialog, with Pay Another Way when a DM can open.
-            case .ready, .noBalance, .fundedByTopUp, .overLimit:
-                break
-            case .needsDeposit(let deposit):
-                paymentMethods = PaymentMethodOffer(deposit: deposit, anotherWay: payAnotherWayDM)
+            switch await payFlow.payFromTicket(requestID, sessionContainer: sessionContainer, router: router) {
             case .nothingToPay, .closed, .failed:
                 hasPaymentIntent = false
+            case .ready, .noBalance, .needsDeposit, .fundedByTopUp, .overLimit:
+                break
             }
         }
     }
 
-    /// Runs the Select Payment Method row once its tray has closed, so a push never races the
-    /// tray's dismissal.
-    private func actOnChosenMethod() {
-        guard let chosen = chosenMethod else { return }
-        chosenMethod = nil
-        switch chosen {
-        case .deposit(let deposit):
-            requestDeposit = deposit
-        case .payAnotherWay(let dm):
-            if let request = sessionContainer.paymentRequests.request(requestID),
-               let chatID = PayAnotherWay.draftChat(for: request) {
-                // A DM request: the viewer is already in the DM, so nothing is pushed or started.
-                draftInChat?(chatID, dm.draft)
-                dismiss()
-                return
-            }
-            router.push(PayAnotherWay.destination(
-                for: dm,
-                existingDM: conversationController.tipDMID(withUserID: dm.recipient),
-                drafts: sessionContainer.chatDrafts
-            ))
-            // Presented over the chat, the request steps aside so the DM pushed beneath it shows.
-            if !isPushed { dismiss() }
+    /// Pay Another Way from the Pay tray: a DM request drafts in the chat beneath, where the viewer
+    /// already is; a group's pushes the requester's DM with the draft.
+    private func openPayAnotherWay(_ dm: PendingDM) {
+        if let request = sessionContainer.paymentRequests.request(requestID),
+           let chatID = PayAnotherWay.draftChat(for: request) {
+            // A DM request: the viewer is already in the DM, so nothing is pushed or started.
+            draftInChat?(chatID, dm.draft)
+            dismiss()
+            return
         }
+        router.push(PayAnotherWay.destination(
+            for: dm,
+            existingDM: conversationController.tipDMID(withUserID: dm.recipient),
+            drafts: sessionContainer.chatDrafts
+        ))
+        // Presented over the chat, the request steps aside so the DM pushed beneath it shows.
+        if !isPushed { dismiss() }
     }
 
-    private func presentCloseOptions() {
-        present(.options {
-            DialogAction.standard("Close Request") {
-                queuedDialog = closeConfirm()
-            }
-            DialogAction.cancel()
+    /// The "•••" button opens the close confirmation itself; closing is the only thing it offers.
+    private func presentCloseConfirm() {
+        present(.closePaymentRequest {
+            Task { await close() }
         })
-    }
-
-    private func closeConfirm() -> DialogItem {
-        .info(
-            title: "Close Request?",
-            subtitle: "This will stop payments. Anyone who hasn't paid will be marked Didn't pay. Payments already made won't be affected."
-        ) {
-            DialogAction.standard("Close Request") {
-                Task { await close() }
-            }
-            DialogAction.cancel()
-        }
     }
 
     private func presentMarkPaidOptions(_ row: PaymentRequestDetailsContent.Row) {
@@ -474,8 +400,22 @@ struct PaymentRequestDetailsScreen: View {
     }
 }
 
+extension DialogItem {
+
+    /// The confirmation the details "•••" button opens; `onClose` runs when the creator confirms.
+    static func closePaymentRequest(onClose: @escaping () -> Void) -> DialogItem {
+        .info(
+            title: "Close Request?",
+            subtitle: "This will stop payments. Anyone who hasn't paid will be marked Didn't pay. Payments already made won't be affected."
+        ) {
+            DialogAction.standard("Close Request", action: onClose)
+            DialogAction.cancel()
+        }
+    }
+}
+
 /// A member's avatar, loading their picture on first draw.
-private struct PaymentRequestAvatar: View {
+struct PaymentRequestAvatar: View {
 
     @Environment(SessionContainer.self) private var sessionContainer
 
@@ -521,6 +461,8 @@ final class PaymentRequestPayFlow {
 
     /// Runs what was held for the swipe sheet's dismissal. The sheet's presenter calls it.
     func sheetDidDismiss() {
+        payment?.isInTray = false
+        payment?.clearTopUpNotices()
         let action = afterSheet
         afterSheet = nil
         action?()
@@ -588,15 +530,18 @@ final class PaymentRequestPayFlow {
     /// ``PaymentRequestPayment/Preparation/fundedByTopUp``, for the Request screen's button to add
     /// the money and pay; one the balances can't cover with Apple Pay off returns
     /// ``PaymentRequestPayment/Preparation/needsDeposit(_:)`` for the Request screen to offer a USDC
-    /// deposit; a closed request still reads "Request Closed". `requests` replaces the
-    /// session's store and `payment` the payment the flow would build, for tests.
+    /// deposit; a closed request still reads "Request Closed". A request money can't be added for
+    /// because it passes the known send limit shows "Transaction Limit Reached" unless
+    /// `showsSendLimit` is false, for the Pay tray, which draws that state itself. `requests`
+    /// replaces the session's store and `payment` the payment the flow would build, for tests.
     @discardableResult
     func start(
         _ requestID: PaymentRequestID,
         sessionContainer: SessionContainer,
         router: AppRouter,
         requests: PaymentRequests? = nil,
-        payment injected: PaymentRequestPayment? = nil
+        payment injected: PaymentRequestPayment? = nil,
+        showsSendLimit: Bool = true
     ) async -> PaymentRequestPayment.Preparation {
         guard !isPreparing, !isToppingUp else { return .failed }
         isPreparing = true
@@ -604,7 +549,7 @@ final class PaymentRequestPayFlow {
         let payment = payment(for: requestID, sessionContainer: sessionContainer, requests: requests, injected: injected)
         let preparation = await payment.prepare()
         guard preparation == .ready else { return preparation }
-        return await present(payment, sessionContainer: sessionContainer, router: router)
+        return await present(payment, sessionContainer: sessionContainer, router: router, showsSendLimit: showsSendLimit)
     }
 
     /// The Request screen's button for a collection no balance funds, which showed adding
@@ -689,7 +634,12 @@ final class PaymentRequestPayFlow {
     /// Opens the sheet for a payable share, or the "No Balance Yet" dialog when there's nothing to
     /// pay with. A collection no balance funds opens neither, since its Request button pays (1.1, 2.1),
     /// and nor does one the balances can't cover while Apple Pay is off, which asks for a deposit (1.2).
-    private func present(_ payment: PaymentRequestPayment, sessionContainer: SessionContainer, router: AppRouter) async -> PaymentRequestPayment.Preparation {
+    private func present(
+        _ payment: PaymentRequestPayment,
+        sessionContainer: SessionContainer,
+        router: AppRouter,
+        showsSendLimit: Bool = true
+    ) async -> PaymentRequestPayment.Preparation {
         // A top-up an earlier visit ordered is on its way while the balance may still read short.
         // With Apple Pay off the Request button can't pick it up in place, so the sheet opens to
         // resume it, ahead of any deposit offer that would fund the request a second time.
@@ -703,7 +653,7 @@ final class PaymentRequestPayFlow {
             let funds = deposit != nil || payment.fundingSheet?.requestTopUp != nil
             // Money added for a request over the known send limit could never pay it, so none is offered.
             if funds, payment.exceedsKnownSendLimit {
-                payment.showSendLimit()
+                if showsSendLimit { payment.showSendLimit() }
                 return .overLimit
             }
             if let deposit { return .needsDeposit(deposit) }
@@ -724,7 +674,41 @@ final class PaymentRequestPayFlow {
 
     private func openSheet(_ payment: PaymentRequestPayment) {
         payment.sheetWillOpen()
+        // A collection pays in the Pay tray, whose pages take the place of the top-up dialogs.
+        payment.isInTray = payment.fundsCollection
         isPaying = true
+    }
+
+    /// The Pay button on the chat ticket and on the Request screen: prepares as ``start`` does, then opens the Pay tray for a
+    /// collection even when no balance funds it or the balances fall short, since the tray's own
+    /// slot then adds the money (Apple Pay) or offers Add Money. Over the known send limit the tray
+    /// opens on its over-limit state in place of "Transaction Limit Reached" (R22). Failures the
+    /// tray doesn't draw keep the dialogs ``start`` shows. `requests` and `payment` replace the
+    /// session's store and the payment the flow would build, for tests.
+    @discardableResult
+    func payFromTicket(
+        _ requestID: PaymentRequestID,
+        sessionContainer: SessionContainer,
+        router: AppRouter,
+        requests: PaymentRequests? = nil,
+        payment injected: PaymentRequestPayment? = nil
+    ) async -> PaymentRequestPayment.Preparation {
+        let preparation = await start(
+            requestID,
+            sessionContainer: sessionContainer,
+            router: router,
+            requests: requests,
+            payment: injected,
+            showsSendLimit: false
+        )
+        switch preparation {
+        case .needsDeposit, .fundedByTopUp, .overLimit:
+            guard let payment, payment.requestID == requestID, !isPaying else { return preparation }
+            openSheet(payment)
+            return .ready
+        case .ready, .nothingToPay, .closed, .failed, .noBalance:
+            return preparation
+        }
     }
 }
 
@@ -739,7 +723,7 @@ extension PaymentRequestPaySheetPresenter {
             guard let amount = copy.collectionAmount(snapshot.request) else { return "" }
             switch snapshot.request.kind {
             case .groupChat: return amount.formatted()
-            case .dm:        return amount.formattedDroppingZeroFraction()
+            case .dm:        return amount.formatted()
             }
         }
     }
@@ -759,6 +743,7 @@ private struct PaymentRequestPaySheetPresenter: ViewModifier {
     @Environment(Session.self) private var session
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(AppRouter.self) private var router
+    @Environment(ConversationController.self) private var conversationController
 
     /// Add More Cash tapped while the swipe sheet was up; routed once the sheet has dismissed.
     @State private var pendingDeposit: PublicKey?
@@ -778,43 +763,79 @@ private struct PaymentRequestPaySheetPresenter: ViewModifier {
                     router.navigate(to: .currencyInfoForDeposit(mint))
                 }
             }
-            .sheet(isPresented: $flow.isPaying, onDismiss: {
-                flow.sheetDidDismiss()
-                guard let mint = pendingDeposit else { return }
-                pendingDeposit = nil
-                router.navigate(to: .currencyInfoForDeposit(mint))
-            }) {
-            // The share reads paid once the payment lands, so the sheet renders from what it opened
-            // with and stays up through its success state.
-            if let payment = flow.payment, let snapshot = payment.sheetSnapshot, let creator = snapshot.request.creator {
-                let request = snapshot.request
-                PaymentRequestPaySheet(
-                    payment: payment,
-                    payee: request.chatID.flatMap { chatID in
-                        sessionContainer.groupRosters
-                            .members(for: chatID, creator: creator)
-                            .first { $0.userID == creator }
-                    },
-                    payeeID: creator,
-                    amount: sheetAmount(snapshot)
-                )
-                .task {
-                    // Opened from the chat's strip, nothing else has loaded the roster that names the payee.
-                    if let chatID = request.chatID, !sessionContainer.groupRosters.isLoaded(chatID) {
-                        await sessionContainer.groupRosters.refresh(chatID)
-                    }
+            // A collection, group or DM, pays in the Pay tray; any other share keeps the swipe sheet.
+            .sheet(isPresented: isShowing(tray: false), onDismiss: didDismiss) {
+                if let payment = flow.payment, let snapshot = payment.sheetSnapshot, let creator = snapshot.request.creator {
+                    PaymentRequestPaySheet(
+                        payment: payment,
+                        payee: payee(of: snapshot.request, creator: creator),
+                        payeeID: creator,
+                        amount: sheetAmount(snapshot)
+                    )
+                    .task { await loadRoster(of: snapshot.request) }
                 }
             }
+            .tray(
+                isPresented: isShowing(tray: true),
+                isDismissable: !(flow.payment?.blocksDismiss ?? false) && !(flow.payment?.isRunning ?? false),
+                onDismiss: didDismiss
+            ) {
+                // The share reads paid once the payment lands, so the tray renders from what it
+                // opened with and stays up through Paid.
+                if let payment = flow.payment, let snapshot = payment.sheetSnapshot, let creator = snapshot.request.creator {
+                    let member = payee(of: snapshot.request, creator: creator)
+                    PaymentRequestPayTrayView(
+                        payment: payment,
+                        payee: member,
+                        payeeID: creator,
+                        payeeName: GroupModerationCopy.firstName(of: PayAnotherWay.recipientName(of: member)),
+                        amount: sheetAmount(snapshot),
+                        title: sessionContainer.paymentRequests.text(of: snapshot.request)?.title
+                    )
+                    .task { await loadRoster(of: snapshot.request) }
+                }
+            }
+    }
+
+    /// Whether the tray (`tray`) or the swipe sheet (`!tray`) is up: the flow is paying, in the
+    /// presentation its payment takes.
+    private func isShowing(tray: Bool) -> Binding<Bool> {
+        Binding(
+            get: { flow.isPaying && (flow.payment?.fundsCollection ?? false) == tray },
+            set: { if !$0 { flow.isPaying = false } }
+        )
+    }
+
+    private func didDismiss() {
+        flow.sheetDidDismiss()
+        guard let mint = pendingDeposit else { return }
+        pendingDeposit = nil
+        router.navigate(to: .currencyInfoForDeposit(mint))
+    }
+
+    /// The requester as the chat names them: from the group's roster, or a DM's own two members.
+    private func payee(of request: GroupPaymentRequest, creator: UserID) -> ConversationMember? {
+        guard let chatID = request.chatID else { return nil }
+        return sessionContainer.groupRosters
+            .members(for: chatID, creator: creator)
+            .first { $0.userID == creator }
+            ?? conversationController.conversation(withID: chatID)?.members.first { $0.userID == creator }
+    }
+
+    /// Opened from the chat's strip or ticket, nothing else has loaded the roster that names the payee.
+    private func loadRoster(of request: GroupPaymentRequest) async {
+        if let chatID = request.chatID, !sessionContainer.groupRosters.isLoaded(chatID) {
+            await sessionContainer.groupRosters.refresh(chatID)
         }
     }
 }
 
 /// The swipe-to-send sheet for the viewer's share: the creator, the amount, the token picker.
+/// The swipe sheet for a payment that funds no collection. A collection pays in
+/// ``PaymentRequestPayTrayView``.
 private struct PaymentRequestPaySheet: View {
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(Session.self) private var session
-    @Environment(VerificationCoordinator.self) private var verificationCoordinator
 
     let payment: PaymentRequestPayment
     let payee: ConversationMember?
@@ -823,38 +844,26 @@ private struct PaymentRequestPaySheet: View {
 
     @State private var didSucceed = false
     @State private var isShowingTokenSelection = false
-    @State private var isShowingDetails = false
     @State private var isAdding = false
-    @State private var verificationViewModel: OnrampVerification?
 
     var body: some View {
-        Group {
-            // A collection that conversions fund draws its paying currency, fee line and Payment Details.
-            if payment.fundsCollection {
-                collectionSheet
-            } else {
-                PartialSheet(background: .clear) {
-                    Group {
-                        if payment.showsFinishing {
-                            finishingContent
-                        } else {
-                            payContent(feeLine: nil, topUp: nil)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 30)
-                    .padding(.bottom, bottomPadding)
+        PartialSheet(background: .clear) {
+            Group {
+                if payment.showsFinishing {
+                    finishingContent
+                } else {
+                    payContent
                 }
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 30)
+            .padding(.bottom, bottomPadding)
         }
         // A top-up an earlier attempt ordered, say before the app was closed, is waited on and paid
         // from as the sheet opens, with no second order. It runs on every open, since it also ends
         // the "Finishing Payment" the sheet opened on when there's nothing left to pick up.
         .task {
             await finishTopUp { await payment.resumePendingTopUp() }
-        }
-        .sheet(item: $verificationViewModel.cancellingOnDismiss()) { vm in
-            VerifyInfoScreen(viewModel: vm)
         }
         // Hold the success checkmark briefly, then return to the details, now showing the row paid.
         .task(id: didSucceed || payment.hasPaidFromTopUp) {
@@ -865,79 +874,13 @@ private struct PaymentRequestPaySheet: View {
         }
         .sheet(isPresented: $isShowingTokenSelection) {
             let options = payment.paymentOptions
-            let selectedMint = shownBalance?.stored.mint ?? .usdf
-            if payment.fundsCollection {
-                CollectionCurrencyPickerSheet(options: options, selectedMint: selectedMint) { mint in
-                    select(mint, in: options)
-                }
-            } else {
-                CurrencyPickerSheet(options: options, selectedMint: selectedMint) { mint in
-                    select(mint, in: options)
-                }
+            let selectedMint = payment.selectedBalance?.stored.mint ?? .usdf
+            CurrencyPickerSheet(options: options, selectedMint: selectedMint) { mint in
+                select(mint, in: options)
             }
         }
         // Outermost, so the sheets above don't swallow it.
         .interactiveDismissDisabled(payment.blocksDismiss)
-    }
-
-    /// The pay content, with Payment Details pushed over it inside the same sheet from the fee or
-    /// short line's ⓘ. Its back chevron slides the pay content back as it was left.
-    private var collectionSheet: some View {
-        let funding = payment.fundingSheet
-        let page = CollectionPaySheetPage(
-            wantsDetails: isShowingDetails,
-            isFinishing: payment.showsFinishing,
-            isPaid: payment.hasPaidFromTopUp,
-            content: funding
-        )
-        return PartialSheet(background: .clear) {
-            Group {
-                switch page {
-                case .finishing:
-                    finishingContent
-                        .padding(.horizontal, 20)
-                        .padding(.top, 30)
-                case .pay, .details, .paid:
-                    // Insets from frames 5.2 (node 13952:58) and 5.3 (node 13952:149).
-                    CollectionPaySheetPager(progress: page.pagerProgress) {
-                        let isPaid = page == .paid
-                        payContent(
-                            feeLine: isPaid ? nil : funding?.feeLine,
-                            topUp: isPaid ? nil : funding?.topUp,
-                            isPaid: isPaid
-                        )
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 28)
-                            .allowsHitTesting(page == .pay)
-                            .accessibilityHidden(page == .details)
-                        if let funding, !funding.detailsEntries.isEmpty {
-                            CollectionPaymentDetailsView(
-                                content: funding,
-                                imageURL: payment.currencyImageURL,
-                                onBack: { showDetails(false) }
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 24)
-                            .padding(.top, 24)
-                            .allowsHitTesting(page == .details)
-                            .accessibilityHidden(page != .details)
-                        }
-                    }
-                    .clipShape(CollectionPaySheetSides())
-                }
-            }
-            .padding(.bottom, bottomPadding)
-        }
-        // A plan that stops converting and isn't short has no line to open details from; don't
-        // reopen them when one returns.
-        .onChange(of: funding?.detailsEntries.isEmpty ?? true) { _, hasNoEntry in
-            if hasNoEntry { isShowingDetails = false }
-        }
-    }
-
-    private func showDetails(_ shows: Bool) {
-        withAnimation(.smooth(duration: 0.3)) { isShowingDetails = shows }
     }
 
     private func select(_ mint: PublicKey, in options: [ExchangedBalance]) {
@@ -947,80 +890,39 @@ private struct PaymentRequestPaySheet: View {
         isShowingTokenSelection = false
     }
 
-    /// The pill's currency: the paying currency for a funded collection, else the selection.
-    private var shownBalance: ExchangedBalance? {
-        payment.fundsCollection ? payment.payingBalance : payment.selectedBalance
-    }
-
-    /// A funded collection takes its sizes from frames 5.2 and 4.2 (nodes 13952:58, 13964:78); any
-    /// other payment keeps the shipped sheet's. `isPaid` puts a checkmark where the control was,
-    /// for a payment no swipe made.
-    private func payContent(feeLine: String?, topUp: CollectionPaymentSheetContent.TopUp?, isPaid: Bool = false) -> some View {
-        let isCollection = payment.fundsCollection
-        return VStack(spacing: isCollection ? 24 : 25) {
+    private var payContent: some View {
+        VStack(spacing: 25) {
             VStack(spacing: 8) {
-                PaymentRequestAvatar(userID: payeeID, member: payee, size: isCollection ? 54 : 56)
+                PaymentRequestAvatar(userID: payeeID, member: payee, size: 56)
                 Text(payee.map(ConversationLoadCoordinator.attributionName(for:)) ?? "")
                     .font(.appTextLarge)
                     .foregroundStyle(Color.textMain)
                     .lineLimit(1)
-                if !payment.fundsCollection, let handle = payee?.username?.handle {
+                if let handle = payee?.username?.handle {
                     Text(handle)
                         .font(.appTextSmall)
                         .foregroundStyle(Color.textSecondary)
                 }
             }
-            VStack(spacing: isCollection ? 12 : 8) {
+            VStack(spacing: 8) {
                 Text(amount)
                     .font(.appDisplayLarge)
                     .foregroundStyle(Color.textMain)
                     .lineLimit(1)
                     .minimumScaleFactor(0.4)
-                if let feeLine {
-                    CollectionPaymentInfoLine(text: feeLine) { showDetails(true) }
-                }
-                TokenSelectorButton(selectedBalance: shownBalance, showsChevron: !isCollection) {
+                TokenSelectorButton(selectedBalance: payment.selectedBalance, showsChevron: true) {
                     isShowingTokenSelection = true
                 }
-                .id(shownBalance?.stored.mint)
-                .buttonStyle(TokenChipStyle(height: isCollection ? 42 : nil, horizontalPadding: isCollection ? 15 : 16))
-                .padding(.top, isCollection ? 0 : 4)
+                .id(payment.selectedBalance?.stored.mint)
+                .buttonStyle(TokenChipStyle(height: nil, horizontalPadding: 16))
+                .padding(.top, 4)
             }
-            if isPaid {
-                Button {} label: {
-                    ButtonStateLabel("Paid", state: .success)
-                }
-                .buttonStyle(.filled)
-                .disabled(true)
-                .accessibilityLabel("Paid")
-            } else if let topUp {
-                VStack(spacing: 16) {
-                    // Opens Payment Details as the fee line does (7.3).
-                    // 7.2 (node 13966:122) draws the short line Bold in white, not secondary.
-                    CollectionPaymentInfoLine(text: topUp.shortBy, font: .appTextXL, color: .textMain) { showDetails(true) }
-                    Button { addAndPay(topUp) } label: {
-                        if isAdding {
-                            ProgressView().progressViewStyle(.circular)
-                        } else {
-                            Text(topUp.button)
-                        }
-                    }
-                    .buttonStyle(.filled)
-                    .disabled(isAdding)
-                    Text(topUp.footnote)
-                        .font(.appTextCaption)
-                        .foregroundStyle(Color.textSecondary)
-                        .multilineTextAlignment(.center)
-                }
-            } else {
-                SwipeControl(text: "Swipe to Pay") {
-                    switch await payment.submit() {
-                    case .success:
-                        didSucceed = true
-                    case .failed, .short:
-                        // A short plan redraws the sheet on its short state.
-                        throw PaymentRequestPayDismissed()
-                    }
+            SwipeControl(text: "Swipe to Pay") {
+                switch await payment.submit() {
+                case .success:
+                    didSucceed = true
+                case .failed, .short:
+                    throw PaymentRequestPayDismissed()
                 }
             }
         }
@@ -1029,15 +931,6 @@ private struct PaymentRequestPaySheet: View {
     private var finishingContent: some View {
         PaymentRequestFinishing()
             .padding(.vertical, 40)
-    }
-
-    /// The Add button: verifies the contact Coinbase needs if it isn't yet, then adds the amount the
-    /// button shows and pays.
-    private func addAndPay(_ topUp: CollectionPaymentSheetContent.TopUp) {
-        guard !isAdding else { return }
-        verificationCoordinator.runGated(for: session, bind: { verificationViewModel = $0 }) {
-            Task { await finishTopUp { await payment.addAndPay(topUpMicros: topUp.micros) } }
-        }
     }
 
     /// A payment the run makes reads paid on the model, which closes the sheet.
@@ -1107,9 +1000,9 @@ private final class VerificationGateResult {
     }
 }
 
-// MARK: - Select Payment Method -
+// MARK: - Request deposit -
 
-/// A deposit offered from Select Payment Method, in the request's currency at the wire rate the
+/// A deposit offered from the Pay tray's Add Money, in the request's currency at the wire rate the
 /// suggestion used. The rate is the server's double, never a `Rate`, whose equality and coding drop
 /// it, so the wait that restates the deposit reads the same figure the card showed.
 struct RequestDeposit: Hashable {
@@ -1117,18 +1010,4 @@ struct RequestDeposit: Hashable {
     let suggestion: UsdcDepositSuggestion?
     let currency: CurrencyCode
     let usdRate: Double
-}
-
-/// The Select Payment Method tray's content; a fresh identity per Pay tap.
-private struct PaymentMethodOffer: Identifiable {
-    let id = UUID()
-    let deposit: RequestDeposit
-    /// The DM Pay Another Way opens, or `nil` to leave the row out.
-    let anotherWay: PendingDM?
-}
-
-/// The Select Payment Method row tapped.
-private enum ChosenPaymentMethod {
-    case deposit(RequestDeposit)
-    case payAnotherWay(PendingDM)
 }

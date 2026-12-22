@@ -42,6 +42,7 @@ public struct TrayAmountEntry: View {
                     font: .default(size: TrayAmountMetrics.amountSize, weight: .bold),
                     height: TrayAmountMetrics.amountHeight
                 )
+                .morphs(as: .entry)
                 .foregroundStyle(amount.isEmpty ? Color.textTertiary : Color.textMain)
 
                 if let caption {

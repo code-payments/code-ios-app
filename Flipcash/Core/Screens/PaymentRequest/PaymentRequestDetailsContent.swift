@@ -29,7 +29,8 @@ struct PaymentRequestDetailsContent: Hashable {
         var id: UserID { userID }
     }
 
-    /// The large title over the summary; `nil` for a collection, which has none.
+    /// The large title over the summary; `nil` for a collection sent without one, or whose sealed
+    /// title hasn't opened yet.
     let title: String?
     let requestedBy: String
     let amounts: String
@@ -42,7 +43,7 @@ struct PaymentRequestDetailsContent: Hashable {
     let payableShare: GroupPaymentRequest.Share?
     /// "Pay $20" for ``payableShare``.
     let payTitle: String?
-    /// Whether the "•••" menu with Close Request shows.
+    /// Whether the "•••" button that opens the Close Request confirmation shows.
     let canClose: Bool
     let isEnded: Bool
 
@@ -97,7 +98,7 @@ struct PaymentRequestDetailsContent: Hashable {
         }
     }
 
-    /// A collection put into words: no title, "<total paid> paid · <amount> each" ("<amount>" in a
+    /// A collection put into words: its opened `title` if it has one, "<total paid> paid · <amount> each" ("<amount>" in a
     /// DM), "Closed" once closed, a row for each paid payer newest first, and "Pay <amount>" while the
     /// viewer may pay ("Pay $10.00" in a group, "Pay $10" in a DM).
     /// `paidPayers` is `nil` until a page is read, and `viewerHasPaid` until a read of the request
@@ -105,6 +106,7 @@ struct PaymentRequestDetailsContent: Hashable {
     /// isn't one this build knows.
     init?(
         collection request: GroupPaymentRequest,
+        title: String? = nil,
         paidPayers: [GroupPaymentRequest.Payer]?,
         viewerHasPaid: Bool?,
         viewer: UserID,
@@ -120,7 +122,8 @@ struct PaymentRequestDetailsContent: Hashable {
         }
         let isCreator = request.creator == viewer
 
-        title = nil
+        let trimmedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = request.kind == .dm || trimmedTitle?.isEmpty != false ? nil : trimmedTitle
         if isCreator {
             requestedBy = "Requested by you"
         } else {
@@ -190,6 +193,7 @@ extension PaymentRequestDetailsContent {
             guard requests.isDrawable(request) else { return nil }
             return PaymentRequestDetailsContent(
                 collection: request,
+                title: requests.text(of: request)?.title,
                 paidPayers: requests.payers.paidPayers(of: request.id),
                 viewerHasPaid: requests.payers.hasPaid(request.id, viewer: viewer),
                 viewer: viewer,

@@ -29,6 +29,9 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     let onCashCardTap: (String) -> Void
     /// Fired with a payment request's id bytes when its card is tapped. The owner opens Request details.
     var onPaymentRequestTap: (Data) -> Void = { _ in }
+    /// Fired with a payment request's id bytes when its ticket's Pay is tapped. The owner opens the
+    /// Pay tray; `nil` opens Request details as a tap on the card does.
+    var onPaymentRequestPay: ((Data) -> Void)? = nil
     /// Fired with a cash message's id when its receiver taps Send Back.
     var onSendBack: (String) -> Void = { _ in }
     /// Fired when the user taps a URL in a message. The owner routes it through the deep-link handler,
@@ -165,6 +168,8 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
     var isReadOnlyPreview = false
     /// Lets a received bill lower and restore this screen's keyboard.
     var keyboardHandle: ChatKeyboardHandle?
+    /// Where a request sent from this chat's tray lands; see ``TicketFlight``.
+    var ticketFlight: TicketFlight?
 
     func makeUIViewController(context: Context) -> ChatScreenViewController {
         if isReadOnlyPreview { return makePreviewController(context: context) }
@@ -188,6 +193,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         jumpHost.safeAreaRegions = []
         let screen = ChatScreenViewController(bar: barHost.view, barController: barHost, jump: jump, jumpButtonController: jumpHost)
         keyboardHandle?.screen = screen
+        screen.ticketFlight = ticketFlight
         screen.focusesComposerOnAppear = focusOnAppear
         screen.isTranscriptObscured = gate.obscuresTranscript
         screen.showsGatePlaceholder = showsGatePlaceholder
@@ -200,6 +206,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         screen.onRetry = onRetry
         screen.onCashCardTap = onCashCardTap
         screen.onPaymentRequestTap = onPaymentRequestTap
+        screen.onPaymentRequestPay = onPaymentRequestPay
         screen.onSendBack = onSendBack
         screen.onOpenURL = onOpenURL
         screen.onMentionTap = onMentionTap
@@ -306,6 +313,7 @@ struct ChatScreenRepresentable: UIViewControllerRepresentable {
         screen.onRetry = onRetry
         screen.onCashCardTap = onCashCardTap
         screen.onPaymentRequestTap = onPaymentRequestTap
+        screen.onPaymentRequestPay = onPaymentRequestPay
         screen.onSendBack = onSendBack
         screen.onOpenURL = onOpenURL
         screen.onMentionTap = onMentionTap

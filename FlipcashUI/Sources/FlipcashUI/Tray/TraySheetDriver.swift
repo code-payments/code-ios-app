@@ -17,6 +17,11 @@ import UIKit
 /// never shows. The sheet grows at once when the card grows and shrinks once the card's resize has
 /// settled, so its edge is never on screen.
 ///
+/// A tray that says which of its steps bring the keyboard up is sized differently (see
+/// ``follow(card:expectsKeyboard:)``): its card fills the sheet, and the sheet's height runs on one
+/// spring that the driver steps itself. Its detent keeps the system glass, which then lies exactly
+/// under the card in place of the card's own (see ``keepsSheetGlass``).
+///
 /// Measured (simulator, 3 runs each): a sheet resized on its own curve, on a UIKit spring or on a
 /// SwiftUI animation bridged to UIKit leaves a CTA inside the content 6–18 pt off during resizes,
 /// because Core Animation and SwiftUI start the two motions on different frames. A card drawn in
@@ -40,7 +45,31 @@ final class TraySheetDriver {
 
     /// The height the detent shows: the card's, or the taller height a shrinking card is leaving.
     private var shownHeight: CGFloat = 0
-    private var pendingShrink: DispatchWorkItem?
+    /// A held shrink, or a growth waiting for the keyboard to leave.
+    private var pendingResize: DispatchWorkItem?
+
+    /// Which resize follows each change of card and keyboard, for a tray that declares its
+    /// keyboard steps; nil for every other tray.
+    private var keyboardResize: TrayKeyboardResize?
+    /// Whether the detent leaves the sheet's own glass in place: for a tray that declares its
+    /// keyboard steps, whose card then draws no glass of its own (`TrayFill`).
+    ///
+    /// The system puts that glass back under the card whenever the keyboard is up, whatever the
+    /// detent's effect, and takes it away in one frame once the sheet settles with the keyboard
+    /// gone. Measured (iPhone 17 Pro simulator, iOS 26.2, What's It For? to New Request): it went
+    /// in the frame the resize settled, 0.43 s after the keyboard started down, and the card
+    /// darkened from 32.4 to 29.8 (owner's device: 45.8 to 37.0). Kept on every step, the card
+    /// looks the same on each and in both directions.
+    private var keepsSheetGlass = false
+    /// The ``keepsSheetGlass`` the sheet's detent was last built with.
+    private var detentKeepsSheetGlass = false
+    /// The spring the sheet's height runs on in such a tray.
+    private var follower = TrayResizeFollower(height: 0)
+    private var displayLink: CADisplayLink?
+    /// Ends a wait for the keyboard, or for the card, that nothing answered.
+    private var holdTimer: DispatchWorkItem?
+    /// How much of the window the keyboard covers, as its last frame change said.
+    private var keyboardOverlap: CGFloat = 0
 
     /// Told the tallest the card can be whenever the sheet's limit changes.
     var onMaximumCardHeight: ((CGFloat) -> Void)?
@@ -55,22 +84,32 @@ final class TraySheetDriver {
     }
 
     /// Sizes the sheet for a card `cardHeight` tall: taller at once, shorter once the card's resize
-    /// spring has settled.
-    func update(cardHeight: CGFloat, dimsBackground: Bool) {
+    /// spring has settled. A tray that passes `expectsKeyboard`, whether its current step brings
+    /// the keyboard up, has its sheet follow the card on one spring instead.
+    func update(cardHeight: CGFloat, dimsBackground: Bool, expectsKeyboard: Bool? = nil) {
         let restyled = dimsBackground != self.dimsBackground
         let previousHeight = self.cardHeight
         self.cardHeight = cardHeight
         self.dimsBackground = dimsBackground
+        // Set before the guard: a claim from `attach` builds the detent with it too.
+        keepsSheetGlass = expectsKeyboard != nil && Self.sheetFloats
 
         guard let sheet, cardHeight > 0 else { return }
-        if !owns(sheet) || restyled {
+        if !owns(sheet) || restyled || detentKeepsSheetGlass != keepsSheetGlass {
             claim(sheet)
         }
         // Should SwiftUI configure the sheet again later in this pass and put its own detent back,
         // the check after the pass takes it over again.
         DispatchQueue.main.async { [weak self] in self?.reclaimIfNeeded() }
-        if cardHeight != previousHeight {
-            resize(to: cardHeight, from: previousHeight)
+        if let expectsKeyboard, Self.sheetFloats {
+            follow(card: cardHeight, expectsKeyboard: expectsKeyboard)
+        } else {
+            if keyboardResize != nil {
+                stopFollowing()
+                show(cardHeight)
+            } else if cardHeight != previousHeight {
+                resize(to: cardHeight, from: previousHeight)
+            }
         }
         fitShortSheet()
     }
@@ -108,8 +147,8 @@ final class TraySheetDriver {
     /// Grows the sheet in this pass and shrinks it once the card's spring has settled. The sheet's
     /// edge never animates: it is invisible, and the card moves on its own spring inside it.
     private func resize(to height: CGFloat, from previousHeight: CGFloat) {
-        pendingShrink?.cancel()
-        pendingShrink = nil
+        pendingResize?.cancel()
+        pendingResize = nil
         let isOnScreen = sheet?.presentedViewController.viewIfLoaded?.window != nil
         guard isOnScreen, previousHeight > 0 else {
             show(height)
@@ -119,14 +158,53 @@ final class TraySheetDriver {
         // A bouncy resize carries a growing card past its new height, and the sheet clips the card.
         let growth = max(0, height - previousHeight)
         let overshoot = growth > 0 && spring.bounce > 0 ? growth * Self.overshoot(of: spring) : 0
-        let tallest = height + overshoot.rounded(.up)
-        if tallest > shownHeight {
-            show(tallest)
+        let plan = TraySheetResize.plan(
+            to: height,
+            overshoot: overshoot.rounded(.up),
+            shown: shownHeight,
+            keyboardIsUp: keyboardIsUp
+        )
+        if let now = plan.showNow {
+            show(now)
         }
-        guard shownHeight > height else { return }
-        let shrink = DispatchWorkItem { [weak self] in self?.show(height) }
-        pendingShrink = shrink
+        if let grow = plan.growOnKeyboardHide {
+            // The keyboard's will-hide follows within a frame or two. If it stays up, grow anyway.
+            let fallback = DispatchWorkItem { [weak self] in self?.show(grow) }
+            pendingResize = fallback
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.keyboardHideWait, execute: fallback)
+        }
+        guard let later = plan.shrinkLater else { return }
+        let shrink = DispatchWorkItem { [weak self] in self?.show(later) }
+        pendingResize = shrink
         DispatchQueue.main.asyncAfter(deadline: .now() + spring.settlingDuration, execute: shrink)
+    }
+
+    /// Whether the keyboard covers part of the window, as its last frame change said.
+    private var keyboardIsUp = false
+
+    /// How long a growing card waits for the keyboard to leave before the sheet grows anyway.
+    private static let keyboardHideWait: TimeInterval = 0.08
+
+    /// Follows the keyboard to its frame `endFrame`, in screen coordinates, which it reaches over
+    /// `duration`. A keyboard arriving while a shrink is held, or leaving while a growth waits,
+    /// takes the sheet to the card's height at once.
+    func keyboardWillChange(to endFrame: CGRect, duration announced: TimeInterval = 0) {
+        guard let window = sheet?.presentedViewController.viewIfLoaded?.window else { return }
+        // A keyboard asked to leave announces no duration and still animates: the announcement
+        // is posted inside that animation.
+        let duration = max(announced, UIView.inheritedAnimationDuration)
+        let frame = window.convert(endFrame, from: window.screen.coordinateSpace)
+        let overlap = window.bounds.intersection(frame).height
+        keyboardIsUp = overlap > 0
+        if keyboardResize != nil {
+            followKeyboard(overlap: overlap, duration: duration)
+            return
+        }
+        keyboardOverlap = overlap
+        guard let height = TraySheetResize.heightOnKeyboard(card: cardHeight, shown: shownHeight, isUp: keyboardIsUp) else { return }
+        pendingResize?.cancel()
+        pendingResize = nil
+        show(height)
     }
 
     /// How far past its target `spring` carries a move, as a share of the move.
@@ -145,6 +223,136 @@ final class TraySheetDriver {
         sheet.invalidateDetents()
         sheet.containerView?.layoutIfNeeded()
         fitShortSheet()
+    }
+
+    // MARK: - One spring
+
+    /// Whether the sheet floats, as it does from iOS 26, where its bottom safe area and the
+    /// keyboard both sit under the card.
+    private static var sheetFloats: Bool {
+        if #available(iOS 26, *) { true } else { false }
+    }
+
+    /// Sizes the sheet for a card `card` tall in a tray that declares its keyboard steps.
+    ///
+    /// The card fills the sheet down to the screen's bottom edge, under the keyboard, so the
+    /// height shown is the card's plus the keyboard's, and the sheet's edge is the card's edge.
+    /// One spring owns that height: the driver steps it on the display's clock and lays the sheet
+    /// out at each value, so the edge can't run on a second clock beside the card's.
+    ///
+    /// Measured (iPhone 17 Pro simulator, iOS 26.2): a sheet whose rect differs from the card's
+    /// while the keyboard is up shows the system's glass behind the card, as a frosted band above
+    /// it or below it, for as long as the two differ.
+    private func follow(card: CGFloat, expectsKeyboard: Bool) {
+        let isOnScreen = sheet?.presentedViewController.viewIfLoaded?.window != nil
+        guard var plan = keyboardResize, isOnScreen, shownHeight > 0 else {
+            stopFollowing()
+            keyboardResize = TrayKeyboardResize(card: card, expectsKeyboard: expectsKeyboard, overlap: keyboardOverlap)
+            follower.snap(to: card + keyboardOverlap)
+            show(card + keyboardOverlap)
+            return
+        }
+        let dropsKeyboard = plan.expectsKeyboard && !expectsKeyboard && keyboardOverlap > 0
+        let step = plan.cardChanged(to: card, expectsKeyboard: expectsKeyboard)
+        keyboardResize = plan
+        if dropsKeyboard {
+            // Left alone, the keyboard goes when the step's field leaves the hierarchy, once the
+            // step's transition ends: 0.5 s later, measured. This runs inside SwiftUI's update.
+            DispatchQueue.main.async { [weak self] in
+                self?.sheet?.presentedViewController.viewIfLoaded?.endEditing(true)
+            }
+        }
+        if let step { run(step) }
+    }
+
+    /// Takes the keyboard's new `overlap` into the detent and starts the resize that follows it.
+    private func followKeyboard(overlap: CGFloat, duration: TimeInterval) {
+        guard var plan = keyboardResize, let sheet else { return }
+        let step = plan.keyboardChanged(overlap: overlap, duration: duration, shown: follower.height)
+        keyboardResize = plan
+        guard let step else { return }
+        keyboardOverlap = overlap
+        if case .ride = step {
+            run(step)
+        } else {
+            // The height shown includes the keyboard's, so the sheet keeps its rect: the detent
+            // gives up what the sheet's own lift above the keyboard adds. Both changes have to
+            // land in the keyboard's animation, or one of them shows for a frame.
+            sheet.invalidateDetents()
+            sheet.containerView?.layoutIfNeeded()
+            run(step)
+        }
+    }
+
+    private func run(_ step: TrayKeyboardResize.Step) {
+        holdTimer?.cancel()
+        holdTimer = nil
+        switch step {
+        case .hold(let wait):
+            follower.hold()
+            stopDisplayLink()
+            let timer = DispatchWorkItem { [weak self] in self?.holdExpired() }
+            holdTimer = timer
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: timer)
+        case .follow(let height, let spring):
+            follower.retarget(to: height, spring: spring)
+            startDisplayLink()
+        case .ride(let height):
+            // Called from the keyboard's own animation, which carries the sheet to its new rect.
+            follower.snap(to: height)
+            stopDisplayLink()
+            place(height)
+        }
+    }
+
+    private func holdExpired() {
+        holdTimer = nil
+        guard var plan = keyboardResize else { return }
+        let step = plan.holdExpired()
+        keyboardResize = plan
+        if let step { run(step) }
+    }
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let target = TrayDisplayLinkTarget { [weak self] link in
+            // A link outlives a driver that went away mid-resize unless it ends itself.
+            guard let self else { return link.invalidate() }
+            self.tick(link)
+        }
+        let link = CADisplayLink(target: target, selector: #selector(TrayDisplayLinkTarget.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func tick(_ link: CADisplayLink) {
+        let height = follower.tick(at: link.timestamp, presenting: link.targetTimestamp)
+        UIView.performWithoutAnimation { place(height) }
+        fitShortSheet()
+        if follower.isSettled { stopDisplayLink() }
+    }
+
+    /// Lays the sheet out `height` tall, inside whatever animation the caller is in.
+    private func place(_ height: CGFloat) {
+        guard let sheet, height != shownHeight else { return }
+        shownHeight = height
+        moveBottomInset(sheet)
+        sheet.invalidateDetents()
+        sheet.containerView?.layoutIfNeeded()
+    }
+
+    /// Ends the spring and any wait where they are.
+    private func stopFollowing() {
+        holdTimer?.cancel()
+        holdTimer = nil
+        stopDisplayLink()
+        follower.hold()
+        keyboardResize = nil
     }
 
     // MARK: - Hand-off
@@ -196,6 +404,68 @@ final class TraySheetDriver {
                 dim.layer.add(Self.fade(spring, from: 0, to: dim.layer.opacity, holds: false), forKey: Self.dimKey)
             }
         }
+    }
+
+    /// Carries the sheet off for good on `TrayMotion.exit`: slides it down while its dim fades, or
+    /// with `reduceMotion` fades both where they are. Returns once both are out of sight, with the
+    /// sheet still presented, for the caller to dismiss without an animation of its own. The dim's
+    /// own alpha goes to zero too, so a dismissal that animates anyway fades it from nothing.
+    func exit(reduceMotion: Bool) async {
+        guard let sheet, let container = sheet.containerView, let card = sheet.presentedView,
+              card.window != nil else { return }
+        pendingResize?.cancel()
+        pendingResize = nil
+        holdTimer?.cancel()
+        holdTimer = nil
+        stopDisplayLink()
+        let dims = Self.dims(of: sheet, card: card, container: container)
+        let spring = TrayMotion.exit
+        let distance = Self.clearing(container.bounds.height - card.frame.minY, with: spring)
+        var standIn: UIView?
+        await run {
+            if reduceMotion {
+                standIn = Self.fadingStandIn(for: card, in: container)
+                let faded = standIn ?? card
+                let fade = Self.fade(spring, from: faded.layer.opacity, to: 0, holds: true)
+                faded.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.fadeKey)
+            } else {
+                card.layer.add(Self.endingAtDuration(Self.slide(spring, from: 0, to: distance, holds: true), spring), forKey: Self.slideKey)
+            }
+            for dim in dims {
+                let fade = Self.fade(spring, from: dim.layer.opacity, to: 0, holds: true)
+                dim.layer.add(Self.endingAtDuration(fade, spring), forKey: Self.dimKey)
+                dim.alpha = 0
+            }
+        }
+        // The dismissal that follows drops held animations, so the faded card stays clear on its
+        // own rather than flashing back in place. Set once the fade is done: setting it alongside
+        // the fade cuts the fade short.
+        if reduceMotion {
+            card.alpha = 0
+            standIn?.removeFromSuperview()
+        }
+    }
+
+    /// A still copy of `card`, laid over it in `container`, with `card` itself hidden, for Reduce
+    /// Motion to fade in its place. The card's glass stops drawing as soon as an ancestor's opacity
+    /// drops below 1, so fading the card itself clears the sheet within a few frames and leaves its
+    /// text fading over the thread; the copy fades as one image. It is a flat bitmap: a
+    /// `snapshotView` still draws the glass live, and its glass clears early in the same way.
+    private static func fadingStandIn(for card: UIView, in container: UIView) -> UIView? {
+        guard card.bounds.width > 0, card.bounds.height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat(for: card.traitCollection)
+        format.opaque = false
+        var drawn = false
+        let image = UIGraphicsImageRenderer(bounds: card.bounds, format: format).image { _ in
+            drawn = card.drawHierarchy(in: card.bounds, afterScreenUpdates: false)
+        }
+        guard drawn else { return nil }
+        let copy = UIImageView(image: image)
+        copy.frame = container.convert(card.bounds, from: card)
+        copy.isUserInteractionEnabled = false
+        container.addSubview(copy)
+        card.layer.opacity = 0
+        return copy
     }
 
     /// Reduce Motion's cycle: the card and its dim fade out in place, `swap` runs while they are
@@ -311,9 +581,10 @@ final class TraySheetDriver {
         // A translucent `.presentationBackground`, clear included, leaves the floating sheet's
         // Liquid Glass in place, and the sheet's own `backgroundEffect` is reset when SwiftUI
         // configures it; the detent's holds.
-        if #available(iOS 26.1, *) {
+        if #available(iOS 26.1, *), !keepsSheetGlass {
             detent.backgroundEffect = UIColorEffect(color: .clear)
         }
+        detentKeepsSheetGlass = keepsSheetGlass
         sheet.detents = [detent]
         sheet.selectedDetentIdentifier = Self.detentIdentifier
         sheet.largestUndimmedDetentIdentifier = dimsBackground ? nil : Self.detentIdentifier
@@ -332,7 +603,14 @@ final class TraySheetDriver {
         reportMaximumCardHeight(context.maximumDetentValue + systemBottomInset)
         let height = detentCardHeight
         guard height > 0 else { return nil }
-        return min(height - bottomInsetLeftOut(of: height), context.maximumDetentValue)
+        return min(height - bottomInsetLeftOut(of: height) - keyboardUnderCard, context.maximumDetentValue)
+    }
+
+    /// How much of the height shown lies under the keyboard, which the sheet adds to its detent
+    /// itself: the keyboard's overlap for a tray that declares its keyboard steps, since its card
+    /// runs under the keyboard, and nothing for any other tray.
+    private var keyboardUnderCard: CGFloat {
+        keyboardResize == nil ? 0 : keyboardOverlap
     }
 
     /// The card height the detent is for: the height shown, or the card's before any is.
@@ -342,7 +620,7 @@ final class TraySheetDriver {
 
     /// How much of the sheet's bottom safe area the detent for a card `height` tall leaves out.
     private func bottomInsetLeftOut(of height: CGFloat) -> CGFloat {
-        height <= tallestShortSheet ? 0 : systemBottomInset
+        height - keyboardUnderCard <= tallestShortSheet ? 0 : systemBottomInset
     }
 
     /// Gives a short card its full height in the detent once its sheet lays out shorter than it.
@@ -354,12 +632,13 @@ final class TraySheetDriver {
     /// the card, with the card on its bottom edge. Only this height and shorter ones change, so the
     /// sheet can't flip between the two styles.
     func fitShortSheet() {
-        guard let sheet, systemBottomInset > 0, shownHeight > tallestShortSheet,
-              shownHeight - systemBottomInset < maximumDetentValue,
+        let aboveKeyboard = shownHeight - keyboardUnderCard
+        guard let sheet, systemBottomInset > 0, aboveKeyboard > tallestShortSheet,
+              aboveKeyboard - systemBottomInset < maximumDetentValue,
               let view = sheet.presentedViewController.viewIfLoaded, view.window != nil else { return }
         sheet.containerView?.layoutIfNeeded()
         guard view.bounds.height < shownHeight - 0.5 else { return }
-        tallestShortSheet = shownHeight
+        tallestShortSheet = aboveKeyboard
         moveBottomInset(sheet)
         sheet.invalidateDetents()
         sheet.containerView?.layoutIfNeeded()
@@ -425,6 +704,8 @@ struct TraySheetSeam: UIViewControllerRepresentable {
 
     let cardHeight: CGFloat
     let dimsBackground: Bool
+    /// Whether the tray's current step brings the keyboard up; nil for a tray that doesn't say.
+    var expectsKeyboard: Bool? = nil
     /// The hand-off this sheet runs for a queued tray.
     let cycle: TraySheetCycle
     /// Told the tallest the card can be in this sheet.
@@ -441,7 +722,7 @@ struct TraySheetSeam: UIViewControllerRepresentable {
         controller.driver.onMaximumCardHeight = onMaximumCardHeight
         controller.onPresented = onPresented
         controller.driver.attach(from: controller)
-        controller.driver.update(cardHeight: cardHeight, dimsBackground: dimsBackground)
+        controller.driver.update(cardHeight: cardHeight, dimsBackground: dimsBackground, expectsKeyboard: expectsKeyboard)
     }
 }
 
@@ -455,6 +736,18 @@ final class TraySheetSeamController: UIViewController {
     override func loadView() {
         view = UIView()
         view.isUserInteractionEnabled = false
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(keyboardWillChangeFrame(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+    }
+
+    @objc private func keyboardWillChangeFrame(_ notification: Notification) {
+        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval
+        driver.keyboardWillChange(to: endFrame, duration: duration ?? 0)
     }
 
     override func didMove(toParent parent: UIViewController?) {
@@ -473,5 +766,62 @@ final class TraySheetSeamController: UIViewController {
         driver.reclaimIfNeeded()
         driver.fitShortSheet()
         onPresented?()
+    }
+}
+
+/// Passes a display link's ticks on without the link keeping its driver alive.
+private final class TrayDisplayLinkTarget: NSObject {
+
+    private let onTick: (CADisplayLink) -> Void
+
+    init(onTick: @escaping (CADisplayLink) -> Void) {
+        self.onTick = onTick
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        onTick(link)
+    }
+}
+
+/// How the sheet's detent follows a card that changes height.
+///
+/// A shrinking card keeps the taller detent until its spring settles, so the sheet never clips it.
+/// While the keyboard is up nothing is held, and a growing card waits for the keyboard to leave: a
+/// detent too tall to sit above the keyboard takes the floating sheet to full height and full
+/// width, which shows behind the card as a backdrop up to the status bar.
+nonisolated struct TraySheetResize: Equatable, Sendable {
+    /// The height to show at once, or nil to keep the detent.
+    var showNow: CGFloat?
+    /// The height to shrink to once the card's spring settles, or nil for none.
+    var shrinkLater: CGFloat?
+    /// The height to grow to once the keyboard leaves, or nil for none.
+    var growOnKeyboardHide: CGFloat? = nil
+
+    /// The detent changes for a card resizing to `height`, whose spring carries it `overshoot`
+    /// past that height, with the detent showing `shown`.
+    static func plan(to height: CGFloat, overshoot: CGFloat, shown: CGFloat, keyboardIsUp: Bool) -> TraySheetResize {
+        if keyboardIsUp {
+            // A detent too tall to sit above the keyboard takes the sheet to full height and
+            // width until the keyboard leaves, so a growth waits for it.
+            if height > shown {
+                return TraySheetResize(showNow: nil, shrinkLater: nil, growOnKeyboardHide: height)
+            }
+            return TraySheetResize(showNow: height < shown ? height : nil, shrinkLater: nil)
+        }
+        let tallest = height + overshoot
+        let showNow = tallest > shown ? tallest : nil
+        let held = max(shown, tallest)
+        return TraySheetResize(showNow: showNow, shrinkLater: held > height ? height : nil)
+    }
+
+    /// The height to show at once when the keyboard's frame changes, or nil to keep the detent: a
+    /// keyboard arriving while a taller detent is held for a shrinking card ends the hold, and a
+    /// keyboard leaving while a growing card waits shows the card.
+    static func heightOnKeyboard(card: CGFloat, shown: CGFloat, isUp: Bool) -> CGFloat? {
+        guard card > 0 else { return nil }
+        if isUp {
+            return shown > card ? card : nil
+        }
+        return card > shown ? card : nil
     }
 }

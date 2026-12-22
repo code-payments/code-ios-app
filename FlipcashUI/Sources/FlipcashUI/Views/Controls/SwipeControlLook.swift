@@ -169,3 +169,16 @@ struct SwipeShake: GeometryEffect {
         return ProjectionTransform(CGAffineTransform(translationX: distance * swing, y: 0))
     }
 }
+
+public extension View {
+    /// Shakes the content once per failure, keeping the retry action off screen until it settles.
+    func paymentFailureShake(phase: Double) -> some View {
+        modifier(SwipeShake(phase: phase, distance: SwipeMetrics.shakeDistance, count: SwipeMetrics.shakeCount))
+    }
+}
+
+public extension Animation {
+    /// The timing of the swipe control's failure shake.
+    static var paymentFailureShakeDuration: TimeInterval { SwipeMetrics.shakeDuration }
+    static var paymentFailureShake: Animation { .linear(duration: paymentFailureShakeDuration) }
+}

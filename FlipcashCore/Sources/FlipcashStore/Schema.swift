@@ -173,6 +173,8 @@ nonisolated public struct PaymentRequestTable: Sendable {
     public let endsAt         = Expression <Double?> ("endsAt")
     public let createdAt      = Expression <Double?> ("createdAt")
     public let metadata       = Expression <Data>    ("metadata")
+    /// The paid members shown on this version of the ticket.
+    public let ticketPayers   = Expression <Data?>   ("ticketPayers")
 }
 
 // One row per private group: the viewer's key envelope exactly as the server returned it, so the
@@ -897,6 +899,7 @@ nonisolated extension StoreSchema {
             t.column(paymentRequestTable.endsAt)
             t.column(paymentRequestTable.createdAt)
             t.column(paymentRequestTable.metadata)
+            t.column(paymentRequestTable.ticketPayers)
         })
         try writer.run(paymentRequestTable.table.createIndex(paymentRequestTable.conversationID, ifNotExists: true))
     }

@@ -171,7 +171,8 @@ public struct ChatMessageCellView: UIViewRepresentable {
                 cell.linkCardSource = content.linkCardSource
                 cell.configure(with: message, maxWidth: available - ChatColumnCell.rowInset * 2, authorImageData: content.authorImageData)
             case let cell as ChatPaymentRequestCell:
-                cell.configure(with: message, maxWidth: cardWidth, authorImageData: content.authorImageData)
+                guard case .paymentRequest(let request) = message.content else { return }
+                cell.configure(with: message, maxWidth: ChatViewController.requestCardWidth(for: request, available: width, traits: .current), authorImageData: content.authorImageData)
             case let cell as ChatMediaCell:
                 guard case .media(let media) = message.content else { return }
                 cell.linkCardSource = content.linkCardSource

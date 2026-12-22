@@ -79,6 +79,9 @@ struct ConversationPaymentRequestFirstPaintTests {
         getRequest: @escaping PaymentRequests.GetRequest = { _ in throw ErrorGetPaymentRequest.unknown },
         readCap: Duration = .seconds(60),
         hydrated: Bool = false,
+        otherMembers: [ConversationMember] = [],
+        known: [UserID: ConversationMember] = [:],
+        paidPayers: [GroupPaymentRequest.Payer] = [],
         database: Database,
         openTook: ((Duration) -> Void)? = nil
     ) async throws -> ConversationLoadCoordinator {
@@ -87,7 +90,7 @@ struct ConversationPaymentRequestFirstPaintTests {
             members: [
                 ConversationMember(userID: creator, displayName: "Alex"),
                 ConversationMember(userID: me, displayName: "Me"),
-            ],
+            ] + otherMembers,
             lastMessage: nil,
             lastActivity: base,
             type: type,
@@ -110,7 +113,7 @@ struct ConversationPaymentRequestFirstPaintTests {
         try await waitUntil { mock.streamOpened && controller.conversation(withID: .test(1)) != nil }
         try database.upsertConversationMessages(persisted, conversationID: .test(1))
         try database.upsertPaymentRequests(stored)
-        let directory = KnownAuthorDirectory(read: { [:] }, fetch: { _ in throw CancellationError() }, cache: { _ in })
+        let directory = KnownAuthorDirectory(read: { known }, fetch: { _ in throw CancellationError() }, cache: { _ in })
         await directory.reload()
 
         // A relaunched store: nothing held in memory, every network read failing.
@@ -127,6 +130,9 @@ struct ConversationPaymentRequestFirstPaintTests {
         }
         if hydrated {
             await paymentRequests.hydrate(.test(1))
+        }
+        if !paidPayers.isEmpty {
+            paymentRequests.payers.record(page: paidPayers, version: 1, for: requestID)
         }
         let started = ContinuousClock.now
         let coordinator = ConversationLoadCoordinator(
@@ -378,6 +384,53 @@ struct ConversationPaymentRequestFirstPaintTests {
         )
 
         #expect(sealLookups.withLock { $0 } == 0)
+    }
+
+    @Test("R7-R9: a group ticket names its paid payers from the roster and the known members, and fetches no one else")
+    func groupTicket_namesPaidPayersFromKnownMembers() async throws {
+        let (database, url) = try Database.makeTemp()
+        defer { Database.removeTemp(at: url) }
+        let rostered = UUID(), known = UUID(), stranger = UUID()
+        let widget = message(1, from: creator, .widget(.paymentRequest(requestID)), minutes: 0)
+        let collection = GroupPaymentRequest(
+            id: requestID,
+            creator: creator,
+            createdAt: base,
+            status: .open,
+            closedAt: nil,
+            version: 1,
+            kind: .groupChat,
+            chatID: .test(1),
+            split: nil,
+            collection: PaymentRequestCreateViewModel.collection(asking: FiatAmount(value: 1, currency: .usd)),
+            payerSummary: .init(payerCount: 4, paidCount: 4, nativeAmountDue: 0, nativeAmountPaid: 4)
+        )
+        let paid = [rostered, known, stranger, me].map {
+            GroupPaymentRequest.Payer(userID: $0, nativeAmountDue: 0, nativeAmountPaid: 1, status: .paid(paidAt: base, settlement: .manual))
+        }
+
+        let coordinator = try await open(
+            stored: [collection],
+            persisted: [widget],
+            otherMembers: [ConversationMember(userID: rostered, displayName: "Bea Jones")],
+            known: [known: ConversationMember(userID: known, displayName: "Cy")],
+            paidPayers: paid,
+            database: database
+        )
+
+        let content = try #require(cards(in: coordinator).first)
+        guard case .group(_, let ticketPayers)? = content.card?.ticket?.status else {
+            Issue.record("expected a group ticket")
+            return
+        }
+        #expect(content.paidFaces.map(\.id) == ticketPayers)
+        let names = Dictionary(uniqueKeysWithValues: content.paidFaces.map { ($0.id, $0.name) })
+        #expect(names == [rostered: "Bea Jones", known: "Cy", stranger: "", me: "Me"])
+        // The named payers' pictures load with the authors'; the unknown one starts no fetch.
+        let attributed = Set(coordinator.attributedMembers.compactMap(\.userID))
+        #expect(attributed.isSuperset(of: [rostered, known]))
+        #expect(!attributed.contains(stranger))
+        #expect(!coordinator.unattributedSenders.contains(stranger))
     }
 
     private func cards(in coordinator: ConversationLoadCoordinator) -> [ChatPaymentRequestContent] {

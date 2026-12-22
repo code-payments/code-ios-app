@@ -212,6 +212,12 @@ public final class ChatScreenViewController: UIViewController {
         set { transcript.onPaymentRequestTap = newValue }
     }
 
+    /// Called with a payment request's id bytes when its ticket's Pay button is tapped.
+    public var onPaymentRequestPay: ((Data) -> Void)? {
+        get { transcript.onPaymentRequestPay }
+        set { transcript.onPaymentRequestPay = newValue }
+    }
+
     /// Called with a cash message's id when its receiver taps Send Back.
     public var onSendBack: ((String) -> Void)? {
         get { transcript.onSendBack }
@@ -1021,6 +1027,11 @@ public final class ChatScreenViewController: UIViewController {
     }
 
     public func update(items: [ChatItem]) { transcript.update(items: items) }
+
+    /// The landing a sent request's ticket flies into the transcript on.
+    public var ticketFlight: TicketFlight? {
+        didSet { ticketFlight?.slot = transcript }
+    }
 
     /// Inbound messages the viewer hasn't seen, shown on the jump-to-bottom button's badge. Zero
     /// hides the badge; the button itself shows whenever the reader is off the bottom.

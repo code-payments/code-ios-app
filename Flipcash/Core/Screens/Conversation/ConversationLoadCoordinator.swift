@@ -70,6 +70,9 @@ final class ConversationLoadCoordinator {
     /// When this transcript opened; paid-share messages after it refetch their request once.
     @ObservationIgnored private let openedAt: Date = .now
     @ObservationIgnored private var refetchedPayments: Set<UInt64> = []
+    /// Collections whose ticket has read the request and its paid payers once this open, for the
+    /// faces and the viewer's own part.
+    @ObservationIgnored private var readTicketPayers: Set<PaymentRequestID> = []
 
     /// Fire a beat after the deadline, not on it. The window boundary is inclusive, so a timer that
     /// landed exactly on `date + window` would still resolve the capability as granted and then
@@ -378,8 +381,33 @@ final class ConversationLoadCoordinator {
                     paymentRequestCards[message.id.value] = .unsupported
                     continue
                 }
-                let state = paymentRequests.cardState(for: id, in: conversationID, sentBy: message.senderID, copy: copy, now: capabilityClock)
+                let request = paymentRequests.request(id)
+                let requesterName = request?.creator
+                    .flatMap { $0 == controller.selfUserID ? nil : senderName(for: $0) }
+                    .flatMap { $0.split(separator: " ").first.map(String.init) } ?? ""
+                let state = paymentRequests.cardState(
+                    for: id,
+                    in: conversationID,
+                    sentBy: message.senderID,
+                    copy: copy,
+                    now: capabilityClock,
+                    viewer: controller.selfUserID,
+                    requesterFirstName: requesterName
+                )
                 paymentRequestCards[message.id.value] = state
+                // A ticket needs the paid payers' faces and whether the viewer paid, which only a
+                // details read returns. The id is held while the read runs so a re-map doesn't start
+                // a second one, and let go if no payers page came back (the request read threw, or
+                // the payers read failed, which refreshDetails logs and swallows) so the next re-map
+                // tries again.
+                if request?.collection != nil, readTicketPayers.insert(id).inserted {
+                    Task { [weak self] in
+                        _ = try? await paymentRequests.refreshDetails(id)
+                        if paymentRequests.payers.paidPayers(of: id) == nil {
+                            self?.readTicketPayers.remove(id)
+                        }
+                    }
+                }
                 if state == .loading, paymentRequests.request(id) == nil {
                     Task { await paymentRequests.fetchIfMissing(id, in: conversationID) }
                 }
@@ -454,6 +482,9 @@ final class ConversationLoadCoordinator {
 
     nonisolated private static func map(_ inputs: Inputs, authors: [UserID: ChatAuthor]) -> [ChatItem] {
         let classifier = LinkCardClassifier()
+        let viewerFace = inputs.conversation?.members
+            .first { $0.userID == inputs.selfUserID }
+            .flatMap { Self.authors(from: [$0])[inputs.selfUserID] }
         var items = ChatItem.from(
             inputs.messages,
             selfUserID: inputs.selfUserID,
@@ -506,6 +537,9 @@ final class ConversationLoadCoordinator {
             // here touches the network, and an answer landing cannot re-diff this window.
             linkCard: { links in classifier.firstCard(in: links) },
             paymentRequest: { inputs.paymentRequestCards[$0.id.value] ?? .loading },
+            // The viewer's own rows are never attributed, so `authors` leaves them out; a ticket
+            // they paid still draws their face, named by the roster.
+            paidFace: { authors[$0] ?? ($0 == inputs.selfUserID ? viewerFace : nil) },
             sendBack: { inputs.sendBackRows[$0.id.value] },
             requests: inputs.requests,
             unreadBoundary: inputs.unreadBoundary,
@@ -564,7 +598,29 @@ final class ConversationLoadCoordinator {
             }
             members.append(member)
         }
+        // A group ticket draws its paid payers' faces. Only the roster and the device's known
+        // members name them, as on Android, so a payer neither knows starts no profile fetch and
+        // draws a plain face.
+        for payerID in paidPayers(in: inputs) {
+            guard payerID != inputs.selfUserID, seen.insert(payerID).inserted else { continue }
+            guard let member = roster[payerID] ?? inputs.knownAuthors.membersByUserID[payerID] else { continue }
+            members.append(member)
+        }
         return (members, unnamed)
+    }
+
+    /// The paid payers each of the window's group tickets draws, in message order. A ticket draws
+    /// ``PaymentRequestTicketView/maxFaces`` faces, so the rest start no picture load.
+    nonisolated private static func paidPayers(in inputs: Inputs) -> [UserID] {
+        inputs.messages.flatMap { message -> [UserID] in
+            let card: ChatPaymentRequestContent.Card
+            switch inputs.paymentRequestCards[message.id.value] {
+            case .card(let held)?, .awaitingSeal(let held, _)?: card = held
+            case .loading?, .unsupported?, nil: return []
+            }
+            guard case .group(_, let paidPayers)? = card.ticket?.status else { return [] }
+            return Array(paidPayers.prefix(PaymentRequestTicketView.maxFaces))
+        }
     }
 
     /// The name and BlurHash each row draws, keyed by the sender it belongs to.

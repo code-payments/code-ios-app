@@ -239,6 +239,12 @@ public struct GroupPaymentRequest: Hashable, Sendable {
     public var endsAt: Date? {
         split?.endsAt ?? collection?.endsAt
     }
+
+    /// The title and description the creator attached, whichever kind it is, still sealed when the
+    /// chat is private; `nil` when the request has no text.
+    public var text: Text? {
+        split?.text ?? collection?.text
+    }
 }
 
 extension GroupPaymentRequest.Status {

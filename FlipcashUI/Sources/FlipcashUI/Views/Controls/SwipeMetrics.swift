@@ -60,7 +60,10 @@ enum SwipeMetrics {
     // MARK: - Motion
 
     /// The thumb settling: snapping back from a short drag, parking at the end, returning after a send.
-    static let snapBack = ChatSpring(duration: 0.4, bounce: 0)
+    nonisolated static let snapBack = ChatSpring(duration: 0.4, bounce: 0)
+    /// The thumb seating at the end on commit in a control that leaves on success, so the send
+    /// reads as taken at once.
+    nonisolated static let seat = ChatSpring(duration: 0.2, bounce: 0)
     /// The thumb lifting under the finger and settling on release.
     static let press = ChatSpring(duration: 0.3, bounce: 0.25)
     /// The idle nudge's push and return.
@@ -125,6 +128,14 @@ enum SwipeMetrics {
     /// How long the check stays after the completion before the control resets, so a caller that
     /// dismisses on its own clock leaves before the thumb returns.
     static let successRest: TimeInterval = 1
+}
+
+extension SwipeMetrics {
+    /// The spring the thumb travels on: ``seat`` as a control that leaves on success parks it at the
+    /// end, ``snapBack`` for every other move.
+    nonisolated static func thumbSpring(parked: Bool, leavesOnSuccess: Bool) -> ChatSpring {
+        parked && leavesOnSuccess ? seat : snapBack
+    }
 }
 
 extension ChatSpring {

@@ -59,7 +59,10 @@ import Testing
 
         struct Display: Decodable, Sendable {
             let shortBy: String?
-            let addButton: String?
+            let fundingLine: [String]
+            let fundingSpoken: String
+            let shortSpoken: String?
+            let slot: CollectionFundingSlot
             let topUp: String?
             let modalFee: String?
             let details: Details
@@ -132,13 +135,15 @@ import Testing
     /// vacuously.
     @Test("Fixture holds every case and display row")
     func fixtureCounts() {
-        #expect(Self.fixture.cases.count == 36)
+        #expect(Self.fixture.cases.count == 44)
         #expect(Self.fixture.feeDisplay.count == 13)
         #expect(Self.fixture.amountDisplay.count == 7)
         #expect(Set(Self.fixture.cases.map(\.name)).count == Self.fixture.cases.count)
         #expect(Self.fixture.constants.minorDigits == Self.usd.maximumFractionDigits)
         // Half a cent: the boundary `dust-skipped` and `half-cent-not-dust` sit either side of.
         #expect(Self.fixture.constants.dustFloorMicros == 5_000)
+        #expect(Self.fixture.cases.allSatisfy { $0.display.fundingLine.count <= 2 })
+        #expect(Self.fixture.cases.allSatisfy { ($0.display.slot == .payButton) == ($0.expected.topUpMicros > 0) })
         let balances = Self.fixture.cases.flatMap(\.input.balances)
         #expect(balances.allSatisfy { ($0.kind == "dollars") == ($0.id == Self.dollars) })
     }
@@ -183,16 +188,28 @@ import Testing
         let currency = CurrencyCode(rawValue: vector.input.currency.lowercased())!
         #expect(currency.maximumFractionDigits == vector.input.minorDigits)
 
+        let plan = try Self.plan(vector)
         let shown = CollectionFundingDisplay(
-            plan: try Self.plan(vector),
+            plan: plan,
+            currency: currency,
+            dollars: Self.dollars,
+            names: Dictionary(uniqueKeysWithValues: vector.input.balances.map { ($0.id, $0.name) })
+        )
+        let line = CollectionFundingLine(
+            plan: plan,
+            balances: Self.balances(vector),
+            minimumTopUpMicros: vector.input.minTopUpMicros,
             currency: currency,
             dollars: Self.dollars,
             names: Dictionary(uniqueKeysWithValues: vector.input.balances.map { ($0.id, $0.name) })
         )
         let expected = vector.display
 
-        #expect(shown.shortBy == expected.shortBy)
-        #expect(shown.addButton == expected.addButton)
+        #expect(line.lines == expected.fundingLine)
+        #expect(line.slot == expected.slot)
+        #expect(line.shortBy == expected.shortBy)
+        #expect(line.accessibilityLabel == expected.fundingSpoken)
+        #expect(line.shortSpoken == expected.shortSpoken)
         #expect(shown.topUp == expected.topUp)
         #expect(shown.modalFee == expected.modalFee)
         #expect(shown.pay == .init(label: expected.details.pay.name, amount: expected.details.pay.amount))
@@ -235,10 +252,12 @@ import Testing
             selected: vector.input.selected,
             lastPaid: vector.input.lastPaid,
             dollars: dollars,
-            balances: vector.input.balances.map {
-                CollectionFundingBalance(id: $0.id, fiatMicros: $0.fiatMicros, sellFeeBps: $0.sellFeeBps)
-            }
+            balances: balances(vector)
         )
+    }
+
+    private static func balances(_ vector: Case) -> [CollectionFundingBalance] {
+        vector.input.balances.map { CollectionFundingBalance(id: $0.id, fiatMicros: $0.fiatMicros, sellFeeBps: $0.sellFeeBps) }
     }
 
     /// `leg` with its drain flag cleared. The shared fixture has no field for it: Android decides a

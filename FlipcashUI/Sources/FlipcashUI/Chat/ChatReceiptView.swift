@@ -106,16 +106,33 @@ final class ChatReceiptView: UIView {
         isHidden = true
     }
 
+    /// Holds the row open at a status line's height, drawing nothing, while it carries no line; or,
+    /// with `reserves` false, lets an empty view collapse again.
+    func reserveLine(_ reserves: Bool) {
+        guard currentReceipt == nil else { return }
+        guard reserves else {
+            if !isHidden { clearFaces() }
+            return
+        }
+        // The front face measures the line it would show, so the later reveal keeps this height.
+        UIView.performWithoutAnimation { front.setReceipt(.delivered) }
+        front.alpha = 0
+        isHidden = false
+    }
+
     /// Shows `receipt`, animating the change when `animated` is set.
     ///
     /// Three transitions, deliberately different: appearing from nothing is the slow, gentle
     /// `delivered` reveal; swapping one status for another is the quicker, bouncier `read` spring,
     /// with the old line shrinking out as the new one grows in; clearing empties this view at once,
     /// so the row collapses in step with the batch update, and leaves a copy of the line fading
-    /// out in `exitHost` where it stood.
+    /// out in `exitHost` where it stood. A line the row reserved (``reserveLine(_:)``) fades in
+    /// instead of growing, since its height is already there.
     func setReceipt(_ receipt: ChatReceipt?, animated: Bool) {
         guard receipt != currentReceipt else { return }
         let previous = currentReceipt
+        // An empty view on screen is holding a reserved line's height.
+        let reserved = previous == nil && !isHidden
         currentReceipt = receipt
 
         guard let receipt else {
@@ -139,6 +156,8 @@ final class ChatReceiptView: UIView {
 
         if let previous, previous.status != receipt.status {
             swap(from: previous, to: receipt)
+        } else if reserved {
+            fadeIn(receipt)
         } else if previous == nil {
             reveal(receipt)
         } else {
@@ -152,6 +171,22 @@ final class ChatReceiptView: UIView {
         UIView.performWithoutAnimation { front.setReceipt(receipt) }
         let start = scaled(ChatMotion.deliveredScale, width: front.fittingWidth)
         spring(front, on: ChatMotion.delivered, to: .identity, opacity: 1, from: start, opacity: 0)
+    }
+
+    /// A reserved line → its status: a plain fade, since the row already holds the line's height.
+    private func fadeIn(_ receipt: ChatReceipt) {
+        UIView.performWithoutAnimation {
+            front.setReceipt(receipt)
+            front.transform = .identity
+            front.alpha = 1
+        }
+        front.layer.removeAnimation(forKey: Self.transformKey)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = Float(0)
+        fade.toValue = Float(1)
+        fade.duration = Self.reservedFade
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        front.layer.add(fade, forKey: Self.opacityKey)
     }
 
     /// Delivered → Read: the old line shrinks and fades out where it stands while the new one grows
@@ -178,6 +213,9 @@ final class ChatReceiptView: UIView {
         spring(front, on: ChatMotion.read, to: .identity, opacity: 1, from: frontStart, opacity: 0)
         CATransaction.commit()
     }
+
+    /// How long a reserved line takes to fade in.
+    static let reservedFade: TimeInterval = 0.15
 
     private static let transformKey = "receipt.transform"
     private static let opacityKey = "receipt.opacity"

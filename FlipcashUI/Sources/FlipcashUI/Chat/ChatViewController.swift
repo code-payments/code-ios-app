@@ -54,6 +54,9 @@ public final class ChatViewController: UICollectionViewController {
     /// Called when the user taps a payment request card; the argument is the request's id bytes. The
     /// owner opens the request's details.
     public var onPaymentRequestTap: ((Data) -> Void)?
+    /// Called with a request's id when the viewer taps Pay on its ticket; `nil` opens its details,
+    /// as ``onPaymentRequestTap`` does.
+    public var onPaymentRequestPay: ((Data) -> Void)?
 
     /// Called when the receiver taps Send Back on a cash card; the argument is the message's id.
     public var onSendBack: ((String) -> Void)?
@@ -177,13 +180,19 @@ public final class ChatViewController: UICollectionViewController {
     /// own width, narrowed only when the row between the column insets can't hold it. Above the
     /// default text size the card widens with the text, held clear of the avatar gutter so every
     /// card in a transcript keeps one width.
-    static func cashCardWidth(available: CGFloat, traits: UITraitCollection) -> CGFloat {
+    static func cashCardWidth(available: CGFloat, traits: UITraitCollection, designed: CGFloat = ChatStyle.cardWidth) -> CGFloat {
         let room = available - ChatColumnCell.rowInset * 2
         guard traits.preferredContentSizeCategory > .large else {
-            return min(ChatStyle.cardWidth, room)
+            return min(designed, room)
         }
-        let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: ChatStyle.cardWidth, compatibleWith: traits)
+        let scaled = UIFontMetrics(forTextStyle: .body).scaledValue(for: designed, compatibleWith: traits)
         return min(scaled, room - ChatColumnCell.authorGutterWidth)
+    }
+
+    /// The width of a request's card in a row `available` points wide at `traits`' text size: a
+    /// ticket is drawn at the message's width, and a split request keeps the cash card's.
+    static func requestCardWidth(for request: ChatPaymentRequestContent, available: CGFloat, traits: UITraitCollection) -> CGFloat {
+        cashCardWidth(available: available, traits: traits, designed: request.card?.ticket == nil ? ChatStyle.cardWidth : ChatStyle.ticketWidth)
     }
 
     /// The width a link message's card is held to, or nil when it takes the bubble's width. A message
@@ -351,6 +360,15 @@ public final class ChatViewController: UICollectionViewController {
     /// A transcript pushed while the menu was up, applied once it closes (so an arriving message can't
     /// reflow the content mid-preview). Mirrors ChatLayout deferring updates while `.showingPreview`.
     private var deferredItems: [ChatItem]?
+    /// True while a sent request's ticket is in the air (see ``TicketFlight``): pushes wait in
+    /// `landingHeld`, so the row the ticket lands on opens only once the flier is on its way to it.
+    private var isHoldingForLanding = false
+    private var landingHeld: [ChatItem]?
+    /// The id of the row a ticket is landing on, from the batch that opens it until the flier
+    /// arrives. Its cell is hidden meanwhile, and it starts in its slot rather than rising in.
+    private var landingRowID: String?
+    /// The spring the batch that opens the landing row rides, set from the release to the reveal.
+    private var landingSpring: ChatSpring?
     /// A bottom inset requested while the menu had the inset frozen, applied once it closes. The bar
     /// can grow from a menu action (choosing Edit opens the editing banner); without holding the
     /// request the transcript keeps the old bar's inset until some later layout pass corrects it.
@@ -564,6 +582,10 @@ public final class ChatViewController: UICollectionViewController {
             deferredItems = newItems
             return
         }
+        guard !isHoldingForLanding else {
+            landingHeld = newItems
+            return
+        }
         // The owner re-pushes on every observable change (read receipts, the live stream, paging
         // flags), most of which don't change the list. Bail on an identical push so we don't reload.
         guard newItems != items else { return }
@@ -615,7 +637,9 @@ public final class ChatViewController: UICollectionViewController {
         // `performBatchUpdates` inherits the enclosing animation's timing, which is the only way to
         // give ChatLayout's insertion a spring: the layout delegate below supplies the *starting*
         // state, this supplies the curve it travels on.
-        let spring = handoff == nil ? Self.batchSpring(for: changeset, from: items) : ChatMotion.fromTyping
+        let spring = handoff == nil
+            ? Self.batchSpring(for: changeset, from: items, landing: landingRowID == nil ? nil : landingSpring)
+            : ChatMotion.fromTyping
         spring.animate { [self] in
             collectionView.reload(
                 using: changeset,
@@ -740,7 +764,10 @@ public final class ChatViewController: UICollectionViewController {
     /// - Parameter old: the rows before the update. When the update only removes the group-ready
     ///   card, the rows below slide into its space on `inviteCardExit`: an arrival's bounce would read
     ///   as the conversation lurching rather than settling.
-    static func batchSpring(for changeset: StagedChangeset<[ChatItem]>, from old: [ChatItem] = []) -> ChatSpring {
+    /// - Parameter landing: the batch opens the row a sent request's ticket is flying to, which
+    ///   rides `delivered` with the flier.
+    static func batchSpring(for changeset: StagedChangeset<[ChatItem]>, from old: [ChatItem] = [], landing: ChatSpring? = nil) -> ChatSpring {
+        if let landing { return landing }
         if removesOnlyInviteCard(changeset, from: old) { return ChatMotion.inviteCardExit }
         let changesRows = changeset.contains { stage in
             !stage.elementInserted.isEmpty
@@ -815,6 +842,9 @@ public final class ChatViewController: UICollectionViewController {
             card.configure(groupName: groupName, style: style, maxWidth: Self.cardLayoutWidth(width) - ChatColumnCell.rowInset * 2)
         case .message(let message):
             configure(cell, with: message)
+        }
+        if item.id == landingRowID, let column = cell as? ChatColumnCell {
+            column.holdForLanding()
         }
         return cell
     }
@@ -945,7 +975,10 @@ public final class ChatViewController: UICollectionViewController {
             cell.onReactionAdd = { [weak self] in self?.onReactionAdd?(message.messageID) }
             cell.onReactionBoost = { [weak self] in self?.onReactionBoost?(message.messageID) }
         case let cell as ChatPaymentRequestCell:
-            cell.configure(with: message, maxWidth: Self.cashCardWidth(available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData)
+            guard case .paymentRequest(let request) = message.content else { break }
+            cell.configure(with: message, maxWidth: Self.requestCardWidth(for: request, available: cardWidth, traits: collectionView.traitCollection), authorImageData: authorImageData, avatars: authorAvatars)
+            // Pay opens the Pay tray; a host that doesn't handle it opens the request's details.
+            cell.onPay = { [weak self] id in (self?.onPaymentRequestPay ?? self?.onPaymentRequestTap)?(id) }
             cell.onRetry = { [weak self] id in self?.onRetry?(id) }
             cell.onReactionTap = { [weak self] emoji in self?.onReactionTap?(message.messageID, emoji) }
             cell.onReactionLongPress = { [weak self] emoji in self?.onReactionLongPress?(message.messageID, emoji) }
@@ -1816,7 +1849,7 @@ extension ChatViewController: ChatLayoutDelegate {
         on state: InitialAttributesRequestType
     ) {
         // Its cell plays the arrival instead: the chrome grows out of the dots in the slot it lands in.
-        guard indexPath.item != growingFromTyping else { return }
+        guard indexPath.item != growingFromTyping, !isLandingRow(indexPath.item) else { return }
         switch state {
         case .initial:
             ChatMotion.applyInsertionState(
@@ -2263,5 +2296,79 @@ extension MessageCapability {
         case .copy, .reply, .edit, .delete, .report, .forward, .savePhoto, .saveAllPhotos, .pin, .unpin:
             return title
         }
+    }
+}
+
+// MARK: - Landing -
+
+extension ChatViewController: TicketFlightSlot {
+
+    var landingWindow: UIWindow? { view.window }
+
+    func holdForLanding() {
+        isHoldingForLanding = true
+    }
+
+    func releaseLanding(on spring: ChatSpring) -> UIView? {
+        isHoldingForLanding = false
+        guard let held = landingHeld else { return nil }
+        landingHeld = nil
+        landingRowID = Self.landingRow(in: held, shown: items)
+        landingSpring = landingRowID == nil ? nil : spring
+        update(items: held)
+        // Pushes during the flight wait for the swap, so nothing reflows the row the flier is landing on.
+        isHoldingForLanding = landingRowID != nil
+        guard let id = landingRowID,
+              let row = items.firstIndex(where: { $0.id == id }),
+              let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatPaymentRequestCell,
+              collectionView.bounds.intersects(cell.liftPreviewView.convert(cell.liftPreviewView.bounds, to: collectionView))
+        else {
+            finishLanding(fade: 0, receiptFade: 0)
+            return nil
+        }
+        return cell.liftPreviewView
+    }
+
+    func finishLanding(fade: TimeInterval, receiptFade: TimeInterval, completion: (@MainActor @Sendable () -> Void)? = nil) {
+        guard let id = landingRowID else {
+            completion?()
+            return
+        }
+        landingRowID = nil
+        landingSpring = nil
+        isHoldingForLanding = false
+        if let row = items.firstIndex(where: { $0.id == id }),
+           let cell = collectionView.cellForItem(at: IndexPath(item: row, section: 0)) as? ChatColumnCell {
+            cell.revealLanding(fade: fade, receiptFade: receiptFade, completion: completion)
+        } else {
+            completion?()
+        }
+        guard let held = landingHeld else { return }
+        landingHeld = nil
+        update(items: held)
+    }
+
+    func cancelLandingHold() {
+        isHoldingForLanding = false
+        guard let held = landingHeld else { return }
+        landingHeld = nil
+        update(items: held)
+    }
+
+    /// Whether `item` is the row a ticket is landing on.
+    private func isLandingRow(_ item: Int) -> Bool {
+        guard let landingRowID, items.indices.contains(item) else { return false }
+        return items[item].id == landingRowID
+    }
+
+    /// The row a sent request's ticket lands on, in an update from `shown` to `new`: the newest
+    /// request this user sent that `shown` doesn't hold yet. Nil when the update brings none.
+    nonisolated static func landingRow(in new: [ChatItem], shown: [ChatItem]) -> String? {
+        let shownIDs = Set(shown.map(\.id))
+        return new.last { item in
+            guard case .message(let message) = item, message.sender == .me, !shownIDs.contains(item.id) else { return false }
+            if case .paymentRequest = message.content { return true }
+            return false
+        }?.id
     }
 }

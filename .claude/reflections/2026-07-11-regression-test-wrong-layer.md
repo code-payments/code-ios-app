@@ -21,3 +21,13 @@ The 6a522ee fix applies reconfigures inside the single batch against the update 
 ## Lesson
 
 A regression test must be observed failing on the unfixed code, and it must fail at the layer the user hit — the crash path — not the layer the fix touched. Assertions derived from the fix's own reasoning prove the reasoning, not the absence of the bug.
+
+## 2026-12-21 — Payment request regressions (ed39b85e)
+
+Review found that a failed payer read hid Pay, the logout test called the cleanup helper directly, and a standalone host missed a live chat rendering defect. The first-load snapshot compared sizes only. An invisible button occupies the same space as a visible one.
+
+The tests now inspect the rendered count and Pay pixels after a timeout, log out through a signed-in authenticator and update the same windowed chat cell. The live-cell check finds the face and tests for outgoing text beside it during the transition. Checking the face alone passed while the text still covered it.
+
+The omission checks failed before the fixes. Removing the logout call left a saved preview. Removing the status row’s transition controls left visible lettering. The old footer rendered both crops empty after a timeout.
+
+Landed in PaymentRequestTicketStateTests, TicketSnapshotTests and PaymentRequestPaidFacesTests. The simulator check also taps Pay while the payer page is pending and after a timeout.

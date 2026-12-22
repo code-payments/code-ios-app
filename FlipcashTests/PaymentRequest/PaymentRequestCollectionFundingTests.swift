@@ -149,6 +149,8 @@ struct PaymentRequestCollectionFundingTests {
         var waits = 0
         /// Cancels the waiting task inside `awaitDollars`, after any delivery, as the sheet closing does.
         var cancelsWait = false
+        /// Runs at the end of `awaitDollars`, once any delivery has landed.
+        var afterDelivery: (() async -> Void)?
         /// Holds `awaitDollars` until `releaseWait` runs.
         var holdsWait = false
         var releaseWait: (() -> Void)?
@@ -188,6 +190,7 @@ struct PaymentRequestCollectionFundingTests {
                 let added = NSDecimalNumber(decimal: delivered * 1_000_000).uint64Value
                 try? PaymentRequestCollectionFundingTests.store([.usdf: held + added], in: container)
             }
+            await afterDelivery?()
             if cancelsWait { withUnsafeCurrentTask { $0?.cancel() } }
             return ((try? await dollarsBalance()) ?? 0) >= targetUSD
         }
@@ -505,6 +508,33 @@ struct PaymentRequestCollectionFundingTests {
         #expect(f.payment.fundingPlan?.payingCurrency == PublicKey.jeffy.base58)
         #expect(f.payment.payingBalance?.stored.mint == .jeffy)
         #expect(f.payment.payingBalance?.stored.quarks == 0)
+    }
+
+    @Test("The Pay tray gets the plan with the balances, minimum and names it was made from")
+    func payFundingInputs() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: Self.plentyOfJeffy, lastPaid: .jeffy)
+
+        let funding = try #require(f.payment.payFunding)
+        #expect(funding.plan == f.payment.fundingPlan)
+        #expect(Set(funding.balances.map(\.id)) == [PublicKey.usdf.base58, PublicKey.jeffy.base58])
+        #expect(funding.minimumTopUpMicros == 5_000_000)
+        #expect(funding.dollars == PublicKey.usdf.base58)
+        #expect(funding.names[PublicKey.jeffy.base58] == Self.jeffyMint.name)
+        #expect(funding.name(funding.plan.payingCurrency) == Self.jeffyMint.name)
+        #expect(!funding.line.lines.contains { $0.contains(PublicKey.jeffy.base58) })
+    }
+
+    @Test("The Pay tray names a paying currency with no balance row from its stored metadata")
+    func payFundingNamesFromMetadata() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)), amount: 10, dollars: 100_000_000, jeffy: nil,
+            lastPaid: .jeffy, storesJeffyMetadata: true
+        )
+
+        let funding = try #require(f.payment.payFunding)
+        #expect(funding.plan.payingCurrency == PublicKey.jeffy.base58)
+        #expect(funding.name(PublicKey.jeffy.base58) == Self.jeffyMint.name)
+        #expect(funding.currencyRows.map(\.name).contains(Self.jeffyMint.name))
     }
 
     @Test("Changing currency reruns the plan and starts no swap")
@@ -1133,6 +1163,71 @@ struct PaymentRequestCollectionFundingTests {
 
         #expect(result == .overLimit)
         #expect(f.topUpper.orders.isEmpty)
+    }
+
+    @Test("R22: over the known limit, the ticket's Pay opens the tray on its over-limit state with no dialog", arguments: [true, false])
+    func overLimitFromTicketOpensTray(onrampOffered: Bool) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: onrampOffered, sendLimit: 8)
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.payFromTicket(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.isInTray)
+        #expect(f.payment.exceedsKnownSendLimit)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
+    }
+
+    @Test("The ticket's Pay opens the tray where the Request screen would offer a deposit or add in place")
+    func ticketOpensTrayWhenShort() async throws {
+        // Apple Pay off: the Request screen would offer Select Payment Method's deposit.
+        let deposit = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, onrampOffered: false, sendLimit: 10)
+        let depositFlow = PaymentRequestPayFlow()
+        #expect(await depositFlow.payFromTicket(requestID, sessionContainer: deposit.container, router: AppRouter(), payment: deposit.payment) == .ready)
+        #expect(depositFlow.isPaying)
+        #expect(deposit.payment.isInTray)
+
+        // Apple Pay on and nothing held: the Request screen's button would add the money in place.
+        let topUp = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: nil, jeffy: nil, sendLimit: nil)
+        let topUpFlow = PaymentRequestPayFlow()
+        #expect(await topUpFlow.payFromTicket(requestID, sessionContainer: topUp.container, router: AppRouter(), payment: topUp.payment) == .ready)
+        #expect(topUpFlow.isPaying)
+        #expect(topUp.topUpper.orders.isEmpty)
+        #expect(topUp.container.session.dialogItem == nil)
+    }
+
+    /// A state of the collection the Request screen's Pay is tapped on.
+    enum DetailsPayState: String, CaseIterable, CustomTestStringConvertible {
+        case ready, shortWithRail, shortNoRail, overLimit
+        var testDescription: String { rawValue }
+    }
+
+    /// The Request screen's Pay runs ``PaymentRequestPayFlow/payFromTicket`` (R23), so it opens the
+    /// Pay tray wherever the ticket's does: never "Transaction Limit Reached", never an Apple Pay
+    /// top-up straight from the button. Select Payment Method no longer exists to be shown.
+    @Test("R23: the Request screen's Pay opens the Pay tray, with no dialog and no money added", arguments: DetailsPayState.allCases)
+    func requestScreenPayOpensTray(_ state: DetailsPayState) async throws {
+        let server = Server(intentResult: .success(intentID))
+        let f: Fixture
+        switch state {
+        case .ready:         f = try await fixture(server, amount: 10, dollars: 20_000_000, jeffy: nil)
+        case .shortWithRail: f = try await fixture(server, amount: 10, dollars: nil, jeffy: nil, onrampOffered: true)
+        case .shortNoRail:   f = try await fixture(server, amount: 10, dollars: nil, jeffy: nil, onrampOffered: false)
+        case .overLimit:     f = try await fixture(server, amount: 10, dollars: nil, jeffy: nil, sendLimit: 8)
+        }
+        let flow = PaymentRequestPayFlow()
+
+        let result = await flow.payFromTicket(requestID, sessionContainer: f.container, router: AppRouter(), payment: f.payment)
+
+        #expect(result == .ready)
+        #expect(flow.isPaying)
+        #expect(f.payment.isInTray)
+        #expect(f.container.session.dialogItem == nil)
+        #expect(f.topUpper.orders.isEmpty)
+        #expect(f.payer.payments.isEmpty)
     }
 
     @Test("M5: a request inside the send limit still offers the deposit")
@@ -1997,6 +2092,204 @@ struct PaymentRequestCollectionFundingTests {
         #expect(server.intentReads == 2)
     }
 
+    // MARK: - What the tray claims after a top-up's payment fails
+
+    @Test("R21: a payment from the landed Dollars the server refuses has the tray say they're safe, with no dialog over it")
+    func refusedPaymentAfterTopUpSaysDollarsSafe() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == "$5.00")
+        #expect(f.container.session.dialogItem == nil)
+    }
+
+    @Test("Outside the tray, a refused payment from the landed Dollars keeps its dialog")
+    func refusedPaymentAfterTopUpOutsideTrayKeepsDialog() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem != nil)
+    }
+
+    @Test("A refused payment whose details refresh then reads the share paid doesn't claim the Dollars are safe")
+    func refusedPaymentThatReadsPaidClaimsNothing() async throws {
+        let server = Server(intentResult: .success(intentID))
+        let f = try await fixture(server, amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+        // The payment landed under the refusal's answer: the refresh after it reads the share paid.
+        f.payer.whilePaying = { server.isPaid = true }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == nil)
+    }
+
+    @Test("A payment from the landed Dollars whose answer was lost claims nothing about them")
+    func unansweredPaymentAfterTopUpClaimsNothing() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = URLError(.networkConnectionLost)
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Couldn't Send")
+    }
+
+    @Test("A payment from the landed Dollars that times out may have landed, so the tray claims nothing")
+    func timedOutPaymentAfterTopUpClaimsNothing() async throws {
+        let f = try await fixture(
+            Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil,
+            submissionTimeout: .milliseconds(200)
+        )
+        f.topUpper.delivered = 5
+        f.payer.holdsPayments = true
+        defer { f.payer.answerHeldPayments() }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payer.payments.count == 1)
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Payment Not Confirmed")
+    }
+
+    @Test("R25: a payment from the landed Dollars with no pin to price it shows Rate Unavailable and claims nothing")
+    func unpricedPaymentAfterTopUpShowsRateUnavailable() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        // The pin drops as the Dollars land, so the payment can't be priced and is never sent.
+        f.topUpper.afterDelivery = { await f.container.ratesController.verifiedProtoService.clear() }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payer.payments.isEmpty)
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Rate Unavailable")
+    }
+
+    @Test("A payment from the landed Dollars that stops before it is sent keeps its dialog and claims nothing")
+    func unsentPaymentAfterTopUpClaimsNothing() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.resolveFailure = URLError(.notConnectedToInternet)
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payer.payments.isEmpty)
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Couldn't Send")
+    }
+
+    @Test("A payment from the landed Dollars stopped by the send limit before funding keeps its dialog and claims nothing")
+    func sendLimitAfterTopUpClaimsNothing() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        // The limit drops below the request as the Dollars land, so the payment stops before funding.
+        f.topUpper.afterDelivery = {
+            let limit = SendLimit(
+                nextTransaction: FiatAmount(value: 1, currency: .usd),
+                maxPerTransaction: FiatAmount(value: 1, currency: .usd),
+                maxPerDay: FiatAmount(value: 1, currency: .usd)
+            )
+            try? f.container.database.insertLimits(Limits(sinceDate: .now, fetchDate: .now, sendLimits: [.usd: limit]))
+            for _ in 0..<1_000 where f.container.session.sendLimitFor(currency: .usd)?.nextTransaction.value != 1 {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.container.session.sendLimitFor(currency: .usd)?.nextTransaction.value == 1)
+        #expect(f.payer.payments.isEmpty)
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Transaction Limit Reached")
+    }
+
+    @Test("A payment from the landed Dollars answered with a duplicate intent may have landed, so the tray claims nothing")
+    func duplicateIntentAfterTopUpClaimsNothing() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.staleState(["intent already exists"], kinds: [])
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == nil)
+        #expect(f.container.session.dialogItem?.title == "Couldn't Send")
+    }
+
+    @Test("R21: any other stale state the server answers with is a refusal, so the tray says the Dollars are safe")
+    func staleStateAfterTopUpSaysDollarsSafe() async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 10, dollars: 6_000_000, jeffy: nil)
+        f.topUpper.delivered = 5
+        f.payer.failure = ErrorSubmitIntent.staleState(["account balance changed"], kinds: [])
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        #expect(await f.payment.addAndPay(topUpMicros: 5_000_000) == .failed)
+
+        #expect(f.payment.topUpSafe == "$5.00")
+        #expect(f.container.session.dialogItem == nil)
+    }
+
+    enum ConvertedFailure: CaseIterable {
+        /// The conversion out of the Dollars is still settling.
+        case conversionPending
+        /// The conversion landed and the server refused the payment in the picked currency.
+        case paymentRefused
+    }
+
+    @Test("A top-up whose Dollars were converted into the picked currency never says they're safe in Dollars",
+          arguments: ConvertedFailure.allCases)
+    func convertedTopUpClaimsNothing(_ failure: ConvertedFailure) async throws {
+        let f = try await fixture(Server(intentResult: .success(intentID)), amount: 6, dollars: 2_500_000, jeffy: Self.jeffyNearADollarFifty)
+        await priceJeffy(f)
+        f.swapper.balancesAfterStart = [.usdf: 0, .jeffy: Self.plentyOfJeffy]
+        f.topUpper.whileOrdering = { f.topUpper.delivered = f.fundingStore.pendingTopUp(for: requestID)?.amountUSD }
+        switch failure {
+        case .conversionPending: f.swapper.waitResult = .submitting
+        case .paymentRefused: f.payer.failure = ErrorSubmitIntent.denied([], messages: [])
+        }
+        f.payment.isInTray = true
+
+        #expect(await f.payment.prepare() == .ready)
+        try pick(.jeffy, in: f)
+        let plan = try #require(f.payment.fundingPlan)
+        try #require(plan.topUpMicros > 0)
+        #expect(await f.payment.addAndPay(topUpMicros: plan.topUpMicros) == .failed)
+
+        #expect(f.swapper.submitted.map(\.swap.source) == [.usdf])
+        #expect(f.payment.topUpSafe == nil)
+        switch failure {
+        case .conversionPending: #expect(f.container.session.dialogItem?.title == "Conversion Pending")
+        case .paymentRefused: #expect(f.container.session.dialogItem?.title == "Couldn't Send")
+        }
+    }
+
     @Test("A short delivery replans from the balance seen and asks before any further top-up")
     func shortDeliveryAsksAgain() async throws {
         let f = try await fixture(Server(intentResult: .success(intentID)), amount: 12, dollars: nil, jeffy: nil)
@@ -2594,7 +2887,7 @@ struct PaymentRequestCollectionFundingTests {
         #expect(button == .init(
             micros: 5_000_000,
             title: "Add $5.00 and Pay $2.00",
-            footnote: "The minimum you can add with Apple Pay is $5."
+            footnote: "Apple Pay adds $5.00, the least it can add. The other $3.00 stays in your Dollars."
         ))
         #expect(await tapTopUp(f, flow, micros: button.micros) == .paid(.success))
 
@@ -2683,14 +2976,19 @@ struct PaymentRequestCollectionFundingTests {
         let flow = PaymentRequestPayFlow()
 
         #expect(await tapTopUp(f, flow, micros: 10_000_000) == .paid(.failed))
-        #expect(f.container.session.dialogItem?.title == "Money Still on Its Way")
-        #expect(f.container.session.dialogItem?.subtitle == "The money you added hasn’t arrived yet. Try again shortly and you won’t be charged again.")
+        // The tap opened the Pay tray as it finished, so the tray's page says the money is on its
+        // way in place of the dialog.
+        #expect(f.payment.isInTray)
+        #expect(f.payment.topUpStillOnItsWay == "$10.00")
+        #expect(f.container.session.dialogItem == nil)
         #expect(f.fundingStore.pendingTopUp(for: requestID)?.authorized == true)
         // The Dollars haven't landed, so the button still adds the money.
         #expect(flow.inPlaceTopUp(for: requestID)?.micros == 10_000_000)
 
         f.topUpper.delivered = 10
         #expect(await tapTopUp(f, flow, micros: 10_000_000) == .paid(.success))
+        // The next attempt cleared the notice, so it never covers the paid page.
+        #expect(f.payment.topUpStillOnItsWay == nil)
 
         #expect(f.topUpper.orders.count == 1)
         #expect(f.payer.payments.count == 1)

@@ -145,7 +145,19 @@ final class CollectionFundingExecutor {
     /// Before any leg is kept or started, each is priced as it will be signed (`preflight`). A
     /// source with a leg no form of which clears is excluded and the plan made again without it,
     /// with `plan` given every source excluded so far; `lastExclusion` holds them afterwards.
+    ///
+    /// Runs alone for `requestID` across every executor sharing the store (`exclusively`).
     func fund(
+        _ requestID: PaymentRequestID,
+        currency: CurrencyCode,
+        plan: (_ excluding: Set<String>) -> CollectionFundingPlan?
+    ) async -> Outcome {
+        await store.exclusively(for: requestID) {
+            await fundAlone(requestID, currency: currency, plan: plan)
+        }
+    }
+
+    private func fundAlone(
         _ requestID: PaymentRequestID,
         currency: CurrencyCode,
         plan: (_ excluding: Set<String>) -> CollectionFundingPlan?
@@ -475,7 +487,14 @@ final class CollectionFundingExecutor {
     /// Settles every swap an earlier attempt kept for `requestID`, then reads the balances again
     /// when there was one, so a plan read next sees what those swaps delivered or returned. A swap
     /// the server holds unfunded is funded now, priced in `currency`, and waited on like any other.
+    /// Runs alone for `requestID`, as `fund` does.
     func settleKeptSwaps(for requestID: PaymentRequestID, currency: CurrencyCode) async -> KeptSettlement {
+        await store.exclusively(for: requestID) {
+            await settleKeptSwapsAlone(for: requestID, currency: currency)
+        }
+    }
+
+    private func settleKeptSwapsAlone(for requestID: PaymentRequestID, currency: CurrencyCode) async -> KeptSettlement {
         guard !store.keptLegs(for: requestID).isEmpty else { return .nothingKept }
         do {
             switch try await settleKept(for: requestID, fundingIn: currency) {

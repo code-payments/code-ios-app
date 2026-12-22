@@ -55,6 +55,8 @@ public struct TrayAction {
     let isEnabled: Bool
     let failure: Failure?
     let perform: Perform
+    /// What VoiceOver reads for a swipe in place of its title; `nil` reads the title.
+    let accessibilityLabel: String?
 
     /// Creates a button; `state` shows progress through ``ButtonStateLabel`` and disables the
     /// action while it is not `.normal`, and a `failure` shows while `state` is `.normal`.
@@ -73,14 +75,18 @@ public struct TrayAction {
         self.isEnabled = isEnabled
         self.failure = failure
         self.perform = .tap(action)
+        self.accessibilityLabel = nil
     }
 
     /// Creates a swipe that runs `action` on commit and `completion` once its check has shown for
     /// a second; with a `retry`, a ``SwipeControlFailure`` relabels it instead of showing the cross.
+    /// An `accessibilityLabel` is what VoiceOver reads while the track shows `title`, for a swipe
+    /// whose title leaves out what it does, such as the amount it pays.
     public init(
         swipe title: String,
         retry: SwipeControl.Retry? = nil,
         isEnabled: Bool = true,
+        accessibilityLabel: String? = nil,
         action: @escaping ThrowingAction,
         completion: ThrowingAction? = nil
     ) {
@@ -90,6 +96,7 @@ public struct TrayAction {
         self.isEnabled = isEnabled
         self.failure = nil
         self.perform = .swipe(retry: retry, action: action, completion: completion)
+        self.accessibilityLabel = accessibilityLabel
     }
 
     /// The action's place in the bar, left to right; the primary and the destructive share one,
@@ -146,6 +153,7 @@ struct TrayActionBar: View {
         switch swipe.perform {
         case .swipe(let retry, let action, let completion):
             SwipeControl(text: swipe.title, retry: retry, action: action, completion: completion)
+                .modifier(SwipeAccessibilityLabel(label: swipe.accessibilityLabel))
                 .disabled(!swipe.isEnabled)
                 .id(stepIdentity)
                 .transition(.opacity)
@@ -370,6 +378,20 @@ struct TrayButtonStyle: ButtonStyle {
         case .primary, .swipe: isEnabled ? .action : .action.opacity(0.1)
         case .destructive: isEnabled ? .bannerError : .bannerError.opacity(0.1)
         case .secondary: .actionSecondary
+        }
+    }
+}
+
+/// A swipe's spoken label in place of its title, when it has one.
+private struct SwipeAccessibilityLabel: ViewModifier {
+
+    let label: String?
+
+    func body(content: Content) -> some View {
+        if let label {
+            content.accessibilityLabel(Text(verbatim: label))
+        } else {
+            content
         }
     }
 }

@@ -64,13 +64,6 @@ public struct CollectionFundingDisplay: Equatable, Sendable {
         }
     }
 
-    /// How far short the balances fall, as "You’re $1.00 Short"; `nil` when no top-up is needed.
-    public let shortBy: String?
-
-    /// The button that tops up and pays, as "Add $5.00 and Pay $10.00"; `nil` when no top-up is
-    /// needed.
-    public let addButton: String?
-
     /// The top-up amount; `nil` when no top-up is needed.
     public let topUp: String?
 
@@ -137,17 +130,7 @@ public struct CollectionFundingDisplay: Equatable, Sendable {
             return Row(label: name(leg.source), amount: money(leg.soldMicros), sublabels: sublabels)
         }
 
-        if plan.topUpMicros > 0 {
-            let digits = currency.maximumFractionDigits
-            let shortMinorUnits = ceilMicros(plan.shortfallMicros, toMinorDigits: digits) / microsPerMinorUnit(minorDigits: digits)
-            self.shortBy = "You’re \(Self.moneyText(minorUnits: shortMinorUnits, currency: currency)) Short"
-            self.addButton = "Add \(money(plan.topUpMicros)) and Pay \(money(plan.amountMicros))"
-            self.topUp = money(plan.topUpMicros)
-        } else {
-            self.shortBy = nil
-            self.addButton = nil
-            self.topUp = nil
-        }
+        self.topUp = plan.topUpMicros > 0 ? money(plan.topUpMicros) : nil
 
         self.modalFee = Self.modalFee(
             feeMicros: plan.totalFeeMicros,
@@ -182,7 +165,7 @@ public struct CollectionFundingDisplay: Equatable, Sendable {
     }
 
     /// The fee as drawn, as "<$0.01", "$0.04" or "~$0.02"; `nil` when there is no fee to draw.
-    private static func feeText(_ kind: CollectionFundingFeeKind, currency: CurrencyCode) -> String? {
+    static func feeText(_ kind: CollectionFundingFeeKind, currency: CurrencyCode) -> String? {
         switch kind {
         case .none, .zero:
             return nil
@@ -200,6 +183,12 @@ public struct CollectionFundingDisplay: Equatable, Sendable {
     /// `micros` rounded half-up to the minor unit and formatted, as "$1,234.57".
     public static func amountText(micros: Int64, currency: CurrencyCode) -> String {
         moneyText(minorUnits: roundedMinorUnits(micros, minorDigits: currency.maximumFractionDigits), currency: currency)
+    }
+
+    /// Whether ``amountText(micros:currency:)`` would read `micros` as zero: a positive sliver
+    /// under half a minor unit still draws "$0.00".
+    public static func roundsToZero(micros: Int64, currency: CurrencyCode) -> Bool {
+        roundedMinorUnits(micros, minorDigits: currency.maximumFractionDigits) == 0
     }
 
     /// An exact count of minor units, formatted. Handing the formatter whole minor units leaves it

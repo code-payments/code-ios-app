@@ -116,6 +116,44 @@ final class PaymentRequestPayment {
     /// Whether the sheet shows "Finishing Payment": added Dollars landing and paying, or a pickup due as it opens.
     var showsFinishing: Bool { isFinishing || isPickingUp }
 
+    /// True while the Pay tray is on screen, so the states it draws take the place of their dialogs.
+    /// The pay flow sets it.
+    var isInTray = false
+    /// The added amount, as "$5.00", when the tray reads "Your $5.00 is still on its way" in place
+    /// of the "Money Still on Its Way" dialog; nil otherwise.
+    private(set) var topUpStillOnItsWay: String?
+    /// The added amount, as "$5.00", when its Dollars landed but the payment after them failed and
+    /// the tray reads "Your $5.00 is safe"; nil otherwise. Set only when the Dollars
+    /// are known to be unspent: nothing converted them and the server refused the payment from them.
+    /// A payment that stopped before it was sent (no rate, short funds) keeps its own dialog (R25).
+    private(set) var topUpSafe: String?
+
+    /// Whether the last ``submitFundedCollection(afterTopUp:)`` paid from the Dollars and the server
+    /// refused it, so the Dollars are where they were and ``topUpSafe`` may say so.
+    @ObservationIgnored private var failureLeftDollarsUnspent = false
+    /// How the last payment submission ended.
+    @ObservationIgnored private var lastSubmission: Submission = .notSent
+
+    /// Whether a swipe's payment, or "Finishing Payment" after a top-up, is running: the tray shows
+    /// "Paying Sam" then.
+    var isRunning: Bool { isSubmitting || showsFinishing }
+
+    /// Picks a funded collection's paying currency by its id, from the tray's currency menu; the
+    /// plan reruns in it. Starts no swap.
+    func pickCurrency(_ id: String) {
+        guard fundsCollection, let mint = try? PublicKey(base58: id) else { return }
+        pickedCurrency = mint
+        if let balance = paymentOptions.first(where: { $0.stored.mint == mint }) {
+            selectedBalance = balance
+        }
+    }
+
+    /// Clears the tray's pending and retry states, as Try Again or a new swipe starts.
+    func clearTopUpNotices() {
+        topUpStillOnItsWay = nil
+        topUpSafe = nil
+    }
+
     /// How long a payment submission may go unanswered before its outcome counts as unknown.
     static let submissionTimeout: Duration = .seconds(60)
 
@@ -398,8 +436,8 @@ final class PaymentRequestPayment {
     }
 
     private func plan(_ inputs: FundingInputs) -> CollectionFundingPlan? {
+        guard let minimumTopUpMicros = Self.minimumTopUpMicros(of: inputs) else { return nil }
         let minorDigits = inputs.fiat.currency.maximumFractionDigits
-        guard let minimumTopUpMicros = Self.minimumTopUpMicros(usdRate: inputs.usdRate, minorDigits: minorDigits) else { return nil }
         return try? planCollectionFunding(
             amountMicros: Self.micros(inputs.fiat.value),
             minorDigits: minorDigits,
@@ -409,6 +447,38 @@ final class PaymentRequestPayment {
             dollars: PublicKey.usdf.base58,
             balances: inputs.balances
         )
+    }
+
+    /// The rail's minimum for `inputs`, as `plan(_:)` plans with it.
+    private static func minimumTopUpMicros(of inputs: FundingInputs) -> Int64? {
+        minimumTopUpMicros(usdRate: inputs.usdRate, minorDigits: inputs.fiat.currency.maximumFractionDigits)
+    }
+
+    /// The plan with the exact inputs it was made from, for the Pay tray's funding line and
+    /// currency menu; nil when the collection can't be planned.
+    var payFunding: PaymentRequestPayFunding? {
+        guard let inputs = fundingInputs, let plan = plan(inputs),
+              let minimumTopUpMicros = Self.minimumTopUpMicros(of: inputs) else { return nil }
+        return PaymentRequestPayFunding(
+            plan: plan,
+            balances: inputs.balances,
+            minimumTopUpMicros: minimumTopUpMicros,
+            currency: inputs.fiat.currency,
+            dollars: PublicKey.usdf.base58,
+            names: fundingNames(paying: plan.payingCurrency)
+        )
+    }
+
+    /// Each held currency's name by id, plus the paying currency's from its stored metadata when no
+    /// balance names it.
+    private func fundingNames(paying: String) -> [String: String] {
+        var names = Dictionary(session.balances.map { ($0.mint.base58, $0.name) }, uniquingKeysWith: { first, _ in first })
+        if names[paying] == nil,
+           let mint = try? PublicKey(base58: paying),
+           let metadata = session.storedMintMetadata(for: mint) {
+            names[paying] = metadata.name
+        }
+        return names
     }
 
     /// Whether Apple Pay can add money here: the onramp is on for this viewer.
@@ -458,7 +528,7 @@ final class PaymentRequestPayment {
         }
     }
 
-    /// The deposit Select Payment Method offers for `quote`, or `nil` when it offers none.
+    /// The deposit the Pay tray's Add Money offers for `quote`, or `nil` when it offers none.
     ///
     /// An unavailable quote, one whose rate the app doesn't hold or can't use, still offers the
     /// Deposit USDC row, so the payer isn't left without an action. That deposit has no amount, so
@@ -486,16 +556,20 @@ final class PaymentRequestPayment {
 
     /// The plan as the sheet's fee line and Payment Details draw it.
     var fundingSheet: CollectionPaymentSheetContent? {
-        guard let plan = fundingPlan, let request, let payable,
-              let currency = payableFiat(payable, of: request)?.currency else { return nil }
-        var names = Dictionary(session.balances.map { ($0.mint.base58, $0.name) }, uniquingKeysWith: { first, _ in first })
-        if names[plan.payingCurrency] == nil,
-           let mint = try? PublicKey(base58: plan.payingCurrency),
-           let metadata = session.storedMintMetadata(for: mint) {
-            names[plan.payingCurrency] = metadata.name
-        }
-        let display = CollectionFundingDisplay(plan: plan, currency: currency, dollars: PublicKey.usdf.base58, names: names)
-        return CollectionPaymentSheetContent(plan: plan, display: display, currency: currency)
+        guard let funding = payFunding else { return nil }
+        let display = CollectionFundingDisplay(
+            plan: funding.plan,
+            currency: funding.currency,
+            dollars: funding.dollars,
+            names: funding.names
+        )
+        return CollectionPaymentSheetContent(
+            plan: funding.plan,
+            display: display,
+            currency: funding.currency,
+            shortBy: funding.line.shortBy,
+            minimumTopUpMicros: funding.minimumTopUpMicros
+        )
     }
 
     /// The icon of the currency with this id, when the app has its metadata.
@@ -546,6 +620,11 @@ final class PaymentRequestPayment {
         NSDecimalRound(&rounded, &scaled, 0, .down)
         guard rounded.isFinite, rounded >= Decimal(Int64.min), rounded <= Decimal(Int64.max) else { return nil }
         return NSDecimalNumber(decimal: rounded).int64Value
+    }
+
+    /// The added amount, as "$5.00".
+    private static func topUpText(_ pending: CollectionFundingStore.PendingTopUp) -> String {
+        CollectionFundingDisplay.amountText(micros: micros(pending.amountUSD), currency: .usd)
     }
 
     private static func micros(_ value: Decimal) -> Int64 {
@@ -935,6 +1014,8 @@ final class PaymentRequestPayment {
         if pickedCurrency == nil, let recorded = pending.payingCurrency {
             pickedCurrency = try? PublicKey(base58: recorded)
         }
+        // A notice from an earlier attempt never outlives this one.
+        clearTopUpNotices()
         isFinishing = true
         defer { isFinishing = false }
         finishing()
@@ -953,9 +1034,20 @@ final class PaymentRequestPayment {
             if let asked = pickedCurrency?.base58, let plan = fundingPlan, plan.payingCurrency != asked {
                 return .short
             }
+            let dialogBefore = session.dialogItem?.id
             let outcome = await submitFundedCollection(afterTopUp: true)
             // Set before "Finishing Payment" ends, so the sheet never draws the swipe in between.
             if outcome == .success { hasPaidFromTopUp = true }
+            // The Dollars stay in the balance, and the tray's swipe pays from them with no new order.
+            // When a conversion may have moved them or the payment may have landed, the tray keeps
+            // the Pay page under the failure's own dialog instead of claiming where they are. A
+            // refresh that reads the share paid means the payment landed, so they're not still there.
+            if outcome == .failed, isInTray, failureLeftDollarsUnspent, !hasPaidCollection {
+                topUpSafe = Self.topUpText(pending)
+                // The retry page takes the place of the failure's dialog (R21). Nothing awaits
+                // between the dialog being set and here, so it never draws.
+                if session.dialogItem?.id != dialogBefore { session.dialogItem = nil }
+            }
             return outcome
         }
     }
@@ -998,7 +1090,7 @@ final class PaymentRequestPayment {
         guard await topUpper.awaitDollars(reaching: target) else {
             guard !Task.isCancelled else { return .stopped }
             if await orderFailed(pending) { return .orderFailed }
-            showMoneyStillOnItsWay()
+            showMoneyStillOnItsWay(pending)
             return .stopped
         }
         fundingStore.clearPendingTopUp(for: requestID)
@@ -1033,6 +1125,8 @@ final class PaymentRequestPayment {
     /// landed; a plan still short then asks again rather than ordering more.
     private func submitFundedCollection(afterTopUp: Bool = false) async -> Outcome {
         if !afterTopUp { await clearLandedTopUp() }
+        // Only a refused payment from the Dollars sets this; every earlier stop shows its dialog.
+        failureLeftDollarsUnspent = false
         guard let request, let payable, let creator = request.creator,
               let intentID, let intentKey = try? PublicKey(intentID),
               let chatID = request.chatID,
@@ -1089,6 +1183,10 @@ final class PaymentRequestPayment {
         }
         selectedBalance = paying
         let outcome = await pay(fiat, as: payable, to: creator, in: chatID, intentKey: intentKey, from: paying, mayFund: false)
+        // Paying from Dollars converts nothing out of them, so they're still there when the server
+        // refused the payment. One never sent failed locally and keeps its dialog (a missing rate is
+        // "Rate Unavailable", R25); one whose answer never came may have landed.
+        failureLeftDollarsUnspent = paying.stored.mint == .usdf && lastSubmission == .refused
         if outcome == .success {
             fundingStore.recordPaid(currency: paying.stored.mint.base58)
             fundingStore.clearSwapIDs(for: requestID)
@@ -1149,6 +1247,7 @@ final class PaymentRequestPayment {
         from selectedBalance: ExchangedBalance,
         mayFund: Bool
     ) async -> Outcome {
+        lastSubmission = .notSent
         let mint = selectedBalance.stored.mint
         guard let (amount, pin) = await price(fiat, mint: mint) else {
             ErrorReporting.captureError(
@@ -1203,6 +1302,8 @@ final class PaymentRequestPayment {
             return .failed
         }
 
+        // From here the payment may reach the server; only a typed refusal says it didn't land.
+        lastSubmission = .unknown
         do {
             let payer = self.payer
             let requestID = self.requestID
@@ -1265,6 +1366,7 @@ final class PaymentRequestPayment {
             // A refusal because the request ended reads as "Request Closed", not a send failure.
             _ = try? await requests.refreshDetails(requestID)
             if isOpen {
+                if Self.isRefusal(error) { lastSubmission = .refused }
                 showSendError()
             } else {
                 self.intentID = nil
@@ -1288,6 +1390,31 @@ final class PaymentRequestPayment {
             return .community
         }
         return .privateGroup
+    }
+
+    /// How the last ``pay(_:as:to:in:intentKey:from:mayFund:)`` left its submission.
+    private enum Submission {
+        /// It stopped before anything was sent.
+        case notSent
+        /// The server answered and refused it.
+        case refused
+        /// It was sent and may have landed: no answer came, the answer wasn't a refusal, or the
+        /// request closed around it.
+        case unknown
+    }
+
+    /// Whether `error` is the server answering a submission with a refusal, so the payment didn't
+    /// land. A transport or stream error says nothing either way, and neither does a duplicate
+    /// intent: the payment under that id may have landed.
+    private static func isRefusal(_ error: any Error) -> Bool {
+        switch error as? ErrorSubmitIntent {
+        case .staleState(let reasons, _)?:
+            return !reasons.contains { $0.lowercased().contains("intent already exists") }
+        case .denied?, .invalidIntent?, .signatureError?:
+            return true
+        case .unknown?, .deviceTokenUnavailable?, .grpcStatus?, .grpcError?, nil:
+            return false
+        }
     }
 
     /// Whether `priced` pays `fiat` to within half its currency's smallest unit.
@@ -1350,7 +1477,12 @@ final class PaymentRequestPayment {
 
     /// No frame draws this state; the copy says what the spec asks for. The record stays, so the
     /// next tap waits on the same order again instead of placing another.
-    private func showMoneyStillOnItsWay() {
+    /// In the Pay tray the tray reads the same thing as a page instead.
+    private func showMoneyStillOnItsWay(_ pending: CollectionFundingStore.PendingTopUp) {
+        if isInTray {
+            topUpStillOnItsWay = Self.topUpText(pending)
+            return
+        }
         session.dialogItem = .info(
             title: String(localized: "Money Still on Its Way", comment: "Title shown when money added with Apple Pay for a payment hasn't arrived yet"),
             subtitle: String(localized: "The money you added hasn’t arrived yet. Try again shortly and you won’t be charged again.", comment: "Body shown when money added with Apple Pay for a payment hasn't arrived yet")
