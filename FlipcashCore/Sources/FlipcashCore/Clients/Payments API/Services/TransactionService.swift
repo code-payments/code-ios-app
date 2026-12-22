@@ -1061,11 +1061,18 @@ public enum ErrorSubmitIntent: Error, CustomStringConvertible, CustomDebugString
         /// Server reports the gift card was already claimed/voided/expired —
         /// a benign race when another device redeemed first.
         case alreadyClaimed
+        /// Server already holds an intent with this id: an earlier submit of the same intent was
+        /// accepted, so the payment may have gone.
+        case intentAlreadyExists
 
         public init?(serverReason: String) {
             let reason = serverReason.lowercased()
             if reason.contains("already been claimed") || reason.contains("already claimed") {
                 self = .alreadyClaimed
+                return
+            }
+            if reason.contains("intent already exists") {
+                self = .intentAlreadyExists
                 return
             }
             return nil

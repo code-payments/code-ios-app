@@ -91,9 +91,11 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     private var _sendResult: ConversationMessage?
     private var _sendError: Error?
     private var _sentClientIDs: [UUID] = []
+    private var _stoppedSends: [UUID] = []
     private var _sent: [Sent] = []
     private var _sentMedia: [SentMedia] = []
     private var _mediaSendError: Error?
+    private var _photoSeal: ChatSeal?
     private var _edited: [Edited] = []
     private var _reacted: [Reacted] = []
     private var _reactionHandler: (@Sendable (Reacted) async throws -> EmojiReaction)?
@@ -265,6 +267,8 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
     /// The client message ids `sendMessage` was called with, in order.
     var sentClientIDs: [UUID] { lock.withLock { _sentClientIDs } }
+    /// Client ids of gated sends whose check failed after the hold, so they never reached the server.
+    var stoppedSends: [UUID] { lock.withLock { _stoppedSends } }
     var sent: [Sent] { lock.withLock { _sent } }
     /// Every `sendMediaMessage` call, in order, including the ones that threw.
     var sentMedia: [SentMedia] { lock.withLock { _sentMedia } }
@@ -272,6 +276,11 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     var mediaSendError: Error? {
         get { lock.withLock { _mediaSendError } }
         set { lock.withLock { _mediaSendError = newValue } }
+    }
+    /// Returned by `photoSeal`; nil, the default, reads as a chat that takes plaintext photos.
+    var photoSealResult: ChatSeal? {
+        get { lock.withLock { _photoSeal } }
+        set { lock.withLock { _photoSeal = newValue } }
     }
     /// The edits `editMessage` was called with, in order.
     var edited: [Edited] { lock.withLock { _edited } }
@@ -688,7 +697,7 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
         return olderMessages
     }
 
-    func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID) async throws -> ConversationMessage {
+    func sendMessage(owner: KeyPair, conversationID: ConversationID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, clientMessageID: UUID, mayGo: SendMayGo?) async throws -> ConversationMessage {
         let held = lock.withLock {
             _sent.append(Sent(conversationID: conversationID, text: text, repliedTo: repliedTo, linkPreview: linkPreview))
             _sentClientIDs.append(clientMessageID)
@@ -703,6 +712,11 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
                 }
                 if !parked { continuation.resume() }
             }
+        }
+        // Checked after the hold, where the real client checks it after the seal wait.
+        if let mayGo, !(await mayGo()) {
+            lock.withLock { _stoppedSends.append(clientMessageID) }
+            throw SendStoppedBeforeRPC()
         }
         if let error = sendError { throw error }
         return sendResult ?? ConversationMessage(
@@ -725,10 +739,14 @@ final class MockConversations: ConversationFetching, ConversationMembership, Con
     }
 
     func photoSeal(owner: KeyPair, conversationID: ConversationID) async throws -> ChatSeal? {
-        nil
+        photoSealResult
     }
 
-    func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID) async throws -> ConversationMessage {
+    func sendMediaMessage(owner: KeyPair, conversationID: ConversationID, photo: UploadedPhoto, caption: String?, repliedTo: MessageID?, clientMessageID: UUID, mayGo: SendMayGo?) async throws -> ConversationMessage {
+        if let mayGo, !(await mayGo()) {
+            lock.withLock { _stoppedSends.append(clientMessageID) }
+            throw SendStoppedBeforeRPC()
+        }
         let blobID = photo.blobID
         let sealed: SealedPhoto?
         switch photo {

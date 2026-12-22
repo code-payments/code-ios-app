@@ -20,6 +20,8 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     var storeResults: [Result<BlobID, Error>] = []
     var finalization: Result<Void, Error> = .success(())
     var onStore: (() -> Void)?
+    /// Runs as each `uploadPolicy` read is answered.
+    var onPolicy: (() -> Void)?
     /// Reported through each store call's `onProgress` before it ends.
     var progressReports: [BlobUploadProgress] = []
 
@@ -27,6 +29,8 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     private(set) var storedData: [Data] = []
     private(set) var storedMimeTypes: [String] = []
     private(set) var finalizedBlobIDs: [BlobID] = []
+    /// Every `awaitBlobFinalization` call, including ones that throw.
+    private(set) var finalizationAttempts = 0
     /// The plaintext images `storeEncryptedBlob` was handed, with the chat each was sealed for.
     private(set) var encryptedStores: [(image: Data, conversationID: ConversationID)] = []
 
@@ -37,7 +41,8 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     }
 
     func uploadPolicy() async throws -> UploadPolicy {
-        policy
+        onPolicy?()
+        return policy
     }
 
     func storeBlob(_ data: Data, mimeType: String, onProgress: @escaping @Sendable (BlobUploadProgress) -> Void) async throws -> BlobID {
@@ -62,6 +67,7 @@ final class MockChatMediaBlobStore: ChatMediaBlobStoring {
     }
 
     func awaitBlobFinalization(blobID: BlobID) async throws {
+        finalizationAttempts += 1
         try finalization.get()
         finalizedBlobIDs.append(blobID)
     }

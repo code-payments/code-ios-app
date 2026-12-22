@@ -44,10 +44,25 @@ final class AppRouter {
     /// mutating bill state so it enters fresh on the revealed ScanScreen.
     static let dismissAnimationDuration: Duration = .milliseconds(400)
 
+    /// Names one presentation of a sheet. Presenting an equal sheet again after it closed gives it
+    /// a new id, so a late result from the closed one can tell the two apart.
+    struct SheetPresentationID: Hashable, Sendable {
+        fileprivate let value = UUID()
+    }
+
+    /// The presented sheets with the presentation each belongs to, bottom-first.
+    private var presentations: [(sheet: SheetPresentation, id: SheetPresentationID)] = []
+
     /// Stack of presented sheets, bottom-first. `.first` is the root sheet
     /// (mounted at app root); `.last` is topmost (visible). Empty when no
     /// sheet is presented.
-    private(set) var presentedSheets: [SheetPresentation] = []
+    var presentedSheets: [SheetPresentation] { presentations.map(\.sheet) }
+
+    /// The presentation of the top sheet, when the top sheet is `sheet`.
+    func topPresentation(of sheet: SheetPresentation) -> SheetPresentationID? {
+        guard let top = presentations.last, top.sheet == sheet else { return nil }
+        return top.id
+    }
 
     /// Topmost (currently visible) sheet, or nil if no sheet is presented.
     var presentedSheet: SheetPresentation? { presentedSheets.last }
@@ -407,7 +422,7 @@ final class AppRouter {
             for nested in presentedSheets.dropFirst() {
                 dismissedStacks.insert(nested.stack)
             }
-            presentedSheets = [sheet]
+            presentations.removeLast(presentations.count - 1)
             logger.info("Presented sheet (popped nested above same root)", metadata: [
                 "sheet": "\(sheet)",
                 "previousSheet": "\(previousTop.map(String.init(describing:)) ?? "<none>")",
@@ -427,7 +442,7 @@ final class AppRouter {
             paths[sheet.stack] = NavigationPath()
         }
 
-        presentedSheets = [sheet]
+        presentations = [(sheet, SheetPresentationID())]
         isSheetDismissing = false
         logger.info("Presented sheet", metadata: [
             "sheet": "\(sheet)",
@@ -477,7 +492,7 @@ final class AppRouter {
             // displaced and new values share a stack, so its path belonged to
             // the old payload and must clear before the new payload mounts.
             paths[sheet.stack] = NavigationPath()
-            presentedSheets[presentedSheets.count - 1] = sheet
+            presentations[presentations.count - 1] = (sheet, SheetPresentationID())
             logger.info("Presented nested sheet (swapped same-case top)", metadata: [
                 "sheet": "\(sheet)",
                 "displaced": "\(top)",
@@ -489,7 +504,7 @@ final class AppRouter {
             paths[sheet.stack] = NavigationPath()
         }
 
-        presentedSheets.append(sheet)
+        presentations.append((sheet, SheetPresentationID()))
         isSheetDismissing = false
         logger.info("Presented nested sheet", metadata: [
             "sheet": "\(sheet)",
@@ -551,8 +566,21 @@ final class AppRouter {
     /// is left untouched here — the dismissing sheet keeps its current
     /// contents through the slide-down animation, and the clear happens on
     /// re-open instead.
+    /// Dismisses the sheet `presentation` names only while it is still on top. A late result from a
+    /// sheet the user already closed then leaves whatever is on top now in place, even when the user
+    /// has reopened an equal sheet.
+    func dismissSheet(_ presentation: SheetPresentationID) {
+        guard let top = presentations.last, top.id == presentation else {
+            logger.info("Skipped dismissing a sheet that is no longer on top", metadata: [
+                "remainingDepth": "\(presentations.count)",
+            ])
+            return
+        }
+        dismissSheet()
+    }
+
     func dismissSheet() {
-        guard let dismissing = presentedSheets.popLast() else { return }
+        guard let dismissing = presentations.popLast()?.sheet else { return }
         isSheetDismissing = true
         dismissedStacks.insert(dismissing.stack)
         logger.info("Dismissed sheet", metadata: [

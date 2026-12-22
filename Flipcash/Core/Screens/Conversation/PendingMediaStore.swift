@@ -33,8 +33,17 @@ final class PendingMediaStore {
         /// True for a photo that may upload only with a seal, as a pending DM's first photos do; nil
         /// for every other photo and in entries written before this field existed.
         var requiresSeal: Bool?
+        /// For a photo that requires a seal, the DM's recipient; nil in entries written before this
+        /// field existed, which then never post.
+        var recipient: UserID?
+        /// For a photo that requires a seal, the raw bytes of the private group that proved its DM's
+        /// start, nil for a DM that was already there.
+        var startedWith: Data?
 
-        init(clientMessageID: UUID, conversationID: ConversationID, createdAt: Date, caption: String?, replyTo: MessageID?, stored: UploadedPhoto? = nil, requiresSeal: Bool? = nil) {
+        init(
+            clientMessageID: UUID, conversationID: ConversationID, createdAt: Date, caption: String?, replyTo: MessageID?,
+            stored: UploadedPhoto? = nil, requiresSeal: Bool? = nil, recipient: UserID? = nil, startedWith: ConversationID? = nil
+        ) {
             self.clientMessageID = clientMessageID
             self.conversationID = conversationID.data
             self.createdAt = createdAt
@@ -43,6 +52,8 @@ final class PendingMediaStore {
             self.replyTo = replyTo
             self.stored = stored
             self.requiresSeal = requiresSeal
+            self.recipient = recipient
+            self.startedWith = startedWith?.data
         }
 
         /// The chat the photo is being sent to.

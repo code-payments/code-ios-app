@@ -304,7 +304,7 @@ struct DestinationView: View {
                 .id(conversationID)
 
         case .pendingDM(let dm):
-            PendingDMScreen(dm: dm)
+            PendingDMScreen(dm: dm, attempt: conversationController.firstSendAttempts.attempt(for: dm.recipient))
 
         case .chatMessage(let conversationID, let landing):
             // A message link: same screen, opened on the linked message.

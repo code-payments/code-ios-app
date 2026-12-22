@@ -129,10 +129,22 @@ public struct ChatMediaUploader {
     /// The wait before each automatic retry of a store that failed in transit; one entry per retry.
     public var backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
 
-    public init(blob: any ChatMediaBlobStoring, seal: @escaping SealProvider = { nil }, backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]) {
+    /// Runs right before each store attempt, with no wait in between, including the automatic
+    /// retries. A throw stops the upload with ``ChatMediaUploadError/sealUnavailable(_:)`` before
+    /// any bytes leave, so a send whose checks stopped passing during the policy read or a backoff
+    /// stores nothing.
+    public var storeMayGo: @MainActor () throws -> Void = {}
+
+    public init(
+        blob: any ChatMediaBlobStoring,
+        seal: @escaping SealProvider = { nil },
+        backoff: [Duration] = [.seconds(1), .seconds(2), .seconds(4)],
+        storeMayGo: @escaping @MainActor () throws -> Void = {}
+    ) {
         self.blob = blob
         self.seal = seal
         self.backoff = backoff
+        self.storeMayGo = storeMayGo
     }
 
     /// Returns the finalized photo for `image`, throwing `ChatMediaUploadError`.
@@ -293,6 +305,12 @@ public struct ChatMediaUploader {
     private func store<Stored>(progress: (any ChatPhotoUploadProgress)?, _ attemptStore: () async throws -> Stored) async throws -> Stored {
         var attempt = 0
         while true {
+            do {
+                try storeMayGo()
+            } catch {
+                logger.info("Chat photo store stopped by its check", metadata: ["error": "\(error)"])
+                throw ChatMediaUploadError.sealUnavailable(error)
+            }
             // A retried store sends every byte again.
             progress?.beginAttempt()
             do {

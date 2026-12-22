@@ -131,6 +131,52 @@ struct AppRouterNestedSheetTests {
         #expect(router.presentedSheets.isEmpty)
     }
 
+    @Test("A late dismissal from a closed send sheet leaves the host sheet up")
+    func dismissSheet_ofClosedSheet_keepsHost() throws {
+        let router = AppRouter()
+        let send = AppRouter.SheetPresentation.sendAmount(.privateGroup(.test(1)))
+        router.present(.give)
+        router.presentNested(send)
+        let swiped = try #require(router.topPresentation(of: send))
+
+        // The user closes the send sheet while its swipe is still running.
+        router.dismissSheet()
+        router.dismissSheet(swiped)
+        #expect(router.presentedSheets == [.give])
+    }
+
+    @Test("A late dismissal from a closed send sheet leaves a reopened one for the same person up")
+    func dismissSheet_ofClosedSheet_keepsReopenedEqualSheet() throws {
+        let router = AppRouter()
+        let send = AppRouter.SheetPresentation.sendAmount(.privateGroup(.test(1)))
+        router.present(.give)
+        router.presentNested(send)
+        let swiped = try #require(router.topPresentation(of: send))
+
+        // Closed mid-swipe, then reopened for the same target before the late result lands.
+        router.dismissSheet()
+        router.presentNested(send)
+        router.dismissSheet(swiped)
+        #expect(router.presentedSheets == [.give, send])
+
+        let reopened = try #require(router.topPresentation(of: send))
+        #expect(reopened != swiped)
+        router.dismissSheet(reopened)
+        #expect(router.presentedSheets == [.give])
+    }
+
+    @Test("Re-presenting the sheet already on top keeps its presentation")
+    func presentNested_sameTop_keepsPresentation() throws {
+        let router = AppRouter()
+        let send = AppRouter.SheetPresentation.sendAmount(.privateGroup(.test(1)))
+        router.present(.give)
+        router.presentNested(send)
+        let first = try #require(router.topPresentation(of: send))
+        router.presentNested(send)
+        #expect(router.topPresentation(of: send) == first)
+        #expect(router.topPresentation(of: .give) == nil)
+    }
+
     @Test("dismissSheet then push lands the destination on the underlying stack")
     func dismissSheet_thenPush_landsOnUnderlyingStack() {
         let router = AppRouter()

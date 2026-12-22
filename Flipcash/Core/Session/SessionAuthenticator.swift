@@ -1178,6 +1178,32 @@ final class SessionContainer {
         )
         conversationController.groupRosters = groupRosters
         self.groupRosters = groupRosters
+        // A pending DM's first photos go only while the same checks the pending DM ran still pass,
+        // including after a relaunch, when the screen that sent them is gone.
+        conversationController.sealedDMSendMayGo = { [weak conversationController, weak blocklistController, weak groupRosters, session, flipClient] sealed, chatID in
+            guard let conversationController, let blocklistController, let groupRosters,
+                  let recipient = sealed.recipient else { return false }
+            let opener = PendingDMOpener(
+                session: session,
+                conversationController: conversationController,
+                blocklist: blocklistController,
+                rosters: groupRosters,
+                starter: SessionDMStarter(session: session, flipClient: flipClient)
+            )
+            return opener.photoMayGo(into: chatID, recipient: recipient, startedWith: sealed.startedWith, owner: conversationController.selfUserID)
+        }
+        conversationController.sealedDMProofLoad = { [weak conversationController, weak blocklistController, weak groupRosters, session, flipClient] sealed, _ in
+            guard let conversationController, let blocklistController, let groupRosters,
+                  let recipient = sealed.recipient else { return }
+            let opener = PendingDMOpener(
+                session: session,
+                conversationController: conversationController,
+                blocklist: blocklistController,
+                rosters: groupRosters,
+                starter: SessionDMStarter(session: session, flipClient: flipClient)
+            )
+            await opener.loadPhotoProof(recipient: recipient, startedWith: sealed.startedWith)
+        }
 
         self.groupRestrictions = GroupRestrictions(
             getRestrictedUsers: { [flipClient, owner = session.ownerKeyPair] conversationID in
