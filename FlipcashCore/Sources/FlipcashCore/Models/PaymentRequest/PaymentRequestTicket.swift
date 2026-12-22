@@ -146,7 +146,9 @@ extension PaymentRequestCopy {
             }
         } else if viewerHasPaid {
             // The request's own amount, not what the row recorded (spec inconsistency 1).
-            action = .paid(amount: amountText, paidOn: nil)
+            let paidAt = viewerPayer?.paidAt ?? paidPayers.first { $0.userID == viewer }?.paidAt
+            let date = isOpen ? nil : paidAt?.formatted(.dateTime.month(.abbreviated).day())
+            action = .paid(amount: amountText, paidOn: date)
         } else if isOpen && (audience == .dm ? request.payerSummary != nil : viewerPayer != nil) {
             action = .pay(label: "Pay \(amountText)")
         } else {
@@ -192,5 +194,12 @@ extension PaymentRequestTicket {
         return [Self.label, headline.text, title ?? "", from, status.text, actionText]
             .filter { !$0.isEmpty }
             .joined(separator: ", ")
+    }
+}
+
+private extension GroupPaymentRequest.Payer {
+    var paidAt: Date? {
+        guard case .paid(let date, _) = status else { return nil }
+        return date
     }
 }

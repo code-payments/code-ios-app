@@ -152,6 +152,19 @@ struct PaymentRequestTicketTests {
         #expect(t.action == .none)
     }
 
+    @Test("Only a closed ticket dates the viewer's own payment", arguments: [GroupPaymentRequest.Kind.groupChat, .dm])
+    func closedPaymentDate(kind: GroupPaymentRequest.Kind) throws {
+        let date = now.addingTimeInterval(-7 * 86400)
+        let row = GroupPaymentRequest.Payer(userID: me, nativeAmountDue: 0, nativeAmountPaid: 46.60,
+                                            status: .paid(paidAt: date, settlement: .manual))
+        let closed = request(kind: kind, creator: sam, status: .closed, paidCount: 1)
+        let expected = date.formatted(.dateTime.month(.abbreviated).day())
+        #expect(try ticket(closed, viewerPayer: row).action == .paid(amount: "$46.60", paidOn: expected))
+        #expect(try ticket(closed, paidPayers: [paid(alex), row], viewerPayer: paid(me)).action == .paid(amount: "$46.60", paidOn: expected))
+        #expect(try ticket(closed, paidPayers: [paid(alex)], viewerPayer: paid(me)).action == .paid(amount: "$46.60", paidOn: nil))
+        #expect(try ticket(request(kind: kind, creator: sam, paidCount: 1), viewerPayer: row).action == .paid(amount: "$46.60", paidOn: nil))
+    }
+
     // MARK: - Closed -
 
     @Test("Closed, group: Closed headline, a payer who didn't pay gets no action", arguments: [

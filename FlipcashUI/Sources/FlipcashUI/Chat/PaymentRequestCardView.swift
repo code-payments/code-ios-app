@@ -263,7 +263,7 @@ struct PaymentRequestTicketFoot: View {
                 Image(systemName: "checkmark")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(width: 16, height: 16)
-                    .foregroundStyle(Color.success)
+                    .foregroundStyle(ticket.headline == .closed ? Color.textSecondary : Color.success)
                 Text((["You paid \(amount)", paidOn].compactMap { $0 }).joined(separator: " · "))
                     .font(AppFont.default(size: 14))
                     .foregroundStyle(Color.textSecondary)
