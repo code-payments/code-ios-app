@@ -92,6 +92,10 @@ public final class ScriptedServer: Sendable {
     ) async throws {
         var iterator = requests.makeAsyncIterator()
         let first = try await iterator.next() ?? []
+        if ScriptedPaymentConversation.claims(method: method, first: first, responder: responder) {
+            try await ScriptedPaymentConversation.serve(first: first, iterator: &iterator, writer: writer, responder: responder)
+            return
+        }
 
         let reply = responder.respond(method: method, request: first)
         ScriptedCallLog.append(method: method, outcome: reply.outcome)

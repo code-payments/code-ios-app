@@ -17,6 +17,15 @@ struct RequestPayFeature: ScriptedFeature {
         guard !seed.isPrivate, seed.rules.isEmpty, let amount = Double(seed.request.amountUsd),
               let vm = PublicKey.deriveVMAccount(mint: .usdf, timeAuthority: try PublicKey(seed.vmAuthority.data), lockout: 21)
         else { throw ScriptedScenarioError.invalid("invalid public collection or VM") }
+        calls.state.payment.terms = ScriptedPaymentTerms(
+            chatID: seed.id.data,
+            requestID: seed.request.id.data,
+            creatorOwner: try PublicKey(seed.creatorOwner.data),
+            vmAuthority: try PublicKey(seed.vmAuthority.data),
+            quarks: UInt64((amount * 1_000_000).rounded()),
+            nativeAmount: amount,
+            currency: "usd"
+        )
         for member in seed.members {
             calls.state.profiles[member.userId.data] = member.displayName
         }
@@ -127,8 +136,14 @@ struct RequestPayFeature: ScriptedFeature {
                 $0.version = request.version
             }.serializedBytes()
         }
-        calls.reply(service + "GetPaymentIntentId") { _ in
-            guard let id = Data.randomSeed(count: 32) else { throw ScriptedViolation(reason: "missing intent id") }
+        calls.reply(service + "GetPaymentIntentId") { call in
+            let query = try Flipcash_Paymentrequest_V1_GetPaymentIntentIdRequest(serializedBytes: call.request)
+            // One id per payer, so a retry of the payment reuses it.
+            guard query.paymentRequestID.value == seed.request.id.data,
+                  let id = call.state.payment.issued.first ?? Data.randomSeed(count: 32) else {
+                throw ScriptedViolation(reason: "unknown payment request or missing intent id")
+            }
+            call.state.payment.issued.insert(id)
             return try Flipcash_Paymentrequest_V1_GetPaymentIntentIdResponse.with {
                 $0.result = .ok
                 $0.paymentIntentID.value = id
@@ -166,9 +181,14 @@ struct RequestPayFeature: ScriptedFeature {
                 }]
             }.serializedBytes()
         }
+        // Integration: a `.hold` handler gets no call or state, so whatever writes the first
+        // live-data message must also run `responder.withState { try $0.payment.recordServed(rate) }`
+        // with the same rate, or rule 8 refuses every payment.
         calls.hold("ocp.currency.v1.Currency/StreamLiveMintData")
-        calls.reply("ocp.transaction.v1.Transaction/SubmitIntentPayment") { _ in
-            throw ScriptedViolation(reason: "record run stops before the swipe")
+        // Integration: set `calls.state.payment.release` to the Paying hold (Darwin release or
+        // `payingDwellMs`). Until then the conversation answers an error, never success.
+        calls.reply(ScriptedPaymentConversation.method) { _ in
+            throw ScriptedViolation(reason: "payments are served by the SubmitIntent conversation")
         }
     }
 }

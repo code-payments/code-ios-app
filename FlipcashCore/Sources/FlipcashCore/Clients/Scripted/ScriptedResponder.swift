@@ -117,6 +117,11 @@ public final class ScriptedResponder: @unchecked Sendable {
         handlers[method] != nil || allowlisted.contains(method)
     }
 
+    /// Runs `body` on the session state under the lock that serializes every handler.
+    func withState<T>(_ body: (ScriptedState) throws -> T) rethrows -> T {
+        try lock.withLock { try body(state) }
+    }
+
     /// Checks the request even when the script will fail or refuse this call.
     public func respond(method: String, request: [UInt8]) -> ScriptedReply {
         guard let handler = handlers[method] else {
@@ -168,7 +173,8 @@ private extension ScriptedCalls {
         }
 
         reply("flipcash.account.v1.Account/Login") { call in
-            _ = try Flipcash_Account_V1_LoginRequest(serializedBytes: call.request)
+            let request = try Flipcash_Account_V1_LoginRequest(serializedBytes: call.request)
+            call.state.payment.owner = try? PublicKey(request.auth.keyPair.pubKey.value)
             return try Flipcash_Account_V1_LoginResponse.with {
                 $0.result = .ok
                 $0.userID = .with { $0.value = call.state.account.userId.data }
