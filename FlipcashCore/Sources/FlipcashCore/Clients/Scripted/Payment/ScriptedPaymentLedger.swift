@@ -143,13 +143,27 @@ public final class ScriptedPaymentLedger {
         }
     }
 
-    /// The paid transition: marks the intent paid and debits the session balance.
-    func commit(_ admission: ScriptedPaymentAdmission, state: ScriptedState) throws {
-        guard paid == nil, state.balance >= admission.quarks else {
-            throw refuse("rule 3: already paid, or the balance is short")
+    /// The intent whose Success is being handed to the transport, so no second payment starts meanwhile.
+    private var reserved: Data?
+
+    /// Claims the paid transition for one admission just before its Success is written.
+    func reserve(_ admission: ScriptedPaymentAdmission, state: ScriptedState) throws {
+        guard paid == nil, reserved == nil, state.balance >= admission.quarks else {
+            throw refuse("rule 3: already paid or paying, or the balance is short")
         }
+        reserved = admission.intentID
+    }
+
+    /// The paid transition, once the transport took Success: marks the intent paid and debits the balance.
+    func settle(_ admission: ScriptedPaymentAdmission, state: ScriptedState) {
+        reserved = nil
         paid = admission.intentID
         state.balance -= admission.quarks
+    }
+
+    /// Drops a reservation whose Success the transport did not take.
+    func cancelReservation() {
+        reserved = nil
     }
 
     private static func decode(_ bytes: [UInt8]) throws -> Ocp_Transaction_V1_SubmitIntentRequest {

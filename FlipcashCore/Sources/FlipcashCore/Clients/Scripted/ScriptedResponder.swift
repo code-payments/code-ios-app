@@ -155,6 +155,10 @@ public final class ScriptedResponder: @unchecked Sendable {
                     return .refused(refusal.reason)
                 } catch let violation as ScriptedViolation {
                     return .violation(violation.reason)
+                } catch is BinaryDecodingError where method == ScriptedCalls.submitIntent
+                            && handlers[ScriptedPaymentConversation.method] != nil {
+                    // A payment scenario refuses a garbled intent like any other bad payment.
+                    return .refused("SubmitIntent did not decode")
                 } catch {
                     return .violation("\(method) request or response does not decode")
                 }

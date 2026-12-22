@@ -124,31 +124,30 @@ struct RequestPayFeature: ScriptedFeature {
             paid.payerSummary.nativeAmountPaid = amount
             return paid
         }
-        func payer(_ state: ScriptedState) -> Flipcash_Paymentrequest_V1_Payer {
-            .with {
+        // A collection has no unpaid payers: the caller is a payer only once they have contributed.
+        func payer(_ state: ScriptedState) -> Flipcash_Paymentrequest_V1_Payer? {
+            guard let intent = state.payment.paid else { return nil }
+            return .with {
                 $0.userID.value = state.account.userId.data
-                if let intent = state.payment.paid {
-                    $0.paid.intent.value = intent
-                    $0.nativeAmountPaid = amount
-                } else {
-                    $0.unpaid = .init()
-                }
+                $0.paid.intent.value = intent
+                $0.nativeAmountPaid = amount
             }
         }
 
         let service = "flipcash.paymentrequest.v1.PaymentRequest/"
         calls.reply(service + "GetChatPaymentRequests") { call in
-            let query = try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest(serializedBytes: call.request)
+            // With no ends_at the request is never listed while OPEN, and a collection is never
+            // completed, so every section is empty: the app reaches it from its widget message.
+            _ = try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest(serializedBytes: call.request)
             return try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsResponse.with {
                 $0.result = .ok
-                if query.section == .open { $0.paymentRequests = [currentRequest(call.state)] }
             }.serializedBytes()
         }
         calls.reply(service + "GetPaymentRequest") { call in
             try Flipcash_Paymentrequest_V1_GetPaymentRequestResponse.with {
                 $0.result = .ok
                 $0.paymentRequest = currentRequest(call.state)
-                $0.callerPayer = payer(call.state)
+                if let caller = payer(call.state) { $0.callerPayer = caller }
             }.serializedBytes()
         }
         calls.reply(service + "GetPayers") { call in
@@ -156,9 +155,7 @@ struct RequestPayFeature: ScriptedFeature {
             return try Flipcash_Paymentrequest_V1_GetPayersResponse.with {
                 $0.result = .ok
                 $0.version = currentRequest(call.state).version
-                if query.section == .paid, call.state.payment.paid != nil {
-                    $0.payers = [payer(call.state)]
-                }
+                if query.section == .paid, let caller = payer(call.state) { $0.payers = [caller] }
             }.serializedBytes()
         }
         calls.reply(service + "GetPaymentIntentId") { call in
