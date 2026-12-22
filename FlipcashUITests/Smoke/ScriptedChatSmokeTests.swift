@@ -15,15 +15,10 @@ import XCTest
 /// makes and keeps in process memory.
 final class ScriptedChatSmokeTests: BaseUITestCase {
 
-    private static let scenarioArguments = ["--e2e-scenario", "chat-send-retry"]
-
-    /// Matches `ScriptedMode.loginTriggerURL` in the app.
-    private static let loginTriggerURL = URL(string: "flipcash://e2e-scripted-login")!
-
-    override var additionalLaunchArguments: [String] { Self.scenarioArguments }
+    override var additionalLaunchArguments: [String] { ["--e2e-scenario", "chat-send-retry"] }
 
     func testSendFailsThenRetryDelivers() throws {
-        try requireScriptedLaunch()
+        try requireScriptedLaunch("chat-send-retry")
         app.open(Self.loginTriggerURL)
         allowPushNotificationsIfNeeded()
         assertMainScreenReached()
@@ -58,27 +53,6 @@ final class ScriptedChatSmokeTests: BaseUITestCase {
 
         XCTAssertTrue(conversation.deliveredReceipt.waitForExistence(timeout: 30), "Expected Delivered after the retry")
         XCTAssertFalse(failed.exists, "Expected the failed receipt to clear after the retry")
-    }
-
-    /// Stops before the login trigger unless the app runs, launched with both scripted flags. An
-    /// app the scenario did not arm ignores the trigger anyway; this keeps the test from relying
-    /// on that.
-    private func requireScriptedLaunch() throws {
-        let arguments = app.launchArguments
-        guard
-            arguments.contains("--ui-testing"),
-            let flag = arguments.firstIndex(of: Self.scenarioArguments[0]),
-            arguments.indices.contains(flag + 1),
-            arguments[flag + 1] == Self.scenarioArguments[1],
-            app.state == .runningForeground
-        else {
-            throw NotArmed()
-        }
-    }
-
-    /// Fails the test, rather than skipping it, when the app was not launched for the scenario.
-    private struct NotArmed: Error, CustomStringConvertible {
-        var description: String { "The app was not launched armed for the chat-send-retry scenario" }
     }
 }
 #endif

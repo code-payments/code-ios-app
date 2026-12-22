@@ -29,7 +29,7 @@ enum ScriptedLaunchError: Error, Equatable {
     case malformedFlag(String)
     /// `--e2e-scenario` more than once.
     case duplicateFlag
-    /// No bundled scenario, or no bundled allowlist, has this id.
+    /// No bundled scenario has this id.
     case unknownScenario(String)
     /// The bundled scenario or allowlist does not decode or validate.
     case malformedScenario(String)
@@ -38,7 +38,7 @@ enum ScriptedLaunchError: Error, Equatable {
 /// Runs the app against an in-process ``ScriptedServer`` instead of production, for UI tests.
 ///
 /// A UI test turns it on by launching with `--ui-testing --e2e-scenario <id>`, where `<id>` names
-/// a scenario JSON bundled into DEBUG builds next to its `<id>.allow.json`. Both flags are
+/// a scenario JSON bundled into DEBUG builds next to its optional `<id>.allow.json`. Both flags are
 /// required, so the keychain reset that `--ui-testing` does always comes with it.
 enum ScriptedMode {
 
@@ -103,18 +103,23 @@ enum ScriptedMode {
         return .scenario(id: id, recording: recording)
     }
 
-    /// Loads scenario `id` and its allowlist from `bundle`.
+    /// Merges the selected file and its optional allowlist with the bundled base.
     static func load(id: String, from bundle: Bundle) throws(ScriptedLaunchError) -> (ScriptedScenario, ScriptedAllowlist) {
-        guard
-            let scenarioURL = bundle.url(forResource: id, withExtension: "json"),
-            let allowlistURL = bundle.url(forResource: "\(id).allow", withExtension: "json")
-        else {
+        guard let scenarioURL = bundle.url(forResource: id, withExtension: "json") else {
             throw .unknownScenario(id)
         }
         do {
-            let scenario = try ScriptedScenario(json: Data(contentsOf: scenarioURL), id: id)
-            let allowlist = try ScriptedAllowlist(json: Data(contentsOf: allowlistURL), scenario: scenario)
-            return (scenario, allowlist)
+            let baseID = ScriptedScenario.baseID
+            let baseURL = id == baseID ? nil : bundle.url(forResource: baseID, withExtension: "json")
+            let scenario = try ScriptedScenario(json: Data(contentsOf: scenarioURL), id: id,
+                                                base: baseURL.map { try Data(contentsOf: $0) })
+            var files = [String: Data]()
+            for name in Set([baseID, id]) {
+                if let url = bundle.url(forResource: "\(name).allow", withExtension: "json") {
+                    files[name] = try Data(contentsOf: url)
+                }
+            }
+            return (scenario, try ScriptedAllowlist(scenario: scenario, files: files))
         } catch {
             throw .malformedScenario("\(id): \(error)")
         }
@@ -142,15 +147,14 @@ enum ScriptedMode {
         case .scenario(let id, let recording):
             Keychain.useProcessMemory()
             Defaults<CurrencyCode>.shadowForProcess(.balanceCurrency, with: .usd)
-            let scenario: ScriptedScenario
-            let allowlist: ScriptedAllowlist
+            let responder: ScriptedResponder
             do {
-                (scenario, allowlist) = try load(id: id, from: bundle)
+                try ScriptedCallLog.reset(recording: recording)
+                let (scenario, allowlist) = try load(id: id, from: bundle)
+                responder = try ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: recording)
             } catch {
                 fatalError("Scripted launch refused: \(error)")
             }
-            ScriptedCallLog.reset()
-            let responder = ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: recording)
             server = startServer(responder: responder)
             logger.info("Scripted mode on", metadata: [
                 "scenario": "\(id)",

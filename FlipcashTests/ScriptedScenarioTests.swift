@@ -99,8 +99,31 @@ struct ScriptedScenarioTests {
             let (scenario, allowlist) = try ScriptedMode.load(id: "chat-send-retry", from: .main)
             #expect(scenario.id == "chat-send-retry")
             #expect(scenario.balance.usdfQuarks == 25_000_000)
-            #expect(scenario.chat.title == "Scripted Group")
+            #expect(scenario.rpc.count == 14)
+            #expect(allowlist.unimplemented.count == 11)
+            #expect(try ScriptedFixtures.defaultSeed(scenario)["title"] as? String == "Scripted Group")
             #expect(allowlist.scenario == "chat-send-retry")
+        }
+
+        @Test("The base signs in without a feature and serves an empty group feed")
+        func base_loadsAlone() throws {
+            let (scenario, allowlist) = try ScriptedMode.load(id: "scripted-base", from: .main)
+            #expect(scenario.rpc.count == 10)
+            #expect(scenario.seed == nil)
+            let responder = try ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: false, features: [])
+            let request = try Flipcash_Chat_V1_GetGroupChatFeedRequest.with { $0.folder = .inbox }.serializedBytes() as [UInt8]
+            let bytes = try ScriptedFixtures.response(responder, "flipcash.chat.v1.Chat/GetGroupChatFeed", request)
+            let feed = try Flipcash_Chat_V1_GetGroupChatFeedResponse(serializedBytes: bytes)
+            #expect(feed.result == .ok)
+            #expect(feed.chats.isEmpty)
+        }
+
+        @Test("A record log starts with the marker and a strict launch clears it")
+        func reset_marksOnlyRecordRuns() throws {
+            try ScriptedCallLog.reset(recording: true)
+            #expect(try String(contentsOf: ScriptedCallLog.fileURL, encoding: .utf8) == "scripted.session/Record unscripted\n")
+            try ScriptedCallLog.reset(recording: false)
+            #expect(try Data(contentsOf: ScriptedCallLog.fileURL).isEmpty)
         }
 
         @Test("An id with no bundled file is unknown")
@@ -133,17 +156,40 @@ struct ScriptedScenarioTests {
     struct ScriptedScenarioValidationTests {
 
         @Test("A scenario breaking a schema rule is refused", arguments: [
-            ("schema", #""schema":1"#, #""schema":2"#),
+            ("schema", #""schema":2"#, #""schema":1"#),
             ("id", #""id":"chat-send-retry""#, #""id":"other""#),
             ("private", #""isPrivate":false"#, #""isPrivate":true"#),
             ("rules", #""rules":[]"#, #""rules":["speaker"]"#),
-            ("hold", #""hold":["#, #""hold":["flipcash.chat.v1.Chat/GetChat","#),
+            ("hold", #""rpc":{"#, #""hold":["flipcash.chat.v1.Chat/GetChat"],"rpc":{"#),
+            ("steps", #""schema":2"#, #""schema":2,"steps":[]"#),
+            ("platform scripts", #""schema":2"#, #""schema":2,"platforms":{"ios":{"scripts":{}}}"#),
+            ("duplicate platform", #""schema":2"#, #""schema":2,"platforms":{"android":{"rpc":{"flipcash.chat.v1.Chat/GetChat":{}}}}"#),
+            ("old reply name", #""optional":true"#, #""optional":true,"reply":"unchanged""#),
+            ("unknown seed key", #""rules":[]"#, #""rules":[],"extra":true"#),
+            ("missing seed", #""default":"#, #""other":"#),
         ])
         func brokenRule_throws(rule: String, original: String, replacement: String) throws {
             let json = try ScriptedFixtures.scenarioJSON().replacingOccurrences(of: original, with: replacement)
             #expect(json != (try ScriptedFixtures.scenarioJSON()), "fixture edit for \(rule) did not apply")
             #expect(throws: ScriptedScenarioError.self) {
+                try ScriptedFixtures.responder(json: json)
+            }
+        }
+
+        @Test("A feature needs its sibling base")
+        func missingBase_throws() throws {
+            let json = try ScriptedFixtures.scenarioJSON()
+            #expect(throws: ScriptedScenarioError.self) {
                 try ScriptedScenario(json: Data(json.utf8), id: "chat-send-retry")
+            }
+        }
+
+        @Test("A base allowlist cannot mask a feature's scripted method")
+        func baseOverlap_throws() throws {
+            let scenario = try ScriptedFixtures.scenario()
+            let json = #"{"scenario":"scripted-base","unimplemented":["flipcash.chat.v1.Chat/GetChat"]}"#
+            #expect(throws: ScriptedScenarioError.self) {
+                try ScriptedAllowlist(scenario: scenario, files: ["scripted-base": Data(json.utf8)])
             }
         }
 
@@ -166,7 +212,7 @@ struct ScriptedScenarioTests {
         @Test("SendMessage fails UNAVAILABLE, then echoes the retry, then a third call is a violation")
         func sendMessage_followsScript() throws {
             let responder = try ScriptedFixtures.responder()
-            let chatID = try ScriptedFixtures.scenario().chat.id.data
+            let chatID = ScriptedFixtures.chatID
             let request = try Flipcash_Messaging_V1_SendMessageRequest.with {
                 $0.chatID = .with { $0.value = chatID }
                 $0.content = [.with { $0.text = .with { $0.text = "Scripted hello" } }]
@@ -190,12 +236,80 @@ struct ScriptedScenarioTests {
         }
 
         private func sendRequest(clientID: Data, chatID: Data? = nil) throws -> [UInt8] {
-            let chatID = try chatID ?? ScriptedFixtures.scenario().chat.id.data
+            let chatID = chatID ?? ScriptedFixtures.chatID
             return try Flipcash_Messaging_V1_SendMessageRequest.with {
                 $0.chatID = .with { $0.value = chatID }
                 $0.content = [.with { $0.text = .with { $0.text = "Scripted hello" } }]
                 $0.clientMessageID = .with { $0.value = clientID }
             }.serializedBytes()
+        }
+
+        @Test("The failed send leaves history alone and the successful retry advances every view once")
+        func sendMessage_updatesHistory() throws {
+            let responder = try ScriptedFixtures.responder()
+            let send = try sendRequest(clientID: Data(repeating: 1, count: 16))
+            let id = Flipcash_Common_V1_ChatId.with { $0.value = ScriptedFixtures.chatID }
+            let get = try Flipcash_Chat_V1_GetChatRequest.with { $0.chatID = id }.serializedBytes() as [UInt8]
+            let feed = try Flipcash_Chat_V1_GetGroupChatFeedRequest.with { $0.folder = .inbox }.serializedBytes() as [UInt8]
+            let messages = try Flipcash_Messaging_V1_GetMessagesRequest.with { $0.chatID = id }.serializedBytes() as [UInt8]
+            let delta = try Flipcash_Messaging_V1_GetDeltaRequest.with {
+                $0.chatID = id
+                $0.afterSequence = 1
+            }.serializedBytes() as [UInt8]
+
+            func checkHistory(_ sequence: UInt64, last: String) throws {
+                let chat = try Flipcash_Chat_V1_GetChatResponse(serializedBytes:
+                    ScriptedFixtures.response(responder, "flipcash.chat.v1.Chat/GetChat", get)).metadata
+                let inbox = try Flipcash_Chat_V1_GetGroupChatFeedResponse(serializedBytes:
+                    ScriptedFixtures.response(responder, "flipcash.chat.v1.Chat/GetGroupChatFeed", feed))
+                let history = try Flipcash_Messaging_V1_GetMessagesResponse(serializedBytes:
+                    ScriptedFixtures.response(responder, "flipcash.messaging.v1.Messaging/GetMessages", messages))
+                let changes = try Flipcash_Messaging_V1_GetDeltaResponse(serializedBytes:
+                    ScriptedFixtures.response(responder, "flipcash.messaging.v1.Messaging/GetDelta", delta))
+                #expect(inbox.chats.first == chat)
+                #expect(chat.latestEventSequence == sequence)
+                #expect(chat.lastMessage.content.first?.text.text == last)
+                #expect(chat.lastMessage.eventSequence == sequence)
+                #expect(history.messages.messages.count == Int(sequence))
+                #expect(history.messages.messages.first == chat.lastMessage)
+                #expect(changes.latestSequence == sequence)
+                #expect(changes.checkpointSequence == sequence)
+                #expect(changes.hasMessages == (sequence > 1))
+                #expect(changes.messages.messages == (sequence > 1 ? [chat.lastMessage] : []))
+            }
+
+            #expect(responder.respond(method: sendMessage, request: send) == .failure(.unavailable))
+            try checkHistory(1, last: "Welcome")
+            let sent = try Flipcash_Messaging_V1_SendMessageResponse(serializedBytes:
+                ScriptedFixtures.response(responder, sendMessage, send))
+            #expect(sent.message.eventSequence == 2)
+            try checkHistory(2, last: "Scripted hello")
+            try checkHistory(2, last: "Scripted hello")
+        }
+
+        @Test("SendMessage checks for content before failing and rejects a changed retry")
+        func sendMessage_validatesContent() throws {
+            let responder = try ScriptedFixtures.responder()
+            let bytes = try sendRequest(clientID: Data(repeating: 7, count: 16))
+            var request = try Flipcash_Messaging_V1_SendMessageRequest(serializedBytes: bytes)
+            request.content = []
+            let empty = try request.serializedBytes() as [UInt8]
+            #expect(responder.respond(method: sendMessage, request: empty).outcome == "violation")
+            #expect(responder.respond(method: sendMessage, request: bytes) == .failure(.unavailable))
+            request.content = [.with { $0.text = .with { $0.text = "Different" } }]
+            let changed = try request.serializedBytes() as [UInt8]
+            #expect(responder.respond(method: sendMessage, request: changed).outcome == "violation")
+        }
+
+        @Test("GetProfile reads the peer seeded by the chat feature")
+        func profile_readsSeed() throws {
+            let responder = try ScriptedFixtures.responder()
+            let request = try Flipcash_Profile_V1_GetProfileRequest.with {
+                $0.userID = .with { $0.value = ScriptedFixtures.peerID }
+            }.serializedBytes() as [UInt8]
+            let bytes = try ScriptedFixtures.response(responder, "flipcash.profile.v1.Profile/GetProfile", request)
+            let profile = try Flipcash_Profile_V1_GetProfileResponse(serializedBytes: bytes)
+            #expect(profile.userProfile.displayName == "Scripted Peer")
         }
 
         @Test("A retry with a different client message id than the failed send is a violation")
@@ -390,9 +504,8 @@ struct ScriptedScenarioTests {
 
         @Test("GetMessages returns the peer's welcome message")
         func messages_returnWelcome() throws {
-            let scenario = try ScriptedFixtures.scenario()
             let request = try Flipcash_Messaging_V1_GetMessagesRequest.with {
-                $0.chatID = .with { $0.value = scenario.chat.id.data }
+                $0.chatID = .with { $0.value = ScriptedFixtures.chatID }
                 $0.options = .with { $0.order = .desc }
             }.serializedBytes() as [UInt8]
 
@@ -404,7 +517,7 @@ struct ScriptedScenarioTests {
             }
             let messages = try Flipcash_Messaging_V1_GetMessagesResponse(serializedBytes: bytes).messages.messages
             #expect(messages.map { $0.content.first?.text.text } == ["Welcome"])
-            #expect(messages.first?.senderID.value == scenario.chat.members[1].userId.data)
+            #expect(messages.first?.senderID.value == ScriptedFixtures.peerID)
         }
     }
 
@@ -648,24 +761,38 @@ struct ScriptedScenarioTests {
 
 enum ScriptedFixtures {
 
-    static func scenarioJSON() throws -> String {
-        let url = try #require(Bundle.main.url(forResource: "chat-send-retry", withExtension: "json"))
-        return try String(contentsOf: url, encoding: .utf8)
-            .replacingOccurrences(of: "\n", with: "")
-            .replacingOccurrences(of: ": ", with: ":")
-            .replacingOccurrences(of: "  ", with: "")
+    static let chatID = Data(repeating: 12, count: 16)
+    static let peerID = Data(repeating: 14, count: 16)
+
+    static func response(_ responder: ScriptedResponder, _ method: String, _ request: [UInt8]) throws -> [UInt8] {
+        guard case .response(let bytes) = responder.respond(method: method, request: request) else {
+            throw ScriptedScenarioError.invalid("no reply for \(method)")
+        }
+        return bytes
     }
 
-    static func scenario() throws -> ScriptedScenario {
-        try ScriptedScenario(json: Data(scenarioJSON().utf8), id: "chat-send-retry")
+    static func defaultSeed(_ scenario: ScriptedScenario) throws -> [String: Any] {
+        let data = try #require(scenario.seed)
+        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    static func responder(recording: Bool = false) throws -> ScriptedResponder {
-        let allowlist = try ScriptedAllowlist(
-            json: Data(#"{"scenario":"chat-send-retry","unimplemented":[]}"#.utf8),
-            scenario: scenario()
-        )
-        return try ScriptedResponder(scenario: scenario(), allowlist: allowlist, isRecording: recording)
+    static func scenarioJSON(_ id: String = "chat-send-retry") throws -> String {
+        let url = try #require(Bundle.main.url(forResource: id, withExtension: "json"))
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes, .sortedKeys])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func scenario(json: String? = nil, id: String = "chat-send-retry") throws -> ScriptedScenario {
+        let base = try scenarioJSON("scripted-base")
+        let feature = try json ?? scenarioJSON()
+        return try ScriptedScenario(json: Data(feature.utf8), id: id, base: Data(base.utf8))
+    }
+
+    static func responder(recording: Bool = false, json: String? = nil) throws -> ScriptedResponder {
+        let scenario = try scenario(json: json)
+        let allowlist = try ScriptedAllowlist(scenario: scenario, files: [:])
+        return try ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: recording)
     }
 }
 #endif

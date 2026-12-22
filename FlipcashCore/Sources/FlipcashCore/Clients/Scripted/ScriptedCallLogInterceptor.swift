@@ -50,10 +50,11 @@ public enum ScriptedCallLog {
 
     private static let queue = DispatchQueue(label: "flipcash.scripted-call-log")
 
-    /// Empties the log, so it holds only the current run.
-    public static func reset() {
-        queue.sync {
-            try? Data().write(to: fileURL)
+    /// Starts a fresh log, marking record runs before any client can issue an RPC.
+    public static func reset(recording: Bool) throws {
+        try queue.sync {
+            let header = recording ? "scripted.session/Record unscripted\n" : ""
+            try Data(header.utf8).write(to: fileURL, options: .atomic)
         }
     }
 
