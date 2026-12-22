@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import notify
 import Testing
 import FlipcashAPI
 import GRPCCore
@@ -457,19 +458,26 @@ struct ScriptedRequestPayTests {
             .filter { $0.hasPrefix(Self.submitIntent) }
     }
 
+    private var terms: ScriptedPaymentTerms { responder.withState { $0.payment.terms! } }
+
     private func detail() throws -> Flipcash_Paymentrequest_V1_GetPaymentRequestResponse {
-        try .init(serializedBytes: ScriptedFixtures.response(responder, service + "GetPaymentRequest", []))
+        let query = try read(service + "GetPaymentRequest", chat: terms.chatID, request: terms.requestID)
+        return try .init(serializedBytes: ScriptedFixtures.response(responder, service + "GetPaymentRequest", query))
     }
 
     private func payers(_ section: Flipcash_Paymentrequest_V1_GetPayersRequest.Section) throws
         -> Flipcash_Paymentrequest_V1_GetPayersResponse {
-        let query = try Flipcash_Paymentrequest_V1_GetPayersRequest.with { $0.section = section }.serializedBytes() as [UInt8]
+        let query = try Flipcash_Paymentrequest_V1_GetPayersRequest.with {
+            $0.paymentRequestID.value = terms.requestID
+            $0.section = section
+        }.serializedBytes() as [UInt8]
         return try .init(serializedBytes: ScriptedFixtures.response(responder, service + "GetPayers", query))
     }
 
     private func listing(_ section: Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest.Section) throws
         -> [Flipcash_Paymentrequest_V1_PaymentRequestMetadata] {
         let query = try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest.with {
+            $0.chatID.value = terms.chatID
             $0.section = section
         }.serializedBytes() as [UInt8]
         let page = try ScriptedFixtures.response(responder, service + "GetChatPaymentRequests", query)
@@ -484,6 +492,75 @@ struct ScriptedRequestPayTests {
         let task = Task { await pending.wait() }
         task.cancel()
         #expect(await task.value == false)
+    }
+
+    @Test("A cancelled wait leaves the hold able to release the next payment")
+    func holdSurvivesCancel() async throws {
+        let name = "com.flipcash.scripted.\(UUID())"
+        let hold = try ScriptedPayingHold(name: name)
+        let cancelled = Task { await hold.wait() }
+        try await Task.sleep(for: .milliseconds(50))
+        cancelled.cancel()
+        #expect(await cancelled.value == false)
+        notify_post(name)
+        #expect(await hold.wait(timeout: .seconds(5)))
+    }
+
+    @Test("A second concurrent wait is refused and does not take the first payment's release")
+    func holdRefusesConcurrentWait() async throws {
+        let name = "com.flipcash.scripted.\(UUID())"
+        let hold = try ScriptedPayingHold(name: name)
+        let first = Task { await hold.wait(timeout: .seconds(5)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await hold.wait(timeout: .seconds(1)) == false)
+        notify_post(name)
+        #expect(await first.value)
+    }
+
+    @Test("A later login keeps the first valid owner, so the first owner's payment still admits")
+    func loginKeepsFirstOwner() throws {
+        for key in [try #require(KeyPair.generate()).publicKey.data, Data()] {
+            let login = try Flipcash_Account_V1_LoginRequest.with { $0.auth.keyPair.pubKey.value = key }.serializedBytes() as [UInt8]
+            _ = try ScriptedFixtures.response(responder, "flipcash.account.v1.Account/Login", login)
+            #expect(responder.withState { $0.payment.owner } == owner.publicKey)
+        }
+        _ = try admit(intent.requestToSubmitActions(owner: owner))
+    }
+
+    @Test("A read for another chat or request stops the app, and the scripted ids still read", arguments: [
+        "flipcash.chat.v1.Chat/GetChat", "flipcash.chat.v1.Chat/GetRoster", "flipcash.chat.v1.Chat/GetPinnedMessages",
+        "flipcash.messaging.v1.Messaging/GetMessages", "flipcash.messaging.v1.Messaging/GetReactionSummaries",
+        "flipcash.messaging.v1.Messaging/AdvancePointer", "flipcash.messaging.v1.Messaging/GetDelta",
+        "flipcash.paymentrequest.v1.PaymentRequest/GetChatPaymentRequests",
+        "flipcash.paymentrequest.v1.PaymentRequest/GetPaymentRequest", "flipcash.paymentrequest.v1.PaymentRequest/GetPayers",
+    ])
+    func misaddressedRead(_ method: String) throws {
+        _ = try ScriptedFixtures.response(responder, method, read(method, chat: terms.chatID, request: terms.requestID))
+        let other = Data(repeating: 7, count: 32)
+        let byRequest = method.hasSuffix("GetPaymentRequest") || method.hasSuffix("GetPayers")
+        let misaddressed = try read(method, chat: byRequest ? terms.chatID : other, request: byRequest ? other : terms.requestID)
+        if case .violation = responder.respond(method: method, request: misaddressed) {} else { Issue.record("\(method) answered another id") }
+    }
+
+    /// The read the app sends for `method`, addressed to `chat` or `request`.
+    private func read(_ method: String, chat: Data, request: Data) throws -> [UInt8] {
+        let chatID = Flipcash_Common_V1_ChatId.with { $0.value = chat }
+        let requestID = Flipcash_Paymentrequest_V1_PaymentRequestId.with { $0.value = request }
+        return switch method.split(separator: "/").last {
+        case "GetChat": try Flipcash_Chat_V1_GetChatRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "GetRoster": try Flipcash_Chat_V1_GetRosterRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "GetPinnedMessages": try Flipcash_Chat_V1_GetPinnedMessagesRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "GetMessages": try Flipcash_Messaging_V1_GetMessagesRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "GetReactionSummaries":
+            try Flipcash_Messaging_V1_GetReactionSummariesRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "AdvancePointer": try Flipcash_Messaging_V1_AdvancePointerRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "GetDelta": try Flipcash_Messaging_V1_GetDeltaRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "GetChatPaymentRequests":
+            try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest.with { $0.chatID = chatID }.serializedBytes()
+        case "GetPaymentRequest":
+            try Flipcash_Paymentrequest_V1_GetPaymentRequestRequest.with { $0.paymentRequestID = requestID }.serializedBytes()
+        default: try Flipcash_Paymentrequest_V1_GetPayersRequest.with { $0.paymentRequestID = requestID }.serializedBytes()
+        }
     }
 }
 #endif

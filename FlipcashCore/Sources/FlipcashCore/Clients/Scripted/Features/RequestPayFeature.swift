@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import notify
+import os
 import FlipcashAPI
 import SwiftProtobuf
 
@@ -69,6 +70,11 @@ struct RequestPayFeature: ScriptedFeature {
             $0.rosterSummary.memberCount = UInt64(seed.members.count)
             $0.rosterSummary.version = 1
         }
+        // Like the server, a read for another chat or request fails instead of answering this one.
+        func expect(_ id: Data, _ scripted: Data) throws {
+            guard id == scripted else { throw ScriptedViolation(reason: "read for another chat or request") }
+        }
+        let chatID = seed.id.data
         calls.reply("flipcash.chat.v1.Chat/GetGroupChatFeed") { call in
             let query = try Flipcash_Chat_V1_GetGroupChatFeedRequest(serializedBytes: call.request)
             return try Flipcash_Chat_V1_GetGroupChatFeedResponse.with {
@@ -76,37 +82,44 @@ struct RequestPayFeature: ScriptedFeature {
                 if query.folder == .inbox { $0.chats = [group] }
             }.serializedBytes()
         }
-        calls.reply("flipcash.chat.v1.Chat/GetChat") { _ in
-            try Flipcash_Chat_V1_GetChatResponse.with {
+        calls.reply("flipcash.chat.v1.Chat/GetChat") { call in
+            try expect(Flipcash_Chat_V1_GetChatRequest(serializedBytes: call.request).chatID.value, chatID)
+            return try Flipcash_Chat_V1_GetChatResponse.with {
                 $0.result = .ok
                 $0.metadata = group
             }.serializedBytes()
         }
-        calls.reply("flipcash.chat.v1.Chat/GetRoster") { _ in
-            try Flipcash_Chat_V1_GetRosterResponse.with {
+        calls.reply("flipcash.chat.v1.Chat/GetRoster") { call in
+            try expect(Flipcash_Chat_V1_GetRosterRequest(serializedBytes: call.request).chatID.value, chatID)
+            return try Flipcash_Chat_V1_GetRosterResponse.with {
                 $0.result = .ok
                 $0.members = group.members
                 $0.rosterSummary = group.rosterSummary
             }.serializedBytes()
         }
-        calls.reply("flipcash.chat.v1.Chat/GetPinnedMessages") { _ in
-            try Flipcash_Chat_V1_GetPinnedMessagesResponse.with { $0.result = .ok }.serializedBytes()
+        calls.reply("flipcash.chat.v1.Chat/GetPinnedMessages") { call in
+            try expect(Flipcash_Chat_V1_GetPinnedMessagesRequest(serializedBytes: call.request).chatID.value, chatID)
+            return try Flipcash_Chat_V1_GetPinnedMessagesResponse.with { $0.result = .ok }.serializedBytes()
         }
         calls.reply("flipcash.messaging.v1.Messaging/GetMessages") { call in
             let query = try Flipcash_Messaging_V1_GetMessagesRequest(serializedBytes: call.request)
+            try expect(query.chatID.value, chatID)
             return try Flipcash_Messaging_V1_GetMessagesResponse.with {
                 $0.result = query.options.hasPagingToken ? .notFound : .ok
                 if !query.options.hasPagingToken { $0.messages.messages = [message] }
             }.serializedBytes()
         }
-        calls.reply("flipcash.messaging.v1.Messaging/GetReactionSummaries") { _ in
-            try Flipcash_Messaging_V1_GetReactionSummariesResponse.with { $0.result = .ok }.serializedBytes()
+        calls.reply("flipcash.messaging.v1.Messaging/GetReactionSummaries") { call in
+            try expect(Flipcash_Messaging_V1_GetReactionSummariesRequest(serializedBytes: call.request).chatID.value, chatID)
+            return try Flipcash_Messaging_V1_GetReactionSummariesResponse.with { $0.result = .ok }.serializedBytes()
         }
-        calls.reply("flipcash.messaging.v1.Messaging/AdvancePointer") { _ in
-            try Flipcash_Messaging_V1_AdvancePointerResponse.with { $0.result = .ok }.serializedBytes()
+        calls.reply("flipcash.messaging.v1.Messaging/AdvancePointer") { call in
+            try expect(Flipcash_Messaging_V1_AdvancePointerRequest(serializedBytes: call.request).chatID.value, chatID)
+            return try Flipcash_Messaging_V1_AdvancePointerResponse.with { $0.result = .ok }.serializedBytes()
         }
         calls.reply("flipcash.messaging.v1.Messaging/GetDelta") { call in
             let query = try Flipcash_Messaging_V1_GetDeltaRequest(serializedBytes: call.request)
+            try expect(query.chatID.value, chatID)
             return try Flipcash_Messaging_V1_GetDeltaResponse.with {
                 $0.result = .ok
                 $0.latestSequence = message.eventSequence
@@ -138,13 +151,15 @@ struct RequestPayFeature: ScriptedFeature {
         calls.reply(service + "GetChatPaymentRequests") { call in
             // With no ends_at the request is never listed while OPEN, and a collection is never
             // completed, so every section is empty: the app reaches it from its widget message.
-            _ = try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest(serializedBytes: call.request)
+            try expect(Flipcash_Paymentrequest_V1_GetChatPaymentRequestsRequest(serializedBytes: call.request).chatID.value, chatID)
             return try Flipcash_Paymentrequest_V1_GetChatPaymentRequestsResponse.with {
                 $0.result = .ok
             }.serializedBytes()
         }
         calls.reply(service + "GetPaymentRequest") { call in
-            try Flipcash_Paymentrequest_V1_GetPaymentRequestResponse.with {
+            let query = try Flipcash_Paymentrequest_V1_GetPaymentRequestRequest(serializedBytes: call.request)
+            try expect(query.paymentRequestID.value, seed.request.id.data)
+            return try Flipcash_Paymentrequest_V1_GetPaymentRequestResponse.with {
                 $0.result = .ok
                 $0.paymentRequest = currentRequest(call.state)
                 if let caller = payer(call.state) { $0.callerPayer = caller }
@@ -152,6 +167,7 @@ struct RequestPayFeature: ScriptedFeature {
         }
         calls.reply(service + "GetPayers") { call in
             let query = try Flipcash_Paymentrequest_V1_GetPayersRequest(serializedBytes: call.request)
+            try expect(query.paymentRequestID.value, seed.request.id.data)
             return try Flipcash_Paymentrequest_V1_GetPayersResponse.with {
                 $0.result = .ok
                 $0.version = currentRequest(call.state).version
@@ -258,39 +274,62 @@ private struct Seed: Decodable {
 
 /// Buffers the test's signal if the tray appears before the signatures arrive.
 final class ScriptedPayingHold: Sendable {
-    private let signals: AsyncStream<Void>
+    private struct State: Sendable {
+        var latched = false
+        var waiter: (id: UUID, resume: CheckedContinuation<Bool, Never>)?
+    }
+    private let state: OSAllocatedUnfairLock<State>
     private let token: Int32
 
-    /// Starts listening for one test's release signal.
+    /// Starts listening for the test's release signals; each one releases one payment.
     init(name: String = "com.flipcash.scripted.release") throws {
-        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         var token: Int32 = 0
+        let state = OSAllocatedUnfairLock(initialState: State())
+        self.state = state
         let status = notify_register_dispatch(name, &token, .global()) { _ in
-            continuation.yield(())
-            continuation.finish()
+            let waiter = state.withLock { state in
+                defer { state.waiter = nil }
+                if state.waiter == nil { state.latched = true }
+                return state.waiter
+            }
+            waiter?.resume.resume(returning: true)
         }
         guard status == NOTIFY_STATUS_OK else { throw ScriptedScenarioError.invalid("cannot arm Paying hold") }
         self.token = token
-        signals = stream
     }
 
     deinit { notify_cancel(token) }
 
-    /// Returns true only for a release received before cancellation or timeout.
+    /// Returns true only for a release received before cancellation or timeout; a concurrent wait gets false.
     func wait(timeout: Duration = .seconds(30)) async -> Bool {
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask { [signals] in
-                for await _ in signals { return true }
-                return false
+        let id = UUID()
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let answer: Bool? = state.withLock { state in
+                    if state.latched { state.latched = false; return true }
+                    guard state.waiter == nil, !Task.isCancelled else { return false }
+                    state.waiter = (id, continuation)
+                    return nil
+                }
+                if let answer { return continuation.resume(returning: answer) }
+                timer = Task { [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    self?.end(id)
+                }
             }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return false
-            }
-            defer { group.cancelAll() }
-            let released = await group.next()
-            return released == true && !Task.isCancelled
+        } onCancel: { end(id) }
+    }
+
+    /// Ends wait `id` with no release, if it is still the pending one.
+    private func end(_ id: UUID) {
+        let waiter = state.withLock { state in
+            guard state.waiter?.id == id else { return nil as CheckedContinuation<Bool, Never>? }
+            defer { state.waiter = nil }
+            return state.waiter?.resume
         }
+        waiter?.resume(returning: false)
     }
 }
 #endif

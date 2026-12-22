@@ -184,7 +184,10 @@ private extension ScriptedCalls {
 
         reply("flipcash.account.v1.Account/Login") { call in
             let request = try Flipcash_Account_V1_LoginRequest(serializedBytes: call.request)
-            call.state.payment.owner = try? PublicKey(request.auth.keyPair.pubKey.value)
+            // The first valid login key is the payer; a later login cannot replace or clear it.
+            if call.state.payment.owner == nil {
+                call.state.payment.owner = try? PublicKey(request.auth.keyPair.pubKey.value)
+            }
             return try Flipcash_Account_V1_LoginResponse.with {
                 $0.result = .ok
                 $0.userID = .with { $0.value = call.state.account.userId.data }
