@@ -62,7 +62,10 @@
     "android": {
       "rpc": {
         "flipcash.chat.v1.Chat/SampleChatters": {}
-      }
+      },
+      "optional": [
+        "flipcash.messaging.v1.Messaging/GetReactionSummaries"
+      ]
     }
   }
 }
