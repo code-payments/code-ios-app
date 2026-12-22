@@ -118,14 +118,6 @@ struct ScriptedScenarioTests {
             #expect(feed.chats.isEmpty)
         }
 
-        @Test("A record log starts with the marker and a strict launch clears it")
-        func reset_marksOnlyRecordRuns() throws {
-            try ScriptedCallLog.reset(recording: true)
-            #expect(try String(contentsOf: ScriptedCallLog.fileURL, encoding: .utf8) == "scripted.session/Record unscripted\n")
-            try ScriptedCallLog.reset(recording: false)
-            #expect(try Data(contentsOf: ScriptedCallLog.fileURL).isEmpty)
-        }
-
         @Test("An id with no bundled file is unknown")
         func unknownID_throws() {
             #expect(throws: ScriptedLaunchError.unknownScenario("no-such-scenario")) {

@@ -58,6 +58,14 @@ extension ScriptedScenarioTests {
             #expect(try balance(resolve(json, [BalanceProbe()], recording: false)) == 25_000_000)
         }
 
+        @Test("A record log starts with the marker and a strict launch clears it")
+        func reset_marksOnlyRecordRuns() throws {
+            try ScriptedCallLog.reset(recording: true)
+            #expect(try String(contentsOf: ScriptedCallLog.fileURL, encoding: .utf8) == "scripted.session/Record unscripted\n")
+            try ScriptedCallLog.reset(recording: false)
+            #expect(try Data(contentsOf: ScriptedCallLog.fileURL).isEmpty)
+        }
+
         @Test("Invalid registrations fail before any RPC in strict and record mode", arguments: [false, true])
         func mismatches_throw(recording: Bool) throws {
             try ScriptedCallLog.reset(recording: recording)
