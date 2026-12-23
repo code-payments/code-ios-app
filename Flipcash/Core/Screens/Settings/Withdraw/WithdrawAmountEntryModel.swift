@@ -74,7 +74,8 @@ final class WithdrawAmountEntryModel {
     }
 
     /// Whether Next takes taps: a positive amount no more than the ceiling. A positive amount below
-    /// the minimum still goes ahead, so the tap can explain why it can't continue.
+    /// the minimum still goes ahead, so the tap can explain why it can't continue. An amount under the
+    /// ceiling whose plan fails preflight goes ahead too; the swipe refuses it.
     var canProceed: Bool {
         guard amountMicros > 0, let plan else { return false }
         return plan.status != .overCeiling
@@ -101,7 +102,7 @@ final class WithdrawAmountEntryModel {
         switch plan.status {
         case .belowMinimum:
             dialogItem = Self.tooSmallDialog
-        case .ok:
+        case .ok, .preflightFailed:
             onNext(amountMicros)
         case .overCeiling:
             return

@@ -245,7 +245,7 @@ private final class GatedChecker {
 }
 
 /// A clock whose sleeps wait until the test moves it past their deadline.
-private final class SteppedClock: Clock, @unchecked Sendable {
+final class SteppedClock: Clock, @unchecked Sendable {
 
     struct Instant: InstantProtocol {
         fileprivate var offset: Duration

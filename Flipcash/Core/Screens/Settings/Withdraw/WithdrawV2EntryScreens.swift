@@ -188,14 +188,22 @@ struct WithdrawV2AddressScreen: View {
 
 // MARK: - Flow -
 
-/// Withdraw v2 entry: amount, then address, ending at `onReview`. Not reachable from Money until
-/// review lands.
+/// Withdraw v2 from amount entry to review: amount, address, then review with its Breakdown. A
+/// finished swipe goes to `onSubmit`. Not reachable from Money until the send lands.
 struct WithdrawV2EntryFlow: View {
 
     @State private var coordinator: Coordinator
 
-    init(funds: WithdrawEntryFunds, checker: @escaping WithdrawAddressChecker, onReview: @escaping (Int64, PublicKey) -> Void) {
-        _coordinator = State(initialValue: Coordinator(funds: funds, checker: checker, onReview: onReview))
+    /// - Parameters:
+    ///   - refresh: How review refreshes its quote, or nil for no refresh.
+    ///   - onSubmit: Gets the plan and the address when a swipe completes on review.
+    init(
+        funds: WithdrawEntryFunds,
+        checker: @escaping WithdrawAddressChecker,
+        refresh: WithdrawQuoteRefresh?,
+        onSubmit: @escaping @MainActor (WithdrawFundingPlan, PublicKey) async throws -> Void
+    ) {
+        _coordinator = State(initialValue: Coordinator(funds: funds, checker: checker, refresh: refresh, onSubmit: onSubmit))
     }
 
     var body: some View {
@@ -207,6 +215,18 @@ struct WithdrawV2EntryFlow: View {
                         if let addressModel = coordinator.addressModel {
                             WithdrawV2AddressScreen(model: addressModel)
                         }
+                    case .review:
+                        if let reviewModel = coordinator.reviewModel {
+                            WithdrawV2ReviewScreen(
+                                model: reviewModel,
+                                refresh: coordinator.refresh,
+                                onBreakdown: coordinator.showBreakdown
+                            )
+                        }
+                    case .breakdown:
+                        if let reviewModel = coordinator.reviewModel {
+                            WithdrawV2BreakdownScreen(model: reviewModel)
+                        }
                     }
                 }
         }
@@ -214,31 +234,57 @@ struct WithdrawV2EntryFlow: View {
 
     fileprivate enum Step: Hashable {
         case address
+        case review
+        case breakdown
     }
 
-    /// Owns both screens' models and the stack's path, so the amount screen exists from the first
-    /// frame and Next can push the address screen.
+    /// Owns every screen's model and the stack's path, so the amount screen exists from the first
+    /// frame and each Next can push the following screen.
     @MainActor
     @Observable
     fileprivate final class Coordinator {
 
         var path: [Step] = []
         private(set) var addressModel: WithdrawAddressEntryModel?
+        private(set) var reviewModel: WithdrawReviewModel?
 
+        @ObservationIgnored let refresh: WithdrawQuoteRefresh?
         @ObservationIgnored private(set) var amountModel: WithdrawAmountEntryModel!
 
-        init(funds: WithdrawEntryFunds, checker: @escaping WithdrawAddressChecker, onReview: @escaping (Int64, PublicKey) -> Void) {
+        init(
+            funds: WithdrawEntryFunds,
+            checker: @escaping WithdrawAddressChecker,
+            refresh: WithdrawQuoteRefresh?,
+            onSubmit: @escaping @MainActor (WithdrawFundingPlan, PublicKey) async throws -> Void
+        ) {
+            self.refresh = refresh
             amountModel = WithdrawAmountEntryModel(funds: funds) { [weak self] amount in
                 guard let self else { return }
                 addressModel = WithdrawAddressEntryModel(
                     amountMicros: amount,
                     funds: funds,
                     checker: checker,
-                    onReview: onReview,
+                    onReview: { [weak self] amount, address in
+                        guard let self else { return }
+                        // Review plans again from the funds entry used, so its card matches the
+                        // amount and ceiling the user just saw.
+                        reviewModel = WithdrawReviewModel(
+                            amountMicros: amount,
+                            address: address,
+                            funds: funds,
+                            onSubmit: onSubmit
+                        )
+                        path.append(.review)
+                    },
                     onChangeAmount: { [weak self] in self?.path.removeAll() }
                 )
                 path.append(.address)
             }
+        }
+
+        func showBreakdown() {
+            guard reviewModel?.card == .mixed else { return }
+            path.append(.breakdown)
         }
     }
 }
