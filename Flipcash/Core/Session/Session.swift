@@ -874,9 +874,15 @@ class Session {
     ) async throws {
         try assertFresh(verifiedState, operation: "fundCreatedSwap", currency: verifiedState.rate.currency, mint: fromMint)
 
-        // Dollars sides use the built-in USDF metadata, as `buy` and `sell` do.
+        // Dollars sides use the built-in USDF metadata, as `buy` and `sell` do. A
+        // Withdraw v2 send swaps USDF to USDC, which also has built-in metadata.
         let fromToken: MintMetadata = fromMint == .usdf ? .usdf : try await fetchMintMetadata(mint: fromMint).metadata
-        let toToken: MintMetadata = toMint == .usdf ? .usdf : try await fetchMintMetadata(mint: toMint).metadata
+        let toToken: MintMetadata
+        switch toMint {
+        case .usdf: toToken = .usdf
+        case .usdc: toToken = .usdc
+        default:    toToken = try await fetchMintMetadata(mint: toMint).metadata
+        }
 
         let sourceCluster: AccountCluster
         if fromMint == .usdf {
@@ -1219,7 +1225,32 @@ class Session {
     }
     
     // MARK: - Withdrawals -
-    
+
+    /// Sends Dollars out as USDC under ids the caller kept before the call, so an
+    /// interrupted send can be found again by its swap id (Withdraw v2, Q2/Q3).
+    /// Returns once the funding intent is submitted; the caller polls the swap for
+    /// finality.
+    @discardableResult
+    func withdrawAsUSDC(
+        amount: ExchangedFiat,
+        verifiedState: VerifiedState,
+        destinationOwner: PublicKey,
+        fee: TokenAmount,
+        swapId: SwapId,
+        fundingIntentID: PublicKey
+    ) async throws -> SwapId {
+        try assertFresh(verifiedState, operation: "withdrawAsUSDC", currency: amount.nativeAmount.currency, mint: amount.mint)
+        return try await client.withdrawAsUSDC(
+            amount: amount,
+            verifiedState: verifiedState,
+            destinationOwner: destinationOwner,
+            fee: fee,
+            sourceCluster: owner,
+            swapId: swapId,
+            fundingIntentID: fundingIntentID
+        )
+    }
+
     func withdraw(exchangedFiat: ExchangedFiat, verifiedState: VerifiedState, fee: TokenAmount, to destinationMetadata: DestinationMetadata) async throws {
         try assertFresh(verifiedState, operation: "withdraw", currency: exchangedFiat.nativeAmount.currency, mint: exchangedFiat.mint)
 

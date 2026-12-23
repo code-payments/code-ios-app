@@ -354,10 +354,10 @@ final class TransactionService: Sendable {
         destinationOwner: PublicKey,
         fee: TokenAmount,
         sourceCluster: AccountCluster,
+        swapId: SwapId = .generate(),
+        fundingIntentID: PublicKey = KeyPair.generate()!.publicKey,
         completion: @Sendable @escaping (Result<SwapId, ErrorSwap>) -> Void
     ) {
-        let swapId = SwapId.generate()
-        let fundingIntentID = KeyPair.generate()!.publicKey
         let ownerKeyPair = sourceCluster.authority.keyPair
 
         logger.info("Starting USDF withdrawal", metadata: [

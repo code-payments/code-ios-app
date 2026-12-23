@@ -204,13 +204,17 @@ extension Client {
 
     /// Withdraws USDF to a Solana wallet as USDC via Coinbase Stable Swapper.
     /// Phase 1 + Phase 2 mirroring `buy()` — stateful swap stream → IntentFundSwap.
+    /// Pass `swapId` and `fundingIntentID` when the caller keeps them before
+    /// the call, so a retry after an ambiguous outcome can find the same swap.
     @discardableResult
     public func withdrawAsUSDC(
         amount: ExchangedFiat,
         verifiedState: VerifiedState,
         destinationOwner: PublicKey,
         fee: TokenAmount,
-        sourceCluster: AccountCluster
+        sourceCluster: AccountCluster,
+        swapId: SwapId = .generate(),
+        fundingIntentID: PublicKey = KeyPair.generate()!.publicKey
     ) async throws -> SwapId {
         try await withCheckedThrowingContinuation { continuation in
             transactionService.withdrawAsUSDC(
@@ -218,7 +222,9 @@ extension Client {
                 verifiedState: verifiedState,
                 destinationOwner: destinationOwner,
                 fee: fee,
-                sourceCluster: sourceCluster
+                sourceCluster: sourceCluster,
+                swapId: swapId,
+                fundingIntentID: fundingIntentID
             ) { result in
                 continuation.resume(with: result)
             }
