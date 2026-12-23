@@ -13,7 +13,13 @@ private let logger = Logger(label: "flipcash.withdraw-transport")
 /// from the live session, so a stand-in replaces only what the server answers.
 @MainActor
 protocol WithdrawSessionCalls: AnyObject {
+    /// Whether the server these calls reach is known to credit a sale's Dollars before it calls the
+    /// sale finalized.
+    var withdrawConversions: WithdrawConversions { get }
     func fetchHoldings() async throws -> [PublicKey: UInt64]
+    func fetchEveryPrimaryAccount() async throws -> [AccountInfo]
+    @discardableResult
+    func storeHoldings(_ accounts: [AccountInfo], at now: Date) async throws -> [PublicKey: UInt64]
     func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata
     func refreshUserFlags() async throws -> UserFlags
     @discardableResult
@@ -22,12 +28,16 @@ protocol WithdrawSessionCalls: AnyObject {
     func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
     func pendingSwaps() async throws -> [SwapMetadata]
     func fundCreatedSwap(swapId: SwapId, fundingIntentID: PublicKey, quarks: UInt64, from fromMint: PublicKey, to toMint: PublicKey, verifiedState: VerifiedState) async throws
-    func swapState(swapId: SwapId) async throws -> SwapState?
+    func swapMetadata(swapId: SwapId) async throws -> SwapMetadata?
     func pollSwapState(swapId: SwapId, maxAttempts: Int, interval: Duration) async throws -> SwapMetadata
     func updatePostTransaction()
 }
 
-extension Session: WithdrawSessionCalls {}
+extension Session: WithdrawSessionCalls {
+    /// Always paused. The server's source credits Dollars before it finalizes a sale, but a client
+    /// can't tell which version, or which database, the live server runs.
+    var withdrawConversions: WithdrawConversions { .paused }
+}
 
 /// Withdraw v2's calls on the live session: every sale priced before the first one starts, each
 /// signed at its authorized quarks, and the USDC send through `Session.withdrawAsUSDC` under the
@@ -60,8 +70,49 @@ final class SessionWithdrawTransport: WithdrawTransport {
         )
     }
 
+    var conversions: WithdrawConversions { calls.withdrawConversions }
+
     func refreshedFunds() async throws -> WithdrawEntryFunds {
         try await WithdrawEntryFunds.refreshed(session: session, ratesController: ratesController, calls: calls)
+    }
+
+    func trackedFunds(of sources: Set<String>, after sales: [WithdrawSale]) async throws -> WithdrawEntryFunds {
+        for sale in sales {
+            guard let swap = try await calls.swapMetadata(swapId: sale.swapID),
+                  swap.state == .finalized,
+                  sale.matches(PendingWithdrawSwap(swap)) else {
+                throw WithdrawTransportError.saleUnproven
+            }
+        }
+        // The accounts are only asked for from here on. An answer to an earlier request can predate
+        // the credit, whenever it arrives.
+        return try await WithdrawEntryFunds.refreshed(session: session, ratesController: ratesController, calls: calls) { [calls] in
+            let startedAt = Date.now
+            let accounts = try await calls.fetchEveryPrimaryAccount()
+            try self.trackedAccounts(of: sources).check(accounts)
+            return try await calls.storeHoldings(accounts, at: startedAt)
+        }
+    }
+
+    /// The accounts this session signs for: Dollars, and the vault of each of `sources`.
+    private func trackedAccounts(of sources: Set<String>) throws -> WithdrawTrackedAccounts {
+        var vaults = [PublicKey.usdf: session.owner.vaultPublicKey]
+        for source in sources {
+            let mint = try PublicKey(base58: source)
+            guard let authority = session.balance(for: mint)?.vmAuthority else {
+                throw WithdrawTransportError.accountsUntracked
+            }
+            vaults[mint] = session.owner.use(mint: mint, timeAuthority: authority).vaultPublicKey
+        }
+        return WithdrawTrackedAccounts(owner: session.ownerKeyPair.publicKey, vaults: vaults)
+    }
+
+    /// Throws unless sales, and sends of what they paid for, may run.
+    private func checkConversions() throws {
+        switch conversions {
+        case .available: break
+        case .paused: throw WithdrawTransportError.conversionsPaused
+        }
     }
 
     func prepare(_ terms: WithdrawReviewedTerms, funds: WithdrawEntryFunds) async throws -> WithdrawAuthorization {
@@ -117,6 +168,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        try checkConversions()
         let (amount, pin) = try await signedSale(sell, under: authorization)
         try await calls.sell(
             amount: amount,
@@ -129,6 +181,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        if !authorization.sells.isEmpty { try checkConversions() }
         let (amount, pin) = try await signedSend(under: authorization)
         try await calls.withdrawAsUSDC(
             amount: amount,
@@ -175,6 +228,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey) async throws {
+        if !authorization.sells.isEmpty { try checkConversions() }
         let (amount, pin) = if let sell {
             try await signedSale(sell, under: authorization)
         } else {
@@ -193,17 +247,33 @@ final class SessionWithdrawTransport: WithdrawTransport {
         )
     }
 
-    func state(of swapID: SwapId) async throws -> SwapState? {
-        try await calls.swapState(swapId: swapID)
+    func state(of swapID: SwapId, sale: WithdrawSale?) async throws -> SwapState? {
+        try await calls.swapMetadata(swapId: swapID).map { Self.state(of: $0, sale: sale) }
     }
 
-    func waitForTerminalState(of swapID: SwapId, isSend: Bool) async throws -> SwapState {
+    /// The state `swap` reports, or `.unknown` when it says how `sale` ended under other terms.
+    private static func state(of swap: SwapMetadata, sale: WithdrawSale?) -> SwapState {
+        guard let sale else { return swap.state }
+        switch swap.state {
+        case .finalized, .failed, .cancelled:
+            guard sale.matches(PendingWithdrawSwap(swap)) else {
+                logger.error("A finished sale doesn't match its kept terms", metadata: ["swapId": "\(sale.swapID)"])
+                return .unknown
+            }
+            return swap.state
+        case .unknown, .created, .funding, .funded, .submitting, .cancelling:
+            return swap.state
+        }
+    }
+
+    func waitForTerminalState(of swapID: SwapId, sale: WithdrawSale?) async throws -> SwapState {
         do {
-            return try await calls.pollSwapState(
+            let swap = try await calls.pollSwapState(
                 swapId: swapID,
-                maxAttempts: isSend ? Self.sendPollAttempts : Self.sellPollAttempts,
+                maxAttempts: sale == nil ? Self.sendPollAttempts : Self.sellPollAttempts,
                 interval: InlineCompletion.pollInterval
-            ).state
+            )
+            return Self.state(of: swap, sale: sale)
         } catch ClientError.swapDenied, ClientError.swapRejected {
             // The poll itself was refused, which says nothing about a swap already funded.
             return .unknown

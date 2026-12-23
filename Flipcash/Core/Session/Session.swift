@@ -801,7 +801,19 @@ class Session {
     func fetchHoldings() async throws -> [PublicKey: UInt64] {
         let now = Date.now
         
-        let accounts     = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
+        let accounts = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
+        return try await storeHoldings(accounts, at: now)
+    }
+
+    /// Reads every primary account from the server without storing it, and throws when the server
+    /// lists one that can't be read.
+    func fetchEveryPrimaryAccount() async throws -> [AccountInfo] {
+        try await client.fetchEveryPrimaryAccount(owner: ownerKeyPair)
+    }
+
+    /// Stores the mints and balances of `accounts`, which a read started at `now` answered, and
+    /// returns the quarks answered for each mint.
+    func storeHoldings(_ accounts: [AccountInfo], at now: Date) async throws -> [PublicKey: UInt64] {
         let mints        = Set(accounts.map { $0.mint })
         let mintMetadata = try await client.fetchMints(mints: Array(mints))
         
@@ -864,8 +876,13 @@ class Session {
 
     /// The state of a swap this session submitted, or nil when the server has no swap under `swapId`.
     func swapState(swapId: SwapId) async throws -> SwapState? {
+        try await swapMetadata(swapId: swapId)?.state
+    }
+
+    /// The server's record of a swap this session submitted, or nil when it has none under `swapId`.
+    func swapMetadata(swapId: SwapId) async throws -> SwapMetadata? {
         do {
-            return try await client.fetchSwapMetadata(swapId: swapId, owner: ownerKeyPair).state
+            return try await client.fetchSwapMetadata(swapId: swapId, owner: ownerKeyPair)
         } catch ErrorGetSwap.notFound {
             return nil
         }

@@ -51,19 +51,30 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.succeeded)
     }
 
-    @Test("The send waits until the refreshed Dollars cover the amount")
+    @Test("The send waits until the sale is proven, then uses balances read after it")
     func deliveryWait() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        rig.transport.unprovenChecks = 1
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 
-        #expect(rig.transport.events == ["refresh", "sell jeffy", "wait", "refresh", "refresh", "send", "wait"])
+        #expect(rig.transport.events == ["refresh", "sell jeffy", "wait", "unproven", "refresh", "send", "wait"])
+        let sold = try #require(rig.transport.sells.first)
+        let sale = WithdrawSale(
+            swapID: sold.swapID,
+            fundingIntentID: sold.fundingIntentID,
+            source: try PublicKey(base58: sold.source),
+            quarks: sold.quarks
+        )
+        #expect(rig.transport.proofs.map(\.sales) == [[], [sale], [sale]])
+        #expect(rig.transport.proofs.allSatisfy { $0.sources == [WithdrawFunds.jeffy] })
         #expect(rig.succeeded)
     }
 
-    @Test("A finished sell whose Dollars never arrive is never sold again, in this process or the next")
+    @Test("A finished sell that is never proven is never sold again, in this process or the next")
     func deliveryNeverArrives() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        rig.transport.unprovenChecks = .max
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
@@ -78,20 +89,23 @@ struct WithdrawV2SubmissionTests {
         #expect(relaunched.transport.moneyCalls.isEmpty)
         #expect(relaunched.coordinator.state == .failed(.partiallyConverted))
 
+        relaunched.transport.serverStates = rig.transport.serverStates
         relaunched.transport.funds = [WithdrawFunds.mixedDelivered]
         await relaunched.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
         #expect(relaunched.transport.moneyCalls == ["send"])
         #expect(relaunched.succeeded)
     }
 
-    @Test("A snapshot that regresses before its sales show is not refreshed into a new plan")
-    func deliveredThenRegressed_sellsNothing() async throws {
+    @Test("A review from before a sale never sells again once that sale is proven")
+    func reviewBeforeSale_sellsNothing() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        rig.transport.unprovenChecks = .max
         let reviewed = try WithdrawFunds.plan(WithdrawFunds.mixed)
         await rig.submit(reviewed)
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
 
-        let relaunched = WithdrawRig(funds: [WithdrawFunds.mixedDelivered, WithdrawFunds.mixed], sharing: rig)
+        let relaunched = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: rig)
+        relaunched.transport.serverStates = rig.transport.serverStates
         await relaunched.submit(reviewed)
         #expect(relaunched.transport.events == ["refresh"])
         await relaunched.submit(reviewed)
@@ -100,7 +114,7 @@ struct WithdrawV2SubmissionTests {
         #expect(relaunched.coordinator.state == .failed(.partiallyConverted))
     }
 
-    @Test("Sales whose Dollars arrive one at a time are not topped up with another sale")
+    @Test("Two sales with only one proven are not topped up with another sale")
     func staggeredCredits_sellNothing() async throws {
         let before = WithdrawFunds.usd(dollars: 0, others: [(WithdrawFunds.speck, 3_010_101), (WithdrawFunds.jeffy, 120_000_000)])
         let rig = WithdrawRig(funds: [before])
@@ -110,7 +124,10 @@ struct WithdrawV2SubmissionTests {
         }
         try #require(kept.sells.count == 2)
         #expect(rig.store.begin(kept, replacing: nil))
-        let left = try #require(kept.converted).sourcesAtMost
+        var left = before.holdings
+        for sell in kept.sells { left[sell.source, default: 0] -= sell.quarks }
+        let swaps = try kept.sells.map { try #require($0.ids.swap) }
+        rig.transport.serverStates = [swaps[0]: .finalized, swaps[1]: .submitting]
         let delivered = { (dollars: UInt64) in
             WithdrawFunds.usd(dollars: dollars, tokens: [
                 (WithdrawFunds.speck, left[WithdrawFunds.speck] ?? 0),
@@ -129,6 +146,7 @@ struct WithdrawV2SubmissionTests {
 
         let fully = delivered(kept.sells.map(\.netQuarks).reduce(0, +))
         rig.transport.funds = [fully]
+        rig.transport.serverStates[swaps[1]] = .finalized
         await rig.submit(try WithdrawFunds.plan(fully, 100_000_000))
         #expect(rig.transport.moneyCalls == ["send"])
         #expect(rig.succeeded)
@@ -144,8 +162,8 @@ struct WithdrawV2SubmissionTests {
         case whole, sold, missing
     }
 
-    @Test("A credit that doesn't show the whole sale never lets another one start, across relaunches", arguments: [
-        // $3.98 from elsewhere while the $4.00 sale is still missing, before and after its debit shows.
+    @Test("An unrelated credit never stands in for an unproven sale, whatever the balances show, across relaunches", arguments: [
+        // $3.98 from elsewhere while the $4.00 sale is unproven, before and after its debit shows.
         (3_980_000, .whole),
         (3_980_000, .sold),
         // A deposit as large as the sale, with the sale's debit missing or its row left out.
@@ -154,6 +172,7 @@ struct WithdrawV2SubmissionTests {
     ] as [(UInt64, JeffyRow)])
     func unrelatedCredit_sellsNothing(credit: UInt64, jeffy: JeffyRow) async throws {
         let rig = WithdrawRig(funds: [Self.oneAndNine])
+        rig.transport.unprovenChecks = .max
         await rig.submit(try WithdrawFunds.plan(Self.oneAndNine, 5_000_000))
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
         #expect(rig.transport.sells.map(\.quarks) == [try WithdrawFunds.sale(WithdrawFunds.jeffy, in: Self.oneAndNine, 5_000_000).tokenQuarks])
@@ -167,6 +186,7 @@ struct WithdrawV2SubmissionTests {
         let credited = WithdrawFunds.usd(dollars: 1_000_000 + credit, tokens: row.map { [(WithdrawFunds.jeffy, $0)] } ?? [])
         for _ in 0..<2 {
             let next = WithdrawRig(funds: [credited], sharing: rig)
+            next.transport.serverStates = rig.transport.serverStates.mapValues { _ in .submitting }
             // A review from before the credit, then one that counts it.
             await next.submit(try WithdrawFunds.plan(Self.oneAndNine, 5_000_000))
             await next.submit(try WithdrawFunds.plan(credited, 5_000_000))
@@ -176,16 +196,16 @@ struct WithdrawV2SubmissionTests {
         }
     }
 
-    @Test("A deposit equal to a sale pays for the approved amount only, never for a larger withdrawal that sells more")
-    func equalDeposit_neverGrowsTheWithdrawal() async throws {
+    @Test("A proven sale pays for the approved amount only, never for a larger withdrawal that sells more")
+    func provenSale_neverGrowsTheWithdrawal() async throws {
         let rig = WithdrawRig(funds: [Self.oneAndNine])
         await rig.submit(try WithdrawFunds.plan(Self.oneAndNine, 5_000_000))
         #expect(rig.transport.sells.count == 1)
 
-        // The debit shows and $4.00 arrived, which a deposit would show just as well.
         let credited = Self.oneAndNineSold
         #expect(credited.holdings[WithdrawEntryFunds.dollarsID] == 5_000_000)
         let next = WithdrawRig(funds: [credited], sharing: rig)
+        next.transport.serverStates = rig.transport.serverStates
         await next.submit(try WithdrawFunds.plan(credited, 8_000_000))
         #expect(next.transport.moneyCalls.isEmpty)
         #expect(next.coordinator.state == .failed(.partiallyConverted))
@@ -202,6 +222,7 @@ struct WithdrawV2SubmissionTests {
 
         let missing = WithdrawFunds.usd(dollars: 10_000_000)
         rig.transport.funds = [missing]
+        rig.transport.accountsError = WithdrawTransportError.accountsUntracked
         rig.transport.events = []
         await rig.submit(try WithdrawFunds.plan(missing))
 
@@ -209,9 +230,10 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
     }
 
-    @Test("A sale the balances never show is not sold again after 601 seconds, even once more of it is held")
-    func undeliveredSale_after601Seconds_sellsNothing() async throws {
+    @Test("A sale that is never proven is not sold again after 601 seconds, even once more of it is held")
+    func unprovenSale_after601Seconds_sellsNothing() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        rig.transport.unprovenChecks = .max
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
         #expect(rig.transport.sells.count == 1)
 
@@ -261,8 +283,8 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.succeeded)
     }
 
-    @Test("A kept send whose call never went out is sent under the same ids")
-    func keptSendReusesIDs() async throws {
+    @Test("A kept send whose call never went out is sent under new ids")
+    func keptSend_neverCalled_usesNewIDs() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, startedAt: rig.wall.date)
@@ -271,8 +293,11 @@ struct WithdrawV2SubmissionTests {
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
-        #expect(rig.transport.sends.map(\.swapID) == [ids.swap!])
-        #expect(rig.transport.sends.map(\.fundingIntentID) == [ids.fundingIntent!])
+        let sent = try #require(rig.transport.sends.first)
+        #expect(rig.transport.sends.count == 1)
+        #expect(sent.swapID != ids.swap)
+        #expect(sent.fundingIntentID != ids.fundingIntent)
+        #expect(rig.succeeded)
     }
 
     @Test("A different send that may still land holds the new swipe at 4.2")
@@ -451,7 +476,7 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.transport.sends.isEmpty)
         #expect(rig.transport.tracked.map(\.successful) == [false])
 
-        rig.transport.funds = [WithdrawFunds.speckDelivered, WithdrawFunds.speckDelivered, WithdrawFunds.twoDelivered]
+        rig.transport.funds = [WithdrawFunds.speckDelivered, WithdrawFunds.twoDelivered]
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.speckDelivered))
 
         #expect(rig.transport.sells.map(\.source) == [WithdrawFunds.speck, WithdrawFunds.jeffy, WithdrawFunds.jeffy])

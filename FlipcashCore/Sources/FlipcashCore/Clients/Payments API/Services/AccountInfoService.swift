@@ -158,6 +158,50 @@ final class AccountInfoService: Sendable {
         }
     }
 
+    /// Reads every primary account the server lists for `owner`, failing when any of them can't be
+    /// read, where `fetchPrimaryAccounts` leaves those out.
+    func fetchEveryPrimaryAccount(owner: KeyPair, completion: @Sendable @escaping (Result<[AccountInfo], ErrorFetchBalance>) -> Void) {
+        let request = Ocp_Account_V1_GetTokenAccountInfosRequest.with {
+            $0.owner = owner.publicKey.solanaAccountID
+            $0.signature = $0.sign(with: owner)
+        }
+
+        Task {
+            do {
+                let response = try await service.getTokenAccountInfos(request, options: .unaryDefault)
+                let result = Self.everyPrimaryAccount(in: response)
+                if case .failure(let error) = result {
+                    logger.error("Failed to fetch every primary account", metadata: [
+                        "owner": "\(owner.publicKey.base58)",
+                        "error": "\(error)",
+                    ])
+                }
+                await MainActor.run { completion(result) }
+            } catch let error as RPCError {
+                await MainActor.run { completion(.failure(.from(transportError: error))) }
+            } catch {
+                await MainActor.run { completion(.failure(.unknown)) }
+            }
+        }
+    }
+
+    /// Every primary account in `response`, duplicates included, or `.parseFailed` when one can't be
+    /// read or is listed under an address that isn't its own.
+    static func everyPrimaryAccount(in response: Ocp_Account_V1_GetTokenAccountInfosResponse) -> Result<[AccountInfo], ErrorFetchBalance> {
+        let error = ErrorFetchBalance(rawValue: response.result.rawValue) ?? .unknown
+        guard error == .ok else {
+            return .failure(error)
+        }
+
+        var accounts: [AccountInfo] = []
+        for (address, row) in response.tokenAccountInfos where row.accountType == .primary {
+            guard let account = try? AccountInfo(row), account.address.base58 == address else {
+                return .failure(.parseFailed)
+            }
+            accounts.append(account)
+        }
+        return .success(accounts)
+    }
 }
 
 // MARK: - Types -

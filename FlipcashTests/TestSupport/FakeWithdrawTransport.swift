@@ -83,7 +83,7 @@ enum WithdrawFunds {
     }
 
     /// What `terms` authorize.
-    static func authorization(_ terms: WithdrawReviewedTerms, holdings: [String: UInt64]) -> WithdrawAuthorization {
+    static func authorization(_ terms: WithdrawReviewedTerms) -> WithdrawAuthorization {
         WithdrawAuthorization(
             currency: terms.currency.rawValue,
             fx: terms.fx.description,
@@ -98,8 +98,7 @@ enum WithdrawFunds {
             },
             amountMicros: terms.amountMicros,
             amountQuarks: terms.amountQuarks,
-            feeQuarks: terms.feeQuarks,
-            holdingsBefore: holdings
+            feeQuarks: terms.feeQuarks
         )
     }
 
@@ -117,7 +116,7 @@ enum WithdrawFunds {
             receiveMicros: amountMicros - terms.feeMicros,
             currency: terms.currency.rawValue,
             destination: destination.base58,
-            authorization: authorization(terms, holdings: funds.holdings)
+            authorization: authorization(terms)
         )
     }
 }
@@ -161,6 +160,13 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// Each refresh answers the first entry and drops it while more than one remains.
     var funds: [WithdrawEntryFunds]
     var refreshError: Error?
+    var conversions: WithdrawConversions = .available
+    /// What each ``trackedFunds(of:after:)`` was asked to show.
+    var proofs: [(sources: Set<String>, sales: [WithdrawSale])] = []
+    /// How many proofs of a sale fail before one can pass.
+    var unprovenChecks = 0
+    /// Thrown by ``trackedFunds(of:after:)`` once its sales are proven.
+    var accountsError: Error?
     var prepareError: Error?
     var sells: [(source: String, quarks: UInt64, swapID: SwapId, fundingIntentID: PublicKey)] = []
     var sends: [(amountMicros: Int64, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey)] = []
@@ -238,9 +244,24 @@ final class FakeWithdrawTransport: WithdrawTransport {
         return answer
     }
 
+    /// Passes only while the server reports every one of `sales` finalized, whatever `funds` hold.
+    func trackedFunds(of sources: Set<String>, after sales: [WithdrawSale]) async throws -> WithdrawEntryFunds {
+        proofs.append((sources, sales))
+        if !sales.isEmpty {
+            let isHeldBack = unprovenChecks > 0
+            if isHeldBack { unprovenChecks -= 1 }
+            guard !isHeldBack, sales.allSatisfy({ serverStates[$0.swapID] == .finalized }) else {
+                events.append("unproven")
+                throw WithdrawTransportError.saleUnproven
+            }
+        }
+        if let accountsError { throw accountsError }
+        return try await refreshedFunds()
+    }
+
     func prepare(_ terms: WithdrawReviewedTerms, funds: WithdrawEntryFunds) async throws -> WithdrawAuthorization {
         if let prepareError { throw prepareError }
-        return WithdrawFunds.authorization(terms, holdings: funds.holdings)
+        return WithdrawFunds.authorization(terms)
     }
 
     func sell(
@@ -298,7 +319,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         await hangIfUnanswered(.fund)
     }
 
-    func state(of swapID: SwapId) async throws -> SwapState? {
+    func state(of swapID: SwapId, sale: WithdrawSale?) async throws -> SwapState? {
         events.append("state")
         stateReads.append(swapID)
         if let stateError { throw stateError }
@@ -316,7 +337,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         return answer
     }
 
-    func waitForTerminalState(of swapID: SwapId, isSend: Bool) async throws -> SwapState {
+    func waitForTerminalState(of swapID: SwapId, sale: WithdrawSale?) async throws -> SwapState {
         events.append("wait")
         if holdNextWait {
             holdNextWait = false
@@ -326,7 +347,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         let result: SwapState
         switch failWaits {
         case .all: result = .failed
-        case .sends where isSend: result = .failed
+        case .sends where sale == nil: result = .failed
         // Waiting never finalizes a swap the server has not seen.
         case .sends, .none: result = waitAnswer ?? (serverStates[swapID] == nil ? .unknown : .finalized)
         }

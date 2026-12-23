@@ -264,6 +264,16 @@ struct WithdrawV2RecoveryTests {
         currency: CurrencyCode.usd.rawValue, amountMicros: 10_000_000, amountQuarks: 10_000_000
     )
 
+    /// The sale of `source` that `mixed` or `twoSells` plans, finished on the server by an attempt since replaced.
+    private func finishedSale(of source: String, in funds: WithdrawEntryFunds, on rig: WithdrawRig) throws -> WithdrawSubmissionStore.Converted {
+        let ids = WithdrawSubmissionStore.KeptIDs.generate()
+        let sale = try WithdrawFunds.sale(source, in: funds)
+        rig.transport.serverStates[try #require(ids.swap)] = .finalized
+        return .init(approved: Self.approvedTen, sells: [
+            .init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true),
+        ])
+    }
+
     // MARK: Uncertain calls never expire
 
     /// The same account after a restart, over the same server.
@@ -650,13 +660,13 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.transport.moneyCalls.isEmpty)
     }
 
-    @Test("A send whose ids were kept but never used does not hide a lost sale from Check Status, resume or a relaunch")
-    func reservedSend_lostSale_holdsUntilSaleSettles() async throws {
+    @Test("Ids kept for a send that never went out hide no lost sale and are never used again")
+    func unusedSendIDs_lostSale_holdsUntilSaleSettles() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         rig.transport.sendError = WithdrawTransportError.quoteChanged
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
         #expect(rig.coordinator.state == .failed(.balanceChanged))
-        let reserved = try #require(rig.store.attempt?.send?.ids)
+        let unused = try #require(rig.store.attempt?.send?.ids.swap)
 
         // The Dollars moved, so the retry sells first, and that sale's call never answers.
         rig.transport.sendError = nil
@@ -667,7 +677,8 @@ struct WithdrawV2RecoveryTests {
         await rig.submit(reviewed)
         #expect(rig.coordinator.state == .stillProcessing)
         let kept = try #require(rig.store.attempt)
-        #expect(kept.send == .init(ids: reserved, mayLand: false))
+        #expect(kept.send?.ids.swap != unused)
+        #expect(kept.send?.mayLand != true)
         let sale = try #require(kept.sells.first?.ids.swap)
 
         rig.wall.date += 601
@@ -696,7 +707,9 @@ struct WithdrawV2RecoveryTests {
         next.transport.funds = [WithdrawFunds.mixedDelivered]
         await next.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
         #expect(next.transport.moneyCalls == ["send"])
-        #expect(next.transport.sends.map(\.swapID) == [reserved.swap!])
+        #expect(next.transport.sends.count == 1)
+        #expect(next.transport.sends.first?.swapID != unused)
+        #expect(next.transport.proofs.last?.sales.map(\.swapID) == [sale])
         #expect(next.succeeded)
     }
 
@@ -773,8 +786,7 @@ struct WithdrawV2RecoveryTests {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
         let ids = try keptSend(in: rig)
         var kept = try #require(rig.store.attempt)
-        let left = try #require(WithdrawFunds.mixedDelivered.holdings[WithdrawFunds.jeffy])
-        kept.earlier = .init(approved: Self.approvedTen, sourcesAtMost: [WithdrawFunds.jeffy: left], dollarsAtLeast: 10_000_000)
+        kept.earlier = try finishedSale(of: WithdrawFunds.jeffy, in: WithdrawFunds.mixed, on: rig)
         #expect(rig.store.save(kept))
         rig.transport.stateSequence[ids.swapID] = reads
         if reads == [nil] {
@@ -808,7 +820,7 @@ struct WithdrawV2RecoveryTests {
     func createdSell_refused_precedence(hasEarlierSale: Bool) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
         _ = try keptCreatedSell(in: rig, mayLand: false, earlier: hasEarlierSale
-            ? .init(approved: Self.approvedTen, sourcesAtMost: [WithdrawFunds.speck: 0], dollarsAtLeast: 4_000_000)
+            ? try finishedSale(of: WithdrawFunds.speck, in: WithdrawFunds.twoSells, on: rig)
             : nil)
         rig.transport.fundError = ErrorSwap.denied([], kinds: [.insufficientSellFee], messages: [])
 

@@ -237,16 +237,24 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// about where a figure came from. Throws when a fetch fails, or ``WithdrawTransportError`` when
     /// the answers can't be priced.
     ///
-    /// - Parameter calls: Where the fetches go, or nil for `session` itself.
+    /// - Parameters:
+    ///   - calls: Where the fetches go, or nil for `session` itself.
+    ///   - fetchHoldings: Fetches and stores the balances and returns the quarks answered for each
+    ///     mint, or nil for the session's own fetch.
     @MainActor
     static func refreshed(
         session: Session,
         ratesController: RatesController,
-        calls: (any WithdrawSessionCalls)? = nil
+        calls: (any WithdrawSessionCalls)? = nil,
+        fetchHoldings: (@MainActor () async throws -> [PublicKey: UInt64])? = nil
     ) async throws -> WithdrawEntryFunds {
         let calls = calls ?? session
         _ = try await calls.refreshUserFlags()
-        let fetched = try await calls.fetchHoldings()
+        let fetched = if let fetchHoldings {
+            try await fetchHoldings()
+        } else {
+            try await calls.fetchHoldings()
+        }
 
         var pins: [PublicKey: VerifiedState] = [:]
         for mint in Set(session.balances.map(\.mint)).union([.usdf]) {

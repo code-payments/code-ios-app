@@ -57,9 +57,6 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     let amountQuarks: UInt64
     /// The flat withdrawal fee in USDF quarks.
     let feeQuarks: UInt64
-    /// Each source's quarks before the first sale, Dollars included, keyed by mint in base58.
-    /// Settlement is proven against these.
-    let holdingsBefore: [String: UInt64]
 
     /// What arrives in USDC quarks.
     var netQuarks: UInt64 { amountQuarks - feeQuarks }
@@ -112,16 +109,13 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
             throw WithdrawTransportError.quoteChanged
         }
 
-        var before = [dollarsID: dollars]
-        for sell in sells { before[sell.source] = funds.holdings[sell.source] ?? 0 }
         return WithdrawAuthorization(
             currency: terms.currency.rawValue,
             fx: terms.fx.description,
             sells: sells,
             amountMicros: terms.amountMicros,
             amountQuarks: terms.amountQuarks,
-            feeQuarks: terms.feeQuarks,
-            holdingsBefore: before
+            feeQuarks: terms.feeQuarks
         )
     }
 

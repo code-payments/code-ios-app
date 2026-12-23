@@ -49,6 +49,15 @@ final class WithdrawSubmissionStore {
         var finalizedAt: Date?
 
         var completed: Bool { finalizedAt != nil }
+
+        /// The terms the server must have recorded for this sell, or nil when the kept ids can't be
+        /// read.
+        var sale: WithdrawSale? {
+            guard let swap = ids.swap, let funding = ids.fundingIntent, let source = try? PublicKey(base58: source) else {
+                return nil
+            }
+            return WithdrawSale(swapID: swap, fundingIntentID: funding, source: source, quarks: quarks)
+        }
     }
 
     /// The send of Dollars out as USDC.
@@ -59,8 +68,8 @@ final class WithdrawSubmissionStore {
         var mayLand: Bool = false
     }
 
-    /// What finished sells left the account holding. Balances that don't show it yet may still
-    /// count the sold currency, so nothing more is sold from them.
+    /// The sells that finished, and what they were approved for. Balances count for a later sale or
+    /// send only when they were read after each of these read back finalized.
     nonisolated struct Converted: Codable, Equatable, Sendable {
         /// The amount one review approved, in the currency it was shown in and in Dollars.
         nonisolated struct Approved: Codable, Equatable, Sendable {
@@ -74,24 +83,11 @@ final class WithdrawSubmissionStore {
 
         /// What the withdrawal that started selling was approved to send.
         let approved: Approved
-        /// The most each sold source can still hold, keyed by mint in base58.
-        let sourcesAtMost: [String: UInt64]
-        /// The Dollars held before the sells plus everything they were priced to deliver.
-        let dollarsAtLeast: UInt64
+        /// Every sell that read back finalized, oldest first.
+        let sells: [KeptSell]
 
-        /// Whether `holdings` show every sell's debit. A source missing from them shows nothing.
-        func isDebited(in holdings: [String: UInt64]) -> Bool {
-            sourcesAtMost.allSatisfy { source, most in holdings[source].map { $0 <= most } ?? false }
-        }
-
-        /// Whether `holdings` show every sell's debit and all of its Dollars.
-        func isDelivered(in holdings: [String: UInt64]) -> Bool {
-            isDebited(in: holdings) && (holdings[WithdrawEntryFunds.dollarsID] ?? 0) >= dollarsAtLeast
-        }
-
-        /// Whether a later swipe for this amount may sell more. The balances can't say whether
-        /// Dollars came from a sale or from a deposit that hides a missing one, so an interrupted
-        /// conversion is only ever finished, never grown past what its review approved.
+        /// Whether a later swipe for this amount may sell more. An interrupted conversion is only
+        /// ever finished, never grown past what its review approved.
         func allowsSales(currency: String, amountMicros: Int64, amountQuarks: UInt64) -> Bool {
             amountQuarks <= approved.amountQuarks
                 || (currency == approved.currency && amountMicros <= approved.amountMicros)
@@ -116,7 +112,7 @@ final class WithdrawSubmissionStore {
         let authorization: WithdrawAuthorization
         var sells: [KeptSell] = []
         var send: KeptSend?
-        /// What the sells of the attempts this one replaced left behind, or nil when none finished.
+        /// The finished sells of the attempts this one replaced, or nil when none finished.
         var earlier: Converted?
         /// Set once the attempt's Withdrawal event fired, so a resume or status check never fires
         /// it a second time (Q32).
@@ -130,21 +126,11 @@ final class WithdrawSubmissionStore {
             sells.dropFirst(index).contains { !$0.completed && $0.mayLand }
         }
 
-        /// What every finished sell left behind, earlier attempts included, or nil when none
-        /// finished.
+        /// Every finished sell, earlier attempts included, or nil when none finished.
         var converted: Converted? {
             guard !completedSells.isEmpty else { return earlier }
-            let before = authorization.holdingsBefore
-            var sources = earlier?.sourcesAtMost ?? [:]
-            var dollars = before[WithdrawEntryFunds.dollarsID] ?? 0
-            for sell in completedSells {
-                let (left, underflow) = (before[sell.source] ?? 0).subtractingReportingOverflow(sell.quarks)
-                sources[sell.source] = underflow ? 0 : left
-                let (sum, overflow) = dollars.addingReportingOverflow(sell.netQuarks)
-                dollars = overflow ? .max : sum
-            }
             let approved = Converted.Approved(currency: currency, amountMicros: amountMicros, amountQuarks: authorization.amountQuarks)
-            return Converted(approved: earlier?.approved ?? approved, sourcesAtMost: sources, dollarsAtLeast: dollars)
+            return Converted(approved: earlier?.approved ?? approved, sells: (earlier?.sells ?? []) + completedSells)
         }
 
         /// What arrives in USDC micros, for the receipt: the signed send less its fee.
