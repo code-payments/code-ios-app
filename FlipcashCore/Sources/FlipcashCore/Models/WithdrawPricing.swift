@@ -98,13 +98,15 @@ public struct WithdrawPricedPlan: Equatable, Sendable {
         public let tokenQuarks: UInt64
         /// The quarks the balance held when priced.
         public let heldTokenQuarks: UInt64
+        /// What the whole balance is worth before any fee, in USDF quarks.
+        public let balanceQuarks: UInt64
         /// What the leg takes before its fee, in USDF quarks.
         public let soldQuarks: UInt64
         /// What the leg adds to Dollars after its fee, in USDF quarks.
         public let deliveredQuarks: UInt64
         /// The pool's sell fee in basis points, 0 for Dollars.
         public let sellFeeBps: Int64
-        /// The whole balance before any fee, in display micros.
+        /// ``balanceQuarks`` in display micros.
         public let balanceMicros: Int64
         /// ``soldQuarks`` in display micros.
         public let soldMicros: Int64
@@ -159,6 +161,9 @@ public struct WithdrawPricedPlan: Equatable, Sendable {
     public var netQuarks: UInt64? {
         sendQuarks > withdrawalFeeQuarks ? sendQuarks - withdrawalFeeQuarks : nil
     }
+
+    /// The legs' conversion fees, in USDF quarks.
+    public var conversionFeeQuarks: UInt64 { legs.reduce(0) { $0 + $1.feeQuarks } }
 
     /// What the legs deliver beyond ``sendQuarks``. It stays in Dollars.
     public var surplusQuarks: UInt64 {
@@ -330,6 +335,7 @@ public struct WithdrawPricing: Equatable, Sendable {
             conversion: conversion,
             tokenQuarks: sale.tokenQuarks,
             heldTokenQuarks: held,
+            balanceQuarks: balance,
             soldQuarks: sale.soldQuarks,
             deliveredQuarks: sale.deliveredQuarks,
             sellFeeBps: sellFeeBps,

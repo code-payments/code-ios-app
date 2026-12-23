@@ -27,7 +27,7 @@ protocol WithdrawSessionCalls: AnyObject {
     @discardableResult
     func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
     func pendingSwaps() async throws -> [SwapMetadata]
-    func fundCreatedSwap(swapId: SwapId, fundingIntentID: PublicKey, quarks: UInt64, from fromMint: PublicKey, to toMint: PublicKey, verifiedState: VerifiedState) async throws
+    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws
     func swapMetadata(swapId: SwapId) async throws -> SwapMetadata?
     func pollSwapState(swapId: SwapId, maxAttempts: Int, interval: Duration) async throws -> SwapMetadata
     func updatePostTransaction()
@@ -260,11 +260,10 @@ final class SessionWithdrawTransport: WithdrawTransport {
             throw WithdrawTransportError.quoteChanged
         }
         if let signed { try willSign(signed.feeQuarks) }
-        try await calls.fundCreatedSwap(
+        try await calls.fundCreatedWithdrawal(
             swapId: pending.swapID,
             fundingIntentID: fundingIntentID,
-            quarks: pending.fundingQuarks,
-            from: pending.fromMint,
+            amount: amount,
             to: pending.toMint,
             verifiedState: pin
         )

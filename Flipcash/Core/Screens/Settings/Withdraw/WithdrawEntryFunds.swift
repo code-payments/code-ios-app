@@ -145,6 +145,14 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         return prefix + text
     }
 
+    /// `usdfQuarks` as display text, rounded half-up once from their exact value at ``rate``, as the
+    /// approval compares them. Rounding to micros first can show one smallest unit more.
+    func text(usdfQuarks: UInt64) -> String {
+        let units = WithdrawPricing.displayUnits(usdfQuarks, at: rate)
+        let (micros, overflow) = units.multipliedReportingOverflow(by: unitMicros)
+        return text(micros: overflow ? .max : micros)
+    }
+
     /// The symbol that tells a dollar currency apart from US dollars, where the shared formatter
     /// would print a bare "$" or no symbol: the en_US symbol when it names the dollar, as "CA$",
     /// "A$" or "HK$", else for a bare "$" the code's first two letters before it, as "SG$". Nil

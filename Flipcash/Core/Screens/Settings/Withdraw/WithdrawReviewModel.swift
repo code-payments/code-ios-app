@@ -107,7 +107,7 @@ final class WithdrawReviewModel {
     var amountText: String { funds.text(micros: amountMicros) }
 
     /// "Conversion fees": the sum of the sell fees, paid on top of the amount.
-    var conversionFeesText: String { funds.text(micros: displayPlan?.conversionFeeMicros ?? 0) }
+    var conversionFeesText: String { funds.text(usdfQuarks: displayPlan?.conversionFeeQuarks ?? 0) }
 
     /// "Less fee": the flat withdrawal fee.
     var feeText: String { funds.feeText }
@@ -142,11 +142,11 @@ final class WithdrawReviewModel {
     /// Only the last row can be partial, and it reads "$1.10 of $4.50".
     var breakdownRows: [BreakdownRow] {
         (displayPlan?.legs ?? []).map { leg in
-            let used = funds.text(micros: leg.soldMicros)
+            let used = funds.text(usdfQuarks: leg.soldQuarks)
             return BreakdownRow(
                 id: leg.source,
                 name: funds.name(of: leg.source),
-                amount: leg.partial ? "\(used) of \(funds.text(micros: leg.balanceMicros))" : used
+                amount: leg.partial ? "\(used) of \(funds.text(usdfQuarks: leg.balanceQuarks))" : used
             )
         }
     }

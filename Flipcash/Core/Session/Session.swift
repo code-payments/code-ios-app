@@ -910,6 +910,69 @@ class Session {
             throw Error.missingSupply
         }
 
+        // Priced from the recorded quarks, so the intent moves exactly what the swap expects.
+        let amount = ExchangedFiat.compute(
+            onChainAmount: TokenAmount(quarks: quarks, mint: fromMint),
+            rate: verifiedState.rate,
+            supplyQuarks: verifiedState.supplyFromBonding
+        )
+        try await fundCreated(
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: client
+        )
+    }
+
+    /// Funds a swap a Withdraw v2 attempt left in CREATED, as ``fundCreatedSwap(swapId:fundingIntentID:quarks:from:to:verifiedState:)``
+    /// does, but at exactly `amount`: the one the withdrawal checked against what was approved.
+    /// Pricing its quarks again here can give a value nobody checked.
+    ///
+    /// - Parameter amount: The recorded quarks at what they are worth under `verifiedState`.
+    func fundCreatedWithdrawal(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        to toMint: PublicKey,
+        verifiedState: VerifiedState
+    ) async throws {
+        try await fundCreatedWithdrawal(
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: client
+        )
+    }
+
+    /// ``fundCreatedWithdrawal(swapId:fundingIntentID:amount:to:verifiedState:)`` with the client
+    /// that signs and submits it given, so a test can read what the session hands over.
+    func fundCreatedWithdrawal(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        to toMint: PublicKey,
+        verifiedState: VerifiedState,
+        through funder: some CreatedSwapFunder
+    ) async throws {
+        try assertFresh(verifiedState, operation: "fundCreatedWithdrawal", currency: amount.currencyRate.currency, mint: amount.mint)
+
+        guard amount.mint == .usdf || verifiedState.supplyFromBonding != nil else {
+            throw Error.missingSupply
+        }
+        // The amount and the proof sent with it must state the same rate.
+        guard amount.currencyRate == verifiedState.rate, amount.onChainAmount.quarks > 0, amount.nativeAmount.value > 0 else {
+            throw Error.invalidAmount
+        }
+        try await fundCreated(
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: funder
+        )
+    }
+
+    /// Hands `funder` the funding of a created swap, at `amount` as given.
+    private func fundCreated(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        to toMint: PublicKey,
+        verifiedState: VerifiedState,
+        through funder: some CreatedSwapFunder
+    ) async throws {
+        let fromMint = amount.mint
+
         // Dollars sides use the built-in USDF metadata, as `buy` and `sell` do. A
         // Withdraw v2 send swaps USDF to USDC, which also has built-in metadata.
         let fromToken: MintMetadata = fromMint == .usdf ? .usdf : try await fetchMintMetadata(mint: fromMint).metadata
@@ -930,20 +993,13 @@ class Session {
             sourceCluster = owner.use(mint: fromMint, timeAuthority: vmAuthority)
         }
 
-        // Priced from the recorded quarks, so the intent moves exactly what the swap expects.
-        let amount = ExchangedFiat.compute(
-            onChainAmount: TokenAmount(quarks: quarks, mint: fromMint),
-            rate: verifiedState.rate,
-            supplyQuarks: verifiedState.supplyFromBonding
-        )
-
         logger.info("funding created swap", metadata: [
             "swapId": "\(swapId.publicKey.base58)",
             "fromSymbol": "\(fromToken.symbol)",
             "toSymbol": "\(toToken.symbol)"
         ])
 
-        try await client.fundSwap(
+        try await funder.fundSwap(
             swapId: swapId,
             fundingIntentID: fundingIntentID,
             amount: amount,
@@ -2306,6 +2362,24 @@ class Session {
         throw Error.verifiedStateStale
     }
 }
+
+// MARK: - CreatedSwapFunder -
+
+/// Signs and submits the funding of a swap the server holds in CREATED.
+protocol CreatedSwapFunder {
+    @discardableResult
+    func fundSwap(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        verifiedState: VerifiedState,
+        fromMint: MintMetadata,
+        toMint: MintMetadata,
+        sourceCluster: AccountCluster
+    ) async throws -> SwapId
+}
+
+extension Client: CreatedSwapFunder {}
 
 // MARK: - Errors -
 

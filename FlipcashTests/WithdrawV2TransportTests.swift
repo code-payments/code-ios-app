@@ -20,15 +20,43 @@ private extension PublicKey {
     static let second = PublicKey.testMint(index: 2)
 }
 
-/// Stands in for the session's network calls, recording each signed amount.
+/// Stands in for the client that signs a created swap's funding, recording what the real session
+/// hands it.
+@MainActor
+private final class FundingRecorder: CreatedSwapFunder {
+
+    struct Funding {
+        let swapID: SwapId
+        let fundingIntentID: PublicKey
+        let amount: ExchangedFiat
+        let verifiedState: VerifiedState
+        let from: PublicKey
+        let to: PublicKey
+        let sourceVault: PublicKey
+
+        var quarks: UInt64 { amount.onChainAmount.quarks }
+    }
+
+    private(set) var fundings: [Funding] = []
+
+    func fundSwap(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, verifiedState: VerifiedState, fromMint: MintMetadata, toMint: MintMetadata, sourceCluster: AccountCluster) async throws -> SwapId {
+        fundings.append(.init(
+            swapID: swapId, fundingIntentID: fundingIntentID, amount: amount, verifiedState: verifiedState,
+            from: fromMint.address, to: toMint.address, sourceVault: sourceCluster.vaultPublicKey
+        ))
+        return swapId
+    }
+}
+
+/// Stands in for the session's network calls, recording each signed amount. A created swap is funded
+/// through the real session, up to the client.
 @MainActor
 private final class FakeSessionCalls: WithdrawSessionCalls {
 
     var sells: [(mint: PublicKey, quarks: UInt64)] = []
     var withdrawals: [(quarks: UInt64, feeQuarks: UInt64, destination: PublicKey, swapID: SwapId)] = []
-    var funded: [(swapID: SwapId, fundingIntentID: PublicKey, quarks: UInt64)] = []
-    /// The proof each funding was signed with.
-    var fundedStates: [VerifiedState] = []
+    /// What the session handed the client for each created swap it funded.
+    var funded: [FundingRecorder.Funding] { funder.fundings }
     var pending: [SwapMetadata] = []
     var states: [SwapId: SwapState] = [:]
     var pollError: Error?
@@ -40,6 +68,8 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     var sellCaps: [Bool] = []
     /// The native value signed with each sell.
     var sellValues: [Decimal] = []
+    /// The ids each sell was made under.
+    var sellTerms: [(swapID: SwapId, fundingIntentID: PublicKey)] = []
     /// What a balance fetch answers, when it isn't what the session stored.
     var holdings: [PublicKey: UInt64]?
     /// The metadata the server answers, when it isn't what the session stored.
@@ -61,6 +91,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     /// The calls that sell, send or prove a sale, in order.
     private(set) var log: [String] = []
     private let session: Session
+    private let funder = FundingRecorder()
     private var sellIDs: Set<SwapId> = []
     /// The terms each sale or funding was made under.
     private var recorded: [SwapId: SwapTerms] = [:]
@@ -145,6 +176,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         sells.append((mint, amount.onChainAmount.quarks))
         sellCaps.append(capsToBalance)
         sellValues.append(amount.nativeAmount.value)
+        sellTerms.append((swapId, fundingIntentID))
         sellIDs.insert(swapId)
         states[swapId] = .funding
         try onSaleSigned?()
@@ -160,12 +192,13 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
 
     func pendingSwaps() async throws -> [SwapMetadata] { pending }
 
-    func fundCreatedSwap(swapId: SwapId, fundingIntentID: PublicKey, quarks: UInt64, from fromMint: PublicKey, to toMint: PublicKey, verifiedState: VerifiedState) async throws {
-        funded.append((swapId, fundingIntentID, quarks))
-        fundedStates.append(verifiedState)
+    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws {
+        try await session.fundCreatedWithdrawal(
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: funder
+        )
         if toMint == .usdf {
             sellIDs.insert(swapId)
-            recorded[swapId] = .init(swapID: swapId, from: fromMint, to: toMint, quarks: quarks, fundingSource: .submitIntent(id: fundingIntentID))
+            recorded[swapId] = .init(swapID: swapId, from: amount.mint, to: toMint, quarks: amount.onChainAmount.quarks, fundingSource: .submitIntent(id: fundingIntentID))
         }
         states[swapId] = .funding
         if toMint == .usdf { try onSaleSigned?() }
@@ -1759,7 +1792,7 @@ struct WithdrawV2TransportTests {
             // The balances never show the credit, and the sale still isn't made twice.
             #expect(rig.calls.funded.map(\.swapID) == [swapID])
             #expect(rig.calls.funded.map(\.quarks) == [5_802_277_826_707])
-            #expect(rig.calls.fundedStates.map(\.supplyFromBonding) == [drift == .higherSupply ? supply + 100 * token : supply])
+            #expect(rig.calls.funded.map(\.verifiedState.supplyFromBonding) == [drift == .higherSupply ? supply + 100 * token : supply])
             #expect(keptFees == [[PublicKey.jeffy.base58: signedFee]])
             #expect(rig.coordinator.state == .failed(.partiallyConverted))
         } else {
@@ -1767,6 +1800,209 @@ struct WithdrawV2TransportTests {
             #expect(rig.coordinator.state == .stillProcessing)
             #expect(rig.store.attempt?.sells.first?.ids.swap == swapID)
         }
+    }
+
+    // MARK: One unit of rounding
+
+    /// A whole balance worth 4,345,832 USDF quarks when approved at 1.2 CAD, and 4,345,833 at each
+    /// refreshed supply. Those are CA$5.2149996, which shows CA$5.21. Rounded to micros first they
+    /// show CA$5.22, and priced again from the exact curve value the last supply gives CA$5.215.
+    private enum HalfCent {
+        static let tokens: UInt64 = 4_160_295_888_778
+        static let refreshedSupplies: [UInt64] = [500_002_182_684_788, 500_003_055_759_122]
+        static let refreshedValue = Decimal(string: "5.2149996")!
+        /// CA$10.00 at 1.2, in USDF quarks.
+        static let sendQuarks: UInt64 = 8_333_333
+
+        static func price(at supplyQuarks: UInt64) throws -> WithdrawSalePrice {
+            try #require(WithdrawSource(id: PublicKey.jeffy.base58, tokenQuarks: tokens, supplyQuarks: supplyQuarks, sellFeeBps: 100).price(selling: tokens))
+        }
+
+        /// Holds the Dollars that leave CA$10.00 needing the whole balance, or `extraDollars` more.
+        @MainActor
+        static func rig(at supplyQuarks: UInt64 = supply, extraDollars: UInt64 = 0) async throws -> Production {
+            try await Production(
+                dollars: sendQuarks - price(at: supplyQuarks).deliveredQuarks + extraDollars,
+                tokens: [(.jeffy, tokens)], supplyQuarks: supplyQuarks, display: (.cad, 1.2)
+            )
+        }
+    }
+
+    private func review(_ rig: Production, amountMicros: Int64 = 10_000_000) throws -> WithdrawReviewModel {
+        WithdrawReviewModel(
+            amountMicros: amountMicros,
+            address: WithdrawFunds.destination,
+            funds: try #require(WithdrawEntryFunds.current(session: rig.container.session, ratesController: rig.container.ratesController)),
+            onSubmit: { _, _ in }
+        )
+    }
+
+    @Test("Review shows CA$5.21 for a sale just under half a cent more, whole or in part", arguments: [supply] + HalfCent.refreshedSupplies)
+    func review_justUnderHalfACent_roundsOnce(supplyQuarks: UInt64) async throws {
+        let price = try HalfCent.price(at: supplyQuarks)
+        #expect(price.soldQuarks == (supplyQuarks == supply ? 4_345_832 : 4_345_833))
+
+        let whole = try review(try await HalfCent.rig(at: supplyQuarks))
+        #expect(whole.displayPlan?.legs.last?.tokenQuarks == HalfCent.tokens)
+        #expect(whole.breakdownRows.last?.amount == "CA$5.21")
+        #expect(whole.conversionFeesText == "CA$0.05")
+
+        let part = try review(try await HalfCent.rig(at: supplyQuarks, extraDollars: 2))
+        #expect(part.displayPlan?.legs.last?.partial == true)
+        #expect(part.breakdownRows.last?.amount == "CA$5.21 of CA$5.21")
+    }
+
+    /// 20,833 USDF quarks are CA$0.0249996.
+    @Test("The conversion fees round once from their sum")
+    func review_feesJustUnderHalfACent_roundOnce() async throws {
+        // The sale has to deliver 2,062,467 quarks, 99% of 2,083,300.
+        let rig = try await Production(
+            dollars: HalfCent.sendQuarks - 2_062_467, tokens: [(.jeffy, 2_000 * token)], display: (.cad, 1.2)
+        )
+        let model = try review(rig)
+        #expect(model.displayPlan?.conversionFeeQuarks == 20_833)
+        #expect(model.conversionFeesText == "CA$0.02")
+    }
+
+    @Test("A sale left in created is funded at exactly the value checked against the review", arguments: HalfCent.refreshedSupplies)
+    func createdSale_justUnderHalfACent_fundsCheckedAmount(supplyQuarks: UInt64) async throws {
+        let rig = try await HalfCent.rig()
+        let terms = try rig.terms()
+        let swapID = try await rig.keepCreatedSale(terms)
+        let kept = try #require(rig.store.attempt)
+        #expect(kept.authorization.sells.map(\.soldQuarks) == [4_345_832])
+        let fundingIntentID = try #require(kept.sells.first?.ids.fundingIntent)
+        await rig.moveReserve(of: [.jeffy], to: supplyQuarks)
+        var after: WithdrawAuthorization?
+        rig.calls.onSaleSigned = { after = rig.store.attempt?.authorization }
+
+        await rig.submit(terms)
+
+        let funding = try #require(rig.calls.funded.first)
+        #expect(rig.calls.funded.count == 1)
+        #expect(rig.calls.sells.isEmpty)
+        let rate = Rate(exchangeRate: 1.2, currency: .cad)
+        #expect(funding.amount == ExchangedFiat(
+            onChainAmount: TokenAmount(quarks: HalfCent.tokens, mint: .jeffy),
+            nativeAmount: FiatAmount(value: HalfCent.refreshedValue, currency: .cad),
+            currencyRate: rate
+        ))
+        #expect(funding.swapID == swapID)
+        #expect(funding.fundingIntentID == fundingIntentID)
+        #expect(funding.from == .jeffy)
+        #expect(funding.to == .usdf)
+        let session = rig.container.session
+        let vmAuthority = try #require(session.balance(for: .jeffy)?.vmAuthority)
+        #expect(funding.sourceVault == session.owner.use(mint: .jeffy, timeAuthority: vmAuthority).vaultPublicKey)
+        #expect(funding.verifiedState.supplyFromBonding == supplyQuarks)
+        #expect(funding.verifiedState.rate == rate)
+
+        // The review stays the approval, and the fee signed is the one now charged.
+        let signed = try #require(after)
+        #expect(signed.sells == kept.authorization.sells)
+        #expect(signed.signedFeeQuarks == [PublicKey.jeffy.base58: try HalfCent.price(at: supplyQuarks).feeQuarks])
+
+        if supplyQuarks == HalfCent.refreshedSupplies.last {
+            let repriced = ExchangedFiat.compute(
+                onChainAmount: funding.amount.onChainAmount, rate: rate, supplyQuarks: supplyQuarks
+            )
+            #expect(repriced.nativeAmount.value >= Decimal(string: "5.215")!)
+        }
+    }
+
+    @Test("A new sale is signed at the same checked value, under the ids kept for it", arguments: HalfCent.refreshedSupplies)
+    func newSale_justUnderHalfACent_signsCheckedAmount(supplyQuarks: UInt64) async throws {
+        let rig = try await HalfCent.rig()
+        let dollars = try #require(rig.container.session.balance(for: .usdf)?.quarks)
+        rig.creditSales(dollars: dollars, tokens: [.jeffy: HalfCent.tokens])
+        let terms = try rig.terms()
+        var ids: WithdrawSubmissionStore.KeptIDs?
+        rig.calls.onSaleSigned = { ids = rig.store.attempt?.sells.first?.ids }
+        await rig.moveReserve(of: [.jeffy], to: supplyQuarks)
+
+        await rig.submit(terms)
+
+        #expect(rig.calls.sells.map(\.quarks) == [HalfCent.tokens])
+        #expect(rig.calls.sellValues == [HalfCent.refreshedValue])
+        let kept = try #require(ids)
+        #expect(rig.calls.sellTerms.map(\.swapID) == [kept.swap])
+        #expect(rig.calls.sellTerms.map(\.fundingIntentID) == [kept.fundingIntent])
+        #expect(rig.calls.funded.isEmpty)
+        #expect(rig.calls.withdrawals.map(\.quarks) == [HalfCent.sendQuarks])
+    }
+
+    /// 7,142,857 USDF quarks are CA$9.9999998 at 1.4, so pricing them again loses the CA$10.00.
+    @Test("A Dollars send left in created is funded at the amount entered")
+    func createdSend_cad_fundsEnteredAmount() async throws {
+        let rig = try await Production(dollars: 20_000_000, display: (.cad, 1.4))
+        let authorization = try await rig.prepared()
+        let fundingIntentID = PublicKey.generate()!
+        let pending = PendingWithdrawSwap(
+            swapID: .generate(), state: .created, fundingIntentID: fundingIntentID, fromMint: .usdf, toMint: .usdc,
+            destinationOwner: WithdrawFunds.destination, amountQuarks: 6_892_857, feeQuarks: 250_000
+        )
+
+        try await rig.transport.fund(pending, sell: nil, under: authorization, fundingIntentID: fundingIntentID)
+
+        let funding = try #require(rig.calls.funded.first)
+        #expect(rig.calls.funded.count == 1)
+        #expect(funding.amount == ExchangedFiat(
+            onChainAmount: TokenAmount(quarks: 7_142_857, mint: .usdf),
+            nativeAmount: FiatAmount(value: 10, currency: .cad),
+            currencyRate: Rate(exchangeRate: 1.4, currency: .cad)
+        ))
+        #expect(funding.swapID == pending.swapID)
+        #expect(funding.fundingIntentID == fundingIntentID)
+        #expect(funding.from == .usdf)
+        #expect(funding.to == .usdc)
+        #expect(funding.sourceVault == rig.container.session.owner.vaultPublicKey)
+    }
+
+    /// Proofs age by the wall clock, so one signed 600 seconds ago is already past the limit when it
+    /// is checked. 595 leaves the test five seconds to run.
+    @Test("A sale left in created is funded on proofs up to ten minutes old", arguments: [595, 600, 601] as [TimeInterval], [false, true])
+    func createdSale_proofAtTenMinutes(age: TimeInterval, agesRate: Bool) async throws {
+        #expect(WithdrawAuthorization.maxProofAge == 600)
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        let terms = try rig.terms()
+        let swapID = try await rig.keepCreatedSale(terms)
+        await rig.ageProofs(rate: agesRate ? age : 0, reserve: agesRate ? 0 : age, of: [.jeffy])
+
+        await rig.submit(terms)
+
+        #expect(rig.calls.funded.map(\.swapID) == (age < 600 ? [swapID] : []))
+        #expect(rig.calls.sells.isEmpty)
+    }
+
+    @Test("The session funds nothing when the amount and its proof disagree, or the proof is unusable")
+    func fundCreatedWithdrawal_unusableProof_refused() async throws {
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        let recorder = FundingRecorder()
+        func fund(_ amount: ExchangedFiat, _ proof: VerifiedState) async throws {
+            try await rig.container.session.fundCreatedWithdrawal(
+                swapId: .generate(), fundingIntentID: .generate()!, amount: amount, to: .usdf, verifiedState: proof, through: recorder
+            )
+        }
+        func amount(quarks: UInt64 = token, fx: Double = 1.2) -> ExchangedFiat {
+            ExchangedFiat(
+                onChainAmount: TokenAmount(quarks: quarks, mint: .jeffy),
+                nativeAmount: FiatAmount(value: 1, currency: .cad),
+                currencyRate: Rate(exchangeRate: fx, currency: .cad)
+            )
+        }
+        func proof(bonded: Bool = true) -> VerifiedState {
+            .fresh(bonded: bonded, currencyCode: "CAD", exchangeRate: 1.2, supplyFromBonding: supply)
+        }
+
+        await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(fx: 1.3), proof()) }
+        await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(quarks: 0), proof()) }
+        await #expect(throws: Session.Error.missingSupply) { try await fund(amount(), proof(bonded: false)) }
+        let stale = VerifiedState(rateProto: .staleRate(currencyCode: "CAD", rate: 1.2), reserveProto: .freshReserve(supplyFromBonding: supply))
+        await #expect(throws: Session.Error.verifiedStateStale) { try await fund(amount(), stale) }
+        #expect(recorder.fundings.isEmpty)
+
+        try await fund(amount(), proof())
+        #expect(recorder.fundings.map(\.amount) == [amount()])
     }
 
     // MARK: Client errors
