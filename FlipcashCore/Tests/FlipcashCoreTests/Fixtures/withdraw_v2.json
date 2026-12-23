@@ -1,0 +1,2124 @@
+{
+  "algorithm": "withdraw-v2",
+  "source": "docs/specs/payments/withdraw-redesign-client-brief.md (Q1, Q6, Q8, Q12, Q45, Q50; slices A, C, R, D1); frames 3.3, 3.5b, 3.5c, 3.7 (nodes 16595:1910, 16623:3894, 16623:3979); 2026-12-22",
+  "note": "Amounts are integer fiat micros (1e-6 of the major unit), USD with 2 minor digits. ceiling = live Dollars + sum of balance - fee(balance, bps) over the other live balances; a balance under dust_floor_micros is not live. The amount entered is what the conversions deliver: Dollars first with no fee, then the other currencies by balance ascending then id, the last only in part, each paying fee = round(sold * bps / 10000) half-up on top. legs are the Breakdown rows and add up to amount + conversion_fee_micros; receive_micros is amount - withdrawal_fee_micros on both cards. pool_sell_fee_bps null means the house rate. status over_ceiling and below_minimum carry no plan. quote_landings: 3.5c iff (previous - new) * 100 > previous. Display strings are not pinned.",
+  "constants": {
+    "dollars_fee_bps": 0,
+    "house_sell_fee_bps": 100,
+    "minor_digits": 2,
+    "minor_unit_micros": 10000,
+    "dust_floor_micros": 5000,
+    "quote_drop_bps": 100
+  },
+  "cases": [
+    {
+      "name": "dollars-only-partial",
+      "slices": "A R",
+      "note": "Dollars cover it with room to spare: one row, no fee, You receive is the amount less the flat fee.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 25000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 25000000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "dollars_only",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 10000000,
+            "fee_micros": 0,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 25000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10000000,
+        "conversion_fee_micros": 0,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "dollars-cover-it-currencies-untouched",
+      "slices": "A R",
+      "note": "Dollars cover the amount, so a larger community balance is never sold.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 50000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 12000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 61500000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "dollars_only",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 10000000,
+            "fee_micros": 0,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 12000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10000000,
+        "conversion_fee_micros": 0,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "dollars-whole-balance",
+      "slices": "A R",
+      "note": "The amount is exactly the Dollars balance: still Dollars only, the row is used whole.",
+      "input": {
+        "amount_micros": 12000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 12000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 3000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 14970000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "dollars_only",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 12000000,
+            "fee_micros": 0,
+            "delivered_micros": 12000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 12000000,
+            "partial": false
+          }
+        ],
+        "gross_micros": 12000000,
+        "conversion_fee_micros": 0,
+        "receive_micros": 11750000
+      }
+    },
+    {
+      "name": "dollars-only-at-ceiling",
+      "slices": "A",
+      "note": "Only Dollars held: the ceiling is the balance, and an amount equal to it is fine.",
+      "input": {
+        "amount_micros": 7310000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 7310000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 7310000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "dollars_only",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 7310000,
+            "fee_micros": 0,
+            "delivered_micros": 7310000,
+            "sell_fee_bps": 0,
+            "balance_micros": 7310000,
+            "partial": false
+          }
+        ],
+        "gross_micros": 7310000,
+        "conversion_fee_micros": 0,
+        "receive_micros": 7060000
+      }
+    },
+    {
+      "name": "dollars-only-one-cent-over",
+      "slices": "A",
+      "note": "Only Dollars held: one cent over the ceiling is refused, with no plan.",
+      "input": {
+        "amount_micros": 7320000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 7310000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 7310000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "mixed-dollars-then-partial",
+      "slices": "A C R",
+      "note": "Dollars first, then Jeffy for the rest. Jeffy sells $6.060606 to deliver $6.00 and pays $0.060606.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 20000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 23800000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 4000000,
+            "partial": false
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 6060606,
+            "fee_micros": 60606,
+            "delivered_micros": 6000000,
+            "sell_fee_bps": 100,
+            "balance_micros": 20000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10060606,
+        "conversion_fee_micros": 60606,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "mixed-amount-equals-ceiling",
+      "slices": "A C",
+      "note": "The same balances at the ceiling: Dollars whole and Jeffy whole ($20.00 sold, $0.20 fee).",
+      "input": {
+        "amount_micros": 23800000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 20000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 23800000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 4000000,
+            "partial": false
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 20000000,
+            "fee_micros": 200000,
+            "delivered_micros": 19800000,
+            "sell_fee_bps": 100,
+            "balance_micros": 20000000,
+            "partial": false
+          }
+        ],
+        "gross_micros": 24000000,
+        "conversion_fee_micros": 200000,
+        "receive_micros": 23550000
+      }
+    },
+    {
+      "name": "mixed-one-cent-over-ceiling",
+      "slices": "A",
+      "note": "The same balances one cent over the ceiling: refused.",
+      "input": {
+        "amount_micros": 23810000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 20000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 23800000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "mixed-no-dollars",
+      "slices": "A C R",
+      "note": "No Dollars: the ceiling is above zero and below the balance, and one currency is sold.",
+      "input": {
+        "amount_micros": 9000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 10000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 9900000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 9090909,
+            "fee_micros": 90909,
+            "delivered_micros": 9000000,
+            "sell_fee_bps": 100,
+            "balance_micros": 10000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 9090909,
+        "conversion_fee_micros": 90909,
+        "receive_micros": 8750000
+      }
+    },
+    {
+      "name": "mixed-smallest-first-input-unordered",
+      "slices": "C",
+      "note": "Input order is not funding order: the two smallest are sold whole, the third only in part, the largest not at all.",
+      "input": {
+        "amount_micros": 12000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "whale",
+            "name": "Whale",
+            "fiat_micros": 40000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "mid",
+            "name": "Mid",
+            "fiat_micros": 6000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 0,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "small",
+            "name": "Small",
+            "fiat_micros": 2000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "third",
+            "name": "Third",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 52470000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "small",
+            "conversion": true,
+            "sold_micros": 2000000,
+            "fee_micros": 20000,
+            "delivered_micros": 1980000,
+            "sell_fee_bps": 100,
+            "balance_micros": 2000000,
+            "partial": false
+          },
+          {
+            "source": "third",
+            "conversion": true,
+            "sold_micros": 5000000,
+            "fee_micros": 50000,
+            "delivered_micros": 4950000,
+            "sell_fee_bps": 100,
+            "balance_micros": 5000000,
+            "partial": false
+          },
+          {
+            "source": "mid",
+            "conversion": true,
+            "sold_micros": 5121212,
+            "fee_micros": 51212,
+            "delivered_micros": 5070000,
+            "sell_fee_bps": 100,
+            "balance_micros": 6000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 12121212,
+        "conversion_fee_micros": 121212,
+        "receive_micros": 11750000
+      }
+    },
+    {
+      "name": "mixed-tie-by-id",
+      "slices": "C",
+      "note": "Equal balances are taken by id, so alpha is sold whole and beta is the partial row.",
+      "input": {
+        "amount_micros": 5000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "beta",
+            "name": "Beta",
+            "fiat_micros": 3000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "alpha",
+            "name": "Alpha",
+            "fiat_micros": 3000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 1000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 6940000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 1000000,
+            "fee_micros": 0,
+            "delivered_micros": 1000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 1000000,
+            "partial": false
+          },
+          {
+            "source": "alpha",
+            "conversion": true,
+            "sold_micros": 3000000,
+            "fee_micros": 30000,
+            "delivered_micros": 2970000,
+            "sell_fee_bps": 100,
+            "balance_micros": 3000000,
+            "partial": false
+          },
+          {
+            "source": "beta",
+            "conversion": true,
+            "sold_micros": 1040404,
+            "fee_micros": 10404,
+            "delivered_micros": 1030000,
+            "sell_fee_bps": 100,
+            "balance_micros": 3000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 5040404,
+        "conversion_fee_micros": 40404,
+        "receive_micros": 4750000
+      }
+    },
+    {
+      "name": "mixed-last-row-whole-not-partial",
+      "slices": "C",
+      "note": "The amount equals Dollars plus Small's spendable value, so Small is the last row and is used whole; Big is not touched.",
+      "input": {
+        "amount_micros": 5980000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "small",
+            "name": "Small",
+            "fiat_micros": 2000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "big",
+            "name": "Big",
+            "fiat_micros": 9000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 14890000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 4000000,
+            "partial": false
+          },
+          {
+            "source": "small",
+            "conversion": true,
+            "sold_micros": 2000000,
+            "fee_micros": 20000,
+            "delivered_micros": 1980000,
+            "sell_fee_bps": 100,
+            "balance_micros": 2000000,
+            "partial": false
+          }
+        ],
+        "gross_micros": 6000000,
+        "conversion_fee_micros": 20000,
+        "receive_micros": 5730000
+      }
+    },
+    {
+      "name": "mixed-ceiling-minus-one-micro",
+      "slices": "A C",
+      "note": "One micro under the ceiling: the last row is partial by a sliver. Not keypad-enterable; it pins the partial gross-up at the edge.",
+      "input": {
+        "amount_micros": 23799999,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 20000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 23800000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 4000000,
+            "partial": false
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 19999999,
+            "fee_micros": 200000,
+            "delivered_micros": 19799999,
+            "sell_fee_bps": 100,
+            "balance_micros": 20000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 23999999,
+        "conversion_fee_micros": 200000,
+        "receive_micros": 23549999
+      }
+    },
+    {
+      "name": "mixed-ceiling-plus-one-micro",
+      "slices": "A",
+      "note": "One micro over the ceiling is refused. Not keypad-enterable; it pins <= in micros.",
+      "input": {
+        "amount_micros": 23800001,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 20000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 23800000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "mixed-one-micro-from-second-currency",
+      "slices": "C",
+      "note": "Dollars cover all but 50 micros: Jeffy sells 51 micros, pays 1, delivers 50.",
+      "input": {
+        "amount_micros": 5000050,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 9950000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 5000000,
+            "fee_micros": 0,
+            "delivered_micros": 5000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 5000000,
+            "partial": false
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 51,
+            "fee_micros": 1,
+            "delivered_micros": 50,
+            "sell_fee_bps": 100,
+            "balance_micros": 5000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 5000051,
+        "conversion_fee_micros": 1,
+        "receive_micros": 4750050
+      }
+    },
+    {
+      "name": "mixed-many-currencies",
+      "slices": "C",
+      "note": "Twenty small currencies with distinct balances: all but the last sold whole, the last partial.",
+      "input": {
+        "amount_micros": 31000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 1500000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c20",
+            "name": "C20",
+            "fiat_micros": 8400000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c19",
+            "name": "C19",
+            "fiat_micros": 8030000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c18",
+            "name": "C18",
+            "fiat_micros": 7660000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c17",
+            "name": "C17",
+            "fiat_micros": 7290000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c16",
+            "name": "C16",
+            "fiat_micros": 6920000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c15",
+            "name": "C15",
+            "fiat_micros": 6550000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c14",
+            "name": "C14",
+            "fiat_micros": 6180000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c13",
+            "name": "C13",
+            "fiat_micros": 5810000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c12",
+            "name": "C12",
+            "fiat_micros": 5440000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c11",
+            "name": "C11",
+            "fiat_micros": 5070000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c10",
+            "name": "C10",
+            "fiat_micros": 4700000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c09",
+            "name": "C09",
+            "fiat_micros": 4330000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c08",
+            "name": "C08",
+            "fiat_micros": 3960000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c07",
+            "name": "C07",
+            "fiat_micros": 3590000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c06",
+            "name": "C06",
+            "fiat_micros": 3220000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c05",
+            "name": "C05",
+            "fiat_micros": 2850000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c04",
+            "name": "C04",
+            "fiat_micros": 2480000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c03",
+            "name": "C03",
+            "fiat_micros": 2110000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c02",
+            "name": "C02",
+            "fiat_micros": 1740000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "c01",
+            "name": "C01",
+            "fiat_micros": 1370000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 98223000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 1500000,
+            "fee_micros": 0,
+            "delivered_micros": 1500000,
+            "sell_fee_bps": 0,
+            "balance_micros": 1500000,
+            "partial": false
+          },
+          {
+            "source": "c01",
+            "conversion": true,
+            "sold_micros": 1370000,
+            "fee_micros": 13700,
+            "delivered_micros": 1356300,
+            "sell_fee_bps": 100,
+            "balance_micros": 1370000,
+            "partial": false
+          },
+          {
+            "source": "c02",
+            "conversion": true,
+            "sold_micros": 1740000,
+            "fee_micros": 17400,
+            "delivered_micros": 1722600,
+            "sell_fee_bps": 100,
+            "balance_micros": 1740000,
+            "partial": false
+          },
+          {
+            "source": "c03",
+            "conversion": true,
+            "sold_micros": 2110000,
+            "fee_micros": 21100,
+            "delivered_micros": 2088900,
+            "sell_fee_bps": 100,
+            "balance_micros": 2110000,
+            "partial": false
+          },
+          {
+            "source": "c04",
+            "conversion": true,
+            "sold_micros": 2480000,
+            "fee_micros": 24800,
+            "delivered_micros": 2455200,
+            "sell_fee_bps": 100,
+            "balance_micros": 2480000,
+            "partial": false
+          },
+          {
+            "source": "c05",
+            "conversion": true,
+            "sold_micros": 2850000,
+            "fee_micros": 28500,
+            "delivered_micros": 2821500,
+            "sell_fee_bps": 100,
+            "balance_micros": 2850000,
+            "partial": false
+          },
+          {
+            "source": "c06",
+            "conversion": true,
+            "sold_micros": 3220000,
+            "fee_micros": 32200,
+            "delivered_micros": 3187800,
+            "sell_fee_bps": 100,
+            "balance_micros": 3220000,
+            "partial": false
+          },
+          {
+            "source": "c07",
+            "conversion": true,
+            "sold_micros": 3590000,
+            "fee_micros": 35900,
+            "delivered_micros": 3554100,
+            "sell_fee_bps": 100,
+            "balance_micros": 3590000,
+            "partial": false
+          },
+          {
+            "source": "c08",
+            "conversion": true,
+            "sold_micros": 3960000,
+            "fee_micros": 39600,
+            "delivered_micros": 3920400,
+            "sell_fee_bps": 100,
+            "balance_micros": 3960000,
+            "partial": false
+          },
+          {
+            "source": "c09",
+            "conversion": true,
+            "sold_micros": 4330000,
+            "fee_micros": 43300,
+            "delivered_micros": 4286700,
+            "sell_fee_bps": 100,
+            "balance_micros": 4330000,
+            "partial": false
+          },
+          {
+            "source": "c10",
+            "conversion": true,
+            "sold_micros": 4147980,
+            "fee_micros": 41480,
+            "delivered_micros": 4106500,
+            "sell_fee_bps": 100,
+            "balance_micros": 4700000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 31297980,
+        "conversion_fee_micros": 297980,
+        "receive_micros": 30750000
+      }
+    },
+    {
+      "name": "ceiling-not-whole-cent-floor-cent-fundable",
+      "slices": "A",
+      "note": "Jeffy $1.234567 less its $0.012346 fee leaves $1.222221, not a whole cent. $1.22 is fundable.",
+      "input": {
+        "amount_micros": 1220000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 1234567,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 1222221,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 1232323,
+            "fee_micros": 12323,
+            "delivered_micros": 1220000,
+            "sell_fee_bps": 100,
+            "balance_micros": 1234567,
+            "partial": true
+          }
+        ],
+        "gross_micros": 1232323,
+        "conversion_fee_micros": 12323,
+        "receive_micros": 970000
+      }
+    },
+    {
+      "name": "ceiling-not-whole-cent-ceil-cent-refused",
+      "slices": "A",
+      "note": "The same balance: $1.23 is the next keypad value and is over the ceiling.",
+      "input": {
+        "amount_micros": 1230000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 1234567,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 1222221,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "ceiling-not-whole-cent-exact",
+      "slices": "A",
+      "note": "The same balance at its ceiling to the micro: sold whole.",
+      "input": {
+        "amount_micros": 1222221,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 1234567,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 1222221,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 1234567,
+            "fee_micros": 12346,
+            "delivered_micros": 1222221,
+            "sell_fee_bps": 100,
+            "balance_micros": 1234567,
+            "partial": false
+          }
+        ],
+        "gross_micros": 1234567,
+        "conversion_fee_micros": 12346,
+        "receive_micros": 972221
+      }
+    },
+    {
+      "name": "ceiling-not-whole-cent-one-micro-over",
+      "slices": "A",
+      "note": "The same balance, one micro over the ceiling: refused.",
+      "input": {
+        "amount_micros": 1222222,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 1234567,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 1222221,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "dust-dollars-excluded",
+      "slices": "A C",
+      "note": "Dollars of 4_999 micros would display $0.00: no Dollars row, nothing added to the ceiling.",
+      "input": {
+        "amount_micros": 4000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4999,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 4950000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 4040404,
+            "fee_micros": 40404,
+            "delivered_micros": 4000000,
+            "sell_fee_bps": 100,
+            "balance_micros": 5000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 4040404,
+        "conversion_fee_micros": 40404,
+        "receive_micros": 3750000
+      }
+    },
+    {
+      "name": "dust-dollars-at-floor-counts",
+      "slices": "A C",
+      "note": "Dollars of exactly 5_000 micros is not dust: it adds to the ceiling and gets the first row.",
+      "input": {
+        "amount_micros": 4000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 5000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 4955000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 5000,
+            "fee_micros": 0,
+            "delivered_micros": 5000,
+            "sell_fee_bps": 0,
+            "balance_micros": 5000,
+            "partial": false
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 4035354,
+            "fee_micros": 40354,
+            "delivered_micros": 3995000,
+            "sell_fee_bps": 100,
+            "balance_micros": 5000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 4040354,
+        "conversion_fee_micros": 40354,
+        "receive_micros": 3750000
+      }
+    },
+    {
+      "name": "dust-currency-excluded",
+      "slices": "A C",
+      "note": "A community balance of 4_999 micros is never sold and adds nothing, even though it is the smallest.",
+      "input": {
+        "amount_micros": 4000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 1000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "speck",
+            "name": "Speck",
+            "fiat_micros": 4999,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 5950000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 1000000,
+            "fee_micros": 0,
+            "delivered_micros": 1000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 1000000,
+            "partial": false
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 3030303,
+            "fee_micros": 30303,
+            "delivered_micros": 3000000,
+            "sell_fee_bps": 100,
+            "balance_micros": 5000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 4030303,
+        "conversion_fee_micros": 30303,
+        "receive_micros": 3750000
+      }
+    },
+    {
+      "name": "dust-currency-at-floor-counts",
+      "slices": "A C",
+      "note": "A community balance of exactly 5_000 micros counts: $0.00495 spendable.",
+      "input": {
+        "amount_micros": 5000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "speck",
+            "name": "Speck",
+            "fiat_micros": 5000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 5004950,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "dollars_only",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 5000000,
+            "fee_micros": 0,
+            "delivered_micros": 5000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 5000000,
+            "partial": false
+          }
+        ],
+        "gross_micros": 5000000,
+        "conversion_fee_micros": 0,
+        "receive_micros": 4750000
+      }
+    },
+    {
+      "name": "dust-everything-is-dust",
+      "slices": "A",
+      "note": "Only dust: the ceiling is zero (Money 1.1a) and any amount is over it.",
+      "input": {
+        "amount_micros": 1000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 4999,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "speck",
+            "name": "Speck",
+            "fiat_micros": 1000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 0,
+        "money_state": "zero",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "no-balances",
+      "slices": "A",
+      "note": "Nothing held at all: the ceiling is zero and any amount is over it.",
+      "input": {
+        "amount_micros": 1000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": []
+      },
+      "expected": {
+        "ceiling_micros": 0,
+        "money_state": "zero",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "below-fee-state-money",
+      "slices": "A",
+      "note": "Spendable $0.25 equals the flat fee (Money 1.1b); $0.10 is within the ceiling but below the minimum.",
+      "input": {
+        "amount_micros": 100000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 250000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 250000,
+        "money_state": "at_or_below_fee",
+        "min_micros": 260000,
+        "status": "below_minimum",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "amount-equals-fee",
+      "slices": "A B D3",
+      "note": "The fee covers the whole amount (class 5, 2.10): below the minimum.",
+      "input": {
+        "amount_micros": 250000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 100000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 100000000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "below_minimum",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "amount-is-the-minimum",
+      "slices": "A R",
+      "note": "The minimum is the fee plus one cent: $0.26 is fine and the user receives $0.01.",
+      "input": {
+        "amount_micros": 260000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 100000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 100000000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "dollars_only",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 260000,
+            "fee_micros": 0,
+            "delivered_micros": 260000,
+            "sell_fee_bps": 0,
+            "balance_micros": 100000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 260000,
+        "conversion_fee_micros": 0,
+        "receive_micros": 10000
+      }
+    },
+    {
+      "name": "over-ceiling-by-a-cent-at-fee-balance",
+      "slices": "A",
+      "note": "Spendable $0.25 and $0.26 entered: over the ceiling, and not below the minimum.",
+      "input": {
+        "amount_micros": 260000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 250000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 250000,
+        "money_state": "at_or_below_fee",
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "legs": [],
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "smaller-flat-fee",
+      "slices": "A R",
+      "note": "The flat fee comes from the user flags: with $0.02 the minimum is $0.03 and $10.00 receives $9.98.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 20000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 25000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 25000000,
+        "money_state": "spendable",
+        "min_micros": 30000,
+        "status": "ok",
+        "card": "dollars_only",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 10000000,
+            "fee_micros": 0,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 25000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10000000,
+        "conversion_fee_micros": 0,
+        "receive_micros": 9980000
+      }
+    },
+    {
+      "name": "mixed-receive-ignores-conversion-fees",
+      "slices": "R C",
+      "note": "The conversion fees are paid on top: a mixed card still receives the amount less the flat fee.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 1000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 30000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 30700000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 1000000,
+            "fee_micros": 0,
+            "delivered_micros": 1000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 1000000,
+            "partial": false
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 9090909,
+            "fee_micros": 90909,
+            "delivered_micros": 9000000,
+            "sell_fee_bps": 100,
+            "balance_micros": 30000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10090909,
+        "conversion_fee_micros": 90909,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "rate-pool-500-bps",
+      "slices": "C R",
+      "note": "A pool that states 5%: sells $10.526316 for $10.00 and pays $0.526316.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 30000000,
+            "pool_sell_fee_bps": 500
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 28500000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 10526316,
+            "fee_micros": 526316,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 500,
+            "balance_micros": 30000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10526316,
+        "conversion_fee_micros": 526316,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "rate-pool-50-bps",
+      "slices": "C R",
+      "note": "A pool that states 0.5%.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 30000000,
+            "pool_sell_fee_bps": 50
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 29850000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 10050251,
+            "fee_micros": 50251,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 50,
+            "balance_micros": 30000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10050251,
+        "conversion_fee_micros": 50251,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "rate-pool-250-bps",
+      "slices": "C R",
+      "note": "A pool that states 2.5%: the ceiling uses it too.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 30000000,
+            "pool_sell_fee_bps": 250
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 29250000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 10256410,
+            "fee_micros": 256410,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 250,
+            "balance_micros": 30000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10256410,
+        "conversion_fee_micros": 256410,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "rate-null-is-house-one-percent",
+      "slices": "C R",
+      "note": "No pool rate means 1%: the same plan as the next case.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 30000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 29700000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 10101010,
+            "fee_micros": 101010,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 100,
+            "balance_micros": 30000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10101010,
+        "conversion_fee_micros": 101010,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "rate-stated-100-same-as-null",
+      "slices": "C R",
+      "note": "A pool that states 1% gives the same plan as no rate.",
+      "input": {
+        "amount_micros": 10000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "fiat_micros": 30000000,
+            "pool_sell_fee_bps": 100
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 29700000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "sold_micros": 10101010,
+            "fee_micros": 101010,
+            "delivered_micros": 10000000,
+            "sell_fee_bps": 100,
+            "balance_micros": 30000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 10101010,
+        "conversion_fee_micros": 101010,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "rate-mixed-per-currency",
+      "slices": "C R",
+      "note": "Each currency pays its own rate; Dollars pay none. Tiny at 5%, Mid at the default, Big at 0.5%.",
+      "input": {
+        "amount_micros": 20000000,
+        "currency": "USD",
+        "minor_digits": 2,
+        "withdrawal_fee_micros": 250000,
+        "balances": [
+          {
+            "id": "dollars",
+            "name": "Dollars",
+            "fiat_micros": 2000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "tiny",
+            "name": "Tiny",
+            "fiat_micros": 3000000,
+            "pool_sell_fee_bps": 500
+          },
+          {
+            "id": "mid",
+            "name": "Mid",
+            "fiat_micros": 5000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "big",
+            "name": "Big",
+            "fiat_micros": 40000000,
+            "pool_sell_fee_bps": 50
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_micros": 49600000,
+        "money_state": "spendable",
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "sold_micros": 2000000,
+            "fee_micros": 0,
+            "delivered_micros": 2000000,
+            "sell_fee_bps": 0,
+            "balance_micros": 2000000,
+            "partial": false
+          },
+          {
+            "source": "tiny",
+            "conversion": true,
+            "sold_micros": 3000000,
+            "fee_micros": 150000,
+            "delivered_micros": 2850000,
+            "sell_fee_bps": 500,
+            "balance_micros": 3000000,
+            "partial": false
+          },
+          {
+            "source": "mid",
+            "conversion": true,
+            "sold_micros": 5000000,
+            "fee_micros": 50000,
+            "delivered_micros": 4950000,
+            "sell_fee_bps": 100,
+            "balance_micros": 5000000,
+            "partial": false
+          },
+          {
+            "source": "big",
+            "conversion": true,
+            "sold_micros": 10251256,
+            "fee_micros": 51256,
+            "delivered_micros": 10200000,
+            "sell_fee_bps": 50,
+            "balance_micros": 40000000,
+            "partial": true
+          }
+        ],
+        "gross_micros": 20251256,
+        "conversion_fee_micros": 251256,
+        "receive_micros": 19750000
+      }
+    }
+  ],
+  "quote_landings": [
+    {
+      "name": "up",
+      "note": "A move up lands as 3.5b.",
+      "previous_micros": 9730000,
+      "new_micros": 9800000,
+      "difference_micros": 70000,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    },
+    {
+      "name": "same",
+      "note": "No change lands as 3.5b.",
+      "previous_micros": 9730000,
+      "new_micros": 9730000,
+      "difference_micros": 0,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    },
+    {
+      "name": "up-by-a-cent",
+      "note": "Up by the smallest step.",
+      "previous_micros": 1000000,
+      "new_micros": 1010000,
+      "difference_micros": 10000,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    },
+    {
+      "name": "drop-one-cent-of-a-dollar-is-exactly-one-percent",
+      "note": "Exactly 1% down is 3.5b.",
+      "previous_micros": 1000000,
+      "new_micros": 990000,
+      "difference_micros": -10000,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    },
+    {
+      "name": "drop-two-cents-of-a-dollar",
+      "note": "$1.00 to $0.98 is 2%: 3.5c, though it is 2 cents.",
+      "previous_micros": 1000000,
+      "new_micros": 980000,
+      "difference_micros": -20000,
+      "landing": "3.5c",
+      "requires_accept": true,
+      "shows_updated_pill": false
+    },
+    {
+      "name": "drop-one-cent-of-fifty-cents",
+      "note": "One cent is 2% of $0.50: 3.5c.",
+      "previous_micros": 500000,
+      "new_micros": 490000,
+      "difference_micros": -10000,
+      "landing": "3.5c",
+      "requires_accept": true,
+      "shows_updated_pill": false
+    },
+    {
+      "name": "drop-nine-cents-of-9-73",
+      "note": "A 0.92% drop: 3.5b.",
+      "previous_micros": 9730000,
+      "new_micros": 9640000,
+      "difference_micros": -90000,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    },
+    {
+      "name": "drop-ten-cents-of-9-73",
+      "note": "A 1.03% drop: 3.5c.",
+      "previous_micros": 9730000,
+      "new_micros": 9630000,
+      "difference_micros": -100000,
+      "landing": "3.5c",
+      "requires_accept": true,
+      "shows_updated_pill": false
+    },
+    {
+      "name": "brief-example",
+      "note": "The 3.5c frame's example: $9.73 to $9.50, -$0.23.",
+      "previous_micros": 9730000,
+      "new_micros": 9500000,
+      "difference_micros": -230000,
+      "landing": "3.5c",
+      "requires_accept": true,
+      "shows_updated_pill": false
+    },
+    {
+      "name": "large-exactly-one-percent",
+      "note": "$10.00 off $1000.00 is exactly 1%: 3.5b.",
+      "previous_micros": 1000000000,
+      "new_micros": 990000000,
+      "difference_micros": -10000000,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    },
+    {
+      "name": "large-one-cent-past-one-percent",
+      "note": "One cent past 1% on a large value: 3.5c.",
+      "previous_micros": 1000000000,
+      "new_micros": 989990000,
+      "difference_micros": -10010000,
+      "landing": "3.5c",
+      "requires_accept": true,
+      "shows_updated_pill": false
+    },
+    {
+      "name": "large-one-cent-short-of-one-percent",
+      "note": "One cent short of 1%: 3.5b.",
+      "previous_micros": 1000000000,
+      "new_micros": 990010000,
+      "difference_micros": -9990000,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    },
+    {
+      "name": "small-drop-to-zero",
+      "note": "Everything gone is a 100% drop: 3.5c.",
+      "previous_micros": 10000,
+      "new_micros": 0,
+      "difference_micros": -10000,
+      "landing": "3.5c",
+      "requires_accept": true,
+      "shows_updated_pill": false
+    },
+    {
+      "name": "one-cent-stays",
+      "note": "The smallest estimate, unchanged.",
+      "previous_micros": 10000,
+      "new_micros": 10000,
+      "difference_micros": 0,
+      "landing": "3.5b",
+      "requires_accept": false,
+      "shows_updated_pill": true
+    }
+  ]
+}

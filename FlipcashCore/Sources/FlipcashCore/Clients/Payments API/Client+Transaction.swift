@@ -381,6 +381,12 @@ extension Client {
             transactionService.fetchDestinationMetadata(destination: destination, mint: mint) { c.resume(with: $0) }
         }
     }
+
+    /// Asks the server whether `destination` can receive `mint`, throwing when the check itself
+    /// fails, so a caller can tell an unreachable server from an address the server refused.
+    public func checkWithdrawalDestination(destination: PublicKey, mint: PublicKey) async throws -> DestinationMetadata {
+        try await transactionService.checkWithdrawalDestination(destination: destination, mint: mint)
+    }
 }
 
 // MARK: - Poll helpers (testable) -

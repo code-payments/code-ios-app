@@ -991,6 +991,29 @@ final class TransactionService: Sendable {
             }
         }
     }
+
+    func checkWithdrawalDestination(destination: PublicKey, mint: PublicKey) async throws -> DestinationMetadata {
+        logger.info("Checking withdrawal destination", metadata: ["destination": "\(destination.base58)"])
+
+        let request = Ocp_Transaction_V1_CanWithdrawToAccountRequest.with {
+            $0.account = destination.solanaAccountID
+            $0.mint    = mint.solanaAccountID
+        }
+
+        let response = try await service.canWithdrawToAccount(request, options: .unaryDefault)
+
+        return DestinationMetadata(
+            kind: .init(rawValue: response.accountType.rawValue) ?? .unknown,
+            destination: destination,
+            mint: mint,
+            isValid: response.isValidPaymentDestination,
+            requiresInitialization: response.requiresInitialization,
+            fee: response.requiresInitialization ? TokenAmount(
+                wholeTokens: Decimal(response.feeAmount.nativeAmount),
+                mint: mint,
+            ) : .zero(mint: mint)
+        )
+    }
 }
 
 // MARK: - Types -

@@ -134,7 +134,8 @@ let package = Package(
             dependencies: [
                 "FlipcashCore",
                 .product(name: "GRPCInProcessTransport", package: "grpc-swift-2"),
-            ]
+            ],
+            resources: [.copy("Fixtures")]
         ),
     ]
 )

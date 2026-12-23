@@ -1,0 +1,186 @@
+//
+//  WithdrawFundingPlan.swift
+//  FlipcashCore
+//
+
+import Foundation
+
+/// How much a Withdraw v2 amount can be, and how it is funded from the user's balances.
+///
+/// Amounts are integer fiat micros in the display currency, as in ``planCollectionFunding``, so the
+/// figures match Android's to the micro. The shared cases are `test-vectors/withdraw_v2.json`.
+public struct WithdrawFundingPlan: Equatable, Sendable {
+
+    /// What Money offers before any amount is entered.
+    public enum MoneyState: Equatable, Sendable {
+        /// Nothing is spendable in any currency.
+        case zero
+        /// Something is spendable, but no more than the flat withdrawal fee.
+        case atOrBelowFee
+        /// More than the flat withdrawal fee is spendable.
+        case spendable
+    }
+
+    /// Whether the entered amount can go ahead.
+    public enum Status: Equatable, Sendable {
+        /// The amount is within the ceiling and covers the fee plus the smallest unit.
+        case ok
+        /// The amount is more than the balances can deliver. Checked before ``belowMinimum``.
+        case overCeiling
+        /// The amount does not cover the flat fee plus one smallest unit.
+        case belowMinimum
+    }
+
+    /// Which review card the plan shows.
+    public enum Card: Equatable, Sendable {
+        /// Dollars alone fund the withdrawal.
+        case dollarsOnly
+        /// At least one other currency is converted.
+        case mixed
+    }
+
+    /// One source's part of the plan.
+    public struct Leg: Equatable, Sendable {
+        /// The id of the currency the leg draws on.
+        public let source: String
+        /// Whether the leg converts a currency into Dollars rather than spending Dollars.
+        public let conversion: Bool
+        /// The amount used of the source's balance, its fee included, in micros.
+        public let soldMicros: Int64
+        /// The conversion fee taken out of `soldMicros`, in micros.
+        public let feeMicros: Int64
+        /// What the leg puts toward the withdrawal, in micros.
+        public let deliveredMicros: Int64
+        /// The conversion fee rate the leg paid, in basis points.
+        public let sellFeeBps: Int64
+        /// The source's balance before the withdrawal, in micros.
+        public let balanceMicros: Int64
+        /// Whether the leg uses only part of its balance. Only the last leg can be partial.
+        public let partial: Bool
+    }
+
+    /// The most the balances can deliver after dust is left out and each conversion fee is taken.
+    public let ceilingMicros: Int64
+    /// The smallest amount that can be withdrawn: the flat fee plus one smallest unit.
+    public let minimumMicros: Int64
+    /// What Money offers for these balances.
+    public let moneyState: MoneyState
+    /// Whether the entered amount can go ahead.
+    public let status: Status
+    /// The legs in funding order; empty unless ``status`` is ``Status/ok``.
+    public let legs: [Leg]
+
+    /// The review card, or nil unless ``status`` is ``Status/ok``.
+    public var card: Card? {
+        guard status == .ok else { return nil }
+        return legs.contains(where: \.conversion) ? .mixed : .dollarsOnly
+    }
+
+    /// What the legs use of the balances, fees included, or nil unless ``status`` is ``Status/ok``.
+    public var grossMicros: Int64? {
+        guard status == .ok else { return nil }
+        return legs.reduce(0) { $0 + $1.soldMicros }
+    }
+
+    /// The sum of the conversion fees, or nil unless ``status`` is ``Status/ok``.
+    public var conversionFeeMicros: Int64? {
+        guard status == .ok else { return nil }
+        return legs.reduce(0) { $0 + $1.feeMicros }
+    }
+
+    /// What arrives in the wallet: the amount less the flat fee. Conversion fees come out of the
+    /// balances, not the amount. Nil unless ``status`` is ``Status/ok``.
+    public let receiveMicros: Int64?
+
+    /// The conversion legs that sell less than one smallest unit.
+    ///
+    /// Isolated pending review: the server refuses a swap under one minor unit, so no send can run
+    /// such a leg as planned. The raw planner cases keep these legs and leave ``status`` at
+    /// ``Status/ok``; what a withdrawal does about them is not decided here.
+    public let legsBelowMinimumTransfer: [Leg]
+}
+
+/// Plans a Withdraw v2 amount of `amountMicros` against `balances`, with the flat
+/// `withdrawalFeeMicros` taken from what arrives.
+///
+/// Dust (under half a smallest unit) is left out first. The ceiling is the Dollars balance plus,
+/// for every other currency, its balance less its conversion fee. A plan spends Dollars first,
+/// then the other currencies from the smallest balance to the largest, ties by id, each covering
+/// only what is still needed, so only the last leg can be partial. Fees and gross-ups round
+/// half-up to the micro, through the same arithmetic as ``planCollectionFunding``.
+///
+/// Throws on the input ``planCollectionFunding`` rejects, and on a negative fee.
+public func planWithdrawFunding(
+    amountMicros: Int64,
+    minorDigits: Int,
+    withdrawalFeeMicros: Int64,
+    dollars: String,
+    balances: [CollectionFundingBalance]
+) throws(CollectionFundingPlanError) -> WithdrawFundingPlan {
+    guard amountMicros >= 0 else { throw .negativeAmount(amountMicros) }
+    guard (0...6).contains(minorDigits) else { throw .invalidMinorDigits(minorDigits) }
+    guard withdrawalFeeMicros >= 0 else { throw .negativeAmount(withdrawalFeeMicros) }
+    var seen: Set<String> = []
+    for balance in balances {
+        guard balance.fiatMicros >= 0 else { throw .negativeBalance(id: balance.id, micros: balance.fiatMicros) }
+        guard seen.insert(balance.id).inserted else { throw .duplicateBalance(id: balance.id) }
+    }
+
+    let unit = microsPerMinorUnit(minorDigits: minorDigits)
+    let live = balances.filter { !isDust($0.fiatMicros, minorUnitMicros: unit) }
+
+    let ceiling = live.reduce(Int64(0)) { total, balance in
+        total + spendableMicros(balance, paying: dollars, dollars: dollars)
+    }
+    let minimum = withdrawalFeeMicros + unit
+
+    let moneyState: WithdrawFundingPlan.MoneyState =
+        ceiling == 0 ? .zero : (ceiling <= withdrawalFeeMicros ? .atOrBelowFee : .spendable)
+
+    let status: WithdrawFundingPlan.Status
+    if amountMicros > ceiling {
+        status = .overCeiling
+    } else if amountMicros < minimum {
+        status = .belowMinimum
+    } else {
+        status = .ok
+    }
+
+    guard status == .ok else {
+        return WithdrawFundingPlan(
+            ceilingMicros: ceiling,
+            minimumMicros: minimum,
+            moneyState: moneyState,
+            status: status,
+            legs: [],
+            receiveMicros: nil,
+            legsBelowMinimumTransfer: []
+        )
+    }
+
+    let held = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0) })
+    let legs = fundingLegs(amountMicros: amountMicros, balances: live, paying: dollars, dollars: dollars)
+        .map { leg in
+            let balance = held[leg.source]
+            return WithdrawFundingPlan.Leg(
+                source: leg.source,
+                conversion: leg.conversion,
+                soldMicros: leg.soldMicros,
+                feeMicros: leg.feeMicros,
+                deliveredMicros: leg.deliveredMicros,
+                sellFeeBps: balance.map { sellFeeBps($0, dollars: dollars) } ?? 0,
+                balanceMicros: balance?.fiatMicros ?? 0,
+                partial: !leg.drainsBalance
+            )
+        }
+
+    return WithdrawFundingPlan(
+        ceilingMicros: ceiling,
+        minimumMicros: minimum,
+        moneyState: moneyState,
+        status: status,
+        legs: legs,
+        receiveMicros: amountMicros - withdrawalFeeMicros,
+        legsBelowMinimumTransfer: legs.filter { $0.conversion && $0.soldMicros < unit }
+    )
+}
