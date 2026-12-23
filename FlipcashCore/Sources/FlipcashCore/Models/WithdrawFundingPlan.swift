@@ -29,6 +29,18 @@ public struct WithdrawFundingPlan: Equatable, Sendable {
         case overCeiling
         /// The amount does not cover the flat fee plus one smallest unit.
         case belowMinimum
+        /// The plan can't run as built: see ``WithdrawFundingPlan/failure``. Checked after
+        /// ``belowMinimum``, and only by ``planWithdrawExecution``.
+        case preflightFailed
+    }
+
+    /// Why a plan can't run, found before any conversion starts.
+    public enum PreflightFailure: Equatable, Sendable {
+        /// A conversion would sell less than one smallest unit, which no swap accepts. The sale is
+        /// never raised to the minimum or skipped. Checked first.
+        case legBelowMinimum(source: String, soldMicros: Int64, minimumMicros: Int64)
+        /// The Dollars read at preflight are less than the plan's Dollars row needs.
+        case dollarsInsufficient(neededMicros: Int64, refreshedMicros: Int64)
     }
 
     /// Which review card the plan shows.
@@ -98,6 +110,12 @@ public struct WithdrawFundingPlan: Equatable, Sendable {
     /// such a leg as planned. The raw planner cases keep these legs and leave ``status`` at
     /// ``Status/ok``; what a withdrawal does about them is not decided here.
     public let legsBelowMinimumTransfer: [Leg]
+
+    /// The ids of the balances too small to sell, sorted. Only ``planWithdrawExecution`` fills it.
+    public var excludedSources: [String] = []
+
+    /// Why the plan can't run, or nil unless ``status`` is ``Status/preflightFailed``.
+    public var failure: PreflightFailure? = nil
 }
 
 /// Plans a Withdraw v2 amount of `amountMicros` against `balances`, with the flat
@@ -183,4 +201,75 @@ public func planWithdrawFunding(
         receiveMicros: amountMicros - withdrawalFeeMicros,
         legsBelowMinimumTransfer: legs.filter { $0.conversion && $0.soldMicros < unit }
     )
+}
+
+/// Plans a Withdraw v2 amount the way a send can run it, with `refreshedDollarsMicros` the Dollars
+/// balance read before the first conversion (0 with none).
+///
+/// Only balances that can be sold count: Dollars at or above half a smallest unit, every other
+/// currency at or above one smallest unit. The ceiling, the money state and the legs come from
+/// ``planWithdrawFunding`` over those balances; the rest are listed in
+/// ``WithdrawFundingPlan/excludedSources``. A plan that would otherwise be ``WithdrawFundingPlan/Status/ok``
+/// then runs preflight over every leg before anything converts: a conversion selling under one
+/// smallest unit fails first, then refreshed Dollars under the plan's Dollars row. A failed
+/// preflight has no legs.
+///
+/// Throws what ``planWithdrawFunding`` throws, checked over every balance, the excluded ones too.
+public func planWithdrawExecution(
+    amountMicros: Int64,
+    minorDigits: Int,
+    withdrawalFeeMicros: Int64,
+    dollars: String,
+    balances: [CollectionFundingBalance],
+    refreshedDollarsMicros: Int64
+) throws(CollectionFundingPlanError) -> WithdrawFundingPlan {
+    // Validates every balance, including the ones left out below.
+    _ = try planWithdrawFunding(
+        amountMicros: amountMicros,
+        minorDigits: minorDigits,
+        withdrawalFeeMicros: withdrawalFeeMicros,
+        dollars: dollars,
+        balances: balances
+    )
+
+    let unit = microsPerMinorUnit(minorDigits: minorDigits)
+    let sellable: (CollectionFundingBalance) -> Bool = { balance in
+        balance.id == dollars
+            ? !isDust(balance.fiatMicros, minorUnitMicros: unit)
+            : balance.fiatMicros >= unit
+    }
+    let excluded = balances.filter { !sellable($0) }.map(\.id).sorted()
+
+    var plan = try planWithdrawFunding(
+        amountMicros: amountMicros,
+        minorDigits: minorDigits,
+        withdrawalFeeMicros: withdrawalFeeMicros,
+        dollars: dollars,
+        balances: balances.filter(sellable)
+    )
+    plan.excludedSources = excluded
+    guard plan.status == .ok else { return plan }
+
+    let failure: WithdrawFundingPlan.PreflightFailure?
+    if let short = plan.legs.first(where: { $0.conversion && $0.soldMicros < unit }) {
+        failure = .legBelowMinimum(source: short.source, soldMicros: short.soldMicros, minimumMicros: unit)
+    } else if let row = plan.legs.first(where: { $0.source == dollars }), refreshedDollarsMicros < row.soldMicros {
+        failure = .dollarsInsufficient(neededMicros: row.soldMicros, refreshedMicros: refreshedDollarsMicros)
+    } else {
+        failure = nil
+    }
+    guard let failure else { return plan }
+
+    var failed = WithdrawFundingPlan(
+        ceilingMicros: plan.ceilingMicros,
+        minimumMicros: plan.minimumMicros,
+        moneyState: plan.moneyState,
+        status: .preflightFailed,
+        legs: [],
+        receiveMicros: nil,
+        legsBelowMinimumTransfer: []
+    )
+    failed.excludedSources = excluded
+    failed.failure = failure
+    return failed
 }
