@@ -38,9 +38,18 @@ extension EnvironmentValues {
     /// ``SwipeMetrics/seat`` and its completion runs with no check hold. Set by
     /// ``SwiftUICore/View/swipeLeavesOnSuccess()``.
     @Entry var swipeLeavesOnSuccess = false
+
+    /// The color of a ``SwipeControl``'s success check. Set by
+    /// ``SwiftUICore/View/swipeSuccessTint(_:)``.
+    @Entry var swipeSuccessTint = Color.textMain
 }
 
 extension View {
+    /// Draws the success check of every ``SwipeControl`` below in `color`.
+    public func swipeSuccessTint(_ color: Color) -> some View {
+        environment(\.swipeSuccessTint, color)
+    }
+
     /// Makes every ``SwipeControl`` below leave on success: the thumb seats at the end in 0.2 s and
     /// the completion runs as soon as the action succeeds, for a completion that carries the control
     /// off screen on its own motion.

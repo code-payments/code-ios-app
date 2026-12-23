@@ -193,6 +193,7 @@ private struct SwipingTrack: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.swipeHoldsStill) private var holdsStill
     @Environment(\.swipeLeavesOnSuccess) private var leavesOnSuccess
+    @Environment(\.swipeSuccessTint) private var successTint
 
     @GestureState private var dragOffset: CGFloat? = nil
     @State private var isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -341,7 +342,9 @@ private struct SwipingTrack: View {
                 ButtonStateLabel(text, state: .loading)
                     .tint(.textSecondary)
             case .success:
-                ButtonStateLabel(text, state: .success)
+                Image.asset(.checkmark)
+                    .renderingMode(.template)
+                    .foregroundStyle(successTint)
             case .failure:
                 Image.icon(.crossMedium)
                     .iconSize(SwipeMetrics.arrowSize)
