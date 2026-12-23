@@ -60,6 +60,19 @@ struct StoreBootstrapTests: StoreTesting {
         try expectFixtureDurableRows(in: database)
     }
 
+    @Test("The withdrawal metadata upgrade rebuilds only the activity feed")
+    func rebuildsActivityCache() throws {
+        let copy = try StoreFixtureCopy()
+        defer { copy.remove() }
+        try stampEveryUnit(at: copy.url, overriding: [.activity: (version: 1, compatible: 1)])
+
+        let database = try Database(url: copy.url)
+        #expect(database.bootstrap.rebuilt == [.activity])
+        #expect(try rowCount("activity", in: database.reader) == 0)
+        #expect(try rowCount("blocklist", in: database.reader) > 0)
+        try expectFixtureDurableRows(in: database)
+    }
+
     @Test("bumping one cache unit empties only that unit")
     func bumpedCacheUnitIsRebuiltAlone() throws {
         let copy = try StoreFixtureCopy()

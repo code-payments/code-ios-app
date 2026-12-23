@@ -159,7 +159,7 @@ nonisolated public struct StoreSchema: Sendable {
             .baseline(.contacts),
         ],
         cache: [
-            .baseline(.activity),
+            .baseline(.activity, version: 2),
             .baseline(.rates),
             .baseline(.balance),
             .baseline(.mint),

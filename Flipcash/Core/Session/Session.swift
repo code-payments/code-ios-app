@@ -281,6 +281,11 @@ class Session {
         (try? database.getRecentActivities(limit: limit)) ?? []
     }
 
+    /// The stored activity with this `id` as the feed last reported it, or `nil` when the store has none.
+    func storedActivity(id: PublicKey) -> Activity? {
+        try? database.getActivity(id: id)
+    }
+
     /// Whether the caller has ever received money from outside their own
     /// holdings — a completed buy, deposit, tip received, or distribution. This
     /// is the wallet onboarding "add money" milestone.

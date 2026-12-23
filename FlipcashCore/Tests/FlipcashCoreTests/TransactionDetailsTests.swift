@@ -442,4 +442,32 @@ struct TransactionDetailsTests {
         #expect(details.subtitle == nil)
         #expect(details.signPrefix == "-")
     }
+
+    @Test("A withdrawal carries its fee whenever the entry does, and the amount sent only once completed", arguments: [
+        (Activity.SwapMetadata.State.pending, TransactionStatus.pending, FiatAmount?.none),
+        (.failed, .failed, nil),
+        (.succeeded, .completed, FiatAmount.usd(19)),
+    ])
+    func withdrawal_bySwapState(
+        state: Activity.SwapMetadata.State,
+        status: TransactionStatus,
+        received: FiatAmount?
+    ) {
+        let details = TransactionDetails(
+            activity: activity(kind: .withdrew, title: "Withdrew", metadata: swapMetadata(state: state))
+        )
+
+        #expect(details.status == status)
+        #expect(details.fee == .usd(1))
+        #expect(details.received == received)
+    }
+
+    @Test("A withdrawal whose entry carries no swap has no fee and no amount sent")
+    func withdrawal_withoutSwap_hasNoFeeOrSent() {
+        let details = TransactionDetails(activity: activity(kind: .withdrew, title: "Withdrew"))
+
+        #expect(details.status == .completed)
+        #expect(details.fee == nil)
+        #expect(details.received == nil)
+    }
 }

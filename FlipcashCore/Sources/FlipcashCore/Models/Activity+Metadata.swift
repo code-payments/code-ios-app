@@ -31,7 +31,8 @@ extension Activity.CashLinkMetadata {
 
 extension Activity {
     /// The two legs of a swap plus its fee, carried on a `.swapped` activity so a
-    /// row can render "<from> → <to>" and the fee without a second lookup. The
+    /// row can render "<from> → <to>" and the fee without a second lookup, and on a
+    /// `.withdrew` activity for its fee, sent amount and settlement state. The
     /// destination amount is only known once the swap executes; until then only
     /// `toMint` is set (`toQuarks`/`toFiat` are `nil`).
     public struct SwapMetadata: Sendable, Equatable, Hashable {

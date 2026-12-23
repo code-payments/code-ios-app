@@ -16,15 +16,16 @@ import FlipcashStore
 /// The header restates the entry the way the user would: the row's own avatar,
 /// then who or what it was, then its other side where the heading hasn't already
 /// said it, then how much and in which direction, then when and in which token.
-/// The navigation title stays the literal "Details", so the entry names itself in
-/// the header rather than in the bar.
+/// The navigation title stays the literal "Details", or "Withdrawal Details", so the
+/// entry names itself in the header rather than in the bar.
 ///
 /// Cancelling is the bar's trailing action rather than a control at the foot of
 /// the scroll: it applies to the whole entry, not to anything in the receipt, and
 /// below a variable-length card it would land somewhere different on every kind.
 struct TransactionDetailsScreen: View {
 
-    let activity: Activity
+    /// The entry on screen. A withdrawal's is re-read from the store, so it settles in place.
+    @State private var activity: Activity
 
     @Environment(SessionContainer.self) private var sessionContainer
     @Environment(RatesController.self) private var ratesController
@@ -37,6 +38,9 @@ struct TransactionDetailsScreen: View {
     @State private var dialogItem: DialogItem?
     @State private var didCopyID = false
 
+    /// How often an open withdrawal still processing asks the feed whether it has settled.
+    private static let settlementSyncInterval: Duration = .seconds(10)
+
     /// How long the copy control stays on the checkmark before reverting.
     private static let copyConfirmationDuration: Duration = .seconds(1.5)
 
@@ -47,6 +51,17 @@ struct TransactionDetailsScreen: View {
     /// The gap between the cards, per Figma node 9708:118142 — tighter than the
     /// gap that separates the header from them.
     private static let cardSpacing: CGFloat = 8
+
+    /// A details screen for `activity`, kept current with the store when it is a withdrawal.
+    init(activity: Activity) {
+        _activity = State(initialValue: activity)
+    }
+
+    private var isWithdrawal: Bool { activity.kind == .withdrew }
+
+    private var isUnsettledWithdrawal: Bool {
+        isWithdrawal && TransactionStatus(activity: activity) == .pending
+    }
 
     private var details: TransactionDetails {
         TransactionDetails(
@@ -79,8 +94,12 @@ struct TransactionDetailsScreen: View {
                     // between them; the header sits apart from that block, so
                     // its gap is the outer stack's rather than this one's.
                     VStack(spacing: Self.cardSpacing) {
-                        receiptCard
-                        idCard
+                        if isWithdrawal {
+                            withdrawalCard
+                        } else {
+                            receiptCard
+                            idCard
+                        }
 
                         switch details.chatAction {
                         case .viewMessage(let boost):
@@ -115,7 +134,7 @@ struct TransactionDetailsScreen: View {
                 .padding(.bottom, 24)
             }
         }
-        .navigationTitle("Details")
+        .navigationTitle(isWithdrawal ? "Withdrawal Details" : "Details")
         .toolbarTitleDisplayMode(.inline)
         .toolbar {
             if details.canCancel {
@@ -129,6 +148,17 @@ struct TransactionDetailsScreen: View {
         .dialog(item: $dialogItem)
         .task(id: activity.id) {
             await resolution.resolve(activity: activity, in: sessionContainer, resolvingEntryToken: true)
+        }
+        .onAppear(perform: reloadWithdrawal)
+        .onReceive(NotificationCenter.default.publisher(for: .databaseDidChange)) { _ in
+            reloadWithdrawal()
+        }
+        // Settling moves no balance, so nothing else syncs the feed while this screen is open.
+        .task(id: isUnsettledWithdrawal) {
+            while isUnsettledWithdrawal, !Task.isCancelled {
+                sessionContainer.historyController.sync()
+                try? await Task.sleep(for: Self.settlementSyncInterval)
+            }
         }
     }
 
@@ -230,6 +260,23 @@ struct TransactionDetailsScreen: View {
         }
     }
 
+    /// A withdrawal's rows. The fee and the amount sent show only when the entry carries them, and
+    /// the amount sent only once it has completed.
+    private var withdrawalCard: some View {
+        DetailsCard {
+            ReceiptRow(label: "Status", value: Self.withdrawalStatusLabel(details.status))
+            ReceiptRow(label: "Date", value: Self.withdrawalDate(details.date))
+            ReceiptRow(label: "Withdrawal amount", value: ratesController.displayCurrency.amount(details.amount).formatted())
+
+            if let fee = details.fee {
+                ReceiptRow(label: "Fee", value: ratesController.displayCurrency.amount(fee).formatted())
+            }
+            if let sent = details.received {
+                ReceiptRow(label: "Amount sent", value: ratesController.displayCurrency.amount(sent).formatted())
+            }
+        }
+    }
+
     /// The entry's id, in its own card so the copy control has an obvious target.
     /// The id is long and meaningless to read, so it middle-truncates — both ends
     /// stay legible, which is what someone comparing it against a support ticket
@@ -274,7 +321,7 @@ struct TransactionDetailsScreen: View {
     /// header names the leg that was given up, which is the mint the entry
     /// carries.
     private var entryMintFallback: StoredMintMetadata? {
-        activity.swapMetadata == nil ? resolution.entryMint : resolution.swapFromMint
+        activity.conversionMetadata == nil ? resolution.entryMint : resolution.swapFromMint
     }
 
     private var tokenName: String? {
@@ -286,12 +333,12 @@ struct TransactionDetailsScreen: View {
     }
 
     private var fromTokenName: String? {
-        guard let swap = activity.swapMetadata else { return nil }
+        guard let swap = activity.conversionMetadata else { return nil }
         return resolution.name(for: swap.fromMint, fallback: resolution.swapFromMint, session: session)
     }
 
     private var toTokenName: String? {
-        guard let swap = activity.swapMetadata else { return nil }
+        guard let swap = activity.conversionMetadata else { return nil }
         return resolution.name(for: swap.toMint, fallback: resolution.swapToMint, session: session)
     }
 
@@ -309,7 +356,30 @@ struct TransactionDetailsScreen: View {
 
     private static let dateFormat = Date.FormatStyle(date: .numeric, time: .shortened)
 
+    /// A withdrawal's date: "Nov 22, 2026 · 9:41 AM".
+    static func withdrawalDate(_ date: Date) -> String {
+        "\(date.formatted(date: .abbreviated, time: .omitted)) · \(date.formatted(date: .omitted, time: .shortened))"
+    }
+
+    /// A withdrawal's status: "Processing" while it is pending, else the shared label.
+    static func withdrawalStatusLabel(_ status: TransactionStatus) -> String {
+        switch status {
+        case .pending:
+            "Processing"
+        case .completed, .failed, .unknown:
+            status.label
+        }
+    }
+
     // MARK: - Actions
+
+    /// Takes the withdrawal's current entry from the store, keeping the one on screen when it is gone.
+    private func reloadWithdrawal() {
+        guard isWithdrawal,
+              let stored = session.storedActivity(id: activity.id),
+              stored != activity else { return }
+        activity = stored
+    }
 
     private func copyID() {
         UIPasteboard.general.string = details.id

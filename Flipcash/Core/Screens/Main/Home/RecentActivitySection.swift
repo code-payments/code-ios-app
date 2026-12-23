@@ -58,11 +58,16 @@ struct RecentActivitySection: View {
                     .accessibilityAddTraits(.isHeader)
             }
 
-            ForEach(activities) { activity in
-                ActivityRow(activity: activity, style: rowStyle)
-                    .accessibilityIdentifier("recent-activity-row")
-                    .rowPressHighlight(.inline(bleed: rowBleed))
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(activities) { activity in
+                    ActivityRow(activity: activity, style: rowStyle)
+                        .accessibilityIdentifier("recent-activity-row")
+                        .rowPressHighlight(.inline(bleed: rowBleed))
+                        .transition(.identity)
+                }
             }
+            // A new row lands at the top at once, even when the caller reloads inside an animation.
+            .transaction(value: activities) { $0.animation = nil }
 
             if let showMoreTitle, hasMore {
                 Button(showMoreTitle, action: onShowAll)

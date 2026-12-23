@@ -24,6 +24,11 @@ import FlipcashStore
 ///   at `ready` (3.4), `updating` (3.5), `updated` (3.5b, pill held), `dropped` (3.5c) or
 ///   `breakdown` (3.7). USD reviews $10.23 over $5.00 of Dollars, so 3.5c reads the copy's
 ///   "$9.73 to $9.50"; CAD reviews CA$300.00 at 1.40, moving to 1.39 (3.5b) or 1.43 (3.5c).
+/// - `--withdraw-v2-sandbox-activity[=<event>]`: Money, with a seeded history of withdrawals (one
+///   processing, one completed with its fee and amount sent, one failed, one from before v2) among
+///   other rows. `=settling` completes the processing one 30 seconds after launch, and `=arriving`
+///   adds a new one after 15. Shows nothing unless launched against a scripted server too, with
+///   `--ui-testing --e2e-scenario scripted-base`, because Money syncs with whatever server it has.
 struct WithdrawV2Sandbox: View {
 
     /// Any `--withdraw-v2-sandbox…` argument opens the sandbox.
@@ -37,28 +42,18 @@ struct WithdrawV2Sandbox: View {
     /// The rates a CAD sandbox moves through, one per refresh.
     private static let cadRates: [Decimal] = [1.39, 1.40, 1.43]
 
-    @State private var session: Session
-    @State private var ratesController: RatesController
+    /// Built once, when the sandbox appears. The app's body observes and re-runs whatever `init`
+    /// builds, and a session changes as it starts, so building it there never settles.
+    @State private var sessionContainer: SessionContainer?
     @State private var script = QuoteScript()
 
     private let scenario: Scenario
 
+    private let container: Container
+
     /// Takes the app's container: `Container.mock` configures Firebase a second time and aborts.
-    /// The session holds a throwaway key and an in-memory database, so it can move no funds.
     init(container: Container) {
-        let database = try! Database(inMemory: .current)
-        let ratesController = RatesController(container: container, database: database, sharedDefaults: nil)
-        let historyController = HistoryController(container: container, database: database, owner: .mock)
-        _ratesController = State(initialValue: ratesController)
-        _session = State(initialValue: Session(
-            container: container,
-            historyController: historyController,
-            ratesController: ratesController,
-            database: database,
-            keyAccount: .mock,
-            owner: .mock,
-            userID: UUID()
-        ))
+        self.container = container
         if Self.arguments.contains(where: { $0.hasPrefix("--withdraw-v2-sandbox-cad") || $0.hasPrefix("--withdraw-v2-sandbox-review-cad") }) {
             scenario = .cad
         } else if Self.arguments.contains("--withdraw-v2-sandbox-54") {
@@ -79,14 +74,54 @@ struct WithdrawV2Sandbox: View {
         return nil
     }
 
+    private static var showsActivity: Bool { arguments.contains { $0.hasPrefix("--withdraw-v2-sandbox-activity") } }
+
     var body: some View {
-        if let state = Self.reviewState {
+        if let sessionContainer {
+            routes
+                .environment(sessionContainer.session)
+                .environment(sessionContainer.ratesController)
+        } else {
+            Color.clear.onAppear { sessionContainer = makeSessionContainer() }
+        }
+    }
+
+    @ViewBuilder
+    private var routes: some View {
+        if Self.showsActivity, let sessionContainer {
+            ActivityRoute(container: container, sessionContainer: sessionContainer)
+        } else if let state = Self.reviewState {
             ReviewRoute(scenario: scenario, state: state)
-                .environment(session)
-                .environment(ratesController)
         } else {
             entryFlow
         }
+    }
+
+    /// A session with a throwaway key and an in-memory database, so it can move no funds.
+    private func makeSessionContainer() -> SessionContainer {
+        let database = try! Database(inMemory: .current)
+        if Self.showsActivity { try! database.insertActivities(activities: ActivityRoute.history) }
+        let ratesController = RatesController(container: container, database: database, sharedDefaults: nil)
+        let historyController = HistoryController(container: container, database: database, owner: .mock)
+        return SessionContainer(
+            session: Session(
+                container: container,
+                historyController: historyController,
+                ratesController: ratesController,
+                database: database,
+                keyAccount: .mock,
+                owner: .mock,
+                userID: UUID()
+            ),
+            database: database,
+            client: container.client,
+            walletConnection: .mock,
+            ratesController: ratesController,
+            historyController: historyController,
+            pushController: PushController(owner: .mock, client: container.flipClient),
+            contactSyncController: ContactSyncController(client: container.flipClient, database: database, owner: .mock),
+            flipClient: container.flipClient
+        )
     }
 
     private var entryFlow: some View {
@@ -102,8 +137,6 @@ struct WithdrawV2Sandbox: View {
             },
             onSubmit: { _, _ in throw SubmitDisabled() }
         )
-        .environment(session)
-        .environment(ratesController)
     }
 
     /// The sandbox submits nothing.
@@ -158,6 +191,112 @@ struct WithdrawV2Sandbox: View {
                     await model.refresh { review.down }
                 }
             }
+        }
+    }
+
+    /// Money over a seeded history, for the withdrawal rows and their Details.
+    private struct ActivityRoute: View {
+        let container: Container
+        let sessionContainer: SessionContainer
+
+        /// What happens to the history while it is on screen.
+        enum Event: String {
+            case settling, arriving
+
+            init?(argument: String) {
+                guard argument.hasPrefix("--withdraw-v2-sandbox-activity="),
+                      let value = argument.split(separator: "=", maxSplits: 1).last else { return nil }
+                self.init(rawValue: String(value))
+            }
+        }
+
+        var body: some View {
+            if ScriptedMode.server == nil {
+                Text("Launch with --ui-testing --e2e-scenario scripted-base")
+            } else {
+                HomeTabView()
+                    .injectingEnvironment(from: sessionContainer)
+                    .injectingEnvironment(from: container)
+                    .onAppear { sessionContainer.appRouter.showTab(.wallet) }
+                    .task { await play(on: sessionContainer.database) }
+            }
+        }
+
+        private func play(on database: Database) async {
+            switch WithdrawV2Sandbox.arguments.lazy.compactMap({ Event(argument: $0) }).first {
+            case .settling:
+                try? await Task.sleep(for: .seconds(30))
+                write(Self.settled, to: database)
+            case .arriving:
+                try? await Task.sleep(for: .seconds(15))
+                write(Self.withdrawal(5, usd: 7.5, date: .now, state: .completed, swap: .succeeded), to: database)
+            case nil:
+                break
+            }
+        }
+
+        /// Writes in a transaction, as the feed sync does: only a transaction tells the screens.
+        private func write(_ activity: Activity, to database: Database) {
+            database.transaction { try! $0.insertActivities(activities: [activity]) }
+        }
+
+        /// Newest first: processing, completed, failed, a received payment, a conversion, then a
+        /// withdrawal from the flow before v2, which carries no swap.
+        static var history: [Activity] {
+            [
+                withdrawal(1, usd: 10, date: .now.addingTimeInterval(-120), state: .pending, swap: .pending),
+                withdrawal(2, usd: 25, date: .now.addingTimeInterval(-300), state: .completed, swap: .succeeded),
+                withdrawal(3, usd: 12, date: .now.addingTimeInterval(-600), state: .completed, swap: .failed),
+                Activity(id: id(20), state: .completed, kind: .received, title: "Received", exchangedFiat: usd(40), date: .now.addingTimeInterval(-900), metadata: nil),
+                Activity(id: id(21), state: .completed, kind: .swapped, title: "Converted", exchangedFiat: usd(15), date: .now.addingTimeInterval(-1200), metadata: .swap(swap(usd: 15, state: .succeeded))),
+                withdrawal(4, usd: 30, date: Date(timeIntervalSince1970: 1_795_358_460), state: .completed, swap: nil),
+            ]
+        }
+
+        /// The processing withdrawal once it has gone through.
+        private static var settled: Activity {
+            withdrawal(1, usd: 10, date: .now.addingTimeInterval(-150), state: .completed, swap: .succeeded)
+        }
+
+        private static func withdrawal(
+            _ index: UInt8,
+            usd amount: Decimal,
+            date: Date,
+            state: Activity.State,
+            swap swapState: Activity.SwapMetadata.State?
+        ) -> Activity {
+            Activity(
+                id: id(index),
+                state: state,
+                kind: .withdrew,
+                title: "Withdrew",
+                exchangedFiat: usd(amount),
+                date: date,
+                metadata: swapState.map { .swap(swap(usd: amount, state: $0)) }
+            )
+        }
+
+        /// Dollars to USDC for a $0.50 fee. The amount sent is known only once the swap succeeds.
+        private static func swap(usd amount: Decimal, state: Activity.SwapMetadata.State) -> Activity.SwapMetadata {
+            let sent = usd(amount - 0.5)
+            return Activity.SwapMetadata(
+                fromMint: .usdf,
+                fromQuarks: usd(amount).onChainAmount.quarks,
+                fromFiat: .usd(amount),
+                toMint: .usdc,
+                toQuarks: state == .succeeded ? sent.onChainAmount.quarks : nil,
+                toFiat: state == .succeeded ? sent.nativeAmount : nil,
+                fee: .usd(0.5),
+                state: state
+            )
+        }
+
+        private static func usd(_ amount: Decimal) -> ExchangedFiat {
+            ExchangedFiat(nativeAmount: .usd(amount), rate: Rate(fx: 1, currency: .usd))
+        }
+
+        private static func id(_ index: UInt8) -> PublicKey {
+            try! PublicKey([UInt8](repeating: index, count: 32))
         }
     }
 

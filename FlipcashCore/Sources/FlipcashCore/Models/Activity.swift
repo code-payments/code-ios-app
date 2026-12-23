@@ -54,10 +54,17 @@ public struct Activity: Identifiable, Sendable, Equatable, Hashable {
         return nil
     }
 
-    /// The swap legs + fee when this is a swap activity, else `nil`.
+    /// The swap legs + fee when the feed entry carries them: always on a conversion, and on a
+    /// withdrawal once the server reports its swap. Else `nil`.
     public var swapMetadata: SwapMetadata? {
         if case .swap(let swapMetadata) = metadata { return swapMetadata }
         return nil
+    }
+
+    /// The swap legs when this activity is a conversion between two currencies, else `nil`. A
+    /// withdrawal carries legs too, but shows as money leaving rather than as a conversion.
+    public var conversionMetadata: SwapMetadata? {
+        kind == .withdrew ? nil : swapMetadata
     }
 
     public init(id: PublicKey, state: State, kind: Kind, title: String, exchangedFiat: ExchangedFiat, date: Date, metadata: Metadata?, textSubstitutions: [TextSubstitution] = [], counterparty: Counterparty? = nil, boostedReaction: BoostedReaction? = nil, requestedPayment: RequestedPayment? = nil, returnedPayment: ReturnedPayment? = nil) {
@@ -292,8 +299,15 @@ extension Activity.Metadata {
         guard let proto else { return nil }
 
         switch proto {
-        case .directlySentCrypto, .receivedCrypto, .withdrewCrypto, .depositedCrypto, .boughtCrypto, .soldCrypto:
+        case .directlySentCrypto, .receivedCrypto, .depositedCrypto, .boughtCrypto, .soldCrypto:
             return nil
+        case .withdrewCrypto(let metadata):
+            guard metadata.hasSwapMetadata else { return nil }
+            do {
+                self = try .swap(.init(metadata.swapMetadata))
+            } catch {
+                return nil
+            }
         case .indirectlySentCrypto(let metadata):
             do {
                 self = try .cashLink(.init(metadata))

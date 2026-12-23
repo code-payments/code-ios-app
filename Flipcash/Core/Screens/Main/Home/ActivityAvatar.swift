@@ -40,7 +40,7 @@ struct ActivityAvatar: View {
     private var swapCoinSize: CGFloat { size * 0.65 }
 
     var body: some View {
-        if let swap = activity.swapMetadata {
+        if let swap = activity.conversionMetadata {
             swapAvatar(swap)
         } else {
             singleAvatar
@@ -66,7 +66,7 @@ struct ActivityAvatar: View {
     /// Whether the activity's avatar calls for a token badge: only a peer
     /// activity, whose avatar is the counterparty rather than the token itself.
     static func showsTokenBadge(for activity: Activity) -> Bool {
-        activity.swapMetadata == nil && activity.counterparty != nil
+        activity.conversionMetadata == nil && activity.counterparty != nil
     }
 
     /// The token the payment moved in, as a coin badge over the counterparty's
@@ -192,7 +192,7 @@ final class ActivityResolution {
         async let counterparty: Void = resolveCounterparty(activity: activity, in: sessionContainer)
 
         let session = sessionContainer.session
-        if let swap = activity.swapMetadata {
+        if let swap = activity.conversionMetadata {
             async let fromMint = resolveMintMetadata(swap.fromMint, session: session)
             async let toMint = resolveMintMetadata(swap.toMint, session: session)
             (swapFromMint, swapToMint) = await (fromMint, toMint)

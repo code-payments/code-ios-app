@@ -80,7 +80,7 @@ struct ActivityRow: View {
                     .font(.appTextMedium)
                     .foregroundStyle(Color.textMain)
                     .lineLimit(1)
-                Text(activity.date.formattedRelatively(useTimeForToday: true))
+                subtitle(activity.date.formattedRelatively(useTimeForToday: true))
                     .font(.appTextSmall)
                     .foregroundStyle(Color.textSecondary)
             }
@@ -114,7 +114,7 @@ struct ActivityRow: View {
         let title = MoneyActivityRowContent.title(groupName: groupName, fallback: displayTitle)
         // The person goes underneath only when the title is the group: today's
         // title already names them otherwise.
-        let subtitle = MoneyActivityRowContent.subtitle(
+        let line = MoneyActivityRowContent.subtitle(
             name: groupName == nil ? nil : resolution.counterpartyName,
             day: MoneyActivityRowContent.dayText(for: activity.date)
         )
@@ -139,7 +139,7 @@ struct ActivityRow: View {
                     .font(.appTextMedium)
                     .foregroundStyle(Color.textMain)
                     .lineLimit(1)
-                Text(subtitle)
+                subtitle(line)
                     .font(.appTextSmall)
                     .foregroundStyle(Color.textSecondary)
                     .lineLimit(1)
@@ -153,9 +153,26 @@ struct ActivityRow: View {
         .contentShape(Rectangle())
     }
 
+    // MARK: - Subtitle
+
+    /// The line under the title: `line` for every kind but a withdrawal, which says where the money
+    /// went or that it is still on its way.
+    @ViewBuilder private func subtitle(_ line: String) -> some View {
+        if activity.kind == .withdrew {
+            // Redraws once, when "Just now" stops being true.
+            TimelineView(.explicit([.distantPast, WithdrawalRowContent.justNowEnd(for: activity.date)])) { _ in
+                Text(WithdrawalRowContent.subtitle(for: activity, time: line, now: .now))
+            }
+        } else {
+            Text(line)
+        }
+    }
+
+    // MARK: - Money amount
+
     /// A conversion keeps today's amount over its fee; everything else reads signed.
     @ViewBuilder private var moneyAmount: some View {
-        if activity.swapMetadata != nil {
+        if activity.conversionMetadata != nil {
             amount
         } else {
             let display = ratesController.displayCurrency
@@ -180,7 +197,7 @@ struct ActivityRow: View {
     /// ``RatesController`` in the body is what subscribes them to it.
     @ViewBuilder private var amount: some View {
         let display = ratesController.displayCurrency
-        if let swap = activity.swapMetadata {
+        if let swap = activity.conversionMetadata {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(display.amount(swap.fromFiat).formatted())
                     .font(.appTextMedium)
@@ -202,10 +219,14 @@ struct ActivityRow: View {
     // MARK: - Title
 
     /// A peer payment renders with the resolved counterparty name, and a
-    /// conversion renders its two token names, once they resolve; every other row
-    /// uses the server-rendered title.
+    /// conversion renders its two token names, once they resolve; a withdrawal is
+    /// titled by how it settled, and every other row uses the server-rendered title.
     private var displayTitle: String {
-        if let swap = activity.swapMetadata {
+        if activity.kind == .withdrew {
+            return WithdrawalRowContent.title(for: activity)
+        }
+
+        if let swap = activity.conversionMetadata {
             return Self.swapTitle(
                 from: resolution.name(for: swap.fromMint, fallback: resolution.swapFromMint, session: session),
                 to: resolution.name(for: swap.toMint, fallback: resolution.swapToMint, session: session)
