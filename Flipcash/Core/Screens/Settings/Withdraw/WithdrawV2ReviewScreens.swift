@@ -27,8 +27,9 @@ struct WithdrawQuoteRefresh {
 
 // MARK: - Review -
 
-/// Withdraw v2 review (3.1–3.5c): the summary card, the address in full, and "Swipe to Withdraw",
-/// or "Accept New Amount" after a drop of more than 1%.
+/// Withdraw v2 review (3.1–3.5c): the summary card with the address in full as its last row, the
+/// refresh pill or the 3.5c callout 16 pt under it, and "Swipe to Withdraw", or "Accept New Amount"
+/// after a drop of more than 1%.
 struct WithdrawV2ReviewScreen: View {
 
     @Bindable var model: WithdrawReviewModel
@@ -38,26 +39,16 @@ struct WithdrawV2ReviewScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingFeesTray = false
 
+    /// The smallest side of anything tappable on the card.
+    static let minimumHitTarget: CGFloat = 44
+
     var body: some View {
         Background(color: .backgroundMain) {
             VStack(spacing: 0) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(spacing: 16) {
                         card
-                        pill
-                            .frame(maxWidth: .infinity)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("To Solana address")
-                                .font(.appTextSmall)
-                                .foregroundStyle(Color.textSecondary)
-                            Text(model.addressText)
-                                .font(.appTextMedium)
-                                .foregroundStyle(Color.textMain)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                                .accessibilityIdentifier("withdraw-review-address")
-                        }
-                        .padding(.top, 8)
+                        status
                     }
                     .padding(20)
                 }
@@ -92,7 +83,7 @@ struct WithdrawV2ReviewScreen: View {
 
     private var card: some View {
         BorderedContainer {
-            VStack(spacing: 14) {
+            VStack(spacing: 0) {
                 if model.card == .mixed {
                     Button(action: onBreakdown) {
                         row(title: "Withdrawal amount", value: model.amountText) {
@@ -114,6 +105,8 @@ struct WithdrawV2ReviewScreen: View {
                             }
                             .font(.appTextSmall)
                             .foregroundStyle(Color.textSecondary)
+                            .frame(minHeight: Self.minimumHitTarget)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("withdraw-review-conversion-fees")
@@ -121,17 +114,18 @@ struct WithdrawV2ReviewScreen: View {
                         Text(model.conversionFeesText)
                             .font(.appTextMedium)
                             .foregroundStyle(Color.textMain)
+                            .monospacedDigit()
                             .contentTransition(digitTransition)
                     }
+                    .frame(minHeight: Self.minimumHitTarget)
                 } else {
                     row(title: "Withdrawal amount", value: model.amountText) { EmptyView() }
                 }
 
                 row(title: "Less fee", value: model.feeText) { EmptyView() }
 
-                Rectangle()
-                    .fill(Color.rowSeparator)
-                    .frame(height: 1)
+                separator
+                    .padding(.vertical, 6)
 
                 HStack {
                     Text(model.receiveLabel)
@@ -145,15 +139,52 @@ struct WithdrawV2ReviewScreen: View {
                         .contentTransition(digitTransition)
                         .accessibilityIdentifier("withdraw-review-receive")
                 }
+                .frame(minHeight: Self.minimumHitTarget)
+
+                separator
+                    .padding(.vertical, 6)
+
+                // Last row in every state, so the pill or the callout under the card never moves it.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("To Solana address")
+                        .font(.appTextSmall)
+                        .foregroundStyle(Color.textSecondary)
+                    Text(model.addressText)
+                        .font(.appTextMedium)
+                        .foregroundStyle(Color.textMain)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("withdraw-review-address")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 10)
             }
-            .padding(20)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.receiveText)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .animation(Self.valueAnimation(reduceMotion: reduceMotion), value: model.receiveText)
         }
+    }
+
+    private var separator: some View {
+        Rectangle()
+            .fill(Color.rowSeparator)
+            .frame(height: 1)
     }
 
     /// Only the changed digits roll, with the decimal point fixed; Reduce Motion swaps at once.
     private var digitTransition: ContentTransition {
+        Self.digitTransition(reduceMotion: reduceMotion)
+    }
+
+    /// How a changed figure on the card redraws: rolling digits, or with Reduce Motion an instant
+    /// swap (Q45).
+    static func digitTransition(reduceMotion: Bool) -> ContentTransition {
         reduceMotion ? .identity : .numericText()
+    }
+
+    /// The animation a new estimate lands with: the 180 ms roll, or none with Reduce Motion.
+    static func valueAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: WithdrawReviewModel.digitRollDuration / .seconds(1))
     }
 
     private func row<Trailing: View>(title: String, value: String, @ViewBuilder trailing: () -> Trailing) -> some View {
@@ -169,20 +200,26 @@ struct WithdrawV2ReviewScreen: View {
                 .contentTransition(digitTransition)
             trailing()
         }
+        .frame(minHeight: Self.minimumHitTarget)
         .contentShape(Rectangle())
     }
 
-    // MARK: - Pill -
+    // MARK: - Status -
 
+    /// The one slot under the card: the refresh pill, centred, or the 3.5c callout.
     @ViewBuilder
-    private var pill: some View {
-        switch model.pill {
-        case .updating:
-            pillLabel("Updating quote…", success: false)
-        case .updated:
-            pillLabel("Updated", success: true)
-        case nil:
-            EmptyView()
+    private var status: some View {
+        if let message = model.dropMessage {
+            callout(message)
+        } else {
+            switch model.pill {
+            case .updating:
+                pillLabel("Updating quote…", success: false)
+            case .updated:
+                pillLabel("Updated", success: true)
+            case nil:
+                EmptyView()
+            }
         }
     }
 
@@ -190,42 +227,70 @@ struct WithdrawV2ReviewScreen: View {
         HStack(spacing: 6) {
             if success {
                 Image.system(.circleCheck)
+                    .foregroundStyle(Color.textSuccess)
             } else {
                 ProgressView()
                     .controlSize(.mini)
             }
             Text(text)
+                .foregroundStyle(Color.textSecondary)
         }
         .font(.appTextSmall)
-        .foregroundStyle(success ? Color.textSuccess : Color.textSecondary)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Capsule().fill(Color.backgroundRow))
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("withdraw-review-pill")
+    }
+
+    private func callout(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image.icon(.exclamationTriangle)
+                .iconSize(18)
+                .foregroundStyle(Color.warning)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Receive amount changed")
+                    .font(.appTextMedium)
+                    .foregroundStyle(Color.textMain)
+                Text(Self.calloutBody(message))
+                    .font(.appTextSmall)
+                    .foregroundStyle(Color.textSecondary)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.warning, lineWidth: 1)
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Receive amount changed. \(message)")
+        .accessibilityIdentifier("withdraw-review-callout")
+    }
+
+    /// The 3.5c body as drawn: the copy's ASCII text, joined so a line never breaks inside
+    /// "(-$0.23)", between a figure and "USDC", or before a lone last word.
+    static func calloutBody(_ message: String) -> String {
+        var text = message
+            .replacingOccurrences(of: "(-", with: "(-\u{2060}")
+            .replacingOccurrences(of: " USDC", with: "\u{00A0}USDC")
+        if let space = text.range(of: " ", options: .backwards) {
+            text.replaceSubrange(space, with: "\u{00A0}")
+        }
+        return text
     }
 
     // MARK: - Footer -
 
     @ViewBuilder
     private var footer: some View {
-        if let message = model.dropMessage {
-            VStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Receive amount changed")
-                        .font(.appTextMedium)
-                        .foregroundStyle(Color.textMain)
-                    Text(message)
-                        .font(.appTextSmall)
-                        .foregroundStyle(Color.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color.backgroundRow))
-
-                Button("Accept New Amount", action: model.acceptNewAmount)
-                    .buttonStyle(.filled)
-            }
+        if model.requiresAccept {
+            Button("Accept New Amount", action: model.acceptNewAmount)
+                .buttonStyle(.filled)
+                .accessibilityIdentifier("withdraw-review-accept")
         } else {
             VStack(spacing: 16) {
                 Text("Withdrawals are irreversible once sent")

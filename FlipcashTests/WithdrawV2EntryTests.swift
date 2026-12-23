@@ -138,9 +138,36 @@ struct AmountEntry {
         model.enteredAmount = "12.50"
         #expect(model.amountMicros == 12_500_000)
         #expect(model.canProceed)
-        #expect(model.hint == "Enter up to \(FiatAmount(value: Decimal(string: "254.10")!, currency: .cad).formatted())")
-        #expect(model.hint.contains("254.10"))
-        #expect(funds.text(micros: 12_500_000) == FiatAmount(value: Decimal(string: "12.50")!, currency: .cad).formatted())
+        // §5 copy: a CAD figure must not read as US dollars (Q22).
+        #expect(model.hint == "Enter up to CA$254.10")
+        #expect(funds.text(micros: 12_500_000) == "CA$12.50")
+        #expect(funds.feeText == "CA$0.69")
+        model.enteredAmount = "0.50"
+        #expect(model.hint == "Minimum withdrawal CA$0.70")
+    }
+
+    @Test("Q22: other dollar currencies carry their own symbol; USD and non-dollar symbols are unchanged")
+    func dollarCurrencySymbols() {
+        func text(_ currency: CurrencyCode, _ micros: Int64 = 12_500_000) -> String {
+            WithdrawEntryFunds(
+                currency: currency,
+                rate: Rate(fx: 1, currency: currency),
+                balances: [],
+                feeMicros: 0
+            ).text(micros: micros)
+        }
+        #expect(text(.usd) == "$12.50")
+        #expect(text(.cad) == "CA$12.50")
+        #expect(text(.aud) == "A$12.50")
+        #expect(text(.nzd) == "NZ$12.50")
+        #expect(text(.mxn) == "MX$12.50")
+        // No locale gives HKD a one-character symbol, so the shared formatter prints none.
+        #expect(text(.hkd) == "HK$12.50")
+        #expect(text(.eur) == "€12.50")
+        #expect(WithdrawEntryFunds.dollarPrefix(for: .usd) == nil)
+        #expect(WithdrawEntryFunds.dollarPrefix(for: .eur) == nil)
+        // A dollar currency whose en_US symbol is just its code still gets a "$" form.
+        #expect(WithdrawEntryFunds.dollarPrefix(for: .sgd) == "SG$")
     }
 
     @Test("A10: a positive amount at or below the fee shows the minimum and explains on Next", arguments: ["0.25", "0.50"])

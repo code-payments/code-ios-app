@@ -20,9 +20,14 @@ import FlipcashStore
 ///   then down 2.1% (3.5c), and round again.
 /// - `--withdraw-v2-sandbox-54`: USD. $1.00 of Dollars plus 53 other currencies, so an amount
 ///   near the ceiling uses 54 currencies.
+/// - `--withdraw-v2-sandbox-review=<state>`, with or without `-cad`: opens a mixed review straight
+///   at `ready` (3.4), `updating` (3.5), `updated` (3.5b, pill held), `dropped` (3.5c) or
+///   `breakdown` (3.7). USD reviews $10.23 over $5.00 of Dollars, so 3.5c reads the copy's
+///   "$9.73 to $9.50"; CAD reviews CA$300.00 at 1.40, moving to 1.39 (3.5b) or 1.43 (3.5c).
 struct WithdrawV2Sandbox: View {
 
-    static var isRequested: Bool { arguments.contains("--withdraw-v2-sandbox") }
+    /// Any `--withdraw-v2-sandbox…` argument opens the sandbox.
+    static var isRequested: Bool { arguments.contains { $0.hasPrefix("--withdraw-v2-sandbox") } }
 
     private static var arguments: [String] { ProcessInfo.processInfo.arguments }
 
@@ -54,7 +59,7 @@ struct WithdrawV2Sandbox: View {
             owner: .mock,
             userID: UUID()
         ))
-        if Self.arguments.contains("--withdraw-v2-sandbox-cad") {
+        if Self.arguments.contains(where: { $0.hasPrefix("--withdraw-v2-sandbox-cad") || $0.hasPrefix("--withdraw-v2-sandbox-review-cad") }) {
             scenario = .cad
         } else if Self.arguments.contains("--withdraw-v2-sandbox-54") {
             scenario = .manyCurrencies
@@ -63,7 +68,28 @@ struct WithdrawV2Sandbox: View {
         }
     }
 
+    /// The review state asked for with `--withdraw-v2-sandbox-review[-cad]=<state>`, or nil.
+    private static var reviewState: ReviewState? {
+        for argument in arguments {
+            guard argument.hasPrefix("--withdraw-v2-sandbox-review"),
+                  let value = argument.split(separator: "=", maxSplits: 1).last,
+                  argument.contains("=") else { continue }
+            return ReviewState(rawValue: String(value))
+        }
+        return nil
+    }
+
     var body: some View {
+        if let state = Self.reviewState {
+            ReviewRoute(scenario: scenario, state: state)
+                .environment(session)
+                .environment(ratesController)
+        } else {
+            entryFlow
+        }
+    }
+
+    private var entryFlow: some View {
         WithdrawV2EntryFlow(
             funds: scenario.funds(fx: 1.40),
             checker: { _ in
@@ -83,6 +109,67 @@ struct WithdrawV2Sandbox: View {
     /// The sandbox submits nothing.
     private struct SubmitDisabled: Error {}
 
+    private enum ReviewState: String {
+        case ready, updating, updated, dropped, breakdown
+    }
+
+    /// A mixed review opened straight at one state, for screenshots of each.
+    private struct ReviewRoute: View {
+        let scenario: Scenario
+        let state: ReviewState
+
+        @State private var model: WithdrawReviewModel
+        @State private var path: [ReviewState]
+
+        init(scenario: Scenario, state: ReviewState) {
+            self.scenario = scenario
+            self.state = state
+            let review = scenario.review
+            _model = State(initialValue: WithdrawReviewModel(
+                amountMicros: review.amountMicros,
+                address: .usdc,
+                funds: review.funds,
+                clock: HoldingClock(),
+                onSubmit: { _, _ in throw SubmitDisabled() }
+            ))
+            _path = State(initialValue: state == .breakdown ? [.breakdown] : [])
+        }
+
+        var body: some View {
+            NavigationStack(path: $path) {
+                WithdrawV2ReviewScreen(model: model, refresh: nil) {
+                    path.append(.breakdown)
+                }
+                .navigationDestination(for: ReviewState.self) { _ in
+                    WithdrawV2BreakdownScreen(model: model)
+                }
+            }
+            .task {
+                let review = scenario.review
+                switch state {
+                case .ready, .breakdown:
+                    break
+                case .updating:
+                    await model.refresh { try await Task.sleep(for: .seconds(86_400)); return review.funds }
+                case .updated:
+                    await model.refresh { review.up }
+                case .dropped:
+                    await model.refresh { review.down }
+                }
+            }
+        }
+    }
+
+    /// A clock whose sleeps last a day, so the "Updated" pill holds for a screenshot.
+    private struct HoldingClock: Clock {
+        var now: ContinuousClock.Instant { .now }
+        var minimumResolution: Duration { .zero }
+
+        func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration?) async throws {
+            try await Task.sleep(for: .seconds(86_400))
+        }
+    }
+
     /// Hands out the CAD rates in turn.
     @MainActor
     private final class QuoteScript {
@@ -98,6 +185,30 @@ struct WithdrawV2Sandbox: View {
         case usd
         case cad
         case manyCurrencies
+
+        /// The review route's amount, its funds, and the funds a refresh lands for 3.5b and 3.5c.
+        var review: (amountMicros: Int64, funds: WithdrawEntryFunds, up: WithdrawEntryFunds, down: WithdrawEntryFunds) {
+            switch self {
+            case .cad:
+                return (300_000_000, funds(fx: 1.40), funds(fx: 1.39), funds(fx: 1.43))
+            case .usd, .manyCurrencies:
+                return (10_230_000, smallUsd(feeMicros: 500_000), smallUsd(feeMicros: 450_000), smallUsd(feeMicros: 730_000))
+            }
+        }
+
+        /// $5.00 of Dollars plus $54.65 of Jeffy, with a flat fee of `feeMicros`.
+        private func smallUsd(feeMicros: Int64) -> WithdrawEntryFunds {
+            WithdrawEntryFunds(
+                currency: .usd,
+                rate: Rate(fx: 1, currency: .usd),
+                balances: [
+                    CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 5_000_000, sellFeeBps: 0),
+                    CollectionFundingBalance(id: PublicKey.usdc.base58, fiatMicros: 54_650_000, sellFeeBps: 100),
+                ],
+                feeMicros: feeMicros,
+                names: [PublicKey.usdc.base58: "Jeffy"]
+            )
+        }
 
         /// The funds at `fx` CAD per USD. Only the CAD scenario uses the rate; balances and the
         /// fee are held in USD and restated at it, as the session restates them.

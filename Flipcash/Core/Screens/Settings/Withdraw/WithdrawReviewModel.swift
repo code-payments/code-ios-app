@@ -11,8 +11,9 @@ import FlipcashCore
 ///
 /// The estimate is the client's own plan at current rates, so a refresh plans the same amount
 /// again from freshly loaded funds. The new "Estimated to receive" is compared with the one on
-/// screen before the refresh: up, or down by 1% or less, updates in place (3.5b); a bigger drop
-/// asks for "Accept New Amount" (3.5c). Submitting is a callback; this model sends nothing.
+/// screen before the refresh, both at the cents the card shows (Q45): up, or down by 1% or less,
+/// updates in place (3.5b); a bigger drop redraws the card with the new figures and asks for
+/// "Accept New Amount" before any swipe (3.5c). Submitting is a callback; this model sends nothing.
 @MainActor
 @Observable
 final class WithdrawReviewModel {
@@ -25,7 +26,8 @@ final class WithdrawReviewModel {
         case refreshing
         /// The new estimate landed in place (3.5b); the "Updated" pill shows for 2 s.
         case updated
-        /// The new estimate is more than 1% lower (3.5c). Both figures are USDC micros.
+        /// The new estimate is more than 1% lower (3.5c). The card already shows the new funds and
+        /// plan; the swipe waits for Accept. Both figures are USDC micros at the cents shown.
         case dropped(previousMicros: Int64, newMicros: Int64)
     }
 
@@ -66,7 +68,6 @@ final class WithdrawReviewModel {
     /// for it belongs to the failure trays.
     private(set) var isBlocked = false
 
-    private var pending: (funds: WithdrawEntryFunds, plan: WithdrawFundingPlan)?
     private var generation = 0
 
     @ObservationIgnored private let clock: any Clock<Duration>
@@ -193,7 +194,8 @@ final class WithdrawReviewModel {
         case .refreshing, .dropped: return
         case .ready, .updated: break
         }
-        guard let previous = displayedEstimateMicros else { return }
+        guard let shown = displayedEstimateMicros else { return }
+        let previous = Self.displayedCents(shown)
 
         generation += 1
         let run = generation
@@ -219,26 +221,23 @@ final class WithdrawReviewModel {
             return
         }
 
-        let estimate = fresh.usdcMicros(freshReceive)
+        let estimate = Self.displayedCents(fresh.usdcMicros(freshReceive))
         swipeArm += 1
+        funds = fresh
+        plan = freshPlan
         switch WithdrawQuoteLanding(previousMicros: previous, newMicros: estimate) {
         case .updated:
-            funds = fresh
-            plan = freshPlan
             phase = .updated
             schedulePillEnd(run: run)
         case .dropped:
-            pending = (fresh, freshPlan)
             phase = .dropped(previousMicros: previous, newMicros: estimate)
         }
     }
 
-    /// "Accept New Amount": back to review with the new estimate and a swipe at rest.
+    /// "Accept New Amount": the card already shows the new figures, so this only re-arms the swipe,
+    /// at rest, for a fresh drag.
     func acceptNewAmount() {
-        guard case .dropped = phase, let pending else { return }
-        funds = pending.funds
-        plan = pending.plan
-        self.pending = nil
+        guard case .dropped = phase else { return }
         phase = .ready
         swipeArm += 1
     }
@@ -264,6 +263,12 @@ final class WithdrawReviewModel {
     }
 
     // MARK: - Text -
+
+    /// `micros` of USDC rounded half-up to the cent, the precision the card shows, so a sub-cent
+    /// move that leaves the figure unchanged on screen never counts as a drop (Q45).
+    static func displayedCents(_ micros: Int64) -> Int64 {
+        (micros + 5_000) / 10_000 * 10_000
+    }
 
     /// `micros` of USDC as "$9.50", rounded half-up to the cent.
     static func usdcAmountText(_ micros: Int64) -> String {

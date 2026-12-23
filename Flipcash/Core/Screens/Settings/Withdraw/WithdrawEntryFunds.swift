@@ -105,9 +105,36 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         moneyState != .zero
     }
 
-    /// `micros` as display text, rounded half-up to the smallest unit, as "$1.50".
+    /// `micros` as display text, rounded half-up to the smallest unit, as "$1.50", or "CA$1.50" for
+    /// a dollar currency other than USD, so a CAD figure never reads as US dollars beside a USDC
+    /// one (Q22).
     func text(micros: Int64) -> String {
-        CollectionFundingDisplay.amountText(micros: micros, currency: currency)
+        let text = CollectionFundingDisplay.amountText(micros: micros, currency: currency)
+        guard let prefix = Self.dollarPrefix(for: currency) else { return text }
+        if let range = text.range(of: "$") {
+            return text.replacingCharacters(in: range, with: prefix)
+        }
+        // The shared formatter prints no symbol when no locale gives a one-character one (HKD).
+        return prefix + text
+    }
+
+    /// The symbol that tells a dollar currency apart from US dollars, where the shared formatter
+    /// would print a bare "$" or no symbol: the en_US symbol when it names the dollar, as "CA$",
+    /// "A$" or "HK$", else for a bare "$" the code's first two letters before it, as "SG$". Nil
+    /// for USD and for currencies that aren't dollars.
+    static func dollarPrefix(for currency: CurrencyCode) -> String? {
+        guard currency != .usd else { return nil }
+        let code = currency.rawValue.uppercased()
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .currency
+        formatter.currencyCode = code
+        let named = formatter.currencySymbol.flatMap { $0.count > 1 && $0.hasSuffix("$") ? $0 : nil }
+        switch currency.singleCharacterCurrencySymbols {
+        case "$": return named ?? "\(code.prefix(2))$"
+        case nil: return named
+        default: return nil
+        }
     }
 
     /// `micros` as display text, rounded down to the smallest unit, so a ceiling never reads higher
