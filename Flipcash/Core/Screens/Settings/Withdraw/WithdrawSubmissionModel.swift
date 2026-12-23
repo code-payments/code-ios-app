@@ -84,7 +84,7 @@ final class WithdrawSubmissionModel {
     /// How a failed swipe ends. Held until its run returns, because the coordinator ignores a next
     /// swipe while one runs.
     @ObservationIgnored private var failure: Result<Void, any Error>?
-    /// Whether the run in progress ended on a changed fee, so Review needs fresh terms.
+    /// Whether the last run ended on a changed fee and the refresh that follows hasn't ended yet.
     @ObservationIgnored private var needsFreshTerms = false
     @ObservationIgnored private var confirmed: WithdrawReceipt?
     @ObservationIgnored private var isInBackground = false
@@ -111,6 +111,10 @@ final class WithdrawSubmissionModel {
     /// Whether the quote on screen must stay as it is: a swipe or a tray depends on it.
     var holdsQuote: Bool { isBusy || tray != nil || receipt != nil || hasExited }
 
+    /// Whether Review's periodic refresh must wait: for what holds the quote, or for the refresh that
+    /// follows a changed fee.
+    var holdsRefresh: Bool { holdsQuote || needsFreshTerms }
+
     // MARK: - Swipe -
 
     /// Submits `terms` to `address`, returning once the withdrawal confirmed in place. Throws
@@ -135,10 +139,10 @@ final class WithdrawSubmissionModel {
     /// Loads fresh terms after a changed fee. The user reads them and swipes again themselves.
     private func refreshTermsIfNeeded() async {
         guard needsFreshTerms else { return }
-        needsFreshTerms = false
         try? await Task.sleep(for: Self.shakeTime)
-        guard !holdsQuote, let refusal = await onRefreshTerms() else { return }
-        present(refusal: refusal)
+        let refusal = holdsQuote ? nil : await onRefreshTerms()
+        needsFreshTerms = false
+        if let refusal { present(refusal: refusal) }
     }
 
     /// The check held for its second: opens 4.4, once.

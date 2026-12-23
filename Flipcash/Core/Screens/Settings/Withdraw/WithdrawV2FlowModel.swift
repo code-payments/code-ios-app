@@ -57,7 +57,7 @@ final class WithdrawV2FlowModel {
         submission.onReceipt = { [weak self] in self?.path.append(.receipt) }
         submission.onRequote = { [weak self] in await self?.requote() }
         submission.onFeeChanged = { [weak self] in self?.reviewModel?.requireFreshTerms() }
-        submission.onRefreshTerms = { [weak self] in await self?.refreshReviewTerms() }
+        submission.onRefreshTerms = { [weak self] in await self?.refreshChangedTerms() }
         submission.onReloadBalance = { [weak self] in await self?.reloadBalance() }
         submission.onChangeAmount = { [weak self] in self?.path.removeAll() }
     }
@@ -147,6 +147,14 @@ final class WithdrawV2FlowModel {
         if path.contains(.review) { return await refreshReviewTerms() }
         guard let addressModel, let address = addressModel.checkedKey else { return nil }
         return await planReview(amountMicros: addressModel.amountMicros, address: address, load: refresh.load)
+    }
+
+    /// Loads the terms of the Review on screen after a changed fee, returning why they can't be sent,
+    /// or nil. Does nothing once they are fresh, because planning again would compare the new estimate
+    /// with itself and drop 3.5c's Accept.
+    private func refreshChangedTerms() async -> WithdrawFailureRoute? {
+        guard let reviewModel, reviewModel.needsFreshTerms else { return nil }
+        return await refreshReviewTerms()
     }
 
     /// Loads the terms of the Review on screen again, returning why they can't be sent, or nil. Does

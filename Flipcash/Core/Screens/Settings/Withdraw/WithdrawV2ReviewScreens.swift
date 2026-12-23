@@ -93,7 +93,7 @@ struct WithdrawV2ReviewScreen: View {
                     return
                 }
                 // A swipe or a tray depends on the quote it was made from.
-                guard !submission.holdsQuote else { continue }
+                guard !submission.holdsRefresh else { continue }
                 await model.refresh(load: refresh.load)
             }
         }
@@ -326,6 +326,7 @@ struct WithdrawV2ReviewScreen: View {
                 // A new arm rebuilds the control at rest, cancelling any drag in progress.
                 .id(arm)
                 .swipeSuccessTint(.textSuccess)
+                .swipeLoadsStill()
                 .disabled(!model.canSwipe)
             }
         }

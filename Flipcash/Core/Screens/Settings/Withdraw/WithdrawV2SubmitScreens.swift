@@ -43,8 +43,26 @@ extension WithdrawSubmissionModel.Tray {
         }
     }
 
+    /// The tray's treatment: red for the 4.3 failures. 4.2 is a wait, and 2.10 looks as it does on the
+    /// address step.
+    var style: TrayStyle {
+        switch self {
+        case .stillProcessing: .standard
+        case .failure(let route):
+            switch route {
+            case .feeExceedsAmount: .standard
+            case .rateUnavailable, .balanceChanged, .couldNotComplete, .partiallyConverted, .swipeAgain, .feeChanged: .error
+            }
+        }
+    }
+
     /// Whether the X, a drag or the scrim closes the tray. The 4.3 trays make the user choose.
     var isDismissable: Bool { self == .stillProcessing }
+}
+
+extension WithdrawSubmissionModel.Tray: TrayCloseButtonOption {
+    /// 4.2 shows its X beside "Done".
+    var showsCloseButton: Bool { self == .stillProcessing }
 }
 
 /// The one tray slot of the submission: 4.2, the 4.3 trays and 2.10. It sits over the whole stack,
@@ -60,7 +78,12 @@ private struct WithdrawSubmissionTray: ViewModifier {
 
     func body(content: Content) -> some View {
         content.tray(item: item, isDismissable: submission.tray?.isDismissable ?? true) { tray in
-            Tray(title: tray.title, message: tray.message(feeMessage: feeMessage), actions: actions(for: tray))
+            Tray(
+                title: tray.title,
+                message: tray.message(feeMessage: feeMessage),
+                style: tray.style,
+                actions: actions(for: tray)
+            )
         }
     }
 
@@ -203,6 +226,7 @@ struct WithdrawV2Screen: View {
                     Tray(
                         title: WithdrawSubmissionModel.Tray.failure(.rateUnavailable).title,
                         message: WithdrawSubmissionModel.Tray.failure(.rateUnavailable).message(feeMessage: ""),
+                        style: WithdrawSubmissionModel.Tray.failure(.rateUnavailable).style,
                         actions: [
                             TrayAction("Cancel", role: .secondary, action: onExit),
                             TrayAction("Try Again") { Task { await opening?.open() } },

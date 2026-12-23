@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 import FlipcashCore
 import FlipcashUI
@@ -33,6 +34,11 @@ private final class FlowRig {
     /// What the next fetch before or during Review answers, or nil to fail it.
     var fresh: WithdrawEntryFunds?
     private(set) var loads = 0
+    /// Whether the next fetches wait for ``releaseLoads()``.
+    var holdsLoads = false
+    private(set) var heldLoads: [CheckedContinuation<Void, Never>] = []
+    /// How many refreshes after a changed fee have ended, including those that had nothing to load.
+    private(set) var termsRefreshes = 0
     private(set) var exits = 0
 
     /// - Parameters:
@@ -54,12 +60,19 @@ private final class FlowRig {
             refresh: WithdrawQuoteRefresh(interval: .seconds(15)) { [weak self] in
                 guard let self else { throw LoadFailed() }
                 self.loads += 1
+                if self.holdsLoads { await withCheckedContinuation { self.heldLoads.append($0) } }
                 guard let fresh = self.fresh else { throw LoadFailed() }
                 return fresh
             },
             submission: submission,
             onExit: { [weak self] in self?.exits += 1 }
         )
+        let refreshTerms = submission.onRefreshTerms
+        submission.onRefreshTerms = { [weak self] in
+            let refusal = await refreshTerms()
+            self?.termsRefreshes += 1
+            return refusal
+        }
     }
 
     var review: WithdrawReviewModel {
@@ -111,6 +124,24 @@ private final class FlowRig {
     func passThirtySeconds() {
         rig.wall.date += 30
         rig.coordinator.refreshClock()
+    }
+
+    /// One turn of Review's periodic refresh, behind the same check the screen makes.
+    func tick() async throws {
+        guard !submission.holdsRefresh else { return }
+        try await refresh()
+    }
+
+    /// A refresh of Review that is already past the screen's check.
+    func refresh() async throws {
+        let refresh = try #require(model.refresh)
+        try await review.refresh(load: refresh.load)
+    }
+
+    func releaseLoads() {
+        holdsLoads = false
+        heldLoads.forEach { $0.resume() }
+        heldLoads = []
     }
 
     func releaseSend() {
@@ -425,6 +456,164 @@ struct Failures {
         #expect(flow.rig.transport.sends.count == 1)
     }
 
+    /// ``WithdrawFunds/mixed`` once its flat fee rose from $0.25 to $0.50, so $9.75 lands as $9.50.
+    private static let mixedDearer = WithdrawFunds.usd(
+        dollars: 4_000_000,
+        others: [(WithdrawFunds.jeffy, 20_000_000)],
+        feeMicros: 500_000
+    )
+
+    /// Where another refresh of Review meets the one that follows a changed fee.
+    enum Overlap: CaseIterable {
+        case none
+        /// The periodic refresh comes due while 3.6's shake plays.
+        case tickDuringShake
+        /// The periodic refresh comes due while the fresh terms load.
+        case tickWhileLoading
+        /// Another refresh lands before the shake ends.
+        case landsDuringShake
+        /// Another refresh is still loading when the shake ends.
+        case loadingAfterShake
+    }
+
+    /// Swipes into a changed fee and lets the refresh that follows end, with `overlap` on the way.
+    private static func swipeIntoChangedFee(_ flow: FlowRig, _ overlap: Overlap) async throws {
+        #expect(try await flow.swipe() == .shook)
+        #expect(flow.termsRefreshes == 0)
+        switch overlap {
+        case .none:
+            break
+        case .tickDuringShake:
+            try await flow.tick()
+        case .tickWhileLoading:
+            flow.holdsLoads = true
+            try await WithdrawRig.until { flow.heldLoads.count == 1 }
+            try await flow.tick()
+            #expect(flow.loads == 2)
+            flow.releaseLoads()
+        case .landsDuringShake:
+            try await flow.refresh()
+        case .loadingAfterShake:
+            flow.holdsLoads = true
+            let other = Task { try await flow.refresh() }
+            try await WithdrawRig.until { flow.heldLoads.count == 2 }
+            flow.releaseLoads()
+            try await other.value
+        }
+        try await WithdrawRig.until { flow.termsRefreshes == 1 }
+    }
+
+    @Test("A dearer fee on a mixed withdrawal waits for Accept and a fresh swipe, whatever other refresh runs", arguments: Overlap.allCases)
+    func feeChanged_mixedKeepsAccept(overlap: Overlap) async throws {
+        let flow = FlowRig(WithdrawFunds.mixed, submitted: [Self.mixedDearer])
+        try await flow.reachReview()
+        #expect(try flow.review.receiveText == "$9.75 USDC")
+        flow.fresh = Self.mixedDearer
+
+        try await Self.swipeIntoChangedFee(flow, overlap)
+
+        let review = try flow.review
+        #expect(review.phase == .dropped(previousMicros: 9_750_000, newMicros: 9_500_000))
+        #expect(review.requiresAccept)
+        #expect(!review.canSwipe)
+        #expect(flow.submission.showsRetryNotice)
+        #expect(flow.submission.tray == nil)
+        #expect(try await flow.swipe() == .refused)
+
+        let staleArm = review.swipeArm
+        review.acceptNewAmount()
+        #expect(review.canSwipe)
+        #expect(await FlowRig.outcome(of: review, arm: staleArm) == .refused)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("A dearer fee on Dollars only shows no pill and no Accept, whatever other refresh runs", arguments: Overlap.allCases)
+    func feeChanged_dollarsOnlyNeverAccepts(overlap: Overlap) async throws {
+        let dearer = WithdrawFunds.usd(dollars: 20_000_000, feeMicros: 500_000)
+        let flow = FlowRig(WithdrawFunds.dollarsOnly, submitted: [dearer])
+        try await flow.reachReview()
+        flow.fresh = dearer
+
+        try await Self.swipeIntoChangedFee(flow, overlap)
+
+        let review = try flow.review
+        #expect(review.phase == .ready)
+        #expect(review.pill == nil)
+        #expect(!review.requiresAccept)
+        #expect(review.receiveText == "$9.50 USDC")
+        #expect(review.canSwipe)
+        #expect(flow.submission.showsRetryNotice)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test(
+        "Failed terms stay locked after Cancel, and the next refresh still compares with the amount swiped",
+        arguments: [Overlap.none, .tickDuringShake, .tickWhileLoading, .loadingAfterShake]
+    )
+    func feeChanged_failedRefreshKeepsBaseline(overlap: Overlap) async throws {
+        let flow = FlowRig(WithdrawFunds.mixed, submitted: [Self.mixedDearer])
+        try await flow.reachReview()
+        flow.fresh = nil
+
+        try await Self.swipeIntoChangedFee(flow, overlap)
+
+        #expect(flow.submission.tray == .failure(.rateUnavailable))
+        flow.submission.cancel()
+        #expect(try !flow.review.canSwipe)
+        #expect(try await flow.swipe() == .refused)
+
+        flow.fresh = Self.mixedDearer
+        try await flow.tick()
+        #expect(try flow.review.phase == .dropped(previousMicros: 9_750_000, newMicros: 9_500_000))
+        #expect(try !flow.review.canSwipe)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("Leaving Review during the shake loads nothing, and a Review opened since keeps its own terms", arguments: [false, true])
+    func feeChanged_leftDuringShake(reopens: Bool) async throws {
+        let flow = FlowRig(WithdrawFunds.mixed, submitted: [Self.mixedDearer])
+        try await flow.reachReview()
+        flow.fresh = Self.mixedDearer
+        let left = try flow.review
+        #expect(try await flow.swipe() == .shook)
+
+        flow.model.path.removeLast()
+        if reopens {
+            flow.model.addressModel?.next()
+            try await WithdrawRig.until { flow.model.path.last == .review }
+        }
+        let shown = try flow.review
+        let (loads, arm) = (flow.loads, shown.swipeArm)
+        try await WithdrawRig.until { flow.termsRefreshes == 1 }
+
+        #expect(!left.canSwipe)
+        #expect((shown !== left) == reopens)
+        #expect(shown.canSwipe == reopens)
+        #expect(shown.swipeArm == arm)
+        #expect(flow.loads == loads)
+        #expect(flow.submission.tray == nil)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("Leaving Review while the fresh terms load shows no tray when they fail and leaves the swipe locked")
+    func feeChanged_leftWhileLoading() async throws {
+        let flow = FlowRig(WithdrawFunds.mixed, submitted: [Self.mixedDearer])
+        try await flow.reachReview()
+        flow.fresh = nil
+        flow.holdsLoads = true
+        #expect(try await flow.swipe() == .shook)
+        try await WithdrawRig.until { flow.heldLoads.count == 1 }
+
+        flow.model.path.removeLast()
+        flow.releaseLoads()
+        try await WithdrawRig.until { flow.termsRefreshes == 1 }
+
+        #expect(flow.submission.tray == nil)
+        #expect(try !flow.review.canSwipe)
+        #expect(flow.model.path == [.address])
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
     @Test("Terms that can't be fetched after a fee change never re-arm the swipe")
     func feeChanged_failedRefreshStaysLocked() async throws {
         let dearer = WithdrawFunds.usd(dollars: 20_000_000, feeMicros: 500_000)
@@ -589,6 +778,37 @@ struct Failures {
         #expect(flow.exits == 0)
         #expect(!WithdrawSubmissionModel.Tray.failure(route).isDismissable)
         #expect(WithdrawSubmissionModel.Tray.stillProcessing.isDismissable)
+    }
+
+    @Test("The 4.3 failures are red; Still Processing and the fee tray aren't", arguments: [
+        (WithdrawSubmissionModel.Tray.stillProcessing, TrayStyle.standard),
+        (.failure(.feeExceedsAmount(onlyDone: false)), .standard),
+        (.failure(.feeExceedsAmount(onlyDone: true)), .standard),
+        (.failure(.rateUnavailable), .error),
+        (.failure(.balanceChanged), .error),
+        (.failure(.couldNotComplete), .error),
+        (.failure(.partiallyConverted), .error),
+    ])
+    func trayStyle(tray: WithdrawSubmissionModel.Tray, style: TrayStyle) {
+        #expect(tray.style == style)
+    }
+
+    @Test("Only Still Processing shows its X beside a secondary action", arguments: [
+        (WithdrawSubmissionModel.Tray.stillProcessing, true),
+        (.failure(.feeExceedsAmount(onlyDone: false)), false),
+        (.failure(.rateUnavailable), false),
+        (.failure(.balanceChanged), false),
+        (.failure(.couldNotComplete), false),
+        (.failure(.partiallyConverted), false),
+    ])
+    func trayCloseButton(tray: WithdrawSubmissionModel.Tray, isVisible: Bool) {
+        let option: any TrayCloseButtonOption = tray
+        #expect(TrayStack<Int, EmptyView>.showsCloseButton(
+            canGoBack: false,
+            isDismissable: tray.isDismissable,
+            actions: [TrayAction("Done", role: .secondary) {}, TrayAction("Next") {}],
+            alongsideSecondary: option.showsCloseButton
+        ) == isVisible)
     }
 
     @Test("Each tray carries the frame's words", arguments: [

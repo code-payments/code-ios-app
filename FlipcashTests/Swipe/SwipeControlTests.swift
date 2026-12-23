@@ -59,4 +59,10 @@ struct SwipeIdleMotionTests {
         )
         #expect(motion == .still)
     }
+
+    @Test("The loading thumb holds still only under Reduce Motion where the control asked for it", arguments: [true, false], [true, false])
+    func loadingThumb(loadsStill: Bool, reduceMotion: Bool) {
+        let look = SwipeLoadingLook.resolve(loadsStill: loadsStill, reduceMotion: reduceMotion)
+        #expect((look == .still) == (loadsStill && reduceMotion))
+    }
 }
