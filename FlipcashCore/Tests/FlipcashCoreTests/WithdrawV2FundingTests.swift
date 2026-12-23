@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import FlipcashCore
 
-/// `test-vectors/withdraw_v2.json` (orchestrator commit c3294075): the Withdraw v2 ceiling, the
+/// `test-vectors/withdraw_v2.json` (orchestrator commit 4eecb299): the Withdraw v2 ceiling, the
 /// funding order, the conversion fees, the amount checks, what a send can run and where a refreshed
 /// estimate lands. The canonical copy lives in the orchestrator repo; this one is synced byte for
 /// byte. Never edit it locally. `cases` are raw planner arithmetic; `executable_cases` are what a

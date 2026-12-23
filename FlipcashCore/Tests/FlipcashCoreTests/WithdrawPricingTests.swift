@@ -2,15 +2,16 @@ import Foundation
 import Testing
 @testable import FlipcashCore
 
-/// The `pricing_*` sections of `test-vectors/withdraw_v2.json` (orchestrator commit c3294075): the
-/// exact token quantities a withdrawal is approved with, and whether they still pay when the
-/// reserves are read again. The copy is the one ``WithdrawV2FundingTests`` loads.
+/// The `pricing_*` sections of `test-vectors/withdraw_v2.json` (orchestrator commit 4eecb299): the
+/// exact token quantities a withdrawal is approved with, and whether they can still be sold when
+/// the reserves are read again. The copy is the one ``WithdrawV2FundingTests`` loads.
 @Suite struct WithdrawPricingTests {
 
     struct Fixture: Decodable, Sendable {
         let pricingQuantities: [Quantity]
         let pricingCases: [Case]
         let pricingApprovals: [Approval]
+        let pricingApprovalSequences: [ApprovalSequence]
         let pricingSweep: Sweep
     }
 
@@ -67,8 +68,10 @@ import Testing
         struct Failure: Decodable, Sendable {
             let reason: String
             let source: String
-            let soldMicros: Int64
+            let soldMicros: Int64?
             let minimumMicros: Int64
+            let tokenQuarks: UInt64
+            let soldUsdfQuarks: UInt64
         }
 
         struct Leg: Decodable, Sendable {
@@ -103,7 +106,10 @@ import Testing
 
         struct Approved: Decodable, Sendable {
             let sendUsdfQuarks: UInt64
+            let withdrawalFeeUsdfQuarks: UInt64
             let signedNetUsdfQuarks: UInt64
+            let currency: String
+            let fxRate: String
             let legs: [Leg]
         }
 
@@ -112,6 +118,7 @@ import Testing
             let conversion: Bool
             let tokenQuarks: UInt64?
             let soldUsdfQuarks: UInt64
+            let feeUsdfQuarks: UInt64
             let deliveredUsdfQuarks: UInt64
             let sellFeeBps: Int64
         }
@@ -123,15 +130,55 @@ import Testing
         struct Expected: Decodable, Sendable {
             let decision: String
             let sources: [Check]
+            let approvedConversionFeeMinorUnits: Int64
+            let nowConversionFeeMinorUnits: Int64?
+            let conversionFeeDisplayHigher: Bool
+            let sendUsdfQuarks: UInt64?
+            let signedNetUsdfQuarks: UInt64?
+            let leftInDollarsUsdfQuarks: UInt64?
         }
 
         struct Check: Decodable, Sendable {
             let source: String
             let sellFeeBps: Int64
             let smallestTokenQuarks: UInt64?
+            let smallestSoldUsdfQuarks: UInt64?
+            let oneQuarkLessDeliversUsdfQuarks: UInt64?
             let approvedNowDeliversUsdfQuarks: UInt64?
+            let approvedNowSoldUsdfQuarks: UInt64?
+            let approvedNowFeeUsdfQuarks: UInt64?
+            let approvedSoldMinorUnits: Int64
+            let nowSoldMinorUnits: Int64?
+            let approvedFeeMinorUnits: Int64
+            let nowFeeMinorUnits: Int64?
             let needsMore: Bool
             let holdingShort: Bool
+            let feeRateHigher: Bool
+            let soldDisplayHigher: Bool
+            let feeDisplayHigher: Bool
+            let saleBelowMinimum: Bool
+            let sellTokenQuarks: UInt64?
+            let signedSaleUsdfQuarks: UInt64?
+            let signedSaleNative: String?
+        }
+
+        let name: String
+        let pricingCase: String
+        let input: Input
+        let expected: Expected
+
+        var testDescription: String { name }
+    }
+
+    /// One review, and the reserves read again several times after it.
+    struct ApprovalSequence: Decodable, Sendable, CustomTestStringConvertible {
+        struct Input: Decodable, Sendable {
+            let approved: Approval.Approved
+            let refreshes: [Approval.Refreshed]
+        }
+
+        struct Expected: Decodable, Sendable {
+            let refreshes: [Approval.Expected]
         }
 
         let name: String
@@ -148,16 +195,26 @@ import Testing
             let dollarsUsdfQuarks: UInt64
             let sources: [Source]
             let accepted: Int
-            let approvedThenReserveFalls: Fall
+            let approvedThenReserveFalls: Change
+            let approvedThenReserveRises: Change
             let lastLegTokenQuarks: [UInt64]
 
             var testDescription: String { name }
         }
 
-        struct Fall: Decodable, Sendable {
+        struct Change: Decodable, Sendable {
             let supplyQuarks: UInt64
             let sendApproved: Int
             let freshApproval: Int
+            let causes: Causes
+        }
+
+        /// How many amounts each cause stops. One amount can have several, and a missing one is zero.
+        struct Causes: Decodable, Sendable {
+            let needsMore: Int?
+            let soldDisplayHigher: Int?
+            let feeDisplayHigher: Int?
+            let conversionFeeDisplayHigher: Int?
         }
 
         let fromMicros: Int64
@@ -198,9 +255,10 @@ import Testing
 
     @Test("The fixture loads every pricing case")
     func fixtureLoads() {
-        #expect(Self.fixture.pricingCases.count == 40)
+        #expect(Self.fixture.pricingCases.count == 52)
         #expect(Self.fixture.pricingQuantities.count == 14)
-        #expect(Self.fixture.pricingApprovals.count == 26)
+        #expect(Self.fixture.pricingApprovals.count == 38)
+        #expect(Self.fixture.pricingApprovalSequences.count == 3)
         #expect(Self.fixture.pricingSweep.setups.count == 2)
     }
 
@@ -240,9 +298,16 @@ import Testing
         #expect(WithdrawV2FundingTests.name(plan.status) == expected.status)
         #expect(plan.card.map(WithdrawV2FundingTests.name) == expected.card)
         #expect(plan.excludedSources == expected.excludedSources)
-        #expect(plan.failure == expected.failure.map {
-            .legBelowMinimum(source: $0.source, soldMicros: $0.soldMicros, minimumMicros: $0.minimumMicros)
-        })
+        #expect((plan.failure == nil) == (expected.failure == nil))
+        if let failure = expected.failure {
+            #expect(failure.reason == "leg_below_minimum")
+            let drawn = try #require(pricing.plan(amountMicros: testCase.input.amountMicros, allowsSmallSales: true))
+            let sale = try #require(drawn.legs.first { $0.source == failure.source })
+            #expect(sale.tokenQuarks == failure.tokenQuarks)
+            #expect(sale.soldQuarks == failure.soldUsdfQuarks)
+            if let sold = failure.soldMicros { #expect(sale.soldMicros == sold) }
+            #expect(plan.failure == .legBelowMinimum(source: failure.source, soldMicros: sale.soldMicros, minimumMicros: failure.minimumMicros))
+        }
 
         try #require(plan.legs.count == expected.legs.count)
         for (leg, expected) in zip(plan.legs, expected.legs) {
@@ -290,40 +355,178 @@ import Testing
 
     // MARK: - Approvals -
 
-    @Test("Approved quantities still pay only where the fixture sends them", arguments: fixture.pricingApprovals)
-    func approvalHolds(_ approval: Approval) throws {
-        let reviewed = try #require(Self.fixture.pricingCases.first { $0.name == approval.pricingCase })
-        let plan = try #require(try Self.pricing(reviewed.input).plan(amountMicros: reviewed.input.amountMicros))
-        let approved = approval.input.approved
+    /// The sales `plan` was approved with, as the app keeps them.
+    static func approval(of plan: WithdrawPricedPlan, at rate: Rate) -> WithdrawSaleApproval {
+        WithdrawSaleApproval(
+            sales: plan.legs.filter(\.conversion).map {
+                .init(
+                    source: $0.source,
+                    price: WithdrawSalePrice(tokenQuarks: $0.tokenQuarks, soldQuarks: $0.soldQuarks, deliveredQuarks: $0.deliveredQuarks),
+                    sellFeeBps: $0.sellFeeBps
+                )
+            },
+            rate: rate
+        )
+    }
 
-        // What Review froze is what this app plans for the same wallet.
+    /// The fixture's approval, once this app's plan for the same wallet is shown to match it.
+    static func reviewed(_ approved: Approval.Approved, pricingCase: String) throws -> WithdrawSaleApproval {
+        let reviewed = try #require(fixture.pricingCases.first { $0.name == pricingCase })
+        let pricing = try pricing(reviewed.input)
+        let plan = try #require(pricing.plan(amountMicros: reviewed.input.amountMicros))
+
+        #expect(approved.currency == reviewed.input.currency)
+        #expect(approved.fxRate == reviewed.input.fxRate)
         #expect(plan.sendQuarks == approved.sendUsdfQuarks)
+        #expect(plan.withdrawalFeeQuarks == approved.withdrawalFeeUsdfQuarks)
         #expect(plan.netQuarks == approved.signedNetUsdfQuarks)
         #expect(plan.legs.map(\.source) == approved.legs.map(\.source))
+        #expect(plan.legs.map(\.conversion) == approved.legs.map(\.conversion))
+        #expect(plan.legs.map(\.soldQuarks) == approved.legs.map(\.soldUsdfQuarks))
+        #expect(plan.legs.map(\.feeQuarks) == approved.legs.map(\.feeUsdfQuarks))
         #expect(plan.legs.map(\.deliveredQuarks) == approved.legs.map(\.deliveredUsdfQuarks))
+        #expect(plan.legs.map(\.sellFeeBps) == approved.legs.map(\.sellFeeBps))
+        #expect(plan.legs.filter(\.conversion).map(\.tokenQuarks) == approved.legs.filter(\.conversion).map(\.tokenQuarks))
+        return approval(of: plan, at: pricing.rate)
+    }
 
-        let conversions = plan.legs.filter(\.conversion)
-        #expect(conversions.map(\.tokenQuarks) == approved.legs.filter(\.conversion).map(\.tokenQuarks))
-        #expect(conversions.map(\.source) == approval.expected.sources.map(\.source))
+    static func verify(
+        _ approval: WithdrawSaleApproval,
+        of approved: Approval.Approved,
+        against refreshed: Approval.Refreshed,
+        expected: Approval.Expected
+    ) throws {
+        let rate = approval.rate
+        let sources = Dictionary(uniqueKeysWithValues: refreshed.sources.map { ($0.id, source($0)) })
+        try #require(approval.sales.map(\.source) == expected.sources.map(\.source))
 
-        var holds = true
-        for (leg, expected) in zip(conversions, approval.expected.sources) {
-            let now = Self.source(try #require(approval.input.refreshed.sources.first { $0.id == leg.source }))
-            #expect(now.sellFeeBps == expected.sellFeeBps)
-            #expect(now.smallestSale(delivering: leg.deliveredQuarks)?.tokenQuarks == expected.smallestTokenQuarks)
-            if let delivers = expected.approvedNowDeliversUsdfQuarks {
-                #expect(now.price(selling: leg.tokenQuarks)?.deliveredQuarks == delivers)
-            }
-            let covers = now.covers(quarks: leg.tokenQuarks, delivering: leg.deliveredQuarks)
-            #expect(covers == !(expected.needsMore || expected.holdingShort))
-            holds = holds && covers
+        for (sale, check) in zip(approval.sales, expected.sources) {
+            let now = try #require(sources[sale.source])
+            let smallest = now.smallestSale(delivering: sale.price.deliveredQuarks)
+            let holdingShort = now.tokenQuarks < sale.price.tokenQuarks
+            let price = holdingShort ? nil : now.price(selling: sale.price.tokenQuarks)
+
+            #expect(now.sellFeeBps == check.sellFeeBps)
+            #expect(smallest?.tokenQuarks == check.smallestTokenQuarks)
+            #expect(smallest?.soldQuarks == check.smallestSoldUsdfQuarks)
+            #expect(smallest.flatMap { now.price(selling: $0.tokenQuarks - 1) }?.deliveredQuarks == check.oneQuarkLessDeliversUsdfQuarks)
+            #expect(holdingShort == check.holdingShort)
+            #expect((smallest.map { $0.tokenQuarks > sale.price.tokenQuarks } ?? true) == check.needsMore)
+            #expect(now.covers(quarks: sale.price.tokenQuarks, delivering: sale.price.deliveredQuarks) == !(check.needsMore || check.holdingShort))
+
+            #expect(price?.soldQuarks == check.approvedNowSoldUsdfQuarks)
+            #expect(price?.feeQuarks == check.approvedNowFeeUsdfQuarks)
+            #expect(price?.deliveredQuarks == check.approvedNowDeliversUsdfQuarks)
+
+            let approvedSold = WithdrawPricing.displayUnits(sale.price.soldQuarks, at: rate)
+            let approvedFee = WithdrawPricing.displayUnits(sale.price.feeQuarks, at: rate)
+            let nowSold = price.map { WithdrawPricing.displayUnits($0.soldQuarks, at: rate) }
+            let nowFee = price.map { WithdrawPricing.displayUnits($0.feeQuarks, at: rate) }
+            #expect(approvedSold == check.approvedSoldMinorUnits)
+            #expect(approvedFee == check.approvedFeeMinorUnits)
+            #expect(nowSold == check.nowSoldMinorUnits)
+            #expect(nowFee == check.nowFeeMinorUnits)
+            #expect((nowSold.map { $0 > approvedSold } ?? false) == check.soldDisplayHigher)
+            #expect((nowFee.map { $0 > approvedFee } ?? false) == check.feeDisplayHigher)
+            #expect((now.sellFeeBps > sale.sellFeeBps) == check.feeRateHigher)
+            #expect((price.map { !WithdrawPricing.isAtLeastOneUnit($0.soldQuarks, at: rate) } ?? false) == check.saleBelowMinimum)
         }
-        #expect((holds ? "send_approved" : "fresh_approval") == approval.expected.decision)
+
+        let approvedFees = WithdrawPricing.displayUnits(approval.sales.reduce(0) { $0 + $1.price.feeQuarks }, at: rate)
+        #expect(approvedFees == expected.approvedConversionFeeMinorUnits)
+        if let nowFees = expected.nowConversionFeeMinorUnits {
+            let fees = approval.sales.compactMap { sources[$0.source]?.price(selling: $0.price.tokenQuarks)?.feeQuarks }
+            #expect(WithdrawPricing.displayUnits(fees.reduce(0, +), at: rate) == nowFees)
+            #expect((nowFees > approvedFees) == expected.conversionFeeDisplayHigher)
+        }
+
+        let signed = approval.prices(in: sources)
+        #expect((signed == nil ? "fresh_approval" : "send_approved") == expected.decision)
+        #expect((signed?.map(\.tokenQuarks) ?? approval.sales.map { _ in nil }) == expected.sources.map(\.sellTokenQuarks))
+        #expect((signed?.map(\.soldQuarks) ?? approval.sales.map { _ in nil }) == expected.sources.map(\.signedSaleUsdfQuarks))
+        for (price, check) in zip(signed ?? [], expected.sources) {
+            let native = try #require(check.signedSaleNative.flatMap { Decimal(string: $0) })
+            #expect(WithdrawPricing.displayAmount(price.soldQuarks, at: rate).value == native)
+        }
+        guard let signed else { return }
+        // What is sent never moves, and what the sales deliver beyond it stays in Dollars.
+        #expect(approved.sendUsdfQuarks == expected.sendUsdfQuarks)
+        #expect(approved.signedNetUsdfQuarks == expected.signedNetUsdfQuarks)
+        let dollars = approved.legs.filter { !$0.conversion }.reduce(0) { $0 + $1.deliveredUsdfQuarks }
+        #expect(dollars + signed.reduce(0) { $0 + $1.deliveredQuarks } - approved.sendUsdfQuarks == expected.leftInDollarsUsdfQuarks)
+    }
+
+    @Test("Approved sales are signed at today's value only where the fixture sends them", arguments: fixture.pricingApprovals)
+    func approvalHolds(_ approval: Approval) throws {
+        let approved = approval.input.approved
+        try Self.verify(
+            try Self.reviewed(approved, pricingCase: approval.pricingCase),
+            of: approved,
+            against: approval.input.refreshed,
+            expected: approval.expected
+        )
+    }
+
+    @Test("Every refresh is held to the original review, never to the refresh before it", arguments: fixture.pricingApprovalSequences)
+    func approvalSequenceHolds(_ sequence: ApprovalSequence) throws {
+        let approved = sequence.input.approved
+        let reviewed = try Self.reviewed(approved, pricingCase: sequence.pricingCase)
+        try #require(sequence.input.refreshes.count == sequence.expected.refreshes.count)
+        for (refreshed, expected) in zip(sequence.input.refreshes, sequence.expected.refreshes) {
+            try Self.verify(reviewed, of: approved, against: refreshed, expected: expected)
+        }
+    }
+
+    @Test("A finished sale counts at the fee it was signed at, and an unknown one stops the rest")
+    func finishedSale_countsItsSignedFee() throws {
+        let case_ = try #require(Self.fixture.pricingApprovals.first { $0.name == "approve-conversion-fees-cross-a-cent" })
+        let approval = try Self.reviewed(case_.input.approved, pricingCase: case_.pricingCase)
+        let now = Dictionary(uniqueKeysWithValues: case_.input.refreshed.sources.map { ($0.id, Self.source($0)) })
+        let first = approval.sales[0]
+
+        // Together $0.0850 or more shows $0.09, where the review showed $0.08.
+        #expect(approval.prices(from: 1, in: now, signedFees: [first.source: first.price.feeQuarks])?.count == 1)
+        #expect(approval.prices(from: 1, in: now, signedFees: [first.source: 52_238]) == nil)
+        #expect(approval.prices(from: 1, in: now) == nil)
     }
 
     // MARK: - Sweep -
 
-    @Test("Every cent from $8.00 to $10.99 is planned, and holds or stops when the reserve falls", arguments: fixture.pricingSweep.setups)
+    /// What stops an approved withdrawal at a reserve, counted over the sweep.
+    struct Tally {
+        var approved = 0
+        var refused = 0
+        var needsMore = 0
+        var soldDisplayHigher = 0
+        var feeDisplayHigher = 0
+        var conversionFeeDisplayHigher = 0
+
+        mutating func add(_ approval: WithdrawSaleApproval, at sources: [String: WithdrawSource]) throws {
+            if approval.prices(in: sources) == nil { refused += 1 } else { approved += 1 }
+
+            let units = { WithdrawPricing.displayUnits($0, at: approval.rate) }
+            let pairs = try approval.sales.map {
+                ($0.price, try #require(sources[$0.source]?.price(selling: $0.price.tokenQuarks)))
+            }
+            if pairs.contains(where: { $1.deliveredQuarks < $0.deliveredQuarks }) { needsMore += 1 }
+            if pairs.contains(where: { units($1.soldQuarks) > units($0.soldQuarks) }) { soldDisplayHigher += 1 }
+            if pairs.contains(where: { units($1.feeQuarks) > units($0.feeQuarks) }) { feeDisplayHigher += 1 }
+            if units(pairs.reduce(0) { $0 + $1.1.feeQuarks }) > units(pairs.reduce(0) { $0 + $1.0.feeQuarks }) {
+                conversionFeeDisplayHigher += 1
+            }
+        }
+
+        func matches(_ change: Sweep.Change) {
+            #expect(approved == change.sendApproved)
+            #expect(refused == change.freshApproval)
+            #expect(needsMore == change.causes.needsMore ?? 0)
+            #expect(soldDisplayHigher == change.causes.soldDisplayHigher ?? 0)
+            #expect(feeDisplayHigher == change.causes.feeDisplayHigher ?? 0)
+            #expect(conversionFeeDisplayHigher == change.causes.conversionFeeDisplayHigher ?? 0)
+        }
+    }
+
+    @Test("Every cent from $8.00 to $10.99 is planned, and holds or stops when the reserve moves", arguments: fixture.pricingSweep.setups)
     func sweep(_ setup: Sweep.Setup) throws {
         let sweep = Self.fixture.pricingSweep
         let pricing = WithdrawPricing(
@@ -333,30 +536,85 @@ import Testing
             fee: TokenAmount(quarks: sweep.withdrawalFeeUsdfQuarks, mint: .usdf),
             rate: .oneToOne
         )
-        let lower = Dictionary(uniqueKeysWithValues: setup.sources.map {
-            ($0.id, Self.source($0, supplyQuarks: setup.approvedThenReserveFalls.supplyQuarks))
-        })
-        let same = Dictionary(uniqueKeysWithValues: setup.sources.map { ($0.id, Self.source($0)) })
+        func sources(supplyQuarks: UInt64? = nil) -> [String: WithdrawSource] {
+            Dictionary(uniqueKeysWithValues: setup.sources.map { ($0.id, Self.source($0, supplyQuarks: supplyQuarks)) })
+        }
+        let same = sources()
+        let lower = sources(supplyQuarks: setup.approvedThenReserveFalls.supplyQuarks)
+        let higher = sources(supplyQuarks: setup.approvedThenReserveRises.supplyQuarks)
 
         var accepted = 0
-        var holdsLower = 0
+        var falls = Tally()
+        var rises = Tally()
         var lastLegs: [UInt64] = []
         for amount in stride(from: sweep.fromMicros, through: sweep.throughMicros, by: Int(sweep.incrementMicros)) {
             let plan = try #require(pricing.plan(amountMicros: amount))
-            let conversions = plan.legs.filter(\.conversion)
-            if plan.status == .ok, conversions.allSatisfy({ same[$0.source]!.covers(quarks: $0.tokenQuarks, delivering: $0.deliveredQuarks) }) {
-                accepted += 1
-            }
-            if conversions.allSatisfy({ lower[$0.source]!.covers(quarks: $0.tokenQuarks, delivering: $0.deliveredQuarks) }) {
-                holdsLower += 1
-            }
+            let approval = Self.approval(of: plan, at: pricing.rate)
+            if plan.status == .ok, approval.prices(in: same) == approval.sales.map(\.price) { accepted += 1 }
+            try falls.add(approval, at: lower)
+            try rises.add(approval, at: higher)
             lastLegs.append(try #require(plan.legs.last).tokenQuarks)
         }
 
         #expect(accepted == setup.accepted)
         #expect(lastLegs == setup.lastLegTokenQuarks)
-        #expect(holdsLower == setup.approvedThenReserveFalls.sendApproved)
-        #expect(lastLegs.count - holdsLower == setup.approvedThenReserveFalls.freshApproval)
+        falls.matches(setup.approvedThenReserveFalls)
+        rises.matches(setup.approvedThenReserveRises)
+    }
+
+    @Test("A whole sale that goes from $5.22 to $5.23 needs a fresh review")
+    func wholeSale_showsOneCentHigher_isRefused() throws {
+        let setup = try #require(Self.fixture.pricingSweep.setups.first { $0.name == "two-currencies" })
+        let jeffy = try #require(setup.sources.first)
+        let price = try #require(Self.source(jeffy).price(selling: jeffy.tokenQuarks))
+        let approval = WithdrawSaleApproval(sales: [.init(source: jeffy.id, price: price, sellFeeBps: 100)], rate: .oneToOne)
+        let higher = Self.source(jeffy, supplyQuarks: setup.approvedThenReserveRises.supplyQuarks)
+
+        #expect(price.soldQuarks == 5_222_799)
+        #expect(higher.price(selling: jeffy.tokenQuarks)?.soldQuarks == 5_227_383)
+        #expect(approval.prices(in: [jeffy.id: higher]) == nil)
+    }
+
+    // MARK: - Minimums -
+
+    /// A typed CAD amount against the minimum the entry shows, with a $0.25 flat fee.
+    struct Typed: Sendable, CustomTestStringConvertible {
+        let amountMicros: Int64
+        let fx: String
+        let status: WithdrawFundingPlan.Status
+
+        var testDescription: String { "\(amountMicros) at \(fx)" }
+    }
+
+    @Test("The least the entry says can be withdrawn is accepted as typed, and one cent less is not", arguments: [
+        Typed(amountMicros: 310_000, fx: "1.2", status: .ok),
+        Typed(amountMicros: 300_000, fx: "1.2", status: .belowMinimum),
+        Typed(amountMicros: 360_000, fx: "1.4", status: .ok),
+        Typed(amountMicros: 350_000, fx: "1.4", status: .belowMinimum),
+    ])
+    func typedMinimum(_ typed: Typed) throws {
+        let pricing = WithdrawPricing(
+            dollars: Self.dollars,
+            dollarsQuarks: 5_000_000,
+            sources: [],
+            fee: TokenAmount(quarks: 250_000, mint: .usdf),
+            rate: Rate(fx: try #require(Decimal(string: typed.fx)), currency: .cad)
+        )
+        #expect(try #require(pricing.plan(amountMicros: typed.amountMicros)).status == typed.status)
+    }
+
+    @Test("A sale just under one cent is refused, not enlarged, even where it shows one cent")
+    func saleUnderOneUnit_isNotEnlarged() throws {
+        let testCase = try #require(Self.fixture.pricingCases.first { $0.name == "price-cad-sale-rounds-down-under-minimum" })
+        let pricing = try Self.pricing(testCase.input)
+        let refused = try #require(pricing.plan(amountMicros: testCase.input.amountMicros))
+        let drawn = try #require(pricing.plan(amountMicros: testCase.input.amountMicros, allowsSmallSales: true))
+        let sale = try #require(drawn.legs.last { $0.conversion })
+
+        #expect(refused.status == .preflightFailed)
+        #expect(refused.legs.isEmpty)
+        #expect(WithdrawPricing.displayUnits(sale.soldQuarks, at: pricing.rate) == 1)
+        #expect(!WithdrawPricing.isAtLeastOneUnit(sale.soldQuarks, at: pricing.rate))
     }
 
     // MARK: - Rounding -

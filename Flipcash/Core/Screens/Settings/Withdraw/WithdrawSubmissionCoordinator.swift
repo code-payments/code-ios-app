@@ -10,6 +10,10 @@ nonisolated private let logger = Logger(label: "flipcash.withdraw-v2")
 
 // MARK: - Transport -
 
+/// Told the conversion fee, in USDF quarks, a sale is about to be signed at. Nothing is signed when
+/// it throws.
+typealias WillSignSale = @MainActor @Sendable (UInt64) throws -> Void
+
 /// The calls a Withdraw v2 send makes, so the coordinator can be driven by a fake in tests.
 /// ``SessionWithdrawTransport`` is the production one.
 @MainActor
@@ -29,9 +33,10 @@ protocol WithdrawTransport: AnyObject {
     /// ``WithdrawTransportError`` when they can't all run as reviewed.
     func prepare(_ terms: WithdrawReviewedTerms, funds: WithdrawEntryFunds) async throws -> WithdrawAuthorization
     /// Starts `sell` into Dollars under the given ids. Returns once the funding intent is
-    /// submitted. Throws ``WithdrawTransportError``, before signing, when its price or balance no
-    /// longer matches `authorization`.
-    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws
+    /// submitted. Throws ``WithdrawTransportError``, before signing, when it or any sale after it
+    /// can no longer run as `authorization` allows. `willSign` is called once nothing else can
+    /// refuse it.
+    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale) async throws
     /// Starts the authorized send of Dollars out as USDC to `destination`, less the flat fee, under
     /// the given ids. Returns once the funding intent is submitted. Throws
     /// ``WithdrawTransportError``, before signing, when the rate, the fee or the Dollars held no
@@ -41,8 +46,9 @@ protocol WithdrawTransport: AnyObject {
     func pendingSwaps() async throws -> [PendingWithdrawSwap]
     /// Funds `pending`, which is `sell`, or the send when `sell` is nil, under the funding intent id
     /// the server recorded for it. Throws ``WithdrawTransportError``, before signing, when a new
-    /// call for the same leg of `authorization` would be refused.
-    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey) async throws
+    /// call for the same leg of `authorization` would be refused. `willSign` is called for a sale
+    /// only.
+    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale) async throws
     /// The swap's state, or nil when the server has none under `swapID` (GetSwap). A swap that ended
     /// under other terms than `sale`'s is `.unknown`. `sale` is nil for a send.
     func state(of swapID: SwapId, sale: WithdrawSale?) async throws -> SwapState?
@@ -414,8 +420,11 @@ final class WithdrawSubmissionCoordinator {
 
         // 4. Sell each currency in order, waiting for each to finalize.
         for (index, sell) in authorization.sells.enumerated() {
+            // The attempt's copy carries the fees the sales before this one were signed at.
+            let signed = attempt.authorization
+            let willSign = keepSignedFee(of: sell, in: attempt)
             let settlement = await run(.sell(index), of: &attempt) { [transport] ids in
-                try await transport.sell(sell, under: authorization, swapID: ids.swap, fundingIntentID: ids.funding)
+                try await transport.sell(sell, under: signed, swapID: ids.swap, fundingIntentID: ids.funding, willSign: willSign)
             }
             switch settlement {
             case .finalized:
@@ -741,6 +750,23 @@ final class WithdrawSubmissionCoordinator {
         return true
     }
 
+    /// Keeps the conversion fee `sell` is signed at with the attempt before it is sent, so every
+    /// later check counts it. Throws when the attempt is no longer the one kept.
+    private func keepSignedFee(of sell: WithdrawAuthorization.Sell, in attempt: WithdrawSubmissionStore.Attempt) -> WillSignSale {
+        { [weak self, id = attempt.id] feeQuarks in
+            // Changes only the kept copy's fee. A call that outlived its budget can get here late.
+            guard let self, var kept = store.attempt, kept.id == id else { throw WithdrawTransportError.quoteChanged }
+            kept.authorization.signedFeeQuarks[sell.source] = feeQuarks
+            guard persist(kept) else { throw WithdrawTransportError.quoteChanged }
+        }
+    }
+
+    /// Copies the fees kept while a call ran into `attempt`, so writing it doesn't drop them.
+    private func takeSignedFees(into attempt: inout WithdrawSubmissionStore.Attempt) {
+        guard let kept = store.attempt, kept.id == attempt.id else { return }
+        attempt.authorization.signedFeeQuarks = kept.authorization.signedFeeQuarks
+    }
+
     /// Starts a leg no call was made for and waits for it to finalize.
     private func run(
         _ leg: Leg,
@@ -768,8 +794,10 @@ final class WithdrawSubmissionCoordinator {
 
         do {
             try await bounded(body)
+            takeSignedFees(into: &attempt)
             return await wait(for: swap, sale: sale)
         } catch {
+            takeSignedFees(into: &attempt)
             let failure = WithdrawCallFailure(error)
             if case .refused = failure {
                 // This call can't land, but one made before it still might.
@@ -846,8 +874,9 @@ final class WithdrawSubmissionCoordinator {
             case .sell(let index): authorization.sells[index]
             case .send: nil
             }
+            let willSign: WillSignSale = if let sell { keepSignedFee(of: sell, in: attempt) } else { { _ in } }
             let settlement = await call(leg, of: &attempt, swap: swap) { [transport] in
-                try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding)
+                try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding, willSign: willSign)
             }
             // Nothing funds it at these terms again, so the swipe is planned anew.
             if case .failed(_, WithdrawTransportError.quoteChanged?) = settlement { return .abandoned }

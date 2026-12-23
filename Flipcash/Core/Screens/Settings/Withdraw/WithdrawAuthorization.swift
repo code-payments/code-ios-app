@@ -29,22 +29,36 @@ nonisolated struct WithdrawReviewedTerms: Equatable, Sendable {
 
 /// The exact quantities one swipe signs: every sale's token quarks, the send, its fee and the rate
 /// they were priced at. Priced as a whole before the first sale, kept with the attempt, and checked
-/// again before each signature.
+/// again before each signature. A sale is signed at what its tokens are worth then, as long as
+/// nothing the review showed would read higher.
 nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
 
     /// One sale of a currency into Dollars.
     struct Sell: Codable, Equatable, Sendable {
         /// The source's mint in base58, the planner id.
         let source: String
-        /// What the review said the sale takes, fee included, in display micros. Signed as the
-        /// sale's value.
-        let soldMicros: Int64
+        /// What the review said the sale takes, fee included, in USDF quarks. Every later price is
+        /// compared with this one.
+        let soldQuarks: UInt64
         /// The token quarks the review priced, never fewer or more.
         let quarks: UInt64
         /// The USDF quarks the review said the sale delivers after its fee.
         let netQuarks: UInt64
+        /// The pool fee the review priced at. A sale may run at a lower fee, never a higher one.
         let sellFeeBps: Int64
     }
+
+    /// What the sales would trade against now, keyed by mint in base58.
+    struct Market: Sendable {
+        /// The proofs held for each currency, and for Dollars.
+        let pins: [String: VerifiedState]
+        let sellFeeBps: [String: Int64]
+        let holdings: [String: UInt64]
+    }
+
+    /// The oldest a rate or reserve proof may be when it is signed. The server refuses either one
+    /// past this, which is sooner than ``VerifiedState/isStale``.
+    static let maxProofAge: TimeInterval = 10 * 60
 
     /// The display currency's code.
     let currency: String
@@ -57,21 +71,25 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     let amountQuarks: UInt64
     /// The flat withdrawal fee in USDF quarks.
     let feeQuarks: UInt64
+    /// The conversion fee each sale was last signed at, in USDF quarks, keyed by source.
+    var signedFeeQuarks: [String: UInt64] = [:]
 
     /// What arrives in USDC quarks.
     var netQuarks: UInt64 { amountQuarks - feeQuarks }
 
     // MARK: - Pricing -
 
-    /// Freezes the reviewed quantities after checking every one against `funds` and `pins`, keyed
-    /// by mint in base58, or throws before anything is sold when the swipe can't be run as reviewed.
+    /// Freezes the reviewed quantities after checking every one against `funds`, `pins` and
+    /// `sellFeeBps`, keyed by mint in base58, or throws before anything is sold when the swipe can't
+    /// be run as reviewed.
     ///
     /// Nothing is sized here. A sale that now needs even one more token quark is refused, since only
     /// a fresh review and swipe can approve it.
     static func price(
         terms: WithdrawReviewedTerms,
         funds: WithdrawEntryFunds,
-        pins: [String: VerifiedState]
+        pins: [String: VerifiedState],
+        sellFeeBps: [String: Int64]
     ) throws -> WithdrawAuthorization {
         guard funds.currency == terms.currency,
               funds.rate.fx == terms.fx,
@@ -80,61 +98,74 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
             throw WithdrawTransportError.quoteChanged
         }
 
-        let dollarsID = WithdrawEntryFunds.dollarsID
-        let conversions = terms.plan.legs.filter(\.conversion)
-        for id in [dollarsID] + conversions.map(\.source) {
-            guard let pin = pins[id], !pin.isStale else { throw WithdrawTransportError.rateUnavailable }
-            guard pin.rate.currency == terms.currency, pin.rate.fx == terms.fx else {
-                throw WithdrawTransportError.quoteChanged
-            }
-        }
-
-        let sells = try conversions.map { leg in
-            let sell = Sell(
-                source: leg.source,
-                soldMicros: leg.soldMicros,
-                quarks: leg.tokenQuarks,
-                netQuarks: leg.deliveredQuarks,
-                sellFeeBps: leg.sellFeeBps
-            )
-            guard let pin = pins[leg.source] else { throw WithdrawTransportError.rateUnavailable }
-            try check(sell, pin: pin, holdings: funds.holdings[leg.source] ?? 0)
-            return sell
-        }
-        let dollars = funds.holdings[dollarsID] ?? 0
-        // The sales were sized to the Dollars reviewed. Any other balance, such as one an earlier
-        // sale already paid into, needs other sales, so it needs a fresh review.
-        guard sells.isEmpty || dollars == terms.plan.heldDollarsQuarks,
-              total(dollars: dollars, sells: sells) >= terms.amountQuarks else {
-            throw WithdrawTransportError.quoteChanged
-        }
-
-        return WithdrawAuthorization(
+        let authorization = WithdrawAuthorization(
             currency: terms.currency.rawValue,
             fx: terms.fx.description,
-            sells: sells,
+            sells: terms.plan.legs.filter(\.conversion).map { leg in
+                Sell(
+                    source: leg.source,
+                    soldQuarks: leg.soldQuarks,
+                    quarks: leg.tokenQuarks,
+                    netQuarks: leg.deliveredQuarks,
+                    sellFeeBps: leg.sellFeeBps
+                )
+            },
             amountMicros: terms.amountMicros,
             amountQuarks: terms.amountQuarks,
             feeQuarks: terms.feeQuarks
         )
+        _ = try authorization.prices(from: 0, market: Market(pins: pins, sellFeeBps: sellFeeBps, holdings: funds.holdings))
+
+        let dollars = funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0
+        // The sales were sized to the Dollars reviewed. Any other balance, such as one an earlier
+        // sale already paid into, needs other sales, so it needs a fresh review.
+        guard authorization.sells.isEmpty || dollars == terms.plan.heldDollarsQuarks,
+              total(dollars: dollars, sells: authorization.sells) >= terms.amountQuarks else {
+            throw WithdrawTransportError.quoteChanged
+        }
+        return authorization
     }
 
-    /// Throws unless selling exactly the approved quarks still pays at least what was approved, at
-    /// the approved fee, for what the review said it was worth.
-    private static func check(_ sell: Sell, pin: VerifiedState, holdings: UInt64) throws {
-        guard let supply = pin.supplyFromBonding else { throw WithdrawTransportError.rateUnavailable }
-        let source = WithdrawSource(id: sell.source, tokenQuarks: holdings, supplyQuarks: supply, sellFeeBps: sell.sellFeeBps)
-        guard sell.quarks > 0, sell.netQuarks > 0,
-              let now = source.price(selling: sell.quarks),
-              source.covers(quarks: sell.quarks, delivering: sell.netQuarks) else {
+    /// What each sale from `start` on is worth in `market`. Throws unless ``WithdrawSaleApproval``
+    /// still lets every one be signed under the review, at proofs the server would accept.
+    private func prices(from start: Int, market: Market) throws -> [WithdrawSalePrice] {
+        let rate = try pin(for: WithdrawEntryFunds.dollarsID, in: market).rate
+        var sources: [String: WithdrawSource] = [:]
+        for sell in sells[start...] {
+            guard let supply = try pin(for: sell.source, in: market).supplyFromBonding,
+                  let sellFeeBps = market.sellFeeBps[sell.source] else {
+                throw WithdrawTransportError.rateUnavailable
+            }
+            sources[sell.source] = WithdrawSource(
+                id: sell.source,
+                tokenQuarks: market.holdings[sell.source] ?? 0,
+                supplyQuarks: supply,
+                sellFeeBps: sellFeeBps
+            )
+        }
+        // A kept attempt is read back from disk, where a sale could deliver more than it sold.
+        guard sells.allSatisfy({ $0.netQuarks <= $0.soldQuarks }) else { throw WithdrawTransportError.quoteChanged }
+        let approval = WithdrawSaleApproval(
+            sales: sells.map { sell in
+                WithdrawSaleApproval.Sale(
+                    source: sell.source,
+                    price: WithdrawSalePrice(tokenQuarks: sell.quarks, soldQuarks: sell.soldQuarks, deliveredQuarks: sell.netQuarks),
+                    sellFeeBps: sell.sellFeeBps
+                )
+            },
+            rate: rate
+        )
+        guard let prices = approval.prices(from: start, in: sources, signedFees: signedFeeQuarks) else {
             throw WithdrawTransportError.quoteChanged
         }
-        let unit = WithdrawEntryFunds.unitMicros(minorDigits: pin.rate.currency.maximumFractionDigits)
-        let worth = WithdrawPricing.displayMicros(now.soldQuarks, at: pin.rate)
-        // The approved value is the one signed, so it must still round to what the tokens are worth.
-        guard sell.soldMicros >= unit, worth >= unit, 2 * abs(worth - sell.soldMicros) < unit else {
-            throw WithdrawTransportError.quoteChanged
-        }
+        return prices
+    }
+
+    /// The proof to price and sign `id` with, at the reviewed rate and new enough for the server.
+    private func pin(for id: String, in market: Market) throws -> VerifiedState {
+        guard let pin = market.pins[id], pin.age <= Self.maxProofAge else { throw WithdrawTransportError.rateUnavailable }
+        guard matches(pin.rate) else { throw WithdrawTransportError.quoteChanged }
+        return pin
     }
 
     private static func total(dollars: UInt64, sells: some Sequence<Sell>) -> UInt64 {
@@ -146,22 +177,36 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
 
     // MARK: - Signing -
 
-    /// The amount to sign for `sell`: its approved quarks at their approved value, never fewer or
-    /// more. Throws when `holdings` don't cover them or `pin` no longer pays what was approved.
-    func signedSale(_ sell: Sell, pin: VerifiedState, holdings: UInt64) throws -> ExchangedFiat {
-        guard sells.contains(sell), matches(pin.rate) else { throw WithdrawTransportError.quoteChanged }
+    /// A sale's amount to sign, the proof it was priced with, and the conversion fee it takes.
+    struct SignedSale: Sendable {
+        let amount: ExchangedFiat
+        let pin: VerifiedState
+        let feeQuarks: UInt64
+    }
+
+    /// The amount to sign for `sell`: its approved quarks at what they are worth in `market`. Throws
+    /// when it, or any sale after it, can no longer run as reviewed.
+    func signedSale(_ sell: Sell, market: Market) throws -> SignedSale {
+        guard let index = sells.firstIndex(of: sell) else { throw WithdrawTransportError.quoteChanged }
         guard let mint = try? PublicKey(base58: sell.source) else { throw WithdrawTransportError.rateUnavailable }
-        try Self.check(sell, pin: pin, holdings: holdings)
-        return ExchangedFiat(
-            onChainAmount: TokenAmount(quarks: sell.quarks, mint: mint),
-            nativeAmount: FiatAmount(value: Decimal(sell.soldMicros) / 1_000_000, currency: pin.rate.currency),
-            currencyRate: pin.rate
+        let now = try prices(from: index, market: market)[0]
+        let pin = try pin(for: sell.source, in: market)
+        return SignedSale(
+            amount: ExchangedFiat(
+                onChainAmount: TokenAmount(quarks: sell.quarks, mint: mint),
+                nativeAmount: WithdrawPricing.displayAmount(now.soldQuarks, at: pin.rate),
+                currencyRate: pin.rate
+            ),
+            pin: pin,
+            feeQuarks: now.feeQuarks
         )
     }
 
     /// The amount to sign for the send, fee included. Throws when it isn't the authorized amount
-    /// to the quark, when `fee` is unknown or changed, or when `holdings` of Dollars don't cover it.
+    /// to the quark, when `pin` is too old, when `fee` is unknown or changed, or when `holdings` of
+    /// Dollars don't cover it.
     func signedSend(pin: VerifiedState, fee: TokenAmount?, holdings: UInt64) throws -> ExchangedFiat {
+        guard pin.age <= Self.maxProofAge else { throw WithdrawTransportError.rateUnavailable }
         guard matches(pin.rate), let fee, fee.quarks == feeQuarks, amountQuarks > feeQuarks else {
             throw WithdrawTransportError.quoteChanged
         }

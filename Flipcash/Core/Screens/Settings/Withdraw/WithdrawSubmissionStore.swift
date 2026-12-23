@@ -108,8 +108,8 @@ final class WithdrawSubmissionStore {
         let currency: String
         /// The USDC destination owner in base58.
         let destination: String
-        /// The exact quantities, fee and rate the swipe authorized.
-        let authorization: WithdrawAuthorization
+        /// The exact quantities, fee and rate the swipe authorized, and what each sale was signed at.
+        var authorization: WithdrawAuthorization
         var sells: [KeptSell] = []
         var send: KeptSend?
         /// The finished sells of the attempts this one replaced, or nil when none finished.

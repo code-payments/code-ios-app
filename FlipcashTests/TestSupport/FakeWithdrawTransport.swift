@@ -90,7 +90,7 @@ enum WithdrawFunds {
             sells: terms.plan.legs.filter(\.conversion).map {
                 .init(
                     source: $0.source,
-                    soldMicros: $0.soldMicros,
+                    soldQuarks: $0.soldQuarks,
                     quarks: $0.tokenQuarks,
                     netQuarks: $0.deliveredQuarks,
                     sellFeeBps: $0.sellFeeBps
@@ -138,6 +138,19 @@ extension WithdrawSource {
             preconditionFailure("The test supply isn't worth \(usdQuarks) USDF quarks")
         }
         return held(id, sale.tokenQuarks, bps: bps)
+    }
+}
+
+extension WithdrawTransport {
+
+    /// Sells without keeping the fee it is signed at, for a call no attempt was kept for.
+    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        try await self.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID, willSign: { _ in })
+    }
+
+    /// Funds without keeping the fee it is signed at, for a call no attempt was kept for.
+    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey) async throws {
+        try await fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: { _ in })
     }
 }
 
@@ -268,12 +281,14 @@ final class FakeWithdrawTransport: WithdrawTransport {
         _ sell: WithdrawAuthorization.Sell,
         under authorization: WithdrawAuthorization,
         swapID: SwapId,
-        fundingIntentID: PublicKey
+        fundingIntentID: PublicKey,
+        willSign: WillSignSale
     ) async throws {
         events.append("sell \(name(sell.source))")
         if store?.attempt?.sells.contains(where: { $0.ids.swap == swapID && $0.ids.fundingIntent == fundingIntentID }) != true {
             idsKeptBeforeCalls = false
         }
+        try willSign(sell.soldQuarks - sell.netQuarks)
         sells.append((sell.source, sell.quarks, swapID, fundingIntentID))
         if let error = sellErrors.removeValue(forKey: sell.source) { throw error }
         if sellLands { serverStates[swapID] = .funding }
@@ -310,9 +325,11 @@ final class FakeWithdrawTransport: WithdrawTransport {
         _ pending: PendingWithdrawSwap,
         sell: WithdrawAuthorization.Sell?,
         under authorization: WithdrawAuthorization,
-        fundingIntentID: PublicKey
+        fundingIntentID: PublicKey,
+        willSign: WillSignSale
     ) async throws {
         events.append("fund")
+        if let sell { try willSign(sell.soldQuarks - sell.netQuarks) }
         funded.append((pending.swapID, fundingIntentID))
         if let fundError { throw fundError }
         serverStates[pending.swapID] = .funding
