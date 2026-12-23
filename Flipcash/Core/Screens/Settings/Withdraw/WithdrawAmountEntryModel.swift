@@ -49,7 +49,7 @@ final class WithdrawAmountEntryModel {
     }
 
     /// The plan for the entered amount, or nil when the funds can't be planned.
-    var plan: WithdrawFundingPlan? {
+    var plan: WithdrawPricedPlan? {
         funds.plan(amountMicros: amountMicros)
     }
 
@@ -61,7 +61,7 @@ final class WithdrawAmountEntryModel {
     /// The minimum hint, shown for a positive amount below the fee plus one smallest unit.
     var minimumHint: String? {
         guard amountMicros > 0, let plan, plan.status == .belowMinimum else { return nil }
-        return "Minimum withdrawal \(funds.text(micros: plan.minimumMicros))"
+        return "Minimum withdrawal \(funds.ceiledText(micros: plan.minimumMicros))"
     }
 
     /// The text under the amount.

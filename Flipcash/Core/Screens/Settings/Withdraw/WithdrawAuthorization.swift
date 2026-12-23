@@ -4,13 +4,13 @@
 //
 
 import Foundation
-import struct BigDecimal.BigDecimal
 import FlipcashCore
 
 /// The exact terms the review showed when the swipe committed. Everything signed afterwards is
 /// checked against these, so a rate or fee that moves can't change what the person approved.
 nonisolated struct WithdrawReviewedTerms: Equatable, Sendable {
-    let plan: WithdrawFundingPlan
+    /// Which balances pay, with the exact tokens each sale takes and what they were worth.
+    let plan: WithdrawPricedPlan
     let currency: CurrencyCode
     /// Units of ``currency`` per US dollar.
     let fx: Decimal
@@ -36,11 +36,12 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     struct Sell: Codable, Equatable, Sendable {
         /// The source's mint in base58, the planner id.
         let source: String
-        /// What the review said the sale takes, fee included, in display micros.
+        /// What the review said the sale takes, fee included, in display micros. Signed as the
+        /// sale's value.
         let soldMicros: Int64
-        /// The token quarks the sale takes.
+        /// The token quarks the review priced, never fewer or more.
         let quarks: UInt64
-        /// The USDF quarks the sale delivers after its fee.
+        /// The USDF quarks the review said the sale delivers after its fee.
         let netQuarks: UInt64
         let sellFeeBps: Int64
     }
@@ -65,8 +66,11 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
 
     // MARK: - Pricing -
 
-    /// Prices every sale and the send against `funds` and `pins`, keyed by mint in base58, or
-    /// throws before anything is sold when the swipe can't be run as reviewed.
+    /// Freezes the reviewed quantities after checking every one against `funds` and `pins`, keyed
+    /// by mint in base58, or throws before anything is sold when the swipe can't be run as reviewed.
+    ///
+    /// Nothing is sized here. A sale that now needs even one more token quark is refused, since only
+    /// a fresh review and swipe can approve it.
     static func price(
         terms: WithdrawReviewedTerms,
         funds: WithdrawEntryFunds,
@@ -89,11 +93,22 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
         }
 
         let sells = try conversions.map { leg in
-            try price(leg, terms: terms, unitMicros: funds.unitMicros, holdings: funds.holdings[leg.source] ?? 0, pins: pins)
+            let sell = Sell(
+                source: leg.source,
+                soldMicros: leg.soldMicros,
+                quarks: leg.tokenQuarks,
+                netQuarks: leg.deliveredQuarks,
+                sellFeeBps: leg.sellFeeBps
+            )
+            guard let pin = pins[leg.source] else { throw WithdrawTransportError.rateUnavailable }
+            try check(sell, pin: pin, holdings: funds.holdings[leg.source] ?? 0)
+            return sell
         }
         let dollars = funds.holdings[dollarsID] ?? 0
-        // One quark short is refused too: selling more than was reviewed needs a fresh review.
-        guard total(dollars: dollars, sells: sells) >= terms.amountQuarks else {
+        // The sales were sized to the Dollars reviewed. Any other balance, such as one an earlier
+        // sale already paid into, needs other sales, so it needs a fresh review.
+        guard sells.isEmpty || dollars == terms.plan.heldDollarsQuarks,
+              total(dollars: dollars, sells: sells) >= terms.amountQuarks else {
             throw WithdrawTransportError.quoteChanged
         }
 
@@ -110,48 +125,22 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
         )
     }
 
-    private static func price(
-        _ leg: WithdrawFundingPlan.Leg,
-        terms: WithdrawReviewedTerms,
-        unitMicros: Int64,
-        holdings: UInt64,
-        pins: [String: VerifiedState]
-    ) throws -> Sell {
-        guard let mint = try? PublicKey(base58: leg.source),
-              let pin = pins[leg.source],
-              let supply = pin.supplyFromBonding else {
-            throw WithdrawTransportError.rateUnavailable
-        }
-        guard let quarks = tokenQuarks(worth: leg.soldMicros, rate: pin.rate, supply: supply), quarks <= holdings else {
+    /// Throws unless selling exactly the approved quarks still pays at least what was approved, at
+    /// the approved fee, for what the review said it was worth.
+    private static func check(_ sell: Sell, pin: VerifiedState, holdings: UInt64) throws {
+        guard let supply = pin.supplyFromBonding else { throw WithdrawTransportError.rateUnavailable }
+        let source = WithdrawSource(id: sell.source, tokenQuarks: holdings, supplyQuarks: supply, sellFeeBps: sell.sellFeeBps)
+        guard sell.quarks > 0, sell.netQuarks > 0,
+              let now = source.price(selling: sell.quarks),
+              source.covers(quarks: sell.quarks, delivering: sell.netQuarks) else {
             throw WithdrawTransportError.quoteChanged
         }
-        guard quarks > 0, quarks <= supply,
-              let net = netQuarks(of: quarks, feeBps: leg.sellFeeBps, supply: supply), net > 0,
-              nativeMicros(of: quarks, mint: mint, rate: pin.rate, supply: supply) >= unitMicros else {
+        let unit = WithdrawEntryFunds.unitMicros(minorDigits: pin.rate.currency.maximumFractionDigits)
+        let worth = WithdrawPricing.displayMicros(now.soldQuarks, at: pin.rate)
+        // The approved value is the one signed, so it must still round to what the tokens are worth.
+        guard sell.soldMicros >= unit, worth >= unit, 2 * abs(worth - sell.soldMicros) < unit else {
             throw WithdrawTransportError.quoteChanged
         }
-        return Sell(
-            source: leg.source,
-            soldMicros: leg.soldMicros,
-            quarks: quarks,
-            netQuarks: net,
-            sellFeeBps: leg.sellFeeBps
-        )
-    }
-
-    /// The most token quarks worth no more than `micros` of display currency, or nil when the curve
-    /// can't price it. Floored, since a rounded quantity could sell more than was reviewed.
-    private static func tokenQuarks(worth micros: Int64, rate: Rate, supply: UInt64) -> UInt64? {
-        guard let supply = Int(exactly: supply), let valuation = DiscreteBondingCurve().tokensForValueExchange(
-            fiat: BigDecimal(Decimal(micros) / 1_000_000),
-            fiatRate: BigDecimal(rate.fx),
-            supplyQuarks: supply
-        ) else {
-            return nil
-        }
-        let quarks = (valuation.tokens.asDecimal() * Decimal(DiscreteBondingCurve.quarksPerToken)).rounded(.down)
-        guard quarks >= 0, quarks <= Decimal(UInt64.max) else { return nil }
-        return NSDecimalNumber(decimal: quarks).uint64Value
     }
 
     private static func total(dollars: UInt64, sells: some Sequence<Sell>) -> UInt64 {
@@ -161,61 +150,17 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
         }
     }
 
-    /// The USDF quarks a sale delivers after its fee, floored as the chain pays it, or nil when the
-    /// curve can't price it.
-    private static func netQuarks(of quarks: UInt64, feeBps: Int64, supply: UInt64) -> UInt64? {
-        guard let tokens = Int(exactly: quarks), let bps = Int(exactly: feeBps), let supply = Int(exactly: supply),
-              let estimate = DiscreteBondingCurve().sell(tokenQuarks: tokens, feeBps: bps, supplyQuarks: supply) else {
-            return nil
-        }
-        let net = (estimate.netUSDF.asDecimal() * 1_000_000).rounded(.down)
-        guard net >= 0, net <= Decimal(UInt64.max) else { return nil }
-        return NSDecimalNumber(decimal: net).uint64Value
-    }
-
-    /// What `quarks` are worth in display micros before the sale's fee, rounded half-up.
-    private static func nativeMicros(of quarks: UInt64, mint: PublicKey, rate: Rate, supply: UInt64) -> Int64 {
-        let value = native(of: quarks, mint: mint, rate: rate, supply: supply).value * 1_000_000
-        return NSDecimalNumber(decimal: value).int64Value
-    }
-
-    private static func native(of quarks: UInt64, mint: PublicKey, rate: Rate, supply: UInt64) -> FiatAmount {
-        let gross = ExchangedFiat.compute(
-            onChainAmount: TokenAmount(quarks: quarks, mint: mint),
-            rate: rate,
-            supplyQuarks: supply
-        ).nativeAmount
-        return FiatAmount(value: (gross.value * 1_000_000).rounded(.plain) / 1_000_000, currency: gross.currency)
-    }
-
     // MARK: - Signing -
 
-    /// The pin to sign with: `latest` when it still carries the authorized rate, else the pin the
-    /// authorization was priced with while the server still accepts it.
-    func signingPin(latest: VerifiedState?, priced: VerifiedState?) throws -> VerifiedState {
-        for pin in [latest, priced] {
-            if let pin, !pin.isStale, matches(pin.rate) { return pin }
-        }
-        throw WithdrawTransportError.rateUnavailable
-    }
-
-    /// The amount to sign for `sell`: its authorized quarks, never fewer or more. Throws when
-    /// `holdings` don't cover them or `pin` prices them below what was authorized.
+    /// The amount to sign for `sell`: its approved quarks at their approved value, never fewer or
+    /// more. Throws when `holdings` don't cover them or `pin` no longer pays what was approved.
     func signedSale(_ sell: Sell, pin: VerifiedState, holdings: UInt64) throws -> ExchangedFiat {
         guard sells.contains(sell), matches(pin.rate) else { throw WithdrawTransportError.quoteChanged }
-        guard let mint = try? PublicKey(base58: sell.source), let supply = pin.supplyFromBonding else {
-            throw WithdrawTransportError.rateUnavailable
-        }
-        let unit = WithdrawEntryFunds.unitMicros(minorDigits: pin.rate.currency.maximumFractionDigits)
-        guard sell.quarks <= holdings, sell.quarks <= supply,
-              let net = Self.netQuarks(of: sell.quarks, feeBps: sell.sellFeeBps, supply: supply),
-              net >= sell.netQuarks,
-              Self.nativeMicros(of: sell.quarks, mint: mint, rate: pin.rate, supply: supply) >= unit else {
-            throw WithdrawTransportError.quoteChanged
-        }
+        guard let mint = try? PublicKey(base58: sell.source) else { throw WithdrawTransportError.rateUnavailable }
+        try Self.check(sell, pin: pin, holdings: holdings)
         return ExchangedFiat(
             onChainAmount: TokenAmount(quarks: sell.quarks, mint: mint),
-            nativeAmount: Self.native(of: sell.quarks, mint: mint, rate: pin.rate, supply: supply),
+            nativeAmount: FiatAmount(value: Decimal(sell.soldMicros) / 1_000_000, currency: pin.rate.currency),
             currencyRate: pin.rate
         )
     }
@@ -238,14 +183,5 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
 
     private func matches(_ rate: Rate) -> Bool {
         rate.currency.rawValue == currency && rate.fx.description == fx
-    }
-}
-
-nonisolated private extension Decimal {
-    func rounded(_ mode: NSDecimalNumber.RoundingMode) -> Decimal {
-        var value = self
-        var result = Decimal()
-        NSDecimalRound(&result, &value, 0, mode)
-        return result
     }
 }

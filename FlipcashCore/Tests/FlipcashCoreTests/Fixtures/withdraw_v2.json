@@ -1,7 +1,7 @@
 {
   "algorithm": "withdraw-v2",
-  "source": "docs/specs/payments/withdraw-redesign-client-brief.md (Q1, Q6, Q8, Q12, Q45, Q50; slices A, C, R, D1); frames 3.3, 3.5b, 3.5c, 3.7 (nodes 16595:1910, 16623:3894, 16623:3979); 2026-12-22",
-  "note": "Amounts are integer fiat micros (1e-6 of the major unit), USD with 2 minor digits. ceiling = live Dollars + sum of balance - fee(balance, bps) over the other live balances; a balance under dust_floor_micros is not live. The amount entered is what the conversions deliver: Dollars first with no fee, then the other currencies by balance ascending then id, the last only in part, each paying fee = round(sold * bps / 10000) half-up on top. legs are the Breakdown rows and add up to amount + conversion_fee_micros; receive_micros is amount - withdrawal_fee_micros on both cards. pool_sell_fee_bps null means the house rate. status over_ceiling and below_minimum carry no plan. quote_landings: 3.5c iff (previous - new) * 100 > previous. Display strings are not pinned.",
+  "source": "docs/specs/payments/withdraw-redesign-client-brief.md (Q1, Q6, Q8, Q12, Q45, Q50; slices A, C, R, D1); frames 3.3, 3.5b, 3.5c, 3.7 (nodes 16595:1910, 16623:3894, 16623:3979); 2026-12-22; pricing sections 2026-12-23",
+  "note": "This note is about cases and executable_cases, planner arithmetic on fiat balances. A wallet of tokens is priced by pricing_scope, whose ceiling replaces the one here at entry and Review. Amounts are integer fiat micros (1e-6 of the major unit), USD with 2 minor digits. ceiling = live Dollars + sum of balance - fee(balance, bps) over the other live balances; a balance under dust_floor_micros is not live. The amount entered is what the conversions deliver: Dollars first with no fee, then the other currencies by balance ascending then id, the last only in part, each paying fee = round(sold * bps / 10000) half-up on top. legs are the Breakdown rows and add up to amount + conversion_fee_micros; receive_micros is amount - withdrawal_fee_micros on both cards. pool_sell_fee_bps null means the house rate. status over_ceiling and below_minimum carry no plan. quote_landings: 3.5c iff (previous - new) * 100 > previous. Display strings are not pinned.",
   "constants": {
     "dollars_fee_bps": 0,
     "house_sell_fee_bps": 100,
@@ -1980,7 +1980,7 @@
       }
     }
   ],
-  "executable_scope": "what the apps can send. Same input as cases plus refreshed_dollars_micros (the Dollars balance read at preflight, before the first conversion; equal to the Dollars balance when nothing changed, 0 with none). Eligible: Dollars at or above dust_floor_micros, every other balance at or above minor_unit_micros. ceiling_micros, money_state and the plan are computed over eligible balances only; excluded_sources lists the rest, sorted by id. status is over_ceiling, then below_minimum, then preflight_failed, else ok. preflight_failed: a conversion in the plan sells under minor_unit_micros (failure.reason leg_below_minimum, with source, sold_micros, minimum_micros; checked first), or refreshed Dollars (read at preflight, before the first conversion) are under the plan's Dollars row (dollars_insufficient, with needed_micros and refreshed_micros). No case fails both, so which reason wins is not pinned. Ports run both checks over the whole plan before starting the first conversion; a failed preflight has no legs and no conversion starts. The sale is never raised to the minimum and never skipped, and a shortfall is never tolerated, which differs on purpose from the collection executors' skip-or-raise step. On ok, failure is null and every conversion row sells at least minor_unit_micros.",
+  "executable_scope": "what the apps can send from fiat balances. ceiling_micros here is not the limit for a wallet of tokens; pricing_scope has that. Same input as cases plus refreshed_dollars_micros (the Dollars balance read at preflight, before the first conversion; equal to the Dollars balance when nothing changed, 0 with none). Eligible: Dollars at or above dust_floor_micros, every other balance at or above minor_unit_micros. ceiling_micros, money_state and the plan are computed over eligible balances only; excluded_sources lists the rest, sorted by id. status is over_ceiling, then below_minimum, then preflight_failed, else ok. preflight_failed: a conversion in the plan sells under minor_unit_micros (failure.reason leg_below_minimum, with source, sold_micros, minimum_micros; checked first), or refreshed Dollars (read at preflight, before the first conversion) are under the plan's Dollars row (dollars_insufficient, with needed_micros and refreshed_micros). No case fails both, so which reason wins is not pinned. Ports run both checks over the whole plan before starting the first conversion; a failed preflight has no legs and no conversion starts. The sale is never raised to the minimum and never skipped, and a shortfall is never tolerated, which differs on purpose from the collection executors' skip-or-raise step. On ok, failure is null and every conversion row sells at least minor_unit_micros.",
   "executable_cases": [
     {
       "name": "exec-dollars-only-partial",
@@ -3605,5 +3605,5466 @@
       "requires_accept": false,
       "shows_updated_pill": true
     }
-  ]
+  ],
+  "pricing_scope": "token quantities priced before Review, in addition to the scopes above. *_usdf_quarks is money in USDF quarks (1e-6 USD); token_quarks and supply_quarks are 1e-10 of a token; *_micros is the display currency at fx_rate, converted from the *_usdf_quarks figure. amount_usdf_quarks = amount_micros / fx_rate, rounded half-up once to a whole quark, with fx_rate read as an exact decimal; a port must reach it from amount_micros. When that division is not exact, every expected *_micros except min_micros is null: not pinned. net(q) = floor(exact curve value of q * (10000 - bps) / 10000). ceiling_usdf_quarks = eligible Dollars + sum of net(whole balance) over the other eligible balances. It is the one ceiling for a wallet of tokens, at amount entry and at Review; the ceilings in cases and executable_cases round a fee off a fiat balance and can be one micro either side of it. status is over_ceiling, then below_minimum (under min_micros, the flat fee plus one minor unit), then preflight_failed, else ok. Eligible is as in executable_cases, in the display currency. Dollars first, then eligible balances by balance_usdf_quarks ascending then id: a balance is sold whole when it nets no more than is still needed, else the smallest token_quarks that nets it (one_quark_less_delivers_usdf_quarks is short). balance and sold = curve value rounded half-up to a USDF quark, so a whole row sells exactly its balance; delivered = net, fee = sold - delivered. send_usdf_quarks is the amount entered, never what the rows deliver; signed_net_usdf_quarks is it less the flat fee, with no further rounding. signed_net_usd_cents is that net rounded half-up to a US cent: the figure Review, the Q45 comparison and the receipt show. What the rows deliver above the send is surplus, which stays in Dollars; gross = amount + conversion fees + surplus. A conversion selling under one minor unit fails with leg_below_minimum and is never raised.",
+  "pricing_cases": [
+    {
+      "name": "price-ten-dollars-with-four-in-dollars",
+      "note": "$10.00 with $4.00 of Dollars: the sale nets the other $6.00 after the 1% fee.",
+      "input": {
+        "amount_micros": 10000000,
+        "amount_usdf_quarks": 10000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5802277826707,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 6060606,
+            "fee_usdf_quarks": 60606,
+            "delivered_usdf_quarks": 6000000,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 6060606,
+            "fee_micros": 60606,
+            "delivered_micros": 6000000
+          }
+        ],
+        "gross_usdf_quarks": 10060606,
+        "conversion_fee_usdf_quarks": 60606,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "signed_net_usd_cents": 975,
+        "gross_micros": 10060606,
+        "conversion_fee_micros": 60606,
+        "surplus_micros": 0,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "price-ten-dollars-reserve-2000-quarks-lower",
+      "note": "The same $10.00 after 2,000 quarks left the reserve: one token quark more, the same figures.",
+      "input": {
+        "amount_micros": 10000000,
+        "amount_usdf_quarks": 10000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 499999999998000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5802277826708,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 6060606,
+            "fee_usdf_quarks": 60606,
+            "delivered_usdf_quarks": 6000000,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 6060606,
+            "fee_micros": 60606,
+            "delivered_micros": 6000000
+          }
+        ],
+        "gross_usdf_quarks": 10060606,
+        "conversion_fee_usdf_quarks": 60606,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "signed_net_usd_cents": 975,
+        "gross_micros": 10060606,
+        "conversion_fee_micros": 60606,
+        "surplus_micros": 0,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "price-eight-forty-six",
+      "note": "$8.46: the smallest quantity nets exactly $4.46.",
+      "input": {
+        "amount_micros": 8460000,
+        "amount_usdf_quarks": 8460000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 4312749037656,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 4505051,
+            "fee_usdf_quarks": 45051,
+            "delivered_usdf_quarks": 4460000,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 4505051,
+            "fee_micros": 45051,
+            "delivered_micros": 4460000
+          }
+        ],
+        "gross_usdf_quarks": 8505051,
+        "conversion_fee_usdf_quarks": 45051,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 8460000,
+        "signed_net_usdf_quarks": 8210000,
+        "signed_net_usd_cents": 821,
+        "gross_micros": 8505051,
+        "conversion_fee_micros": 45051,
+        "surplus_micros": 0,
+        "receive_micros": 8210000
+      }
+    },
+    {
+      "name": "price-eight-forty-six-reserve-2000-quarks-lower",
+      "note": "$8.46 after the same reserve drop: here the smallest quantity does not move.",
+      "input": {
+        "amount_micros": 8460000,
+        "amount_usdf_quarks": 8460000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 499999999998000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 4312749037656,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 4505051,
+            "fee_usdf_quarks": 45051,
+            "delivered_usdf_quarks": 4460000,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 4505051,
+            "fee_micros": 45051,
+            "delivered_micros": 4460000
+          }
+        ],
+        "gross_usdf_quarks": 8505051,
+        "conversion_fee_usdf_quarks": 45051,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 8460000,
+        "signed_net_usdf_quarks": 8210000,
+        "signed_net_usd_cents": 821,
+        "gross_micros": 8505051,
+        "conversion_fee_micros": 45051,
+        "surplus_micros": 0,
+        "receive_micros": 8210000
+      }
+    },
+    {
+      "name": "price-dollars-only",
+      "note": "Dollars cover it: nothing is priced on the curve.",
+      "input": {
+        "amount_micros": 4000000,
+        "amount_usdf_quarks": 4000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          }
+        ],
+        "gross_usdf_quarks": 4000000,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 4000000,
+        "signed_net_usdf_quarks": 3750000,
+        "signed_net_usd_cents": 375,
+        "gross_micros": 4000000,
+        "conversion_fee_micros": 0,
+        "surplus_micros": 0,
+        "receive_micros": 3750000
+      }
+    },
+    {
+      "name": "price-two-currencies-no-dollars",
+      "note": "The 500-token balance is sold whole and the larger one covers the rest.",
+      "input": {
+        "amount_micros": 10000000,
+        "amount_usdf_quarks": 10000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 5000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 25839256,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5000000000000,
+            "held_token_quarks": 5000000000000,
+            "sold_usdf_quarks": 5222799,
+            "fee_usdf_quarks": 52228,
+            "delivered_usdf_quarks": 5170571,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 5222799,
+            "partial": false,
+            "balance_micros": 5222799,
+            "sold_micros": 5222799,
+            "fee_micros": 52228,
+            "delivered_micros": 5170571
+          },
+          {
+            "source": "mock",
+            "conversion": true,
+            "token_quarks": 4670053670135,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 4878211,
+            "fee_usdf_quarks": 48782,
+            "delivered_usdf_quarks": 4829429,
+            "one_quark_less_delivers_usdf_quarks": 4829428,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 4878211,
+            "fee_micros": 48782,
+            "delivered_micros": 4829429
+          }
+        ],
+        "gross_usdf_quarks": 10101010,
+        "conversion_fee_usdf_quarks": 101010,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "signed_net_usd_cents": 975,
+        "gross_micros": 10101010,
+        "conversion_fee_micros": 101010,
+        "surplus_micros": 0,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "price-three-currencies-ordered-by-value",
+      "note": "Order is by value, not token count: 100 tokens of a large pool are worth more than 200 of a small one. The speck is under one cent and gets no row.",
+      "input": {
+        "amount_micros": 20000000,
+        "amount_usdf_quarks": 20000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 3000000,
+        "sources": [
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "bits",
+            "name": "Bits",
+            "token_quarks": 2000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "whale",
+            "name": "Whale",
+            "token_quarks": 1000000000000,
+            "supply_quarks": 20000000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "speck",
+            "name": "Speck",
+            "token_quarks": 5000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 31458579,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [
+          "speck"
+        ],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 3000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 3000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 3000000,
+            "partial": false,
+            "balance_micros": 3000000,
+            "sold_micros": 3000000,
+            "fee_micros": 0,
+            "delivered_micros": 3000000
+          },
+          {
+            "source": "bits",
+            "conversion": true,
+            "token_quarks": 2000000000000,
+            "held_token_quarks": 2000000000000,
+            "sold_usdf_quarks": 2089395,
+            "fee_usdf_quarks": 20895,
+            "delivered_usdf_quarks": 2068500,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 2089395,
+            "partial": false,
+            "balance_micros": 2089395,
+            "sold_micros": 2089395,
+            "fee_micros": 20895,
+            "delivered_micros": 2068500
+          },
+          {
+            "source": "whale",
+            "conversion": true,
+            "token_quarks": 1000000000000,
+            "held_token_quarks": 1000000000000,
+            "sold_usdf_quarks": 5779186,
+            "fee_usdf_quarks": 57792,
+            "delivered_usdf_quarks": 5721394,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 5779186,
+            "partial": false,
+            "balance_micros": 5779186,
+            "sold_micros": 5779186,
+            "fee_micros": 57792,
+            "delivered_micros": 5721394
+          },
+          {
+            "source": "mock",
+            "conversion": true,
+            "token_quarks": 8907805033683,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 9303137,
+            "fee_usdf_quarks": 93031,
+            "delivered_usdf_quarks": 9210106,
+            "one_quark_less_delivers_usdf_quarks": 9210105,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 9303137,
+            "fee_micros": 93031,
+            "delivered_micros": 9210106
+          }
+        ],
+        "gross_usdf_quarks": 20171718,
+        "conversion_fee_usdf_quarks": 171718,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 20000000,
+        "signed_net_usdf_quarks": 19750000,
+        "signed_net_usd_cents": 1975,
+        "gross_micros": 20171718,
+        "conversion_fee_micros": 171718,
+        "surplus_micros": 0,
+        "receive_micros": 19750000
+      }
+    },
+    {
+      "name": "price-equal-balances-by-id",
+      "note": "Equal balances are used in id order.",
+      "input": {
+        "amount_micros": 7000000,
+        "amount_usdf_quarks": 7000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 5000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 5000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 10341142,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5000000000000,
+            "held_token_quarks": 5000000000000,
+            "sold_usdf_quarks": 5222799,
+            "fee_usdf_quarks": 52228,
+            "delivered_usdf_quarks": 5170571,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 5222799,
+            "partial": false,
+            "balance_micros": 5222799,
+            "sold_micros": 5222799,
+            "fee_micros": 52228,
+            "delivered_micros": 5170571
+          },
+          {
+            "source": "mock",
+            "conversion": true,
+            "token_quarks": 1768835308211,
+            "held_token_quarks": 5000000000000,
+            "sold_usdf_quarks": 1847908,
+            "fee_usdf_quarks": 18479,
+            "delivered_usdf_quarks": 1829429,
+            "one_quark_less_delivers_usdf_quarks": 1829428,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 5222799,
+            "partial": true,
+            "balance_micros": 5222799,
+            "sold_micros": 1847908,
+            "fee_micros": 18479,
+            "delivered_micros": 1829429
+          }
+        ],
+        "gross_usdf_quarks": 7070707,
+        "conversion_fee_usdf_quarks": 70707,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 7000000,
+        "signed_net_usdf_quarks": 6750000,
+        "signed_net_usd_cents": 675,
+        "gross_micros": 7070707,
+        "conversion_fee_micros": 70707,
+        "surplus_micros": 0,
+        "receive_micros": 6750000
+      }
+    },
+    {
+      "name": "price-whole-row-nets-one-less-than-its-fiat-fee",
+      "note": "320 tokens are worth 3,342,848.13 and net 3,309,419. Taking a rounded 1% off 3,342,848 gives 3,309,420, which would leave the second row one USDF quark short.",
+      "input": {
+        "amount_micros": 8000000,
+        "amount_usdf_quarks": 8000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 3200000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 23978104,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 3200000000000,
+            "held_token_quarks": 3200000000000,
+            "sold_usdf_quarks": 3342848,
+            "fee_usdf_quarks": 33429,
+            "delivered_usdf_quarks": 3309419,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 3342848,
+            "partial": false,
+            "balance_micros": 3342848,
+            "sold_micros": 3342848,
+            "fee_micros": 33429,
+            "delivered_micros": 3309419
+          },
+          {
+            "source": "mock",
+            "conversion": true,
+            "token_quarks": 4535762551651,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 4737961,
+            "fee_usdf_quarks": 47380,
+            "delivered_usdf_quarks": 4690581,
+            "one_quark_less_delivers_usdf_quarks": 4690580,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 4737961,
+            "fee_micros": 47380,
+            "delivered_micros": 4690581
+          }
+        ],
+        "gross_usdf_quarks": 8080809,
+        "conversion_fee_usdf_quarks": 80809,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 8000000,
+        "signed_net_usdf_quarks": 7750000,
+        "signed_net_usd_cents": 775,
+        "gross_micros": 8080809,
+        "conversion_fee_micros": 80809,
+        "surplus_micros": 0,
+        "receive_micros": 7750000
+      }
+    },
+    {
+      "name": "price-whole-row-nets-one-more-than-its-fiat-fee",
+      "note": "330 tokens are worth 3,447,294.95 and net 3,412,822, one more than a rounded 1% off 3,447,294.",
+      "input": {
+        "amount_micros": 8000000,
+        "amount_usdf_quarks": 8000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 3300000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24081507,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 3300000000000,
+            "held_token_quarks": 3300000000000,
+            "sold_usdf_quarks": 3447295,
+            "fee_usdf_quarks": 34473,
+            "delivered_usdf_quarks": 3412822,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 3447295,
+            "partial": false,
+            "balance_micros": 3447295,
+            "sold_micros": 3447295,
+            "fee_micros": 34473,
+            "delivered_micros": 3412822
+          },
+          {
+            "source": "mock",
+            "conversion": true,
+            "token_quarks": 4435753156307,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 4633513,
+            "fee_usdf_quarks": 46335,
+            "delivered_usdf_quarks": 4587178,
+            "one_quark_less_delivers_usdf_quarks": 4587177,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 4633513,
+            "fee_micros": 46335,
+            "delivered_micros": 4587178
+          }
+        ],
+        "gross_usdf_quarks": 8080808,
+        "conversion_fee_usdf_quarks": 80808,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 8000000,
+        "signed_net_usdf_quarks": 7750000,
+        "signed_net_usd_cents": 775,
+        "gross_micros": 8080808,
+        "conversion_fee_micros": 80808,
+        "surplus_micros": 0,
+        "receive_micros": 7750000
+      }
+    },
+    {
+      "name": "price-mixed-pool-fees",
+      "note": "Each row pays its own pool's fee: none, then 2.5%.",
+      "input": {
+        "amount_micros": 9000000,
+        "amount_usdf_quarks": 9000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 1000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 5000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": 0
+          },
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": 250
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 26578322,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 1000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 1000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 1000000,
+            "partial": false,
+            "balance_micros": 1000000,
+            "sold_micros": 1000000,
+            "fee_micros": 0,
+            "delivered_micros": 1000000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5000000000000,
+            "held_token_quarks": 5000000000000,
+            "sold_usdf_quarks": 5222799,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 5222799,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 5222799,
+            "partial": false,
+            "balance_micros": 5222799,
+            "sold_micros": 5222799,
+            "fee_micros": 0,
+            "delivered_micros": 5222799
+          },
+          {
+            "source": "mock",
+            "conversion": true,
+            "token_quarks": 2726637782610,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 2848411,
+            "fee_usdf_quarks": 71210,
+            "delivered_usdf_quarks": 2777201,
+            "one_quark_less_delivers_usdf_quarks": 2777200,
+            "sell_fee_bps": 250,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 2848411,
+            "fee_micros": 71210,
+            "delivered_micros": 2777201
+          }
+        ],
+        "gross_usdf_quarks": 9071210,
+        "conversion_fee_usdf_quarks": 71210,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 9000000,
+        "signed_net_usdf_quarks": 8750000,
+        "signed_net_usd_cents": 875,
+        "gross_micros": 9071210,
+        "conversion_fee_micros": 71210,
+        "surplus_micros": 0,
+        "receive_micros": 8750000
+      }
+    },
+    {
+      "name": "price-dust-dollars",
+      "note": "Dollars under half a cent get no row and add nothing.",
+      "input": {
+        "amount_micros": 6000000,
+        "amount_usdf_quarks": 6000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4999,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 20668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [
+          "dollars"
+        ],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5802277826707,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 6060606,
+            "fee_usdf_quarks": 60606,
+            "delivered_usdf_quarks": 6000000,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 6060606,
+            "fee_micros": 60606,
+            "delivered_micros": 6000000
+          }
+        ],
+        "gross_usdf_quarks": 6060606,
+        "conversion_fee_usdf_quarks": 60606,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 6000000,
+        "signed_net_usdf_quarks": 5750000,
+        "signed_net_usd_cents": 575,
+        "gross_micros": 6060606,
+        "conversion_fee_micros": 60606,
+        "surplus_micros": 0,
+        "receive_micros": 5750000
+      }
+    },
+    {
+      "name": "price-at-ceiling",
+      "note": "Everything is needed, so the last balance is sold whole, not to the smallest quantity.",
+      "input": {
+        "amount_micros": 24668685,
+        "amount_usdf_quarks": 24668685,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 20000000000000,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 20877460,
+            "fee_usdf_quarks": 208775,
+            "delivered_usdf_quarks": 20668685,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": false,
+            "balance_micros": 20877460,
+            "sold_micros": 20877460,
+            "fee_micros": 208775,
+            "delivered_micros": 20668685
+          }
+        ],
+        "gross_usdf_quarks": 24877460,
+        "conversion_fee_usdf_quarks": 208775,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 24668685,
+        "signed_net_usdf_quarks": 24418685,
+        "signed_net_usd_cents": 2442,
+        "gross_micros": 24877460,
+        "conversion_fee_micros": 208775,
+        "surplus_micros": 0,
+        "receive_micros": 24418685
+      }
+    },
+    {
+      "name": "price-one-quark-over-ceiling",
+      "note": "One USDF quark more than everything nets.",
+      "input": {
+        "amount_micros": 24668686,
+        "amount_usdf_quarks": 24668686,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [],
+        "gross_usdf_quarks": null,
+        "conversion_fee_usdf_quarks": null,
+        "surplus_usdf_quarks": null,
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "signed_net_usd_cents": null,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-sale-at-minimum",
+      "note": "A net of $0.0099 needs a sale worth exactly one cent: allowed.",
+      "input": {
+        "amount_micros": 4009900,
+        "amount_usdf_quarks": 4009900,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 9571730809,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 10000,
+            "fee_usdf_quarks": 100,
+            "delivered_usdf_quarks": 9900,
+            "one_quark_less_delivers_usdf_quarks": 9899,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 20877460,
+            "sold_micros": 10000,
+            "fee_micros": 100,
+            "delivered_micros": 9900
+          }
+        ],
+        "gross_usdf_quarks": 4010000,
+        "conversion_fee_usdf_quarks": 100,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 4009900,
+        "signed_net_usdf_quarks": 3759900,
+        "signed_net_usd_cents": 376,
+        "gross_micros": 4010000,
+        "conversion_fee_micros": 100,
+        "surplus_micros": 0,
+        "receive_micros": 3759900
+      }
+    },
+    {
+      "name": "price-sale-under-minimum",
+      "note": "One USDF quark less needed: the sale is under one cent and is refused, not raised.",
+      "input": {
+        "amount_micros": 4009899,
+        "amount_usdf_quarks": 4009899,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 260000,
+        "status": "preflight_failed",
+        "card": null,
+        "excluded_sources": [],
+        "failure": {
+          "reason": "leg_below_minimum",
+          "source": "jeffy",
+          "sold_micros": 9999,
+          "minimum_micros": 10000,
+          "token_quarks": 9570763968,
+          "sold_usdf_quarks": 9999
+        },
+        "legs": [],
+        "gross_usdf_quarks": null,
+        "conversion_fee_usdf_quarks": null,
+        "surplus_usdf_quarks": null,
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "signed_net_usd_cents": null,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-second-currency-under-minimum",
+      "note": "The first currency leaves $0.005 to a second one: refused, though selling a cent of it would do.",
+      "input": {
+        "amount_micros": 5175571,
+        "amount_usdf_quarks": 5175571,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 5000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 25839256,
+        "min_micros": 260000,
+        "status": "preflight_failed",
+        "card": null,
+        "excluded_sources": [],
+        "failure": {
+          "reason": "leg_below_minimum",
+          "source": "mock",
+          "sold_micros": 5051,
+          "minimum_micros": 10000,
+          "token_quarks": 4834207480,
+          "sold_usdf_quarks": 5051
+        },
+        "legs": [],
+        "gross_usdf_quarks": null,
+        "conversion_fee_usdf_quarks": null,
+        "surplus_usdf_quarks": null,
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "signed_net_usd_cents": null,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-with-dollars",
+      "note": "CA$14.00 at 1.4 is $10.00: the same quantity as the USD case, and a signed net of $9.75, CA$13.65.",
+      "input": {
+        "amount_micros": 14000000,
+        "amount_usdf_quarks": 10000000,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 5600000,
+            "sold_micros": 5600000,
+            "fee_micros": 0,
+            "delivered_micros": 5600000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5802277826707,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 6060606,
+            "fee_usdf_quarks": 60606,
+            "delivered_usdf_quarks": 6000000,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 29228444,
+            "sold_micros": 8484848,
+            "fee_micros": 84848,
+            "delivered_micros": 8400000
+          }
+        ],
+        "gross_usdf_quarks": 10060606,
+        "conversion_fee_usdf_quarks": 60606,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "signed_net_usd_cents": 975,
+        "gross_micros": 14084848,
+        "conversion_fee_micros": 84848,
+        "surplus_micros": 0,
+        "receive_micros": 13650000
+      }
+    },
+    {
+      "name": "price-cad-no-dollars",
+      "note": "CA$11.20 at 1.4 is $8.00, all from one sale; the signed net is $7.75, CA$10.85.",
+      "input": {
+        "amount_micros": 11200000,
+        "amount_usdf_quarks": 8000000,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 20668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 7737026096339,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 8080808,
+            "fee_usdf_quarks": 80808,
+            "delivered_usdf_quarks": 8000000,
+            "one_quark_less_delivers_usdf_quarks": 7999999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 29228444,
+            "sold_micros": 11313131,
+            "fee_micros": 113131,
+            "delivered_micros": 11200000
+          }
+        ],
+        "gross_usdf_quarks": 8080808,
+        "conversion_fee_usdf_quarks": 80808,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 8000000,
+        "signed_net_usdf_quarks": 7750000,
+        "signed_net_usd_cents": 775,
+        "gross_micros": 11313131,
+        "conversion_fee_micros": 113131,
+        "surplus_micros": 0,
+        "receive_micros": 10850000
+      }
+    },
+    {
+      "name": "price-three-conversions-two-short-rows",
+      "note": "Two balances worth 2,000,001 each net 1,980,000, not the 1,980,001 a rounded fee leaves. The last row covers both missing quarks: it nets 2,974,951 and sells 3,005,001, not 3,004,999.",
+      "input": {
+        "amount_micros": 8000000,
+        "amount_usdf_quarks": 8000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 1065049,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 8617446414896,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 1914427326661,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "bits",
+            "name": "Bits",
+            "token_quarks": 1914427326661,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 13935049,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 1065049,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 1065049,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 1065049,
+            "partial": false,
+            "balance_micros": 1065049,
+            "sold_micros": 1065049,
+            "fee_micros": 0,
+            "delivered_micros": 1065049
+          },
+          {
+            "source": "bits",
+            "conversion": true,
+            "token_quarks": 1914427326661,
+            "held_token_quarks": 1914427326661,
+            "sold_usdf_quarks": 2000001,
+            "fee_usdf_quarks": 20001,
+            "delivered_usdf_quarks": 1980000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 2000001,
+            "partial": false,
+            "balance_micros": 2000001,
+            "sold_micros": 2000001,
+            "fee_micros": 20001,
+            "delivered_micros": 1980000
+          },
+          {
+            "source": "mock",
+            "conversion": true,
+            "token_quarks": 1914427326661,
+            "held_token_quarks": 1914427326661,
+            "sold_usdf_quarks": 2000001,
+            "fee_usdf_quarks": 20001,
+            "delivered_usdf_quarks": 1980000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 2000001,
+            "partial": false,
+            "balance_micros": 2000001,
+            "sold_micros": 2000001,
+            "fee_micros": 20001,
+            "delivered_micros": 1980000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 2876547552158,
+            "held_token_quarks": 8617446414896,
+            "sold_usdf_quarks": 3005001,
+            "fee_usdf_quarks": 30050,
+            "delivered_usdf_quarks": 2974951,
+            "one_quark_less_delivers_usdf_quarks": 2974950,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 9000000,
+            "partial": true,
+            "balance_micros": 9000000,
+            "sold_micros": 3005001,
+            "fee_micros": 30050,
+            "delivered_micros": 2974951
+          }
+        ],
+        "gross_usdf_quarks": 8070052,
+        "conversion_fee_usdf_quarks": 70052,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 8000000,
+        "signed_net_usdf_quarks": 7750000,
+        "signed_net_usd_cents": 775,
+        "gross_micros": 8070052,
+        "conversion_fee_micros": 70052,
+        "surplus_micros": 0,
+        "receive_micros": 7750000
+      }
+    },
+    {
+      "name": "price-ceiling-reaches-a-cent-the-fiat-rule-misses",
+      "note": "The ceiling is $8.000000, so $8.00 can be entered and reviewed. A rounded fee off the balance cut to a whole micro gives $7.999999 and would refuse it.",
+      "input": {
+        "amount_micros": 8000000,
+        "amount_usdf_quarks": 8000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4587178,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 3300000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 8000000,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4587178,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4587178,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4587178,
+            "partial": false,
+            "balance_micros": 4587178,
+            "sold_micros": 4587178,
+            "fee_micros": 0,
+            "delivered_micros": 4587178
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 3300000000000,
+            "held_token_quarks": 3300000000000,
+            "sold_usdf_quarks": 3447295,
+            "fee_usdf_quarks": 34473,
+            "delivered_usdf_quarks": 3412822,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 3447295,
+            "partial": false,
+            "balance_micros": 3447295,
+            "sold_micros": 3447295,
+            "fee_micros": 34473,
+            "delivered_micros": 3412822
+          }
+        ],
+        "gross_usdf_quarks": 8034473,
+        "conversion_fee_usdf_quarks": 34473,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 8000000,
+        "signed_net_usdf_quarks": 7750000,
+        "signed_net_usd_cents": 775,
+        "gross_micros": 8034473,
+        "conversion_fee_micros": 34473,
+        "surplus_micros": 0,
+        "receive_micros": 7750000
+      }
+    },
+    {
+      "name": "price-ceiling-misses-a-cent-the-fiat-rule-reaches",
+      "note": "The ceiling is $7.999999, so $8.00 is refused at entry. The fiat rule gives $8.000000 and would offer an amount no sale can cover.",
+      "input": {
+        "amount_micros": 8000000,
+        "amount_usdf_quarks": 8000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4690580,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 3200000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 7999999,
+        "min_micros": 260000,
+        "status": "over_ceiling",
+        "card": null,
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [],
+        "gross_usdf_quarks": null,
+        "conversion_fee_usdf_quarks": null,
+        "surplus_usdf_quarks": null,
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "signed_net_usd_cents": null,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-smallest-quantity-delivers-a-surplus",
+      "note": "At a supply of 20 million tokens one token quark is worth about 42 USDF quarks. The smallest quantity netting $6.00 nets 6,000,009. The send is still $10.00 and the 9 quarks stay in Dollars.",
+      "input": {
+        "amount_micros": 10000000,
+        "amount_usdf_quarks": 10000000,
+        "currency": "USD",
+        "fx_rate": "1",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "whale",
+            "name": "Whale",
+            "token_quarks": 10000000,
+            "supply_quarks": 200000000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 415760533,
+        "min_micros": 260000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 4000000,
+            "sold_micros": 4000000,
+            "fee_micros": 0,
+            "delivered_micros": 4000000
+          },
+          {
+            "source": "whale",
+            "conversion": true,
+            "token_quarks": 145716,
+            "held_token_quarks": 10000000,
+            "sold_usdf_quarks": 6060616,
+            "fee_usdf_quarks": 60607,
+            "delivered_usdf_quarks": 6000009,
+            "one_quark_less_delivers_usdf_quarks": 5999968,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 415919731,
+            "partial": true,
+            "balance_micros": 415919731,
+            "sold_micros": 6060616,
+            "fee_micros": 60607,
+            "delivered_micros": 6000009
+          }
+        ],
+        "gross_usdf_quarks": 10060616,
+        "conversion_fee_usdf_quarks": 60607,
+        "surplus_usdf_quarks": 9,
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "signed_net_usd_cents": 975,
+        "gross_micros": 10060616,
+        "conversion_fee_micros": 60607,
+        "surplus_micros": 9,
+        "receive_micros": 9750000
+      }
+    },
+    {
+      "name": "price-cad-exact-conversion-below-a-float",
+      "note": "CA$1.89 at 1.4 is exactly 1,350,000 USDF quarks. Multiplying doubles by 1 / 1.4 gives 1.3499999999999999, which truncates to 1,349,999.",
+      "input": {
+        "amount_micros": 1890000,
+        "amount_usdf_quarks": 1350000,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 1350000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 1350000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": true,
+            "balance_micros": 5600000,
+            "sold_micros": 1890000,
+            "fee_micros": 0,
+            "delivered_micros": 1890000
+          }
+        ],
+        "gross_usdf_quarks": 1350000,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 1350000,
+        "signed_net_usdf_quarks": 1100000,
+        "signed_net_usd_cents": 110,
+        "gross_micros": 1890000,
+        "conversion_fee_micros": 0,
+        "surplus_micros": 0,
+        "receive_micros": 1540000
+      }
+    },
+    {
+      "name": "price-cad-sale-at-minimum",
+      "note": "The minimum sale is one Canadian cent: 7,146 USDF quarks is 10,004 CAD micros, allowed though it is under one US cent.",
+      "input": {
+        "amount_micros": 5609905,
+        "amount_usdf_quarks": 4007075,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 5600000,
+            "sold_micros": 5600000,
+            "fee_micros": 0,
+            "delivered_micros": 5600000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 6840403583,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 7146,
+            "fee_usdf_quarks": 71,
+            "delivered_usdf_quarks": 7075,
+            "one_quark_less_delivers_usdf_quarks": 7074,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 29228444,
+            "sold_micros": 10004,
+            "fee_micros": 99,
+            "delivered_micros": 9905
+          }
+        ],
+        "gross_usdf_quarks": 4007146,
+        "conversion_fee_usdf_quarks": 71,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 4007075,
+        "signed_net_usdf_quarks": 3757075,
+        "signed_net_usd_cents": 376,
+        "gross_micros": 5610004,
+        "conversion_fee_micros": 99,
+        "surplus_micros": 0,
+        "receive_micros": 5259905
+      }
+    },
+    {
+      "name": "price-cad-sale-under-minimum",
+      "note": "7,141 USDF quarks is 9,997 CAD micros: refused, not raised.",
+      "input": {
+        "amount_micros": 5609898,
+        "amount_usdf_quarks": 4007070,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "preflight_failed",
+        "card": null,
+        "excluded_sources": [],
+        "failure": {
+          "reason": "leg_below_minimum",
+          "source": "jeffy",
+          "sold_micros": 9997,
+          "minimum_micros": 10000,
+          "token_quarks": 6835569376,
+          "sold_usdf_quarks": 7141
+        },
+        "legs": [],
+        "gross_usdf_quarks": null,
+        "conversion_fee_usdf_quarks": null,
+        "surplus_usdf_quarks": null,
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "signed_net_usd_cents": null,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-balance-over-one-cent",
+      "note": "A balance worth 7,293 USDF quarks is 10,210 CAD micros: used first, though it is under one US cent.",
+      "input": {
+        "amount_micros": 7700000,
+        "amount_usdf_quarks": 5500000,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "speck",
+            "name": "Speck",
+            "token_quarks": 6981000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 20675905,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "speck",
+            "conversion": true,
+            "token_quarks": 6981000000,
+            "held_token_quarks": 6981000000,
+            "sold_usdf_quarks": 7293,
+            "fee_usdf_quarks": 73,
+            "delivered_usdf_quarks": 7220,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 7293,
+            "partial": false,
+            "balance_micros": 10210,
+            "sold_micros": 10210,
+            "fee_micros": 102,
+            "delivered_micros": 10108
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5311661352063,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 5548263,
+            "fee_usdf_quarks": 55483,
+            "delivered_usdf_quarks": 5492780,
+            "one_quark_less_delivers_usdf_quarks": 5492779,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 29228444,
+            "sold_micros": 7767568,
+            "fee_micros": 77676,
+            "delivered_micros": 7689892
+          }
+        ],
+        "gross_usdf_quarks": 5555556,
+        "conversion_fee_usdf_quarks": 55556,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 5500000,
+        "signed_net_usdf_quarks": 5250000,
+        "signed_net_usd_cents": 525,
+        "gross_micros": 7777778,
+        "conversion_fee_micros": 77778,
+        "surplus_micros": 0,
+        "receive_micros": 7350000
+      }
+    },
+    {
+      "name": "price-cad-balance-under-one-cent",
+      "note": "7,136 USDF quarks is 9,990 CAD micros: no row, nothing in the ceiling.",
+      "input": {
+        "amount_micros": 7700000,
+        "amount_usdf_quarks": 5500000,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "speck",
+            "name": "Speck",
+            "token_quarks": 6830000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 20668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [
+          "speck"
+        ],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5318645009938,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 5555556,
+            "fee_usdf_quarks": 55556,
+            "delivered_usdf_quarks": 5500000,
+            "one_quark_less_delivers_usdf_quarks": 5499999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 29228444,
+            "sold_micros": 7777778,
+            "fee_micros": 77778,
+            "delivered_micros": 7700000
+          }
+        ],
+        "gross_usdf_quarks": 5555556,
+        "conversion_fee_usdf_quarks": 55556,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 5500000,
+        "signed_net_usdf_quarks": 5250000,
+        "signed_net_usd_cents": 525,
+        "gross_micros": 7777778,
+        "conversion_fee_micros": 77778,
+        "surplus_micros": 0,
+        "receive_micros": 7350000
+      }
+    },
+    {
+      "name": "price-cad-dollars-over-dust",
+      "note": "Dollars of 3,575 USDF quarks are CA$0.005005: used.",
+      "input": {
+        "amount_micros": 7840000,
+        "amount_usdf_quarks": 5600000,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 3575,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 20672260,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 3575,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 3575,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 3575,
+            "partial": false,
+            "balance_micros": 5005,
+            "sold_micros": 5005,
+            "fee_micros": 0,
+            "delivered_micros": 5005
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5411913598652,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 5652955,
+            "fee_usdf_quarks": 56530,
+            "delivered_usdf_quarks": 5596425,
+            "one_quark_less_delivers_usdf_quarks": 5596424,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 29228444,
+            "sold_micros": 7914137,
+            "fee_micros": 79142,
+            "delivered_micros": 7834995
+          }
+        ],
+        "gross_usdf_quarks": 5656530,
+        "conversion_fee_usdf_quarks": 56530,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 5600000,
+        "signed_net_usdf_quarks": 5350000,
+        "signed_net_usd_cents": 535,
+        "gross_micros": 7919142,
+        "conversion_fee_micros": 79142,
+        "surplus_micros": 0,
+        "receive_micros": 7490000
+      }
+    },
+    {
+      "name": "price-cad-dollars-dust",
+      "note": "Dollars of 3,570 USDF quarks are CA$0.004998: dust.",
+      "input": {
+        "amount_micros": 7840000,
+        "amount_usdf_quarks": 5600000,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 3570,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 20668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [
+          "dollars"
+        ],
+        "failure": null,
+        "legs": [
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5415371573292,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 5656566,
+            "fee_usdf_quarks": 56566,
+            "delivered_usdf_quarks": 5600000,
+            "one_quark_less_delivers_usdf_quarks": 5599999,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": 29228444,
+            "sold_micros": 7919192,
+            "fee_micros": 79192,
+            "delivered_micros": 7840000
+          }
+        ],
+        "gross_usdf_quarks": 5656566,
+        "conversion_fee_usdf_quarks": 56566,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 5600000,
+        "signed_net_usdf_quarks": 5350000,
+        "signed_net_usd_cents": 535,
+        "gross_micros": 7919192,
+        "conversion_fee_micros": 79192,
+        "surplus_micros": 0,
+        "receive_micros": 7490000
+      }
+    },
+    {
+      "name": "price-cad-at-ceiling",
+      "note": "Everything is needed: CA$34.536159 is 24,668,685 USDF quarks.",
+      "input": {
+        "amount_micros": 34536159,
+        "amount_usdf_quarks": 24668685,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": 5600000,
+            "sold_micros": 5600000,
+            "fee_micros": 0,
+            "delivered_micros": 5600000
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 20000000000000,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 20877460,
+            "fee_usdf_quarks": 208775,
+            "delivered_usdf_quarks": 20668685,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": false,
+            "balance_micros": 29228444,
+            "sold_micros": 29228444,
+            "fee_micros": 292285,
+            "delivered_micros": 28936159
+          }
+        ],
+        "gross_usdf_quarks": 24877460,
+        "conversion_fee_usdf_quarks": 208775,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 24668685,
+        "signed_net_usdf_quarks": 24418685,
+        "signed_net_usd_cents": 2442,
+        "gross_micros": 34828444,
+        "conversion_fee_micros": 292285,
+        "surplus_micros": 0,
+        "receive_micros": 34186159
+      }
+    },
+    {
+      "name": "price-cad-over-ceiling",
+      "note": "The next amount that converts exactly, five USDF quarks more.",
+      "input": {
+        "amount_micros": 34536166,
+        "amount_usdf_quarks": 24668690,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "over_ceiling",
+        "card": null,
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [],
+        "gross_usdf_quarks": null,
+        "conversion_fee_usdf_quarks": null,
+        "surplus_usdf_quarks": null,
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "signed_net_usd_cents": null,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-amount-at-minimum",
+      "note": "The least that can be withdrawn is the $0.25 fee, CA$0.35, plus one Canadian cent.",
+      "input": {
+        "amount_micros": 360003,
+        "amount_usdf_quarks": 257145,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 257145,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 257145,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": true,
+            "balance_micros": 5600000,
+            "sold_micros": 360003,
+            "fee_micros": 0,
+            "delivered_micros": 360003
+          }
+        ],
+        "gross_usdf_quarks": 257145,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 257145,
+        "signed_net_usdf_quarks": 7145,
+        "signed_net_usd_cents": 1,
+        "gross_micros": 360003,
+        "conversion_fee_micros": 0,
+        "surplus_micros": 0,
+        "receive_micros": 10003
+      }
+    },
+    {
+      "name": "price-cad-amount-below-minimum",
+      "note": "CA$0.359996 leaves under one cent after the fee.",
+      "input": {
+        "amount_micros": 359996,
+        "amount_usdf_quarks": 257140,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "below_minimum",
+        "card": null,
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [],
+        "gross_usdf_quarks": null,
+        "conversion_fee_usdf_quarks": null,
+        "surplus_usdf_quarks": null,
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "signed_net_usd_cents": null,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-amount-over-half-a-quark",
+      "note": "CA$1.00 at 1.4 is 714,285.71 USDF quarks: 714,286. Truncating gives 714,285.",
+      "input": {
+        "amount_micros": 1000000,
+        "amount_usdf_quarks": 714286,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 714286,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 714286,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": true,
+            "balance_micros": null,
+            "sold_micros": null,
+            "fee_micros": null,
+            "delivered_micros": null
+          }
+        ],
+        "gross_usdf_quarks": 714286,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 714286,
+        "signed_net_usdf_quarks": 464286,
+        "signed_net_usd_cents": 46,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-amount-under-half-a-quark",
+      "note": "CA$1.00 at 1.01 is 990,099.01 USDF quarks: 990,099. Rounding up gives 990,100.",
+      "input": {
+        "amount_micros": 1000000,
+        "amount_usdf_quarks": 990099,
+        "currency": "CAD",
+        "fx_rate": "1.01",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 262500,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 990099,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 990099,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": true,
+            "balance_micros": null,
+            "sold_micros": null,
+            "fee_micros": null,
+            "delivered_micros": null
+          }
+        ],
+        "gross_usdf_quarks": 990099,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 990099,
+        "signed_net_usdf_quarks": 740099,
+        "signed_net_usd_cents": 74,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-amount-tie-rounds-up",
+      "note": "CA$1.01 at 1.28 is exactly 789,062.5 USDF quarks: 789,063. Truncating or rounding half to even gives 789,062.",
+      "input": {
+        "amount_micros": 1010000,
+        "amount_usdf_quarks": 789063,
+        "currency": "CAD",
+        "fx_rate": "1.28",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 330000,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 789063,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 789063,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": true,
+            "balance_micros": null,
+            "sold_micros": null,
+            "fee_micros": null,
+            "delivered_micros": null
+          }
+        ],
+        "gross_usdf_quarks": 789063,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 789063,
+        "signed_net_usdf_quarks": 539063,
+        "signed_net_usd_cents": 54,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-amount-rounds-once",
+      "note": "CA$0.91 at 1.3737 is 662,444.493 USDF quarks: 662,444. Rounding to a tenth of a quark first makes it 662,444.5, and then 662,445.",
+      "input": {
+        "amount_micros": 910000,
+        "amount_usdf_quarks": 662444,
+        "currency": "CAD",
+        "fx_rate": "1.3737",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 353425,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 662444,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 662444,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": true,
+            "balance_micros": null,
+            "sold_micros": null,
+            "fee_micros": null,
+            "delivered_micros": null
+          }
+        ],
+        "gross_usdf_quarks": 662444,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 662444,
+        "signed_net_usdf_quarks": 412444,
+        "signed_net_usd_cents": 41,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-signed-net-decides-the-cent",
+      "note": "CA$107.65 at 1.3737 is 78,364,999.64 USDF quarks: 78,365,000. Less the $0.50 fee the signed net is 77,865,000, shown as $77.87. Truncating signs 77,864,999 and shows $77.86.",
+      "input": {
+        "amount_micros": 107650000,
+        "amount_usdf_quarks": 78365000,
+        "currency": "CAD",
+        "fx_rate": "1.3737",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 500000,
+        "dollars_usdf_quarks": 100000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 120668685,
+        "min_micros": 696850,
+        "status": "ok",
+        "card": "dollars_only",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 78365000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 78365000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 100000000,
+            "partial": true,
+            "balance_micros": null,
+            "sold_micros": null,
+            "fee_micros": null,
+            "delivered_micros": null
+          }
+        ],
+        "gross_usdf_quarks": 78365000,
+        "conversion_fee_usdf_quarks": 0,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 78365000,
+        "signed_net_usdf_quarks": 77865000,
+        "signed_net_usd_cents": 7787,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    },
+    {
+      "name": "price-cad-rounded-amount-sizes-the-sale",
+      "note": "CA$14.01 at 1.4 is 10,007,142.86 USDF quarks: 10,007,143. With $4.00 of Dollars the sale nets 6,007,143, not 6,007,142.",
+      "input": {
+        "amount_micros": 14010000,
+        "amount_usdf_quarks": 10007143,
+        "currency": "CAD",
+        "fx_rate": "1.4",
+        "minor_digits": 2,
+        "withdrawal_fee_usdf_quarks": 250000,
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ]
+      },
+      "expected": {
+        "ceiling_usdf_quarks": 24668685,
+        "min_micros": 360000,
+        "status": "ok",
+        "card": "mixed",
+        "excluded_sources": [],
+        "failure": null,
+        "legs": [
+          {
+            "source": "dollars",
+            "conversion": false,
+            "token_quarks": null,
+            "held_token_quarks": null,
+            "sold_usdf_quarks": 4000000,
+            "fee_usdf_quarks": 0,
+            "delivered_usdf_quarks": 4000000,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "sell_fee_bps": 0,
+            "balance_usdf_quarks": 4000000,
+            "partial": false,
+            "balance_micros": null,
+            "sold_micros": null,
+            "fee_micros": null,
+            "delivered_micros": null
+          },
+          {
+            "source": "jeffy",
+            "conversion": true,
+            "token_quarks": 5809187005128,
+            "held_token_quarks": 20000000000000,
+            "sold_usdf_quarks": 6067821,
+            "fee_usdf_quarks": 60678,
+            "delivered_usdf_quarks": 6007143,
+            "one_quark_less_delivers_usdf_quarks": 6007142,
+            "sell_fee_bps": 100,
+            "balance_usdf_quarks": 20877460,
+            "partial": true,
+            "balance_micros": null,
+            "sold_micros": null,
+            "fee_micros": null,
+            "delivered_micros": null
+          }
+        ],
+        "gross_usdf_quarks": 10067821,
+        "conversion_fee_usdf_quarks": 60678,
+        "surplus_usdf_quarks": 0,
+        "send_usdf_quarks": 10007143,
+        "signed_net_usdf_quarks": 9757143,
+        "signed_net_usd_cents": 976,
+        "gross_micros": null,
+        "conversion_fee_micros": null,
+        "surplus_micros": null,
+        "receive_micros": null
+      }
+    }
+  ],
+  "pricing_quantities": [
+    {
+      "name": "net-6.00",
+      "note": "The $10.00 case's sale.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 6000000,
+      "token_quarks": 5802277826707,
+      "delivered_usdf_quarks": 6000000,
+      "one_quark_less_delivers_usdf_quarks": 5999999,
+      "held_delivers_usdf_quarks": 20668685
+    },
+    {
+      "name": "net-4.46",
+      "note": "The $8.46 case's sale.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 4460000,
+      "token_quarks": 4312749037656,
+      "delivered_usdf_quarks": 4460000,
+      "one_quark_less_delivers_usdf_quarks": 4459999,
+      "held_delivers_usdf_quarks": 20668685
+    },
+    {
+      "name": "one-usdf-quark",
+      "note": "The smallest net there is.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 1,
+      "token_quarks": 966842,
+      "delivered_usdf_quarks": 1,
+      "one_quark_less_delivers_usdf_quarks": 0,
+      "held_delivers_usdf_quarks": 20668685
+    },
+    {
+      "name": "no-fee",
+      "note": "Without a fee, net is the curve value.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 0,
+      "need_usdf_quarks": 6000000,
+      "token_quarks": 5744241888695,
+      "delivered_usdf_quarks": 6000000,
+      "one_quark_less_delivers_usdf_quarks": 5999999,
+      "held_delivers_usdf_quarks": 20877460
+    },
+    {
+      "name": "fee-one-bps",
+      "note": "The smallest fee.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 1,
+      "need_usdf_quarks": 6000000,
+      "token_quarks": 5744816501943,
+      "delivered_usdf_quarks": 6000000,
+      "one_quark_less_delivers_usdf_quarks": 5999999,
+      "held_delivers_usdf_quarks": 20875372
+    },
+    {
+      "name": "fee-2.5-percent",
+      "note": "A pool fee above the house rate.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 250,
+      "need_usdf_quarks": 6000000,
+      "token_quarks": 5891563885188,
+      "delivered_usdf_quarks": 6000000,
+      "one_quark_less_delivers_usdf_quarks": 5999999,
+      "held_delivers_usdf_quarks": 20355523
+    },
+    {
+      "name": "fee-all-but-one-bps",
+      "note": "Nearly everything goes to the fee.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 9999,
+      "need_usdf_quarks": 2000,
+      "token_quarks": 19158717507302,
+      "delivered_usdf_quarks": 2000,
+      "one_quark_less_delivers_usdf_quarks": 1999,
+      "held_delivers_usdf_quarks": 2087
+    },
+    {
+      "name": "fee-everything",
+      "note": "A 100% fee nets nothing, so no quantity covers it.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 10000,
+      "need_usdf_quarks": 1,
+      "token_quarks": null,
+      "delivered_usdf_quarks": null,
+      "one_quark_less_delivers_usdf_quarks": null,
+      "held_delivers_usdf_quarks": 0
+    },
+    {
+      "name": "within-one-step",
+      "note": "Supply part-way into a step; the sale stays in it.",
+      "supply_quarks": 500500000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 500000,
+      "token_quarks": 483378345292,
+      "delivered_usdf_quarks": 500000,
+      "one_quark_less_delivers_usdf_quarks": 499999,
+      "held_delivers_usdf_quarks": 20669592
+    },
+    {
+      "name": "across-one-step",
+      "note": "The same supply; the sale crosses into the step below.",
+      "supply_quarks": 500500000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 600000,
+      "token_quarks": 580061036798,
+      "delivered_usdf_quarks": 600000,
+      "one_quark_less_delivers_usdf_quarks": 599999,
+      "held_delivers_usdf_quarks": 20669592
+    },
+    {
+      "name": "small-supply",
+      "note": "Near the bottom of the curve.",
+      "supply_quarks": 10000000000000,
+      "held_token_quarks": 10000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 2000000,
+      "token_quarks": 2018698779256,
+      "delivered_usdf_quarks": 2000000,
+      "one_quark_less_delivers_usdf_quarks": 1999999,
+      "held_delivers_usdf_quarks": 9903908
+    },
+    {
+      "name": "large-supply",
+      "note": "Far up the curve.",
+      "supply_quarks": 100000000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 6000000,
+      "token_quarks": 939788966,
+      "delivered_usdf_quarks": 6000000,
+      "one_quark_less_delivers_usdf_quarks": 5999999,
+      "held_delivers_usdf_quarks": 127581897000
+    },
+    {
+      "name": "all-of-it-exactly",
+      "note": "The net of the whole balance: a slightly smaller quantity already reaches it.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 20668685,
+      "token_quarks": 19999999152106,
+      "delivered_usdf_quarks": 20668685,
+      "one_quark_less_delivers_usdf_quarks": 20668684,
+      "held_delivers_usdf_quarks": 20668685
+    },
+    {
+      "name": "one-more-than-all-of-it",
+      "note": "No quantity covers it.",
+      "supply_quarks": 500000000000000,
+      "held_token_quarks": 20000000000000,
+      "sell_fee_bps": 100,
+      "need_usdf_quarks": 20668686,
+      "token_quarks": null,
+      "delivered_usdf_quarks": null,
+      "one_quark_less_delivers_usdf_quarks": null,
+      "held_delivers_usdf_quarks": 20668685
+    }
+  ],
+  "pricing_approvals_scope": "what happens to an approved plan when its sources are read again before the first conversion. input.approved is the plan Review froze from pricing_case; input.refreshed.sources is the whole wallet now, in the shape of pricing_cases input.sources. Each approved conversion is sized again for its own approved delivered_usdf_quarks: smallest_token_quarks is the smallest quantity netting that now, null when the whole balance falls short. needs_more: that is null or above the approved token_quarks. holding_short: the balance is under the approved token_quarks. Either one on any source is fresh_approval, with nothing converted. Otherwise send_approved: sell_token_quarks is the approved token_quarks, never more and never fewer, in the approved order, and send_usdf_quarks is the approved send. Other balances and new sizes do not change the plan. left_in_dollars_usdf_quarks is what the sales deliver above their approved figures. A changed flat fee or Dollars balance is not pinned here; executable_cases has the Dollars shortfall.",
+  "pricing_approvals": [
+    {
+      "name": "approve-unchanged",
+      "note": "Nothing moved: the approved quantity is sent.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5802277826707,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 6000000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5802277826707
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-unchanged-eight-forty-six",
+      "note": "Nothing moved.",
+      "pricing_case": "price-eight-forty-six",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8460000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 8210000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 4312749037656,
+              "sold_usdf_quarks": 4505051,
+              "fee_usdf_quarks": 45051,
+              "delivered_usdf_quarks": 4460000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4312749037656,
+            "smallest_sold_usdf_quarks": 4505051,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "approved_now_delivers_usdf_quarks": 4460000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 4312749037656
+          }
+        ],
+        "send_usdf_quarks": 8460000,
+        "signed_net_usdf_quarks": 8210000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-one-quark-more",
+      "note": "The reserve fell by 2,000 quarks and the sale needs one token quark more. Every displayed figure is the same, and it still needs a fresh approval.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 499999999998000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5802277826708,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 5999999,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-one-quark-fewer",
+      "note": "The opposite move: the approved quantity is sent, not the smaller one.",
+      "pricing_case": "price-ten-dollars-reserve-2000-quarks-lower",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826708,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5802277826707,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 6000000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5802277826708
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-eight-forty-six-reserve-lower",
+      "note": "The same 2,000-quark drop leaves this quantity enough.",
+      "pricing_case": "price-eight-forty-six",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8460000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 8210000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 4312749037656,
+              "sold_usdf_quarks": 4505051,
+              "fee_usdf_quarks": 45051,
+              "delivered_usdf_quarks": 4460000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 499999999998000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4312749037656,
+            "smallest_sold_usdf_quarks": 4505051,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "approved_now_delivers_usdf_quarks": 4460000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 4312749037656
+          }
+        ],
+        "send_usdf_quarks": 8460000,
+        "signed_net_usdf_quarks": 8210000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-eight-forty-six-reserve-higher",
+      "note": "The opposite move at $8.46.",
+      "pricing_case": "price-eight-forty-six-reserve-2000-quarks-lower",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8460000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 8210000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 4312749037656,
+              "sold_usdf_quarks": 4505051,
+              "fee_usdf_quarks": 45051,
+              "delivered_usdf_quarks": 4460000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4312749037656,
+            "smallest_sold_usdf_quarks": 4505051,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "approved_now_delivers_usdf_quarks": 4460000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 4312749037656
+          }
+        ],
+        "send_usdf_quarks": 8460000,
+        "signed_net_usdf_quarks": 8210000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-eight-forty-six-last-drop-that-sends",
+      "note": "2,667 quarks is the largest drop $8.46 absorbs.",
+      "pricing_case": "price-eight-forty-six",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8460000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 8210000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 4312749037656,
+              "sold_usdf_quarks": 4505051,
+              "fee_usdf_quarks": 45051,
+              "delivered_usdf_quarks": 4460000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 499999999997333,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4312749037656,
+            "smallest_sold_usdf_quarks": 4505051,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "approved_now_delivers_usdf_quarks": 4460000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 4312749037656
+          }
+        ],
+        "send_usdf_quarks": 8460000,
+        "signed_net_usdf_quarks": 8210000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-eight-forty-six-first-drop-that-asks",
+      "note": "One more, and it needs one token quark more.",
+      "pricing_case": "price-eight-forty-six",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8460000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 8210000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 4312749037656,
+              "sold_usdf_quarks": 4505051,
+              "fee_usdf_quarks": 45051,
+              "delivered_usdf_quarks": 4460000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 499999999997332,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4312749037657,
+            "smallest_sold_usdf_quarks": 4505051,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "approved_now_delivers_usdf_quarks": 4459999,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-price-step-lower",
+      "note": "The supply drops a whole price step.",
+      "pricing_case": "price-eight-forty-six",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8460000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 8210000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 4312749037656,
+              "sold_usdf_quarks": 4505051,
+              "fee_usdf_quarks": 45051,
+              "delivered_usdf_quarks": 4460000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 499000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4313127434887,
+            "smallest_sold_usdf_quarks": 4505051,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "approved_now_delivers_usdf_quarks": 4459608,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-price-step-higher",
+      "note": "A step up: the approved quantity delivers more, the send stays $8.46 and the rest stays in Dollars.",
+      "pricing_case": "price-eight-forty-six",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8460000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 8210000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 4312749037656,
+              "sold_usdf_quarks": 4505051,
+              "fee_usdf_quarks": 45051,
+              "delivered_usdf_quarks": 4460000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 501000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4312370673615,
+            "smallest_sold_usdf_quarks": 4505051,
+            "one_quark_less_delivers_usdf_quarks": 4459999,
+            "approved_now_delivers_usdf_quarks": 4460391,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 4312749037656
+          }
+        ],
+        "send_usdf_quarks": 8460000,
+        "signed_net_usdf_quarks": 8210000,
+        "left_in_dollars_usdf_quarks": 391
+      }
+    },
+    {
+      "name": "approve-pool-fee-higher",
+      "note": "The pool's fee went from 1% to 1.01%.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": 101
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 101,
+            "smallest_token_quarks": 5802864107524,
+            "smallest_sold_usdf_quarks": 6061218,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 5999393,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-pool-fee-lower",
+      "note": "The pool's fee went from 1% to 0.99%: the approved quantity is sent, not a smaller one.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": 99
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 99,
+            "smallest_token_quarks": 5801691664320,
+            "smallest_sold_usdf_quarks": 6059994,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 6000606,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5802277826707
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 606
+      }
+    },
+    {
+      "name": "approve-whole-balance-short",
+      "note": "A balance sold whole now nets less, and there is no more of it to sell.",
+      "pricing_case": "price-two-currencies-no-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5000000000000,
+              "sold_usdf_quarks": 5222799,
+              "fee_usdf_quarks": 52228,
+              "delivered_usdf_quarks": 5170571,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "mock",
+              "conversion": true,
+              "token_quarks": 4670053670135,
+              "sold_usdf_quarks": 4878211,
+              "fee_usdf_quarks": 48782,
+              "delivered_usdf_quarks": 4829429,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "mock",
+              "name": "Mock",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 5000000000000,
+              "supply_quarks": 499000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": null,
+            "smallest_sold_usdf_quarks": null,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "approved_now_delivers_usdf_quarks": 5170117,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          },
+          {
+            "source": "mock",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4670053670135,
+            "smallest_sold_usdf_quarks": 4878211,
+            "one_quark_less_delivers_usdf_quarks": 4829428,
+            "approved_now_delivers_usdf_quarks": 4829429,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-whole-balance-short-with-more-held",
+      "note": "The same drop, and 100 more tokens arrived. They would cover it, but the approved quantity is the most that may be sold.",
+      "pricing_case": "price-two-currencies-no-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5000000000000,
+              "sold_usdf_quarks": 5222799,
+              "fee_usdf_quarks": 52228,
+              "delivered_usdf_quarks": 5170571,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "mock",
+              "conversion": true,
+              "token_quarks": 4670053670135,
+              "sold_usdf_quarks": 4878211,
+              "fee_usdf_quarks": 48782,
+              "delivered_usdf_quarks": 4829429,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "mock",
+              "name": "Mock",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 6000000000000,
+              "supply_quarks": 499000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5000438381829,
+            "smallest_sold_usdf_quarks": 5222799,
+            "one_quark_less_delivers_usdf_quarks": 5170570,
+            "approved_now_delivers_usdf_quarks": 5170117,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          },
+          {
+            "source": "mock",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4670053670135,
+            "smallest_sold_usdf_quarks": 4878211,
+            "one_quark_less_delivers_usdf_quarks": 4829428,
+            "approved_now_delivers_usdf_quarks": 4829429,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-gain-does-not-offset-loss",
+      "note": "One source gained more than the other lost. Each is judged alone.",
+      "pricing_case": "price-two-currencies-no-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5000000000000,
+              "sold_usdf_quarks": 5222799,
+              "fee_usdf_quarks": 52228,
+              "delivered_usdf_quarks": 5170571,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "mock",
+              "conversion": true,
+              "token_quarks": 4670053670135,
+              "sold_usdf_quarks": 4878211,
+              "fee_usdf_quarks": 48782,
+              "delivered_usdf_quarks": 4829429,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "mock",
+              "name": "Mock",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 498999999998000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 5000000000000,
+              "supply_quarks": 510000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4995614937336,
+            "smallest_sold_usdf_quarks": 5222799,
+            "one_quark_less_delivers_usdf_quarks": 5170570,
+            "approved_now_delivers_usdf_quarks": 5175108,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": null
+          },
+          {
+            "source": "mock",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4670463410620,
+            "smallest_sold_usdf_quarks": 4878211,
+            "one_quark_less_delivers_usdf_quarks": 4829428,
+            "approved_now_delivers_usdf_quarks": 4829005,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-both-higher",
+      "note": "Both sources gained.",
+      "pricing_case": "price-two-currencies-no-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5000000000000,
+              "sold_usdf_quarks": 5222799,
+              "fee_usdf_quarks": 52228,
+              "delivered_usdf_quarks": 5170571,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "mock",
+              "conversion": true,
+              "token_quarks": 4670053670135,
+              "sold_usdf_quarks": 4878211,
+              "fee_usdf_quarks": 48782,
+              "delivered_usdf_quarks": 4829429,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "mock",
+              "name": "Mock",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 501000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 5000000000000,
+              "supply_quarks": 501000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4999561014254,
+            "smallest_sold_usdf_quarks": 5222799,
+            "one_quark_less_delivers_usdf_quarks": 5170570,
+            "approved_now_delivers_usdf_quarks": 5171024,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5000000000000
+          },
+          {
+            "source": "mock",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4669643965590,
+            "smallest_sold_usdf_quarks": 4878211,
+            "one_quark_less_delivers_usdf_quarks": 4829428,
+            "approved_now_delivers_usdf_quarks": 4829852,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 4670053670135
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 876
+      }
+    },
+    {
+      "name": "approve-balances-swap-size",
+      "note": "Jeffy grew to 5,000 tokens and is now the larger balance. The approved rows and their order stand.",
+      "pricing_case": "price-two-currencies-no-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5000000000000,
+              "sold_usdf_quarks": 5222799,
+              "fee_usdf_quarks": 52228,
+              "delivered_usdf_quarks": 5170571,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "mock",
+              "conversion": true,
+              "token_quarks": 4670053670135,
+              "sold_usdf_quarks": 4878211,
+              "fee_usdf_quarks": 48782,
+              "delivered_usdf_quarks": 4829429,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "mock",
+              "name": "Mock",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 50000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4999999659576,
+            "smallest_sold_usdf_quarks": 5222799,
+            "one_quark_less_delivers_usdf_quarks": 5170570,
+            "approved_now_delivers_usdf_quarks": 5170571,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5000000000000
+          },
+          {
+            "source": "mock",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 4670053670135,
+            "smallest_sold_usdf_quarks": 4878211,
+            "one_quark_less_delivers_usdf_quarks": 4829428,
+            "approved_now_delivers_usdf_quarks": 4829429,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 4670053670135
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-new-smaller-balance",
+      "note": "A 50-token balance arrived that a new plan would sell first. The approved plan does not use it.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "bits",
+              "name": "Bits",
+              "token_quarks": 500000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5802277826707,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 6000000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5802277826707
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-balance-falls-to-the-approved-quantity",
+      "note": "The balance is now exactly what was approved.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 5802277826707,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5802277826707,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 6000000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5802277826707
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-balance-one-quark-under-the-approved-quantity",
+      "note": "One token quark less, and it no longer covers the row.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 5802277826706,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": null,
+            "smallest_sold_usdf_quarks": null,
+            "one_quark_less_delivers_usdf_quarks": null,
+            "approved_now_delivers_usdf_quarks": null,
+            "needs_more": true,
+            "holding_short": true,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-balance-under-the-approved-quantity-still-enough",
+      "note": "The price rose and one token quark less would still cover the row. The approved quantity cannot be sold, and it is never reduced without a fresh approval.",
+      "pricing_case": "price-ten-dollars-with-four-in-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 5802277826706,
+              "supply_quarks": 501000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5801768772136,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": null,
+            "needs_more": false,
+            "holding_short": true,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-three-conversions-unchanged",
+      "note": "Dollars and three conversions, sent as approved.",
+      "pricing_case": "price-three-conversions-two-short-rows",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 7750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 1065049,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 1065049,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "bits",
+              "conversion": true,
+              "token_quarks": 1914427326661,
+              "sold_usdf_quarks": 2000001,
+              "fee_usdf_quarks": 20001,
+              "delivered_usdf_quarks": 1980000,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "mock",
+              "conversion": true,
+              "token_quarks": 1914427326661,
+              "sold_usdf_quarks": 2000001,
+              "fee_usdf_quarks": 20001,
+              "delivered_usdf_quarks": 1980000,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 2876547552158,
+              "sold_usdf_quarks": 3005001,
+              "fee_usdf_quarks": 30050,
+              "delivered_usdf_quarks": 2974951,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 8617446414896,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "mock",
+              "name": "Mock",
+              "token_quarks": 1914427326661,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "bits",
+              "name": "Bits",
+              "token_quarks": 1914427326661,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "bits",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 1914426369404,
+            "smallest_sold_usdf_quarks": 2000000,
+            "one_quark_less_delivers_usdf_quarks": 1979999,
+            "approved_now_delivers_usdf_quarks": 1980000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 1914427326661
+          },
+          {
+            "source": "mock",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 1914426369404,
+            "smallest_sold_usdf_quarks": 2000000,
+            "one_quark_less_delivers_usdf_quarks": 1979999,
+            "approved_now_delivers_usdf_quarks": 1980000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 1914427326661
+          },
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 2876547552158,
+            "smallest_sold_usdf_quarks": 3005001,
+            "one_quark_less_delivers_usdf_quarks": 2974950,
+            "approved_now_delivers_usdf_quarks": 2974951,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 2876547552158
+          }
+        ],
+        "send_usdf_quarks": 8000000,
+        "signed_net_usdf_quarks": 7750000,
+        "left_in_dollars_usdf_quarks": 0
+      }
+    },
+    {
+      "name": "approve-three-conversions-last-short",
+      "note": "Only the last of three needs more: nothing is converted.",
+      "pricing_case": "price-three-conversions-two-short-rows",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 8000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 7750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 1065049,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 1065049,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "bits",
+              "conversion": true,
+              "token_quarks": 1914427326661,
+              "sold_usdf_quarks": 2000001,
+              "fee_usdf_quarks": 20001,
+              "delivered_usdf_quarks": 1980000,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "mock",
+              "conversion": true,
+              "token_quarks": 1914427326661,
+              "sold_usdf_quarks": 2000001,
+              "fee_usdf_quarks": 20001,
+              "delivered_usdf_quarks": 1980000,
+              "sell_fee_bps": 100
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 2876547552158,
+              "sold_usdf_quarks": 3005001,
+              "fee_usdf_quarks": 30050,
+              "delivered_usdf_quarks": 2974951,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 8617446414896,
+              "supply_quarks": 499000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "mock",
+              "name": "Mock",
+              "token_quarks": 1914427326661,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            },
+            {
+              "id": "bits",
+              "name": "Bits",
+              "token_quarks": 1914427326661,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "bits",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 1914426369404,
+            "smallest_sold_usdf_quarks": 2000000,
+            "one_quark_less_delivers_usdf_quarks": 1979999,
+            "approved_now_delivers_usdf_quarks": 1980000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": null
+          },
+          {
+            "source": "mock",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 1914426369404,
+            "smallest_sold_usdf_quarks": 2000000,
+            "one_quark_less_delivers_usdf_quarks": 1979999,
+            "approved_now_delivers_usdf_quarks": 1980000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": null
+          },
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 2876799909950,
+            "smallest_sold_usdf_quarks": 3005001,
+            "one_quark_less_delivers_usdf_quarks": 2974950,
+            "approved_now_delivers_usdf_quarks": 2974690,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-minimum-sale-pool-fee-lower",
+      "note": "The approved sale is worth one cent. Without a pool fee $0.0099 would now do, which is under the minimum, but the approved quantity is what is sold.",
+      "pricing_case": "price-sale-at-minimum",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 4009900,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 3759900,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 9571730809,
+              "sold_usdf_quarks": 10000,
+              "fee_usdf_quarks": 100,
+              "delivered_usdf_quarks": 9900,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 500000000000000,
+              "pool_sell_fee_bps": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 0,
+            "smallest_token_quarks": 9476013501,
+            "smallest_sold_usdf_quarks": 9900,
+            "one_quark_less_delivers_usdf_quarks": 9899,
+            "approved_now_delivers_usdf_quarks": 10000,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 9571730809
+          }
+        ],
+        "send_usdf_quarks": 4009900,
+        "signed_net_usdf_quarks": 3759900,
+        "left_in_dollars_usdf_quarks": 100
+      }
+    },
+    {
+      "name": "approve-cad-one-quark-more",
+      "note": "The one-quark increase in CAD.",
+      "pricing_case": "price-cad-with-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 499999999998000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "fresh_approval",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5802277826708,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 5999999,
+            "needs_more": true,
+            "holding_short": false,
+            "sell_token_quarks": null
+          }
+        ],
+        "send_usdf_quarks": null,
+        "signed_net_usdf_quarks": null,
+        "left_in_dollars_usdf_quarks": null
+      }
+    },
+    {
+      "name": "approve-cad-price-step-higher",
+      "note": "A step up in CAD: the send and the signed net do not move.",
+      "pricing_case": "price-cad-with-dollars",
+      "input": {
+        "approved": {
+          "send_usdf_quarks": 10000000,
+          "withdrawal_fee_usdf_quarks": 250000,
+          "signed_net_usdf_quarks": 9750000,
+          "legs": [
+            {
+              "source": "dollars",
+              "conversion": false,
+              "token_quarks": null,
+              "sold_usdf_quarks": 4000000,
+              "fee_usdf_quarks": 0,
+              "delivered_usdf_quarks": 4000000,
+              "sell_fee_bps": 0
+            },
+            {
+              "source": "jeffy",
+              "conversion": true,
+              "token_quarks": 5802277826707,
+              "sold_usdf_quarks": 6060606,
+              "fee_usdf_quarks": 60606,
+              "delivered_usdf_quarks": 6000000,
+              "sell_fee_bps": 100
+            }
+          ]
+        },
+        "refreshed": {
+          "sources": [
+            {
+              "id": "jeffy",
+              "name": "Jeffy",
+              "token_quarks": 20000000000000,
+              "supply_quarks": 501000000000000,
+              "pool_sell_fee_bps": null
+            }
+          ]
+        }
+      },
+      "expected": {
+        "decision": "send_approved",
+        "sources": [
+          {
+            "source": "jeffy",
+            "sell_fee_bps": 100,
+            "smallest_token_quarks": 5801768772136,
+            "smallest_sold_usdf_quarks": 6060606,
+            "one_quark_less_delivers_usdf_quarks": 5999999,
+            "approved_now_delivers_usdf_quarks": 6000526,
+            "needs_more": false,
+            "holding_short": false,
+            "sell_token_quarks": 5802277826707
+          }
+        ],
+        "send_usdf_quarks": 10000000,
+        "signed_net_usdf_quarks": 9750000,
+        "left_in_dollars_usdf_quarks": 526
+      }
+    }
+  ],
+  "pricing_sweep_scope": "every whole-cent amount from from_micros through through_micros. last_leg_token_quarks[i] is the last row's quantity at from_micros + i * increment_micros; rows before it are sold whole. superseded_rule is the first iOS build's sizing on the same amounts, for comparison only. approved_then_reserve_falls counts the approval decision for each amount once every source's supply is supply_quarks.",
+  "pricing_sweep": {
+    "from_micros": 8000000,
+    "through_micros": 10990000,
+    "increment_micros": 10000,
+    "currency": "USD",
+    "fx_rate": "1",
+    "withdrawal_fee_usdf_quarks": 250000,
+    "setups": [
+      {
+        "name": "one-currency-and-dollars",
+        "dollars_usdf_quarks": 4000000,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ],
+        "accepted": 300,
+        "refused": {},
+        "superseded_rule": {
+          "accepted": 147,
+          "refused": 153,
+          "first_accepted_micros": 8460000
+        },
+        "approved_then_reserve_falls": {
+          "supply_quarks": 499999999998000,
+          "send_approved": 51,
+          "fresh_approval": 249
+        },
+        "last_leg_token_quarks": [
+          3867857465469,
+          3877528425031,
+          3887199384592,
+          3896870344153,
+          3906541303714,
+          3916212263275,
+          3925883222837,
+          3935554182398,
+          3945225141959,
+          3954896101520,
+          3964567061082,
+          3974238020643,
+          3983908980204,
+          3993579939765,
+          4003251184500,
+          4012922992411,
+          4022594800322,
+          4032266608233,
+          4041938416144,
+          4051610224056,
+          4061282031967,
+          4070953839878,
+          4080625647789,
+          4090297455700,
+          4099969263611,
+          4109641071522,
+          4119312879433,
+          4128984687344,
+          4138656495256,
+          4148328303167,
+          4158000111078,
+          4167671918989,
+          4177343726900,
+          4187015534811,
+          4196687342722,
+          4206359150633,
+          4216030958544,
+          4225702766456,
+          4235374574367,
+          4245046382278,
+          4254718190189,
+          4264389998100,
+          4274061806011,
+          4283733613922,
+          4293405421833,
+          4303077229744,
+          4312749037656,
+          4322420845567,
+          4332092653478,
+          4341764461389,
+          4351436269300,
+          4361108077211,
+          4370779885122,
+          4380451693033,
+          4390123500944,
+          4399795308856,
+          4409467116767,
+          4419138924678,
+          4428810732589,
+          4438482540500,
+          4448154348411,
+          4457826156322,
+          4467497964233,
+          4477169772144,
+          4486841580056,
+          4496513387967,
+          4506185195878,
+          4515857003789,
+          4525528811700,
+          4535200619611,
+          4544872427522,
+          4554544235433,
+          4564216043344,
+          4573887851256,
+          4583559659167,
+          4593231467078,
+          4602903274989,
+          4612575082900,
+          4622246890811,
+          4631918698722,
+          4641590506633,
+          4651262314544,
+          4660934122456,
+          4670605930367,
+          4680277738278,
+          4689949546189,
+          4699621354100,
+          4709293162011,
+          4718964969922,
+          4728636777833,
+          4738308585744,
+          4747980393656,
+          4757652201567,
+          4767324009478,
+          4776995817389,
+          4786667625300,
+          4796339433211,
+          4806011241122,
+          4815683049033,
+          4825354856944,
+          4835026664856,
+          4844698472767,
+          4854370280678,
+          4864042088589,
+          4873713896500,
+          4883385704411,
+          4893057512322,
+          4902729320233,
+          4912401128144,
+          4922072936056,
+          4931744743967,
+          4941416551878,
+          4951088359789,
+          4960760167700,
+          4970431975611,
+          4980103783522,
+          4989775591433,
+          4999447399344,
+          5009120007205,
+          5018792663540,
+          5028465319876,
+          5038137976211,
+          5047810632547,
+          5057483288882,
+          5067155945217,
+          5076828601553,
+          5086501257888,
+          5096173914223,
+          5105846570559,
+          5115519226894,
+          5125191883230,
+          5134864539565,
+          5144537195900,
+          5154209852236,
+          5163882508571,
+          5173555164907,
+          5183227821242,
+          5192900477577,
+          5202573133913,
+          5212245790248,
+          5221918446584,
+          5231591102919,
+          5241263759254,
+          5250936415590,
+          5260609071925,
+          5270281728261,
+          5279954384596,
+          5289627040931,
+          5299299697267,
+          5308972353602,
+          5318645009938,
+          5328317666273,
+          5337990322608,
+          5347662978944,
+          5357335635279,
+          5367008291615,
+          5376680947950,
+          5386353604285,
+          5396026260621,
+          5405698916956,
+          5415371573292,
+          5425044229627,
+          5434716885962,
+          5444389542298,
+          5454062198633,
+          5463734854969,
+          5473407511304,
+          5483080167639,
+          5492752823975,
+          5502425480310,
+          5512098136646,
+          5521770792981,
+          5531443449316,
+          5541116105652,
+          5550788761987,
+          5560461418322,
+          5570134074658,
+          5579806730993,
+          5589479387329,
+          5599152043664,
+          5608824699999,
+          5618497356335,
+          5628170012670,
+          5637842669006,
+          5647515325341,
+          5657187981676,
+          5666860638012,
+          5676533294347,
+          5686205950683,
+          5695878607018,
+          5705551263353,
+          5715223919689,
+          5724896576024,
+          5734569232360,
+          5744241888695,
+          5753914545030,
+          5763587201366,
+          5773259857701,
+          5782932514037,
+          5792605170372,
+          5802277826707,
+          5811950483043,
+          5821623139378,
+          5831295795714,
+          5840968452049,
+          5850641108384,
+          5860313764720,
+          5869986421055,
+          5879659077391,
+          5889331733726,
+          5899004390061,
+          5908677046397,
+          5918349702732,
+          5928022359068,
+          5937695015403,
+          5947367671738,
+          5957040328074,
+          5966712984409,
+          5976385640745,
+          5986058297080,
+          5995730953415,
+          6005404083763,
+          6015077588597,
+          6024751093431,
+          6034424598265,
+          6044098103099,
+          6053771607933,
+          6063445112767,
+          6073118617602,
+          6082792122436,
+          6092465627270,
+          6102139132104,
+          6111812636938,
+          6121486141772,
+          6131159646606,
+          6140833151440,
+          6150506656274,
+          6160180161108,
+          6169853665943,
+          6179527170777,
+          6189200675611,
+          6198874180445,
+          6208547685279,
+          6218221190113,
+          6227894694947,
+          6237568199781,
+          6247241704615,
+          6256915209450,
+          6266588714284,
+          6276262219118,
+          6285935723952,
+          6295609228786,
+          6305282733620,
+          6314956238454,
+          6324629743288,
+          6334303248122,
+          6343976752956,
+          6353650257791,
+          6363323762625,
+          6372997267459,
+          6382670772293,
+          6392344277127,
+          6402017781961,
+          6411691286795,
+          6421364791629,
+          6431038296463,
+          6440711801298,
+          6450385306132,
+          6460058810966,
+          6469732315800,
+          6479405820634,
+          6489079325468,
+          6498752830302,
+          6508426335136,
+          6518099839970,
+          6527773344804,
+          6537446849639,
+          6547120354473,
+          6556793859307,
+          6566467364141,
+          6576140868975,
+          6585814373809,
+          6595487878643,
+          6605161383477,
+          6614834888311,
+          6624508393146,
+          6634181897980,
+          6643855402814,
+          6653528907648,
+          6663202412482,
+          6672875917316,
+          6682549422150,
+          6692222926984,
+          6701896431818,
+          6711569936653,
+          6721243441487,
+          6730916946321,
+          6740590451155,
+          6750263955989,
+          6759937460823
+        ]
+      },
+      {
+        "name": "two-currencies",
+        "dollars_usdf_quarks": 0,
+        "sources": [
+          {
+            "id": "jeffy",
+            "name": "Jeffy",
+            "token_quarks": 5000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          },
+          {
+            "id": "mock",
+            "name": "Mock",
+            "token_quarks": 20000000000000,
+            "supply_quarks": 500000000000000,
+            "pool_sell_fee_bps": null
+          }
+        ],
+        "accepted": 300,
+        "refused": {},
+        "superseded_rule": {
+          "accepted": 147,
+          "refused": 153,
+          "first_accepted_micros": 8410000
+        },
+        "approved_then_reserve_falls": {
+          "supply_quarks": 499999999998000,
+          "send_approved": 106,
+          "fresh_approval": 194
+        },
+        "last_leg_token_quarks": [
+          2735826158705,
+          2745496269991,
+          2755166381277,
+          2764836492563,
+          2774506603848,
+          2784176715134,
+          2793846826420,
+          2803516937706,
+          2813187048992,
+          2822857160277,
+          2832527271563,
+          2842197382849,
+          2851867494135,
+          2861537605421,
+          2871207716706,
+          2880877827992,
+          2890547939278,
+          2900218050564,
+          2909888161850,
+          2919558273135,
+          2929228384421,
+          2938898495707,
+          2948568606993,
+          2958238718278,
+          2967908829564,
+          2977578940850,
+          2987249052136,
+          2996919163422,
+          3006589852728,
+          3016260812289,
+          3025931771850,
+          3035602731411,
+          3045273690973,
+          3054944650534,
+          3064615610095,
+          3074286569656,
+          3083957529218,
+          3093628488779,
+          3103299448340,
+          3112970407901,
+          3122641367463,
+          3132312327024,
+          3141983286585,
+          3151654246146,
+          3161325205708,
+          3170996165269,
+          3180667124830,
+          3190338084391,
+          3200009043952,
+          3209680003514,
+          3219350963075,
+          3229021922636,
+          3238692882197,
+          3248363841759,
+          3258034801320,
+          3267705760881,
+          3277376720442,
+          3287047680004,
+          3296718639565,
+          3306389599126,
+          3316060558687,
+          3325731518249,
+          3335402477810,
+          3345073437371,
+          3354744396932,
+          3364415356494,
+          3374086316055,
+          3383757275616,
+          3393428235177,
+          3403099194739,
+          3412770154300,
+          3422441113861,
+          3432112073422,
+          3441783032984,
+          3451453992545,
+          3461124952106,
+          3470795911667,
+          3480466871229,
+          3490137830790,
+          3499808790351,
+          3509479749912,
+          3519150709474,
+          3528821669035,
+          3538492628596,
+          3548163588157,
+          3557834547719,
+          3567505507280,
+          3577176466841,
+          3586847426402,
+          3596518385963,
+          3606189345525,
+          3615860305086,
+          3625531264647,
+          3635202224208,
+          3644873183770,
+          3654544143331,
+          3664215102892,
+          3673886062453,
+          3683557022015,
+          3693227981576,
+          3702898941137,
+          3712569900698,
+          3722240860260,
+          3731911819821,
+          3741582779382,
+          3751253738943,
+          3760924698505,
+          3770595658066,
+          3780266617627,
+          3789937577188,
+          3799608536750,
+          3809279496311,
+          3818950455872,
+          3828621415433,
+          3838292374995,
+          3847963334556,
+          3857634294117,
+          3867305253678,
+          3876976213240,
+          3886647172801,
+          3896318132362,
+          3905989091923,
+          3915660051485,
+          3925331011046,
+          3935001970607,
+          3944672930168,
+          3954343889730,
+          3964014849291,
+          3973685808852,
+          3983356768413,
+          3993027727974,
+          4002698924268,
+          4012370732179,
+          4022042540091,
+          4031714348002,
+          4041386155913,
+          4051057963824,
+          4060729771735,
+          4070401579646,
+          4080073387557,
+          4089745195468,
+          4099417003379,
+          4109088811291,
+          4118760619202,
+          4128432427113,
+          4138104235024,
+          4147776042935,
+          4157447850846,
+          4167119658757,
+          4176791466668,
+          4186463274579,
+          4196135082491,
+          4205806890402,
+          4215478698313,
+          4225150506224,
+          4234822314135,
+          4244494122046,
+          4254165929957,
+          4263837737868,
+          4273509545779,
+          4283181353691,
+          4292853161602,
+          4302524969513,
+          4312196777424,
+          4321868585335,
+          4331540393246,
+          4341212201157,
+          4350884009068,
+          4360555816979,
+          4370227624891,
+          4379899432802,
+          4389571240713,
+          4399243048624,
+          4408914856535,
+          4418586664446,
+          4428258472357,
+          4437930280268,
+          4447602088179,
+          4457273896090,
+          4466945704002,
+          4476617511913,
+          4486289319824,
+          4495961127735,
+          4505632935646,
+          4515304743557,
+          4524976551468,
+          4534648359379,
+          4544320167290,
+          4553991975202,
+          4563663783113,
+          4573335591024,
+          4583007398935,
+          4592679206846,
+          4602351014757,
+          4612022822668,
+          4621694630579,
+          4631366438490,
+          4641038246402,
+          4650710054313,
+          4660381862224,
+          4670053670135,
+          4679725478046,
+          4689397285957,
+          4699069093868,
+          4708740901779,
+          4718412709690,
+          4728084517602,
+          4737756325513,
+          4747428133424,
+          4757099941335,
+          4766771749246,
+          4776443557157,
+          4786115365068,
+          4795787172979,
+          4805458980890,
+          4815130788802,
+          4824802596713,
+          4834474404624,
+          4844146212535,
+          4853818020446,
+          4863489828357,
+          4873161636268,
+          4882833444179,
+          4892505252090,
+          4902177060002,
+          4911848867913,
+          4921520675824,
+          4931192483735,
+          4940864291646,
+          4950536099557,
+          4960207907468,
+          4969879715379,
+          4979551523290,
+          4989223331202,
+          4998895139113,
+          5008567698528,
+          5018240354864,
+          5027913011199,
+          5037585667534,
+          5047258323870,
+          5056930980205,
+          5066603636541,
+          5076276292876,
+          5085948949211,
+          5095621605547,
+          5105294261882,
+          5114966918218,
+          5124639574553,
+          5134312230888,
+          5143984887224,
+          5153657543559,
+          5163330199895,
+          5173002856230,
+          5182675512565,
+          5192348168901,
+          5202020825236,
+          5211693481571,
+          5221366137907,
+          5231038794242,
+          5240711450578,
+          5250384106913,
+          5260056763248,
+          5269729419584,
+          5279402075919,
+          5289074732255,
+          5298747388590,
+          5308420044925,
+          5318092701261,
+          5327765357596,
+          5337438013932,
+          5347110670267,
+          5356783326602,
+          5366455982938,
+          5376128639273,
+          5385801295609,
+          5395473951944,
+          5405146608279,
+          5414819264615,
+          5424491920950,
+          5434164577286,
+          5443837233621,
+          5453509889956,
+          5463182546292,
+          5472855202627,
+          5482527858963,
+          5492200515298,
+          5501873171633,
+          5511545827969,
+          5521218484304,
+          5530891140640,
+          5540563796975,
+          5550236453310,
+          5559909109646,
+          5569581765981,
+          5579254422317,
+          5588927078652,
+          5598599734987,
+          5608272391323,
+          5617945047658,
+          5627617703994
+        ]
+      }
+    ]
+  }
 }

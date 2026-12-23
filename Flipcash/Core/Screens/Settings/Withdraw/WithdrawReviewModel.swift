@@ -57,7 +57,7 @@ final class WithdrawReviewModel {
     let address: PublicKey
 
     private(set) var funds: WithdrawEntryFunds
-    private(set) var plan: WithdrawFundingPlan?
+    private(set) var plan: WithdrawPricedPlan?
     private(set) var phase: Phase = .ready
 
     /// Bumped whenever the quote changes, so the swipe is rebuilt at rest and any drag in progress
@@ -93,8 +93,8 @@ final class WithdrawReviewModel {
 
     /// The plan the card and the Breakdown draw: ``plan``, or for a plan that fails preflight the
     /// same plan before preflight. The swipe stays disabled on such a plan.
-    var displayPlan: WithdrawFundingPlan? {
-        plan.flatMap { funds.displayPlan(for: $0, amountMicros: amountMicros) }
+    var displayPlan: WithdrawPricedPlan? {
+        plan.flatMap { funds.displayPlan(for: $0) }
     }
 
     /// Which card review shows, or nil when the amount can't be planned.

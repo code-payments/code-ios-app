@@ -7,12 +7,15 @@ import Foundation
 import FlipcashCore
 import FlipcashStore
 
+private let logger = Logger(label: "flipcash.withdraw-transport")
+
 /// The session calls a withdrawal makes over the network. Balances, fees and pins are always read
 /// from the live session, so a stand-in replaces only what the server answers.
 @MainActor
 protocol WithdrawSessionCalls: AnyObject {
     func fetchHoldings() async throws -> [PublicKey: UInt64]
-    func fetchMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata
+    func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata
+    func refreshUserFlags() async throws -> UserFlags
     @discardableResult
     func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool) async throws -> SwapId
     @discardableResult
@@ -41,9 +44,6 @@ final class SessionWithdrawTransport: WithdrawTransport {
     private let session: Session
     private let ratesController: RatesController
     private let calls: any WithdrawSessionCalls
-    /// The pins the last authorization was priced with, by mint in base58, for signing when a
-    /// newer pin carries another rate.
-    private var pricedPins: [String: VerifiedState] = [:]
 
     /// - Parameter calls: Where network calls go, or nil for `session` itself.
     init(session: Session, ratesController: RatesController, calls: (any WithdrawSessionCalls)? = nil) {
@@ -61,21 +61,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func refreshedFunds() async throws -> WithdrawEntryFunds {
-        let fetched = try await calls.fetchHoldings()
-        guard var funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
-            throw WithdrawTransportError.rateUnavailable
-        }
-        let answered = Dictionary(uniqueKeysWithValues: fetched.map { ($0.key.base58, $0.value) })
-        // A row that wasn't stored, or that another fetch wrote, would mix two moments' balances.
-        guard answered.allSatisfy({ mint, quarks in funds.holdings[mint] ?? 0 == quarks }) else {
-            throw WithdrawTransportError.quoteChanged
-        }
-        for (mint, quarks) in funds.holdings where answered[mint] == nil {
-            guard quarks == 0 else { throw WithdrawTransportError.quoteChanged }
-            // Without the server's own answer, a cached zero is no evidence that a sale debited it.
-            funds.holdings[mint] = nil
-        }
-        return funds
+        try await WithdrawEntryFunds.refreshed(session: session, ratesController: ratesController, calls: calls)
     }
 
     func prepare(_ terms: WithdrawReviewedTerms, funds: WithdrawEntryFunds) async throws -> WithdrawAuthorization {
@@ -84,19 +70,44 @@ final class SessionWithdrawTransport: WithdrawTransport {
             pins[mint.base58] = await ratesController.currentPinnedState(for: terms.currency, mint: mint)
         }
         let authorization = try WithdrawAuthorization.price(terms: terms, funds: funds, pins: pins)
-        for sell in authorization.sells { try await checkMetadata(for: sell) }
-        pricedPins = pins
+        for sell in authorization.sells { try await checkPool(for: sell) }
         return authorization
     }
 
-    /// Throws unless the source can be sold at the reviewed fee: its VM and launchpad metadata are
-    /// known, and its pool charges what the review showed.
-    private func checkMetadata(for sell: WithdrawAuthorization.Sell) async throws {
-        let stored: StoredMintMetadata
+    /// How long the reads before a signature may take together. Short of the coordinator's call
+    /// budget, so a slow read ends as a refusal and not as a call that may have landed.
+    private static let termsBudget: Duration = .seconds(15)
+
+    /// `read`'s answer, or ``WithdrawTransportError/rateUnavailable`` when it fails. Nothing is
+    /// signed yet, so a failed read must not count as a call that may have landed.
+    private func readTerms<T: Sendable>(_ read: @MainActor () async throws -> T) async throws -> T {
         do {
-            stored = try await calls.fetchMintMetadata(mint: try PublicKey(base58: sell.source))
-        } catch Session.Error.mintNotFound {
-            throw WithdrawTransportError.quoteChanged
+            return try await RPCDeadline.$current.withValue(.now + Self.termsBudget) { try await read() }
+        } catch let error as WithdrawTransportError {
+            throw error
+        } catch {
+            logger.warning("Couldn't read the withdrawal's terms", metadata: ["error": "\(error)"])
+            throw WithdrawTransportError.rateUnavailable
+        }
+    }
+
+    /// Throws unless the server charges the flat fee the review showed.
+    private func checkFlatFee(under authorization: WithdrawAuthorization) async throws -> TokenAmount {
+        let fee = try await readTerms { [calls] in try await calls.refreshUserFlags() }.withdrawalFeeAmount
+        guard fee.quarks == authorization.feeQuarks else { throw WithdrawTransportError.quoteChanged }
+        return fee
+    }
+
+    /// Throws unless the source can be sold at the reviewed fee: its VM and launchpad metadata are
+    /// known, and its pool charges what the review showed. Read from the server, never the cache.
+    private func checkPool(for sell: WithdrawAuthorization.Sell) async throws {
+        let mint = try PublicKey(base58: sell.source)
+        let stored = try await readTerms { [calls] in
+            do {
+                return try await calls.refreshMintMetadata(mint: mint)
+            } catch Session.Error.mintNotFound {
+                throw WithdrawTransportError.quoteChanged
+            }
         }
         guard stored.metadata.vmMetadata != nil,
               let launchpad = stored.metadata.launchpadMetadata,
@@ -132,25 +143,31 @@ final class SessionWithdrawTransport: WithdrawTransport {
 
     private func signedSale(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization) async throws -> (ExchangedFiat, VerifiedState) {
         let source = try PublicKey(base58: sell.source)
-        try await checkMetadata(for: sell)
+        _ = try await checkFlatFee(under: authorization)
+        try await checkPool(for: sell)
         let pin = try await signingPin(for: source, under: authorization)
         return (try authorization.signedSale(sell, pin: pin, holdings: session.balance(for: source)?.quarks ?? 0), pin)
     }
 
     private func signedSend(under authorization: WithdrawAuthorization) async throws -> (ExchangedFiat, VerifiedState) {
+        let fee = try await checkFlatFee(under: authorization)
         let pin = try await signingPin(for: .usdf, under: authorization)
         let amount = try authorization.signedSend(
             pin: pin,
-            fee: session.userFlags?.withdrawalFeeAmount,
+            fee: fee,
             holdings: session.balance(for: .usdf)?.quarks ?? 0
         )
         return (amount, pin)
     }
 
+    /// The newest state held for `mint`, never the one priced with, so a rate or reserve that moved
+    /// since is refused instead of signed. Throws when there is none the server would still accept.
     private func signingPin(for mint: PublicKey, under authorization: WithdrawAuthorization) async throws -> VerifiedState {
         let currency = try CurrencyCode(currencyCode: authorization.currency)
-        let latest = await ratesController.currentPinnedState(for: currency, mint: mint)
-        return try authorization.signingPin(latest: latest, priced: pricedPins[mint.base58])
+        guard let latest = await ratesController.currentPinnedState(for: currency, mint: mint) else {
+            throw WithdrawTransportError.rateUnavailable
+        }
+        return latest
     }
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] {

@@ -552,6 +552,15 @@ class Session {
     }
     
     func updateUserFlags() async throws {
+        try await refreshUserFlags()
+        hasFetchedUserFlags = true
+        Task { await linkPhoneForPaymentIfNeeded() }
+    }
+
+    /// Fetches and stores the user flags, and returns them. Unlike ``updateUserFlags()`` it links no
+    /// phone, so a payment can read the current fees without side effects.
+    @discardableResult
+    func refreshUserFlags() async throws -> UserFlags {
         let fetched = try await Task.retry(
             maxAttempts: 3,
             delay: .milliseconds(500),
@@ -560,10 +569,9 @@ class Session {
             try await flipClient.fetchUserFlags(userID: userID, owner: ownerKeyPair)
         }
 
-        hasFetchedUserFlags = true
         userFlags = fetched
         try? database.insertUserFlags(fetched)
-        Task { await linkPhoneForPaymentIfNeeded() }
+        return fetched
     }
 
     /// Links an already-verified phone for payment once per session. Best-effort; server-idempotent.
@@ -933,14 +941,23 @@ class Session {
         if let metadata = try database.getMintMetadata(mint: mint) {
             return metadata
         } else {
-            let mints = try await client.fetchMints(mints: [mint])
-            guard let mintMetadata = mints[mint] else {
-                throw Error.mintNotFound
-            }
-
-            try database.insert(mints: [mintMetadata], date: .now)
-            return try await fetchMintMetadata(mint: mint)
+            return try await refreshMintMetadata(mint: mint)
         }
+    }
+
+    /// Fetches and stores `mint`'s metadata even when it is already stored, for terms a payment must
+    /// not take from the cache.
+    func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata {
+        let mints = try await client.fetchMints(mints: [mint])
+        guard let mintMetadata = mints[mint] else {
+            throw Error.mintNotFound
+        }
+
+        try database.insert(mints: [mintMetadata], date: .now)
+        guard let stored = try database.getMintMetadata(mint: mint) else {
+            throw Error.mintNotFound
+        }
+        return stored
     }
     
     // MARK: - Toast -

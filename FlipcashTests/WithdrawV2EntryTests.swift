@@ -22,8 +22,8 @@ private enum Funds {
         WithdrawEntryFunds(
             currency: .usd,
             rate: .oneToOne,
-            balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: dollars, sellFeeBps: 0)]
-                + others.map { CollectionFundingBalance(id: $0.0, fiatMicros: $0.1, sellFeeBps: 100) },
+            dollarsQuarks: UInt64(dollars),
+            sources: others.map { .worth($0.0, $0.1) },
             feeMicros: feeMicros,
             fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf)
         )
@@ -74,7 +74,7 @@ struct AmountEntry {
 
     @Test("A3: a ceiling between units is floored, never rounded up")
     func ceilingFloored() {
-        // 1,234,567 less a half-up 1% fee of 12,346 leaves 1,222,221 micros.
+        // 1,234,567 less 1% is 1,222,221.33, and a sale delivers whole quarks, rounded down.
         let model = amountModel(Funds.usd(dollars: 0, others: [(Funds.otherID, 1_234_567)]))
         #expect(model.plan?.ceilingMicros == 1_222_221)
         #expect(model.hint == "Enter up to $1.22")
@@ -132,7 +132,8 @@ struct AmountEntry {
         let funds = WithdrawEntryFunds(
             currency: .cad,
             rate: Rate(fx: 1.37, currency: .cad),
-            balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 254_100_000, sellFeeBps: 0)],
+            dollarsQuarks: 185_474_453,
+            sources: [],
             feeMicros: 690_000,
             fee: TokenAmount(quarks: 500_000, mint: .usdf)
         )
@@ -154,7 +155,8 @@ struct AmountEntry {
             WithdrawEntryFunds(
                 currency: currency,
                 rate: Rate(fx: 1.37, currency: currency),
-                balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 254_100_000, sellFeeBps: 0)],
+                dollarsQuarks: 185_474_453,
+                sources: [],
                 feeMicros: 690_000,
                 fee: TokenAmount(quarks: 500_000, mint: .usdf)
             )
@@ -205,7 +207,8 @@ struct AmountEntry {
             WithdrawEntryFunds(
                 currency: currency,
                 rate: Rate(fx: 1, currency: currency),
-                balances: [],
+                dollarsQuarks: 0,
+                sources: [],
                 feeMicros: 0,
                 fee: .zero(mint: .usdf)
             ).text(micros: micros)

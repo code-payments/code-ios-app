@@ -16,29 +16,33 @@ enum WithdrawFunds {
     static let destination = PublicKey.generate()!
 
     /// `dollars` and `others` in USD micros at the 1% default sell fee and a $0.25 fee unless given.
+    /// Each of `others` holds the tokens worth that much.
     static func usd(dollars: Int64, others: [(String, Int64)] = [], feeMicros: Int64 = 250_000) -> WithdrawEntryFunds {
-        let balances = [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: dollars, sellFeeBps: 0)]
-            + others.map { CollectionFundingBalance(id: $0.0, fiatMicros: $0.1, sellFeeBps: 100) }
-        return WithdrawEntryFunds(
+        usd(dollars: UInt64(dollars), tokens: others.map { ($0.0, WithdrawSource.worth($0.0, $0.1).tokenQuarks) }, feeQuarks: UInt64(feeMicros))
+    }
+
+    /// `dollars` in USDF quarks and each of `tokens` in token quarks, rows of zero included.
+    static func usd(dollars: UInt64, tokens: [(String, UInt64)], feeQuarks: UInt64 = 250_000) -> WithdrawEntryFunds {
+        WithdrawEntryFunds(
             currency: .usd,
             rate: .oneToOne,
-            balances: balances,
-            feeMicros: feeMicros,
-            fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
-            holdings: Dictionary(uniqueKeysWithValues: balances.map { ($0.id, UInt64($0.fiatMicros)) }),
+            dollarsQuarks: dollars,
+            sources: tokens.map { .held($0.0, $0.1) },
+            feeMicros: Int64(feeQuarks),
+            fee: TokenAmount(quarks: feeQuarks, mint: .usdf),
             names: [jeffy: "Jeffy", speck: "Speck"]
         )
     }
 
-    /// Dollars alone, shown in CAD micros at `fx`, with a US$0.25 fee shown as `feeMicros`.
-    static func cad(fx: Decimal, dollars: Int64, feeMicros: Int64) -> WithdrawEntryFunds {
+    /// US$20.00 of Dollars alone, shown in CAD at `fx`, with a US$0.25 fee shown as `feeMicros`.
+    static func cad(fx: Decimal, feeMicros: Int64) -> WithdrawEntryFunds {
         WithdrawEntryFunds(
             currency: .cad,
             rate: Rate(fx: fx, currency: .cad),
-            balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: dollars, sellFeeBps: 0)],
+            dollarsQuarks: 20_000_000,
+            sources: [],
             feeMicros: feeMicros,
-            fee: TokenAmount(quarks: 250_000, mint: .usdf),
-            holdings: [WithdrawEntryFunds.dollarsID: 20_000_000]
+            fee: TokenAmount(quarks: 250_000, mint: .usdf)
         )
     }
 
@@ -46,22 +50,39 @@ enum WithdrawFunds {
     /// $4.00 of Dollars, then $6.060606 of Jeffy for a $10.00 send.
     static let mixed = usd(dollars: 4_000_000, others: [(jeffy, 20_000_000)])
     /// `mixed` once its Jeffy sell delivered $6.00.
-    static let mixedDelivered = usd(dollars: 10_000_000, others: [(jeffy, 13_939_394)])
+    static let mixedDelivered = settled(mixed)
     /// No Dollars, $3.00 of Speck and $20.00 of Jeffy: two sells, Speck first.
     static let twoSells = usd(dollars: 0, others: [(speck, 3_000_000), (jeffy, 20_000_000)])
     /// `twoSells` once only its Speck sell delivered.
-    static let speckDelivered = usd(dollars: 2_970_000, others: [(speck, 0), (jeffy, 20_000_000)])
+    static let speckDelivered = settled(twoSells, only: speck)
     /// `twoSells` once both sells delivered.
-    static let twoDelivered = usd(dollars: 10_000_000, others: [(speck, 0), (jeffy, 12_898_989)])
+    static let twoDelivered = settled(twoSells)
+
+    /// `funds` once the sales a send of `amountMicros` plans, or only the one of `only`, delivered.
+    /// The curve's supply stays where it was.
+    static func settled(_ funds: WithdrawEntryFunds, _ amountMicros: Int64 = 10_000_000, only: String? = nil) -> WithdrawEntryFunds {
+        var held = funds.holdings
+        for leg in funds.plan(amountMicros: amountMicros)?.legs ?? [] where leg.conversion && (only == nil || only == leg.source) {
+            held[leg.source, default: 0] -= leg.tokenQuarks
+            held[WithdrawEntryFunds.dollarsID, default: 0] += leg.deliveredQuarks
+        }
+        let dollars = held.removeValue(forKey: WithdrawEntryFunds.dollarsID) ?? 0
+        return usd(dollars: dollars, tokens: held.map { ($0.key, $0.value) }, feeQuarks: funds.fee.quarks)
+    }
 
     /// The covered plan for `amountMicros` over `funds`.
-    static func plan(_ funds: WithdrawEntryFunds, _ amountMicros: Int64 = 10_000_000) throws -> WithdrawFundingPlan {
+    static func plan(_ funds: WithdrawEntryFunds, _ amountMicros: Int64 = 10_000_000) throws -> WithdrawPricedPlan {
         let plan = try #require(funds.plan(amountMicros: amountMicros))
         try #require(plan.status == .ok)
         return plan
     }
 
-    /// What `terms` authorize at one quark per micro.
+    /// The sale of `source` a send of `amountMicros` over `funds` plans.
+    static func sale(_ source: String, in funds: WithdrawEntryFunds, _ amountMicros: Int64 = 10_000_000) throws -> WithdrawPricedPlan.Leg {
+        try #require(try plan(funds, amountMicros).legs.first { $0.source == source })
+    }
+
+    /// What `terms` authorize.
     static func authorization(_ terms: WithdrawReviewedTerms, holdings: [String: UInt64]) -> WithdrawAuthorization {
         WithdrawAuthorization(
             currency: terms.currency.rawValue,
@@ -70,8 +91,8 @@ enum WithdrawFunds {
                 .init(
                     source: $0.source,
                     soldMicros: $0.soldMicros,
-                    quarks: UInt64($0.soldMicros),
-                    netQuarks: UInt64($0.deliveredMicros),
+                    quarks: $0.tokenQuarks,
+                    netQuarks: $0.deliveredQuarks,
                     sellFeeBps: $0.sellFeeBps
                 )
             },
@@ -98,6 +119,26 @@ enum WithdrawFunds {
             destination: destination.base58,
             authorization: authorization(terms, holdings: funds.holdings)
         )
+    }
+}
+
+extension WithdrawSource {
+
+    /// The curve supply every priced test balance sits on: 50,000 tokens.
+    static let testSupply: UInt64 = 50_000 * 10_000_000_000
+
+    /// `tokenQuarks` of `id` on ``testSupply``.
+    static func held(_ id: String, _ tokenQuarks: UInt64, bps: Int64 = 100) -> WithdrawSource {
+        WithdrawSource(id: id, tokenQuarks: tokenQuarks, supplyQuarks: testSupply, sellFeeBps: bps)
+    }
+
+    /// The fewest tokens of `id` worth `usdQuarks` before any fee, on ``testSupply``.
+    static func worth(_ id: String, _ usdQuarks: Int64, bps: Int64 = 100) -> WithdrawSource {
+        guard usdQuarks > 0 else { return held(id, 0, bps: bps) }
+        guard let sale = held(id, testSupply, bps: 0).smallestSale(delivering: UInt64(usdQuarks)) else {
+            preconditionFailure("The test supply isn't worth \(usdQuarks) USDF quarks")
+        }
+        return held(id, sale.tokenQuarks, bps: bps)
     }
 }
 
@@ -355,7 +396,7 @@ struct WithdrawRig {
     }
 
     /// Submits `plan` as reviewed at the $0.25 fee.
-    func submit(_ plan: WithdrawFundingPlan) async {
+    func submit(_ plan: WithdrawPricedPlan) async {
         await coordinator.submit(terms: WithdrawFunds.dollarsOnly.reviewedTerms(plan: plan)!, address: WithdrawFunds.destination)
     }
 

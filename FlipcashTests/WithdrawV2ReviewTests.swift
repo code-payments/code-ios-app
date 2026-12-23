@@ -27,27 +27,33 @@ private enum ReviewFunds {
         WithdrawEntryFunds(
             currency: .usd,
             rate: .oneToOne,
-            balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: dollars, sellFeeBps: 0)]
-                + others.map { CollectionFundingBalance(id: $0.0, fiatMicros: $0.1, sellFeeBps: 100) },
+            dollarsQuarks: UInt64(dollars),
+            sources: others.map { .worth($0.0, $0.1) },
             feeMicros: feeMicros,
             fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
             names: names
         )
     }
 
-    /// Balances already in CAD micros at `fx` CAD per USD.
+    /// `dollars` and `jeffy` in CAD micros, held as what they are worth in USD at `fx` CAD per USD.
     static func cad(fx: Decimal, dollars: Int64, jeffy: Int64, feeMicros: Int64, feeQuarks: UInt64 = 250_000) -> WithdrawEntryFunds {
-        WithdrawEntryFunds(
+        let rate = Rate(fx: fx, currency: .cad)
+        return WithdrawEntryFunds(
             currency: .cad,
-            rate: Rate(fx: fx, currency: .cad),
-            balances: [
-                CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: dollars, sellFeeBps: 0),
-                CollectionFundingBalance(id: Self.jeffy, fiatMicros: jeffy, sellFeeBps: 100),
-            ],
+            rate: rate,
+            dollarsQuarks: usdQuarks(dollars, at: rate),
+            sources: [.worth(Self.jeffy, Int64(usdQuarks(jeffy, at: rate)))],
             feeMicros: feeMicros,
             fee: TokenAmount(quarks: feeQuarks, mint: .usdf),
             names: [Self.jeffy: "Jeffy"]
         )
+    }
+
+    private static func usdQuarks(_ micros: Int64, at rate: Rate) -> UInt64 {
+        ExchangedFiat(
+            nativeAmount: FiatAmount(value: Decimal(micros) / 1_000_000, currency: rate.currency),
+            rate: rate
+        ).onChainAmount.quarks
     }
 
     /// exec-mixed-dollars-then-partial: $4.00 of Dollars, then $6.060606 of a $20.00 balance.
@@ -66,7 +72,7 @@ private enum ReviewFunds {
 /// Records what reaches the submit callback.
 @MainActor
 private final class Submissions {
-    private(set) var plans: [WithdrawFundingPlan] = []
+    private(set) var plans: [WithdrawPricedPlan] = []
 
     func record(_ terms: WithdrawReviewedTerms, _: PublicKey) {
         plans.append(terms.plan)
@@ -411,7 +417,8 @@ struct QuoteRefresh {
         }
         try await model.commitSwipe(arm: model.swipeArm)
         #expect(submissions.plans.count == 1)
-        #expect(submissions.plans.first?.receiveMicros == 299_280_000)
+        // The exact fee, $0.50 at 1.43, comes off once: not the CA$0.72 shown.
+        #expect(submissions.plans.first?.receiveMicros == 299_285_000)
     }
 
     @Test("D1-8: Accept lands the new estimate with a fresh swipe at rest")
@@ -614,14 +621,6 @@ struct ProductionPlan {
         #expect(plan.grossMicros == 10_060_606)
         #expect(plan.conversionFeeMicros == 60_606)
         #expect(plan.receiveMicros == 9_750_000)
-    }
-
-    @Test("Refreshed Dollars below the planned Dollars row fail preflight")
-    func refreshedDollarsShort() throws {
-        let plan = try #require(ReviewFunds.mixed.plan(amountMicros: 10_000_000, refreshedDollarsMicros: 3_999_999))
-        #expect(plan.status == .preflightFailed)
-        #expect(plan.failure == .dollarsInsufficient(neededMicros: 4_000_000, refreshedMicros: 3_999_999))
-        #expect(plan.legs.isEmpty)
     }
 }
 }

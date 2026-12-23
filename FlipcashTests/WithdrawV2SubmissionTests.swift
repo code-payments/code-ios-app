@@ -112,9 +112,9 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.store.begin(kept, replacing: nil))
         let left = try #require(kept.converted).sourcesAtMost
         let delivered = { (dollars: UInt64) in
-            WithdrawFunds.usd(dollars: Int64(dollars), others: [
-                (WithdrawFunds.speck, Int64(left[WithdrawFunds.speck] ?? 0)),
-                (WithdrawFunds.jeffy, Int64(left[WithdrawFunds.jeffy] ?? 0)),
+            WithdrawFunds.usd(dollars: dollars, tokens: [
+                (WithdrawFunds.speck, left[WithdrawFunds.speck] ?? 0),
+                (WithdrawFunds.jeffy, left[WithdrawFunds.jeffy] ?? 0),
             ])
         }
 
@@ -136,24 +136,35 @@ struct WithdrawV2SubmissionTests {
 
     /// $1.00 of Dollars and $9.00 of Jeffy: a $5.00 withdrawal sells Jeffy for $4.00.
     private static let oneAndNine = WithdrawFunds.usd(dollars: 1_000_000, others: [(WithdrawFunds.jeffy, 9_000_000)])
-    private nonisolated static let nineLessSale: Int64 = 9_000_000 - 4_040_404
+    /// `oneAndNine` once that sale delivered.
+    private static let oneAndNineSold = WithdrawFunds.settled(oneAndNine, 5_000_000)
+
+    /// What the balances list for Jeffy.
+    enum JeffyRow: Sendable {
+        case whole, sold, missing
+    }
 
     @Test("A credit that doesn't show the whole sale never lets another one start, across relaunches", arguments: [
         // $3.98 from elsewhere while the $4.00 sale is still missing, before and after its debit shows.
-        (3_980_000, 9_000_000),
-        (3_980_000, nineLessSale),
+        (3_980_000, .whole),
+        (3_980_000, .sold),
         // A deposit as large as the sale, with the sale's debit missing or its row left out.
-        (4_000_000, 9_000_000),
-        (4_000_000, nil),
-    ] as [(Int64, Int64?)])
-    func unrelatedCredit_sellsNothing(credit: Int64, jeffy: Int64?) async throws {
+        (4_000_000, .whole),
+        (4_000_000, .missing),
+    ] as [(UInt64, JeffyRow)])
+    func unrelatedCredit_sellsNothing(credit: UInt64, jeffy: JeffyRow) async throws {
         let rig = WithdrawRig(funds: [Self.oneAndNine])
         await rig.submit(try WithdrawFunds.plan(Self.oneAndNine, 5_000_000))
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.transport.sells.map(\.quarks) == [UInt64(9_000_000 - Self.nineLessSale)])
+        #expect(rig.transport.sells.map(\.quarks) == [try WithdrawFunds.sale(WithdrawFunds.jeffy, in: Self.oneAndNine, 5_000_000).tokenQuarks])
         let kept = try #require(rig.store.attempt)
 
-        let credited = WithdrawFunds.usd(dollars: 1_000_000 + credit, others: jeffy.map { [(WithdrawFunds.jeffy, $0)] } ?? [])
+        let row: UInt64? = switch jeffy {
+        case .whole: Self.oneAndNine.holdings[WithdrawFunds.jeffy]
+        case .sold: Self.oneAndNineSold.holdings[WithdrawFunds.jeffy]
+        case .missing: nil
+        }
+        let credited = WithdrawFunds.usd(dollars: 1_000_000 + credit, tokens: row.map { [(WithdrawFunds.jeffy, $0)] } ?? [])
         for _ in 0..<2 {
             let next = WithdrawRig(funds: [credited], sharing: rig)
             // A review from before the credit, then one that counts it.
@@ -172,7 +183,8 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.transport.sells.count == 1)
 
         // The debit shows and $4.00 arrived, which a deposit would show just as well.
-        let credited = WithdrawFunds.usd(dollars: 5_000_000, others: [(WithdrawFunds.jeffy, Self.nineLessSale)])
+        let credited = Self.oneAndNineSold
+        #expect(credited.holdings[WithdrawEntryFunds.dollarsID] == 5_000_000)
         let next = WithdrawRig(funds: [credited], sharing: rig)
         await next.submit(try WithdrawFunds.plan(credited, 8_000_000))
         #expect(next.transport.moneyCalls.isEmpty)
@@ -394,13 +406,14 @@ struct WithdrawV2SubmissionTests {
         let jeffy = try PublicKey(base58: WithdrawFunds.jeffy)
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
-        kept.sells = [.init(source: WithdrawFunds.jeffy, quarks: 6_060_606, netQuarks: 6_000_000, ids: ids, mayLand: true)]
+        let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
+        kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
         kept.reported = true
         #expect(rig.store.begin(kept, replacing: nil))
         func created(_ swapID: SwapId, funding: PublicKey) -> PendingWithdrawSwap {
             PendingWithdrawSwap(
                 swapID: swapID, state: .created, fundingIntentID: funding, fromMint: jeffy, toMint: .usdf,
-                destinationOwner: nil, amountQuarks: 6_060_606, feeQuarks: 0
+                destinationOwner: nil, amountQuarks: sale.tokenQuarks, feeQuarks: 0
             )
         }
         rig.transport.pending = [

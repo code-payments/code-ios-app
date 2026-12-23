@@ -362,7 +362,7 @@ final class WithdrawSubmissionCoordinator {
         // 2. Check the rate, balances, fee and allocation, and price every leg, before any money
         // moves.
         let authorization: WithdrawAuthorization
-        switch await authorize(terms, reviewedReceive: reviewedReceive, funds: carried.funds) {
+        switch await authorize(terms, funds: carried.funds) {
         case .success(let value): authorization = value
         case .failure(let refusal): return .failed(partial(refusal.route, after: carried.converted), refusal.error)
         }
@@ -438,11 +438,10 @@ final class WithdrawSubmissionCoordinator {
         var error: Error?
     }
 
-    /// Prices `terms` against `proven`, the snapshot that showed every earlier sale, or against
+    /// Checks `terms` against `proven`, the snapshot that showed every earlier sale, or against
     /// refreshed balances when there was none to show. Says why the swipe can't run as reviewed.
     private func authorize(
         _ terms: WithdrawReviewedTerms,
-        reviewedReceive: Int64,
         funds proven: WithdrawEntryFunds?
     ) async -> Result<WithdrawAuthorization, Refusal> {
         do {
@@ -457,32 +456,29 @@ final class WithdrawSubmissionCoordinator {
                 return .failure(Refusal(route: .balanceChanged))
             }
             switch plan.status {
-            case .ok:
+            case .ok, .preflightFailed:
+                // The reviewed quantities decide, not the ones a fresh plan would choose: a balance
+                // that grew or a new one takes nothing away from what was approved.
                 break
             case .belowMinimum:
                 return .failure(Refusal(route: .feeExceedsAmount(onlyDone: funds.moneyState == .atOrBelowFee)))
-            case .overCeiling, .preflightFailed:
+            case .overCeiling:
                 return .failure(Refusal(route: .balanceChanged))
             }
-            guard Self.sameAllocation(plan, terms.plan),
-                  plan.receiveMicros == reviewedReceive,
-                  funds.feeMicros == terms.feeMicros,
+            guard funds.feeMicros == terms.feeMicros,
                   funds.fee.quarks == terms.feeQuarks else {
+                return .failure(Refusal(route: .balanceChanged))
+            }
+            // Sales are sized to the Dollars reviewed. An earlier sale that already paid in would
+            // otherwise be sold again.
+            guard !terms.plan.legs.contains(where: \.conversion)
+                    || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 == terms.plan.heldDollarsQuarks else {
                 return .failure(Refusal(route: .balanceChanged))
             }
             return .success(try await bounded { [transport] in try await transport.prepare(terms, funds: funds) })
         } catch {
             return .failure(Refusal(route: WithdrawCallFailure(error).route ?? .swipeAgain, error: error))
         }
-    }
-
-    /// Whether `fresh` takes the same amounts from the same currencies, at the same sell fees, in
-    /// the same order.
-    private static func sameAllocation(_ fresh: WithdrawFundingPlan, _ reviewed: WithdrawFundingPlan) -> Bool {
-        let terms = { (leg: WithdrawFundingPlan.Leg) in
-            [leg.source, "\(leg.conversion)", "\(leg.soldMicros)", "\(leg.sellFeeBps)"]
-        }
-        return fresh.legs.map(terms) == reviewed.legs.map(terms)
     }
 
     /// `route`, or 4.3d once anything was converted.

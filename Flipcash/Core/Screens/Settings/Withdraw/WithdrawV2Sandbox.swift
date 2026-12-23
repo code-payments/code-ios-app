@@ -201,10 +201,8 @@ struct WithdrawV2Sandbox: View {
             WithdrawEntryFunds(
                 currency: .usd,
                 rate: Rate(fx: 1, currency: .usd),
-                balances: [
-                    CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 5_000_000, sellFeeBps: 0),
-                    CollectionFundingBalance(id: PublicKey.usdc.base58, fiatMicros: 54_650_000, sellFeeBps: 100),
-                ],
+                dollarsQuarks: 5_000_000,
+                sources: [Self.source(PublicKey.usdc.base58, worth: 54_650_000)],
                 feeMicros: feeMicros,
                 fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
                 names: [PublicKey.usdc.base58: "Jeffy"]
@@ -212,45 +210,43 @@ struct WithdrawV2Sandbox: View {
         }
 
         /// The funds at `fx` CAD per USD. Only the CAD scenario uses the rate; balances and the
-        /// fee are held in USD and restated at it, as the session restates them.
+        /// fee are held in USD.
         func funds(fx: Decimal) -> WithdrawEntryFunds {
             switch self {
             case .usd:
                 return WithdrawEntryFunds(
                     currency: .usd,
                     rate: Rate(fx: 1, currency: .usd),
-                    balances: [
-                        CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 200_000_000, sellFeeBps: 0),
-                        CollectionFundingBalance(id: PublicKey.usdc.base58, fiatMicros: 54_650_000, sellFeeBps: 100),
-                    ],
+                    dollarsQuarks: 200_000_000,
+                    sources: [Self.source(PublicKey.usdc.base58, worth: 54_650_000)],
                     feeMicros: 500_000,
                     fee: TokenAmount(quarks: 500_000, mint: .usdf),
                     names: [PublicKey.usdc.base58: "Jeffy"]
                 )
             case .cad:
+                let rate = Rate(fx: fx, currency: .cad)
                 return WithdrawEntryFunds(
                     currency: .cad,
-                    rate: Rate(fx: fx, currency: .cad),
-                    balances: [
-                        CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: Self.restate(200_000_000, fx: fx), sellFeeBps: 0),
-                        CollectionFundingBalance(id: PublicKey.usdc.base58, fiatMicros: Self.restate(54_650_000, fx: fx), sellFeeBps: 100),
-                    ],
-                    feeMicros: WithdrawEntryFunds.roundedHalfUpToUnit(Self.restate(500_000, fx: fx), minorDigits: 2),
+                    rate: rate,
+                    dollarsQuarks: 200_000_000,
+                    sources: [Self.source(PublicKey.usdc.base58, worth: 54_650_000)],
+                    feeMicros: WithdrawEntryFunds.roundedHalfUpToUnit(WithdrawPricing.displayMicros(500_000, at: rate), minorDigits: 2),
                     fee: TokenAmount(quarks: 500_000, mint: .usdf),
                     names: [PublicKey.usdc.base58: "Jeffy"]
                 )
             case .manyCurrencies:
-                var balances = [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 1_000_000, sellFeeBps: 0)]
+                var sources: [WithdrawSource] = []
                 var names: [String: String] = [:]
                 for index in 1...53 {
                     let id = String(format: "sandbox-%02d", index)
-                    balances.append(CollectionFundingBalance(id: id, fiatMicros: 1_000_000 + Int64(index) * 10_000, sellFeeBps: 100))
+                    sources.append(Self.source(id, worth: 1_000_000 + UInt64(index) * 10_000))
                     names[id] = String(format: "Currency %02d", index)
                 }
                 return WithdrawEntryFunds(
                     currency: .usd,
                     rate: Rate(fx: 1, currency: .usd),
-                    balances: balances,
+                    dollarsQuarks: 1_000_000,
+                    sources: sources,
                     feeMicros: 500_000,
                     fee: TokenAmount(quarks: 500_000, mint: .usdf),
                     names: names
@@ -258,12 +254,12 @@ struct WithdrawV2Sandbox: View {
             }
         }
 
-        /// `usdMicros` times `fx`, floored to the micro.
-        private static func restate(_ usdMicros: Int64, fx: Decimal) -> Int64 {
-            var value = Decimal(usdMicros) * fx
-            var floored = Decimal()
-            NSDecimalRound(&floored, &value, 0, .down)
-            return NSDecimalNumber(decimal: floored).int64Value
+        /// A balance of `id` worth `usdQuarks`, on a pool of 50,000 tokens that charges 1%.
+        private static func source(_ id: String, worth usdQuarks: UInt64) -> WithdrawSource {
+            let supply = 50_000 * UInt64(DiscreteBondingCurve.quarksPerToken)
+            let pool = WithdrawSource(id: id, tokenQuarks: supply, supplyQuarks: supply, sellFeeBps: 0)
+            let held = pool.smallestSale(delivering: usdQuarks)?.tokenQuarks ?? 0
+            return WithdrawSource(id: id, tokenQuarks: held, supplyQuarks: supply, sellFeeBps: 100)
         }
     }
 }

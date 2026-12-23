@@ -279,7 +279,8 @@ struct WithdrawV2RecoveryTests {
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         let swapID = try #require(ids.swap)
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
-        kept.sells = [.init(source: WithdrawFunds.jeffy, quarks: 6_060_606, netQuarks: 6_000_000, ids: ids, mayLand: mayLand)]
+        let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
+        kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: mayLand)]
         kept.earlier = earlier
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.pending = [PendingWithdrawSwap(
@@ -289,7 +290,7 @@ struct WithdrawV2RecoveryTests {
             fromMint: try PublicKey(base58: WithdrawFunds.jeffy),
             toMint: .usdf,
             destinationOwner: nil,
-            amountQuarks: 6_060_606,
+            amountQuarks: sale.tokenQuarks,
             feeQuarks: 0
         )]
         rig.transport.serverStates[swapID] = .created
@@ -627,8 +628,9 @@ struct WithdrawV2RecoveryTests {
         let send = WithdrawSubmissionStore.KeptIDs.generate()
         let sell = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
+        let leg = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
         kept.sells = [.init(
-            source: WithdrawFunds.jeffy, quarks: 6_060_606, netQuarks: 6_000_000, ids: sell, mayLand: true,
+            source: leg.source, quarks: leg.tokenQuarks, netQuarks: leg.deliveredQuarks, ids: sell, mayLand: true,
             finalizedAt: sale == .completed ? rig.wall.date : nil
         )]
         kept.send = .init(ids: send, mayLand: true)
@@ -730,8 +732,8 @@ struct WithdrawV2RecoveryTests {
 
     @Test("A created CAD send is not funded once the rate moved under an unchanged displayed fee")
     func createdSend_rateMoved_isNotFunded() async throws {
-        let reviewed = WithdrawFunds.cad(fx: 1.341, dollars: 26_820_000, feeMicros: 340_000)
-        let refreshed = WithdrawFunds.cad(fx: 1.359, dollars: 27_180_000, feeMicros: 340_000)
+        let reviewed = WithdrawFunds.cad(fx: 1.341, feeMicros: 340_000)
+        let refreshed = WithdrawFunds.cad(fx: 1.359, feeMicros: 340_000)
         let terms = try #require(reviewed.reviewedTerms(plan: try WithdrawFunds.plan(reviewed, 10_080_000)))
 
         for (funds, isFunded) in [(reviewed, true), (refreshed, false)] {
@@ -771,7 +773,8 @@ struct WithdrawV2RecoveryTests {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
         let ids = try keptSend(in: rig)
         var kept = try #require(rig.store.attempt)
-        kept.earlier = .init(approved: Self.approvedTen, sourcesAtMost: [WithdrawFunds.jeffy: 13_939_394], dollarsAtLeast: 10_000_000)
+        let left = try #require(WithdrawFunds.mixedDelivered.holdings[WithdrawFunds.jeffy])
+        kept.earlier = .init(approved: Self.approvedTen, sourcesAtMost: [WithdrawFunds.jeffy: left], dollarsAtLeast: 10_000_000)
         #expect(rig.store.save(kept))
         rig.transport.stateSequence[ids.swapID] = reads
         if reads == [nil] {
@@ -833,7 +836,7 @@ struct WithdrawV2RecoveryTests {
 
     @Test("A CAD receipt shows the USDC the send delivers, not the rounded display amounts converted back")
     func cadReceipt_isExactUSDC() async throws {
-        let funds = WithdrawFunds.cad(fx: 1.35, dollars: 27_000_000, feeMicros: 340_000)
+        let funds = WithdrawFunds.cad(fx: 1.35, feeMicros: 340_000)
         #expect(funds.netUsdcMicros(amountMicros: 10_080_000) == 7_216_667)
         let rig = WithdrawRig(funds: [funds])
         let terms = try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds, 10_080_000)))
@@ -850,8 +853,8 @@ struct WithdrawV2RecoveryTests {
 
     @Test("A CAD rate that moved under an unchanged displayed fee is not signed")
     func cadRateMoved_sameDisplayedFee_balanceChanged() async throws {
-        let reviewed = WithdrawFunds.cad(fx: 1.341, dollars: 26_820_000, feeMicros: 340_000)
-        let refreshed = WithdrawFunds.cad(fx: 1.359, dollars: 27_180_000, feeMicros: 340_000)
+        let reviewed = WithdrawFunds.cad(fx: 1.341, feeMicros: 340_000)
+        let refreshed = WithdrawFunds.cad(fx: 1.359, feeMicros: 340_000)
         let rig = WithdrawRig(funds: [refreshed])
         let terms = try #require(reviewed.reviewedTerms(plan: try WithdrawFunds.plan(reviewed, 10_080_000)))
 

@@ -21,8 +21,9 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// The display currency's rate, carried for the amount screen's subtitle.
     let rate: Rate
 
-    /// Every balance restated in the display currency, Dollars included.
-    let balances: [CollectionFundingBalance]
+    /// The balances and the flat fee, priced once, so amount entry, review and the swipe share one
+    /// ceiling and one set of quantities.
+    let pricing: WithdrawPricing
 
     /// The flat withdrawal fee in the display currency, rounded half-up to the smallest unit.
     let feeMicros: Int64
@@ -31,11 +32,37 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// figures use this, not the rounded ``feeMicros``.
     let fee: TokenAmount
 
-    /// Each balance's token quarks by planner id.
-    var holdings: [String: UInt64] = [:]
+    /// Each balance's token quarks by planner id, for the balances the server answered.
+    var holdings: [String: UInt64]
 
     /// Each balance's currency name by planner id, for the Breakdown rows.
-    var names: [String: String] = [:]
+    var names: [String: String]
+
+    /// - Parameters:
+    ///   - dollarsQuarks: The Dollars held, in USDF quarks.
+    ///   - sources: Every balance but Dollars.
+    ///   - holdings: What the server answered, or nil for exactly these balances.
+    init(
+        currency: CurrencyCode,
+        rate: Rate,
+        dollarsQuarks: UInt64,
+        sources: [WithdrawSource],
+        feeMicros: Int64,
+        fee: TokenAmount,
+        holdings: [String: UInt64]? = nil,
+        names: [String: String] = [:]
+    ) {
+        self.currency = currency
+        self.rate = rate
+        self.pricing = WithdrawPricing(dollars: Self.dollarsID, dollarsQuarks: dollarsQuarks, sources: sources, fee: fee, rate: rate)
+        self.feeMicros = feeMicros
+        self.fee = fee
+        self.holdings = holdings ?? Dictionary(
+            [(Self.dollarsID, dollarsQuarks)] + sources.map { ($0.id, $0.tokenQuarks) },
+            uniquingKeysWith: { $1 }
+        )
+        self.names = names
+    }
 
     /// The name a Breakdown row shows for `id`: "Dollars" for Dollars, else the currency's name.
     func name(of id: String) -> String {
@@ -48,41 +75,20 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// Micros per smallest unit of the display currency.
     var unitMicros: Int64 { Self.unitMicros(minorDigits: minorDigits) }
 
-    /// The Dollars balance held now, or 0 with none.
-    var dollarsMicros: Int64 {
-        balances.first { $0.id == Self.dollarsID }?.fiatMicros ?? 0
-    }
-
-    /// How `amountMicros` would be funded as a send can run it, or nil when the inputs can't be
-    /// planned. Balances too small to sell are left out of the ceiling and the legs. Preflight
-    /// checks the Dollars row against `refreshedDollarsMicros`, the Dollars held now unless given.
-    func plan(amountMicros: Int64, refreshedDollarsMicros: Int64? = nil) -> WithdrawFundingPlan? {
-        try? planWithdrawExecution(
-            amountMicros: amountMicros,
-            minorDigits: minorDigits,
-            withdrawalFeeMicros: feeMicros,
-            dollars: Self.dollarsID,
-            balances: balances,
-            refreshedDollarsMicros: refreshedDollarsMicros ?? dollarsMicros
-        )
+    /// How `amountMicros` would be funded as a send can run it, or nil when it can't be converted.
+    func plan(amountMicros: Int64) -> WithdrawPricedPlan? {
+        pricing.plan(amountMicros: amountMicros)
     }
 
     /// The plan review draws for `plan`: `plan` itself, or for one that fails preflight, the same
-    /// amount planned over the same sellable balances without the preflight checks, so review
-    /// shows the card a swipe would try. Nil when there is nothing to draw.
-    func displayPlan(for plan: WithdrawFundingPlan, amountMicros: Int64) -> WithdrawFundingPlan? {
+    /// amount planned without the preflight checks, so review shows the card a swipe would try. Nil
+    /// when there is nothing to draw.
+    func displayPlan(for plan: WithdrawPricedPlan) -> WithdrawPricedPlan? {
         switch plan.status {
         case .ok:
             return plan
         case .preflightFailed:
-            let sellable = balances.filter { !plan.excludedSources.contains($0.id) }
-            let unchecked = try? planWithdrawFunding(
-                amountMicros: amountMicros,
-                minorDigits: minorDigits,
-                withdrawalFeeMicros: feeMicros,
-                dollars: Self.dollarsID,
-                balances: sellable
-            )
+            let unchecked = pricing.plan(amountMicros: plan.amountMicros, allowsSmallSales: true)
             return unchecked?.status == .ok ? unchecked : nil
         case .overCeiling, .belowMinimum:
             return nil
@@ -92,11 +98,7 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// The USDF quarks a send of `amountMicros` takes from Dollars at ``rate``, fee included,
     /// rounded as the signed amount is. Nil without a usable rate.
     func amountQuarks(_ amountMicros: Int64) -> UInt64? {
-        guard rate.fx > 0, amountMicros >= 0 else { return nil }
-        return ExchangedFiat(
-            nativeAmount: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: currency),
-            rate: rate
-        ).onChainAmount.quarks
+        pricing.sendQuarks(amountMicros: amountMicros)
     }
 
     /// The USDC micros that arrive when `amountMicros` leaves Dollars: the signed amount less the
@@ -107,16 +109,15 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     }
 
     /// The terms a swipe on `plan` authorizes, or nil when they can't be signed.
-    func reviewedTerms(plan: WithdrawFundingPlan) -> WithdrawReviewedTerms? {
-        let amountMicros = plan.legs.reduce(0) { $0 + $1.deliveredMicros }
-        guard let amount = amountQuarks(amountMicros), amount > fee.quarks else { return nil }
+    func reviewedTerms(plan: WithdrawPricedPlan) -> WithdrawReviewedTerms? {
+        guard plan.status == .ok, plan.netQuarks != nil else { return nil }
         return WithdrawReviewedTerms(
             plan: plan,
             currency: currency,
             fx: rate.fx,
-            amountMicros: amountMicros,
-            amountQuarks: amount,
-            feeQuarks: fee.quarks,
+            amountMicros: plan.amountMicros,
+            amountQuarks: plan.sendQuarks,
+            feeQuarks: plan.withdrawalFeeQuarks,
             feeMicros: feeMicros
         )
     }
@@ -169,68 +170,104 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         text(micros: micros - micros % unitMicros)
     }
 
+    /// `micros` as display text, rounded up to the smallest unit, so a minimum never reads lower
+    /// than an amount it accepts.
+    func ceiledText(micros: Int64) -> String {
+        text(micros: (micros + unitMicros - 1) / unitMicros * unitMicros)
+    }
+
     /// The flat fee as display text.
     var feeText: String { text(micros: feeMicros) }
 
     // MARK: - Session -
 
-    /// The funds the session holds now, or nil when a balance or the fee can't be restated in the
-    /// display currency. Balances are restated the way `PaymentRequestPayment` restates them for
-    /// collection funding: USD micros floored, then times the wire rate, floored to the micro.
+    /// The funds the session holds now, or nil when the rate or the fee is unknown. A currency with
+    /// no known supply can't be priced, so it counts as too small to use.
+    ///
+    /// - Parameter pins: The states sales are signed with, by mint. Their rate and supply win over
+    ///   the stored ones, so a review is priced on the reserve its swipe is checked against.
     @MainActor
-    static func current(session: Session, ratesController: RatesController) -> WithdrawEntryFunds? {
+    static func current(
+        session: Session,
+        ratesController: RatesController,
+        pins: [PublicKey: VerifiedState] = [:]
+    ) -> WithdrawEntryFunds? {
         let currency = ratesController.balanceCurrency
-        let wire: Double? = currency == .usd ? 1 : ratesController.rate(for: currency)?.wireValue
-        guard let wire, let usd = UsdRate(exchangeRate: wire) else { return nil }
+        let rate = pins[.usdf]?.rate ?? ratesController.rateForBalanceCurrency()
+        let wire: Double? = currency == .usd ? 1 : rate.wireValue
+        // Without the flags the fee is unknown, and a review must never show or sign it as zero.
+        guard rate.currency == currency, let wire, let usd = UsdRate(exchangeRate: wire),
+              let fee = session.userFlags?.withdrawalFeeAmount,
+              let feeUsdMicros = Int64(exactly: fee.quarks),
+              let feeFiatMicros = usd.fiatMicros(floorOfUsdMicros: feeUsdMicros) else { return nil }
 
-        var balances: [CollectionFundingBalance] = []
+        var dollarsQuarks: UInt64 = 0
+        var sources: [WithdrawSource] = []
         var names: [String: String] = [:]
         var holdings: [String: UInt64] = [:]
         for stored in session.balances {
             names[stored.mint.base58] = stored.name
             holdings[stored.mint.base58] = stored.quarks
-            guard let usdMicros = microsIfRepresentable(stored.usdf.value),
-                  let fiatMicros = usd.fiatMicros(floorOfUsdMicros: usdMicros) else { return nil }
-            balances.append(CollectionFundingBalance(
-                id: stored.mint.base58,
-                fiatMicros: fiatMicros,
-                sellFeeBps: Int64(stored.mint == .usdf ? LaunchpadFee.dollarsFeeBps : LaunchpadFee.poolSellFeeBps(stored.sellFeeBps))
-            ))
+            if stored.mint == .usdf {
+                dollarsQuarks = stored.quarks
+            } else {
+                sources.append(WithdrawSource(
+                    id: stored.mint.base58,
+                    tokenQuarks: stored.quarks,
+                    supplyQuarks: pins[stored.mint]?.supplyFromBonding ?? stored.supplyFromBonding,
+                    sellFeeBps: Int64(LaunchpadFee.poolSellFeeBps(stored.sellFeeBps))
+                ))
+            }
         }
-        if !balances.contains(where: { $0.id == dollarsID }) {
-            balances.append(CollectionFundingBalance(id: dollarsID, fiatMicros: 0, sellFeeBps: 0))
-        }
-
-        // Without the flags the fee is unknown, and a review must never show or sign it as zero.
-        guard let fee = session.userFlags?.withdrawalFeeAmount,
-              let feeUsdMicros = microsIfRepresentable(fee.decimalValue),
-              let feeFiatMicros = usd.fiatMicros(floorOfUsdMicros: feeUsdMicros) else { return nil }
-        let minorDigits = currency.maximumFractionDigits
 
         return WithdrawEntryFunds(
             currency: currency,
-            rate: ratesController.rateForBalanceCurrency(),
-            balances: balances,
-            feeMicros: roundedHalfUpToUnit(feeFiatMicros, minorDigits: minorDigits),
+            rate: rate,
+            dollarsQuarks: dollarsQuarks,
+            sources: sources,
+            feeMicros: roundedHalfUpToUnit(feeFiatMicros, minorDigits: currency.maximumFractionDigits),
             fee: fee,
             holdings: holdings,
             names: names
         )
     }
 
-    /// The funds after fetching balances again, for a review refresh. Rates come from the rates
-    /// controller's live stream. Throws when the balances can't be fetched or restated.
+    /// The funds after fetching the balances, the pools and the flat fee again, priced on the
+    /// states sales are signed with. A review and its swipe both read this, so they can't disagree
+    /// about where a figure came from. Throws when a fetch fails, or ``WithdrawTransportError`` when
+    /// the answers can't be priced.
+    ///
+    /// - Parameter calls: Where the fetches go, or nil for `session` itself.
     @MainActor
-    static func refreshed(session: Session, ratesController: RatesController) async throws -> WithdrawEntryFunds {
-        try await session.fetchBalance()
-        guard let funds = current(session: session, ratesController: ratesController) else {
-            throw RefreshFailed()
+    static func refreshed(
+        session: Session,
+        ratesController: RatesController,
+        calls: (any WithdrawSessionCalls)? = nil
+    ) async throws -> WithdrawEntryFunds {
+        let calls = calls ?? session
+        _ = try await calls.refreshUserFlags()
+        let fetched = try await calls.fetchHoldings()
+
+        var pins: [PublicKey: VerifiedState] = [:]
+        for mint in Set(session.balances.map(\.mint)).union([.usdf]) {
+            pins[mint] = await ratesController.currentPinnedState(for: ratesController.balanceCurrency, mint: mint)
+        }
+        guard var funds = current(session: session, ratesController: ratesController, pins: pins) else {
+            throw WithdrawTransportError.rateUnavailable
+        }
+
+        let answered = Dictionary(uniqueKeysWithValues: fetched.map { ($0.key.base58, $0.value) })
+        // A row that wasn't stored, or that another fetch wrote, would mix two moments' balances.
+        guard answered.allSatisfy({ mint, quarks in funds.holdings[mint] ?? 0 == quarks }) else {
+            throw WithdrawTransportError.quoteChanged
+        }
+        for (mint, quarks) in funds.holdings where answered[mint] == nil {
+            guard quarks == 0 else { throw WithdrawTransportError.quoteChanged }
+            // Without the server's own answer, a cached zero is no evidence that a sale debited it.
+            funds.holdings[mint] = nil
         }
         return funds
     }
-
-    /// The balances or the fee couldn't be restated in the display currency.
-    struct RefreshFailed: Error {}
 
     /// Micros per smallest unit for `minorDigits` fraction digits.
     static func unitMicros(minorDigits: Int) -> Int64 {
@@ -243,14 +280,5 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     static func roundedHalfUpToUnit(_ micros: Int64, minorDigits: Int) -> Int64 {
         let unit = unitMicros(minorDigits: minorDigits)
         return (micros + unit / 2) / unit * unit
-    }
-
-    /// `value` in micros, floored, or nil past 64 bits. A copy of `PaymentRequestPayment`'s helper.
-    private static func microsIfRepresentable(_ value: Decimal) -> Int64? {
-        var scaled = value * 1_000_000
-        var rounded = Decimal()
-        NSDecimalRound(&rounded, &scaled, 0, .down)
-        guard rounded.isFinite, rounded >= Decimal(Int64.min), rounded <= Decimal(Int64.max) else { return nil }
-        return NSDecimalNumber(decimal: rounded).int64Value
     }
 }
