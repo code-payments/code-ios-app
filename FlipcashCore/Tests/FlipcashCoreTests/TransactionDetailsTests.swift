@@ -462,6 +462,19 @@ struct TransactionDetailsTests {
         #expect(details.received == received)
     }
 
+    @Test("A withdrawal with no swap reads its entry's state, with no fee and no amount sent", arguments: [
+        (Activity.State.pending, TransactionStatus.pending),
+        (.failed, .failed),
+        (.unknown, .unknown),
+    ])
+    func withdrawal_withoutSwap_followsEntryState(state: Activity.State, status: TransactionStatus) {
+        let details = TransactionDetails(activity: activity(kind: .withdrew, title: "Withdrew", state: state))
+
+        #expect(details.status == status)
+        #expect(details.fee == nil)
+        #expect(details.received == nil)
+    }
+
     @Test("A withdrawal whose entry carries no swap has no fee and no amount sent")
     func withdrawal_withoutSwap_hasNoFeeOrSent() {
         let details = TransactionDetails(activity: activity(kind: .withdrew, title: "Withdrew"))

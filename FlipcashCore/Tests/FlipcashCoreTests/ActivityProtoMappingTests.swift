@@ -155,6 +155,91 @@ struct ActivityProtoMappingTests {
 
         #expect(activity.kind == .withdrew)
         #expect(activity.metadata == nil)
+        #expect(activity.state == .completed)
+    }
+
+    @Test("The swap's own state wins over the deprecated one, which fills in only when that is unknown", arguments: [
+        (Flipcash_Activity_V1_SwapState.pending, Flipcash_Activity_V1_SwapState.succeeded, Activity.SwapMetadata.State.pending),
+        (.failed, .succeeded, .failed),
+        (.succeeded, .failed, .succeeded),
+        (.none, .failed, .none),
+        (.unknown, .pending, .pending),
+        (.unknown, .failed, .failed),
+        (.UNRECOGNIZED(9), .failed, .failed),
+        (.pending, .unknown, .pending),
+    ])
+    func withdrewCrypto_bothStates_prefersSwap(
+        current: Flipcash_Activity_V1_SwapState,
+        deprecated: Flipcash_Activity_V1_SwapState,
+        expected: Activity.SwapMetadata.State
+    ) throws {
+        var withdrew = Flipcash_Activity_V1_WithdrewCryptoNotificationMetadata()
+        withdrew.swapMetadata = Self.withdrawalSwap(state: current, sent: nil)
+        withdrew.swapState = deprecated
+
+        let activity = try Activity(baseNotification(metadata: .withdrewCrypto(withdrew)))
+
+        let swap = try #require(activity.swapMetadata)
+        #expect(swap.state == expected)
+        #expect(swap.fee == .usd(0.5))
+        #expect(activity.state == .completed)
+    }
+
+    @Test("With only the deprecated state, a withdrawal takes its status from it and carries no fee", arguments: [
+        (Flipcash_Activity_V1_SwapState.pending, Activity.State.pending),
+        (.failed, .failed),
+        (.succeeded, .completed),
+        (.none, .completed),
+        (.UNRECOGNIZED(9), .unknown),
+    ])
+    func withdrewCrypto_deprecatedStateOnly_setsEntryState(
+        deprecated: Flipcash_Activity_V1_SwapState,
+        expected: Activity.State
+    ) throws {
+        var withdrew = Flipcash_Activity_V1_WithdrewCryptoNotificationMetadata()
+        withdrew.swapState = deprecated
+
+        let activity = try Activity(baseNotification(metadata: .withdrewCrypto(withdrew)))
+
+        #expect(activity.state == expected)
+        #expect(activity.metadata == nil)
+        #expect(TransactionDetails(activity: activity).fee == nil)
+    }
+
+    @Test("A swap that can't be read still gives its state, and never completes the entry on its own", arguments: [
+        (Flipcash_Activity_V1_SwapState.pending, Flipcash_Activity_V1_SwapState.unknown, Activity.State.pending),
+        (.failed, .unknown, .failed),
+        (.failed, .succeeded, .failed),
+        (.succeeded, .failed, .completed),
+        (.unknown, .pending, .pending),
+        (.unknown, .failed, .failed),
+        (.unknown, .unknown, .unknown),
+    ])
+    func withdrewCrypto_unreadableSwap_keepsState(
+        current: Flipcash_Activity_V1_SwapState,
+        deprecated: Flipcash_Activity_V1_SwapState,
+        expected: Activity.State
+    ) throws {
+        var missingDestination = Self.withdrawalSwap(state: current, sent: nil)
+        missingDestination.to = nil
+        var badFee = Self.withdrawalSwap(state: current, sent: 9.5)
+        badFee.fee.currency = "not-a-currency"
+
+        for swap in [missingDestination, badFee] {
+            var withdrew = Flipcash_Activity_V1_WithdrewCryptoNotificationMetadata()
+            withdrew.swapMetadata = swap
+            withdrew.swapState = deprecated
+
+            let activity = try Activity(baseNotification(metadata: .withdrewCrypto(withdrew)))
+
+            #expect(activity.state == expected)
+            #expect(activity.metadata == nil)
+        }
+    }
+
+    @Test("An entry state this build doesn't know reads unknown, not failed")
+    func unrecognizedEntryState_isUnknown() throws {
+        #expect(try Activity(baseNotification(state: .UNRECOGNIZED(3))).state == .unknown)
     }
 
     // MARK: Kind mapping — payload-less variants + nil (indirectlySentCrypto has its own test)

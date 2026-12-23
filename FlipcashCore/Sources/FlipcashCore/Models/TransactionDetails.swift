@@ -330,6 +330,7 @@ extension TransactionStatus {
         switch activity.state {
         case .pending:   self = .pending
         case .completed: self = .completed
+        case .failed:    self = .failed
         case .unknown:   self = .unknown
         }
     }

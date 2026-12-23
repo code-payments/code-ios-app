@@ -24,6 +24,8 @@ struct WithdrawV2ActivityTests {
         (Feed.completed, "Withdrawal", "USDC on Solana · Today"),
         (Feed.withoutSwap, "Withdrawal", "USDC on Solana · Today"),
         (Feed.failed, "Withdrawal failed", "Today"),
+        (Feed.pendingWithoutSwap, "Withdrawal", "Processing · Today"),
+        (Feed.failedWithoutSwap, "Withdrawal failed", "Today"),
         (Feed.sameMint, "Withdrawal", "Today"),
     ])
     func rowContent_byFeedEntry(entry: Activity, title: String, subtitle: String) {
@@ -51,6 +53,7 @@ struct WithdrawV2ActivityTests {
 
     @Test("The store gives back each feed entry as the feed sent it", arguments: [
         Feed.pending, Feed.completed, Feed.withoutSwap, Feed.failed, Feed.sameMint, Feed.conversion, Feed.received,
+        Feed.pendingWithoutSwap, Feed.failedWithoutSwap, Feed.unknownWithoutSwap,
     ])
     func store_roundTripsEntry(entry: Activity) throws {
         let database = try Database(inMemory: .current)
@@ -77,6 +80,23 @@ struct WithdrawV2ActivityTests {
         ])
 
         #expect(Set(try database.getPendingActivityIDs()) == [Feed.pending.id, entryDone.id])
+    }
+
+    @Test("Without a swap, a pending withdrawal is asked about again and a failed one is not")
+    func pendingIDs_withoutSwap_followEntryState() throws {
+        let database = try Database(inMemory: .current)
+        try database.insertActivities(activities: [Feed.pendingWithoutSwap, Feed.failedWithoutSwap, Feed.withoutSwap])
+
+        #expect(try database.getPendingActivityIDs() == [Feed.pendingWithoutSwap.id])
+    }
+
+    @Test("The next sync pages from a failed withdrawal when it is the newest settled entry")
+    func latestID_includesFailedWithdrawal() throws {
+        let database = try Database(inMemory: .current)
+        let newest = Feed.withdrawal(id: .testMint(index: 42), state: .failed, date: Feed.date.addingTimeInterval(1), swap: nil)
+        try database.insertActivities(activities: [Feed.completed, newest])
+
+        #expect(try database.getLatestActivityID() == newest.id)
     }
 
     // MARK: - Recent Activity
@@ -239,6 +259,10 @@ private enum Feed {
     static let completed = withdrawal(id: .testMint(index: 2), swap: .succeeded)
     static let withoutSwap = withdrawal(id: .testMint(index: 3), swap: nil)
     static let failed = withdrawal(id: .testMint(index: 4), swap: .failed)
+
+    static let pendingWithoutSwap = withdrawal(id: .testMint(index: 8), state: .pending, swap: nil)
+    static let failedWithoutSwap = withdrawal(id: .testMint(index: 9), state: .failed, swap: nil)
+    static let unknownWithoutSwap = withdrawal(id: .testMint(index: 10), state: .unknown, swap: nil)
 
     /// Currency Info sends a currency out as itself.
     static let sameMint = Activity(

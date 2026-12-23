@@ -13,12 +13,13 @@ nonisolated extension Database {
     
     // MARK: - Get -
     
+    /// The newest settled activity, completed or failed, which the next sync pages from.
     public func getLatestActivityID() throws -> PublicKey? {
         let statement = try reader.prepareRowIterator("""
         SELECT
             a.id
         FROM activity a
-        WHERE a.state = 2
+        WHERE a.state IN (2, 3)
         ORDER BY a.date DESC
         LIMIT 1;
         """)

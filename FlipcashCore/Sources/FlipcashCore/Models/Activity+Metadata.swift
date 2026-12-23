@@ -90,6 +90,13 @@ extension Activity.SwapMetadata.State {
     init(_ proto: Flipcash_Activity_V1_SwapState) {
         self = Activity.SwapMetadata.State(rawValue: proto.rawValue) ?? .unknown
     }
+
+    /// A withdrawal's swap state: the one in its `swap_metadata`, or the deprecated `swap_state`
+    /// beside it when that is missing or unknown.
+    init(_ proto: Flipcash_Activity_V1_WithdrewCryptoNotificationMetadata) {
+        let current = Self(proto.swapMetadata.swapState)
+        self = current == .unknown ? Self(proto.swapState) : current
+    }
 }
 
 extension Activity.SwapMetadata {
@@ -99,6 +106,11 @@ extension Activity.SwapMetadata {
     }
 
     init(_ proto: Flipcash_Activity_V1_SwappedCryptoNotificationMetadata) throws {
+        try self.init(proto, state: .init(proto.swapState))
+    }
+
+    /// Reads the legs and fee from `proto` and takes `state` from the caller.
+    init(_ proto: Flipcash_Activity_V1_SwappedCryptoNotificationMetadata, state: State) throws {
         let fromFiat = FiatAmount(
             value: Decimal(proto.from.nativeAmount),
             currency: try CurrencyCode(currencyCode: proto.from.currency)
@@ -135,7 +147,7 @@ extension Activity.SwapMetadata {
                 value: Decimal(proto.fee.nativeAmount),
                 currency: try CurrencyCode(currencyCode: proto.fee.currency)
             ),
-            state: .init(proto.swapState)
+            state: state
         )
     }
 }
