@@ -91,7 +91,7 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
     }
 }
 
-/// A Dollars-only send that stays unsettled past 30 s, then confirms from Check Status.
+/// A Dollars-only send that stays unsettled past 30 s, then confirms by itself once it settles.
 final class ScriptedWithdrawPendingSmokeTests: ScriptedWithdrawTestCase {
     override var scenario: String { "withdraw-pending" }
 
@@ -113,9 +113,6 @@ final class ScriptedWithdrawPendingSmokeTests: ScriptedWithdrawTestCase {
         XCTAssertFalse(receiptTitle.exists)
 
         postScriptedRelease()
-        if app.buttons["Check Status"].exists, !receiptTitle.exists {
-            waitUntilHittableAndTap(app.buttons["Check Status"])
-        }
         assertReceiptAndFinish(amount: "$9.75 USDC")
     }
 }
