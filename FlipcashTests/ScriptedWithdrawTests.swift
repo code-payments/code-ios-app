@@ -606,6 +606,25 @@ struct ScriptedWithdrawTests {
                              held: Dictionary(uniqueKeysWithValues: run.ledger.tokens.map { ($0.id, $0.seed.tokenQuarks) }))
     }
 
+    @Test("Each served mint's metadata derives the vault GetTokenAccountInfos returns for it", arguments: WithdrawFeature.ids.sorted())
+    func mintsDeriveVaults(_ id: String) throws {
+        let run = try Run(id)
+        let served = try Ocp_Currency_V1_GetMintsResponse(
+            serializedBytes: ScriptedFixtures.response(run.responder, Self.getMints, [])
+        ).metadataByAddress
+        let vaults = try run.accounts().tokenAccountInfos
+        #expect(served.count == vaults.count)
+        #expect(try served[PublicKey.usdf.base58].map { try PublicKey($0.vmMetadata.authority.value) } == .usdcAuthority)
+        for (address, mint) in served {
+            let address58 = try PublicKey(mint.address.value)
+            #expect(address58.base58 == address)
+            let authority = try PublicKey(mint.vmMetadata.authority.value)
+            let vault = TimelockDerivedAccounts(owner: run.key.publicKey, mint: address58, timeAuthority: authority).vault.publicKey
+            let info = try #require(vaults[vault.base58], "\(address) derives a vault the account read does not return")
+            #expect(info.mint == mint.address)
+        }
+    }
+
     @Test("Account filters match one mint, one vault or one type, and a miss is not found")
     func accountFilters() throws {
         let run = try Run("withdraw-two-sales")
@@ -681,12 +700,19 @@ struct ScriptedWithdrawTests {
             $0.requestingOwner = run.key.publicKey.solanaAccountID
         }
         halfSigned.signature = halfSigned.sign(with: run.key)
+        // The owner signed over a request that carries a requesting-owner signature but no requesting owner.
+        var orphaned = Ocp_Account_V1_GetTokenAccountInfosRequest.with {
+            $0.owner = run.key.publicKey.solanaAccountID
+            $0.requestingOwnerSignature = .with { $0.value = Data(repeating: 7, count: 64) }
+        }
+        orphaned.signature = orphaned.sign(with: run.key)
         let short = Ocp_Common_V1_SolanaAccountId.with { $0.value = Data(repeating: 1, count: 31) }
 
         let bad = [
             ("no signature", unsigned), ("a corrupted signature", corrupted), ("a filter added after signing", changed),
             ("another owner", run.accountsRequest(owner: other)), ("another key's signature", borrowed), ("no owner", ownerless),
             ("another requesting owner", requested), ("an unsigned requesting owner", halfSigned),
+            ("a requesting-owner signature without a requesting owner", orphaned),
             ("a short mint filter", run.accountsRequest(.filterByMintAddress(short))),
             ("a short vault filter", run.accountsRequest(.filterByTokenAddress(short))),
         ]

@@ -64,7 +64,6 @@ final class ScriptedWithdrawLedger {
 
     let seed: ScriptedWithdrawSeed
     let destination: PublicKey
-    let usdfAuthority: PublicKey
     private let currency: CurrencyCode
     private let amount: Double
     private let steps: [Step]
@@ -91,7 +90,6 @@ final class ScriptedWithdrawLedger {
         self.logsRelease = logsRelease
         self.awaitRelease = awaitRelease
         destination = try PublicKey(base58: seed.destination.address)
-        usdfAuthority = try PublicKey(seed.vmAuthority.data)
         currency = try CurrencyCode(currencyCode: seed.currency)
         tokens = try (seed.tokens ?? []).map {
             Token(id: $0.id, mint: try PublicKey($0.mint.data), vmAuthority: try PublicKey($0.vmAuthority.data), seed: $0,
@@ -180,7 +178,9 @@ final class ScriptedWithdrawLedger {
 
     /// The scenario's mints as `GetMints` answers them now, keyed by base58 address.
     func mints() throws -> [String: Ocp_Currency_V1_Mint] {
-        var mints = [PublicKey.usdf.base58: try Self.mint(.usdf, authority: usdfAuthority) {
+        // Dollars uses the app's own USDF authority, as `accounts` and the send's funding do; the
+        // seed's `vmAuthority` belongs to the sold tokens, not to USDF.
+        var mints = [PublicKey.usdf.base58: try Self.mint(.usdf, authority: .usdcAuthority) {
             $0.decimals = 6
             $0.name = "USDF"
             $0.symbol = "USDF"
@@ -495,13 +495,14 @@ final class ScriptedWithdrawLedger {
         var unsigned = request
         unsigned.clearSignature()
         // Both owners sign the request as it was before either signature was set.
-        if request.hasRequestingOwner { unsigned.clearRequestingOwnerSignature() }
+        let namesRequestingOwner = request.hasRequestingOwner || request.hasRequestingOwnerSignature
+        if namesRequestingOwner { unsigned.clearRequestingOwnerSignature() }
         let signed = try? unsigned.serializedData()
         guard let owner, request.owner.value == owner.data,
               Self.verify(request.signature.value, by: owner, over: signed) else {
             throw ScriptedViolation(reason: "GetTokenAccountInfos without the login owner's signature")
         }
-        if request.hasRequestingOwner {
+        if namesRequestingOwner {
             guard request.requestingOwner.value == owner.data,
                   Self.verify(request.requestingOwnerSignature.value, by: owner, over: signed) else {
                 throw ScriptedViolation(reason: "GetTokenAccountInfos requested by another owner")
