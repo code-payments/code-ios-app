@@ -60,18 +60,20 @@ struct WithdrawV2AddressScreen: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
 
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Solana address")
-                                .font(.appTextSmall)
-                                .foregroundStyle(Color.textSecondary)
-                            field
-                            statusRow
-                        }
+                        VStack(alignment: .leading, spacing: 16) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Solana address")
+                                    .font(.appTextSmall)
+                                    .foregroundStyle(Color.textSecondary)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    field
+                                    statusRow
+                                }
+                            }
 
-                        Button("I Don’t Have a Wallet", action: model.showWalletTray)
-                            .buttonStyle(.textLink)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            Button("I Don’t Have a Wallet", action: model.showWalletTray)
+                                .buttonStyle(.textLink)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -83,7 +85,7 @@ struct WithdrawV2AddressScreen: View {
                     .padding(.top, 12)
             }
             .padding([.horizontal, .top], 20)
-            .padding(.bottom, 12)
+            .bottomEdgePadding()
         }
         .navigationTitle("Withdraw to Wallet")
         .toolbarTitleDisplayMode(.inline)
@@ -112,7 +114,7 @@ struct WithdrawV2AddressScreen: View {
     }
 
     private var field: some View {
-        InputContainer(size: .regular, highlighted: isFocused) {
+        InputContainer(size: .regular) {
             HStack(spacing: 8) {
                 TextField("Enter address", text: addressBinding)
                     .font(.appTextMedium)
@@ -149,7 +151,7 @@ struct WithdrawV2AddressScreen: View {
 
     @ViewBuilder private var statusRow: some View {
         if let text = model.statusText {
-            HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: model.status == .failed ? .center : .top, spacing: 6) {
                 switch model.status {
                 case .checking:
                     ProgressView()
@@ -166,11 +168,15 @@ struct WithdrawV2AddressScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if model.status == .failed {
                     Spacer(minLength: 8)
-                    Button("Retry", action: model.retry)
-                        .foregroundStyle(Color.textMain)
-                        .frame(minHeight: 44)
+                    Button(action: model.retry) {
+                        Text("Retry")
+                            .foregroundStyle(Color.textMain)
+                            .frame(width: 75, height: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
                 }
             }
+            .frame(minHeight: model.status == .failed ? 44 : nil)
             .font(.appTextSmall)
             .foregroundStyle(statusColor)
             .frame(maxWidth: .infinity, alignment: .leading)
