@@ -105,13 +105,15 @@ private func reviewModel(
     amount: Int64,
     funds: WithdrawEntryFunds,
     clock: any Clock<Duration> = ContinuousClock(),
-    submissions: Submissions = Submissions()
+    submissions: Submissions = Submissions(),
+    onRefused: @escaping @MainActor (WithdrawFailureRoute) -> Void = { _ in }
 ) -> WithdrawReviewModel {
     WithdrawReviewModel(
         amountMicros: amount,
         address: .mock,
         funds: funds,
         clock: clock,
+        onRefused: onRefused,
         onSubmit: { terms, address in submissions.record(terms, address) }
     )
 }
@@ -508,22 +510,62 @@ struct QuoteRefresh {
         #expect(down.phase == .dropped(previousMicros: 5_000_000, newMicros: 3_950_000))
     }
 
-    @Test("A failed load keeps the estimate and re-enables the swipe")
+    @Test("A failed load keeps the estimate on screen and says why, and a swipe on it sends nothing")
     func loadFails() async {
-        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000))
+        let submissions = Submissions()
+        var refusals: [WithdrawFailureRoute] = []
+        let model = reviewModel(
+            amount: 10_000_000,
+            funds: ReviewFunds.jeffyOnly(feeMicros: 250_000),
+            submissions: submissions,
+            onRefused: { refusals.append($0) }
+        )
         await model.refresh { throw LoadFailed() }
         #expect(model.phase == .ready)
         #expect(model.receiveText == "$9.75 USDC")
+        #expect(model.refusal == .rateUnavailable)
+        #expect(refusals == [.rateUnavailable])
+
+        // The next failed refresh doesn't open the tray again; a swipe does.
+        await model.refresh { throw LoadFailed() }
+        #expect(refusals.count == 1)
         #expect(model.canSwipe)
+        await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
+            try await model.commitSwipe(arm: model.swipeArm)
+        }
+        #expect(refusals == [.rateUnavailable, .rateUnavailable])
+        #expect(submissions.plans.isEmpty)
+
+        await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 250_000) }
+        #expect(model.refusal == nil)
+        try? await model.commitSwipe(arm: model.swipeArm)
+        #expect(submissions.plans.count == 1)
     }
 
-    @Test("A refreshed plan that can't go ahead leaves the swipe disabled")
+    @Test("A refreshed balance too small for the amount says so, and a swipe sends nothing")
     func refreshedOverCeiling() async {
-        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000))
+        let submissions = Submissions()
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000), submissions: submissions)
         await model.refresh { ReviewFunds.usd(dollars: 0, others: [(ReviewFunds.jeffy, 5_000_000)]) }
-        #expect(model.isBlocked)
-        #expect(!model.canSwipe)
+        #expect(model.refusal == .balanceChanged)
         #expect(model.receiveText == "$9.75 USDC")
+        await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
+            try await model.commitSwipe(arm: model.swipeArm)
+        }
+        #expect(submissions.plans.isEmpty)
+    }
+
+    @Test("A quote landing during a drag cancels it: the swipe begun before can't submit")
+    func gestureCancelledByQuote() async {
+        let submissions = Submissions()
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000), submissions: submissions)
+        let begun = model.swipeArm
+        await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 250_000) }
+        #expect(model.swipeArm != begun)
+        await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
+            try await model.commitSwipe(arm: begun)
+        }
+        #expect(submissions.plans.isEmpty)
     }
 
     @Test("No refresh starts while 3.5c waits for Accept")
@@ -607,7 +649,7 @@ struct ProductionPlan {
         #expect(review.card == .mixed)
         #expect(review.receiveText == "$4.76 USDC")
         #expect(review.breakdownRows.map(\.id) == [WithdrawEntryFunds.dollarsID, ReviewFunds.jeffy])
-        #expect(!review.canSwipe)
+        #expect(review.refusal == .balanceChanged)
         await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
             try await review.commitSwipe(arm: review.swipeArm)
         }

@@ -800,6 +800,25 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.transport.moneyCalls.isEmpty)
     }
 
+    @Test("A completed sale whose kept ids can't be read leaves the created send unfunded, with its ids kept")
+    func malformedSale_createdSend_holds() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
+        let ids = try keptSend(in: rig)
+        var kept = try #require(rig.store.attempt)
+        let sale = try #require(try finishedSale(of: WithdrawFunds.jeffy, in: WithdrawFunds.mixed, on: rig).sells.first)
+        kept.earlier = .init(approved: Self.approvedTen, sells: [
+            .init(source: sale.source, quarks: sale.quarks, netQuarks: sale.netQuarks, ids: .init(swapID: Data(), fundingIntentID: Data()), mayLand: true),
+        ])
+        #expect(rig.store.save(kept))
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+        await rig.coordinator.checkStatus()
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.store.attempt?.send?.ids.swap == ids.swapID)
+    }
+
     @Test("Check Status on a send that failed after a sale only reads, and shows 4.3d")
     func checkStatus_failedSendAfterSale_partiallyConverted() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])

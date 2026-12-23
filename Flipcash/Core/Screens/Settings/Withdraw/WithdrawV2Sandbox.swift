@@ -119,6 +119,7 @@ struct WithdrawV2Sandbox: View {
         let state: ReviewState
 
         @State private var model: WithdrawReviewModel
+        @State private var submission = WithdrawSubmissionModel(coordinator: nil)
         @State private var path: [ReviewState]
 
         init(scenario: Scenario, state: ReviewState) {
@@ -137,7 +138,7 @@ struct WithdrawV2Sandbox: View {
 
         var body: some View {
             NavigationStack(path: $path) {
-                WithdrawV2ReviewScreen(model: model, refresh: nil) {
+                WithdrawV2ReviewScreen(model: model, submission: submission, refresh: nil) {
                     path.append(.breakdown)
                 }
                 .navigationDestination(for: ReviewState.self) { _ in

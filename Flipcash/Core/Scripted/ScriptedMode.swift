@@ -50,6 +50,10 @@ enum ScriptedMode {
     /// The running server, or nil when the app was not launched in scripted mode.
     nonisolated(unsafe) private(set) static var server: ScriptedServer?
 
+    /// The scenario the running server holds the app to, or nil when nothing is served or the
+    /// launch only records.
+    nonisolated(unsafe) private(set) static var strictScenarioID: String?
+
     /// The URL a scripted UI test opens to sign in. It carries no key: the app makes a fresh
     /// throwaway one and signs in with it through the access-key login a login link uses.
     static let loginTriggerURL = URL(string: "flipcash://e2e-scripted-login")!
@@ -156,6 +160,7 @@ enum ScriptedMode {
                 fatalError("Scripted launch refused: \(error)")
             }
             server = startServer(responder: responder)
+            strictScenarioID = recording ? nil : id
             logger.info("Scripted mode on", metadata: [
                 "scenario": "\(id)",
                 "recording": "\(recording)",

@@ -167,7 +167,12 @@ final class WithdrawSubmissionCoordinator {
         var stillProcessingAfter: TimeInterval = 30
     }
 
-    private(set) var state: WithdrawSubmissionState = .idle
+    private(set) var state: WithdrawSubmissionState = .idle {
+        didSet { onStateChange?(state) }
+    }
+
+    /// Called with each new ``state`` in order, so none is missed between two view updates.
+    @ObservationIgnored var onStateChange: (@MainActor (WithdrawSubmissionState) -> Void)?
 
     @ObservationIgnored private let transport: any WithdrawTransport
     @ObservationIgnored private let store: WithdrawSubmissionStore
@@ -849,13 +854,16 @@ final class WithdrawSubmissionCoordinator {
 
         let authorization = attempt.authorization
         let paidIn = attempt.converted?.sells ?? []
+        let paidInSales = paidIn.compactMap(\.sale)
+        // A kept sale that can't be read back proves nothing, so nothing it paid for is funded.
+        guard paidInSales.count == paidIn.count else { return .unknown }
         let sources = Set(paidIn.map(\.source) + (sale.map { [$0.source.base58] } ?? []))
         let funds: WithdrawEntryFunds
         do {
             funds = if sources.isEmpty {
                 try await bounded { [transport] in try await transport.refreshedFunds() }
             } else {
-                try await bounded { [transport] in try await transport.trackedFunds(of: sources, after: paidIn.compactMap(\.sale)) }
+                try await bounded { [transport] in try await transport.trackedFunds(of: sources, after: paidInSales) }
             }
         } catch {
             return mayLand(leg, in: attempt) ? .unknown : .failed(WithdrawCallFailure(error).route ?? .swipeAgain, error)

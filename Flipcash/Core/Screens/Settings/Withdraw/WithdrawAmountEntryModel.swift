@@ -23,7 +23,7 @@ final class WithdrawAmountEntryModel {
     var dialogItem: DialogItem?
 
     /// The balances and fee the amount is planned against.
-    let funds: WithdrawEntryFunds
+    private(set) var funds: WithdrawEntryFunds
 
     @ObservationIgnored private let amountValidator: AmountValidator
     @ObservationIgnored private let onNext: (Int64) -> Void
@@ -103,6 +103,11 @@ final class WithdrawAmountEntryModel {
     }
 
     // MARK: - Actions -
+
+    /// Plans the entered amount against `funds` from here on, keeping the amount.
+    func update(funds: WithdrawEntryFunds) {
+        self.funds = funds
+    }
 
     /// Next: below the minimum it explains and stays; otherwise it hands the amount on.
     func next() {

@@ -39,6 +39,8 @@ struct WithdrawV2AmountScreen: View {
 struct WithdrawV2AddressScreen: View {
 
     @Bindable var model: WithdrawAddressEntryModel
+    /// Whether Next is fetching the funds review opens with.
+    var isOpeningReview = false
 
     @FocusState private var isFocused: Bool
 
@@ -80,10 +82,13 @@ struct WithdrawV2AddressScreen: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
 
-                Button("Next", action: model.next)
-                    .disabled(!model.canProceed)
-                    .buttonStyle(.filled)
-                    .padding(.top, 12)
+                Button(action: model.next) {
+                    ButtonStateLabel("Next", state: isOpeningReview ? .loading : .normal)
+                }
+                .disabled(!model.canProceed || isOpeningReview)
+                .buttonStyle(.filled)
+                .accessibilityIdentifier("withdraw-address-next")
+                .padding(.top, 12)
             }
             .padding([.horizontal, .top], 20)
             .bottomEdgePadding()
@@ -118,6 +123,7 @@ struct WithdrawV2AddressScreen: View {
         InputContainer(size: .regular) {
             HStack(spacing: 8) {
                 TextField("Enter address", text: addressBinding)
+                    .accessibilityIdentifier("withdraw-address-field")
                     .font(.appTextMedium)
                     .focused($isFocused)
                     .hardwareKeyboardFocus($isFocused)
@@ -195,12 +201,20 @@ struct WithdrawV2AddressScreen: View {
 
 // MARK: - Flow -
 
-/// Withdraw v2 from amount entry to review: amount, address, then review with its Breakdown. A
-/// finished swipe goes to `onSubmit`. Not reachable from Money until the send lands.
+/// Withdraw v2 from amount entry to the receipt: amount, address, review with its Breakdown, then
+/// what the swipe led to. Not reachable from Money yet.
 struct WithdrawV2EntryFlow: View {
 
-    @State private var coordinator: Coordinator
+    @State private var model: WithdrawV2FlowModel
+    @Environment(\.scenePhase) private var scenePhase
 
+    /// Shows `model`, which the caller keeps for as long as the flow is up.
+    init(model: WithdrawV2FlowModel) {
+        _model = State(initialValue: model)
+    }
+
+    /// A flow that submits nothing: a finished swipe goes to `onSubmit`.
+    ///
     /// - Parameters:
     ///   - refresh: How review refreshes its quote, or nil for no refresh.
     ///   - onSubmit: Gets the reviewed terms and the address when a swipe completes on review.
@@ -210,88 +224,60 @@ struct WithdrawV2EntryFlow: View {
         refresh: WithdrawQuoteRefresh?,
         onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
     ) {
-        _coordinator = State(initialValue: Coordinator(funds: funds, checker: checker, refresh: refresh, onSubmit: onSubmit))
+        self.init(model: WithdrawV2FlowModel(
+            funds: funds,
+            checker: checker,
+            refresh: refresh,
+            submission: WithdrawSubmissionModel(coordinator: nil),
+            onSubmit: onSubmit,
+            onExit: {}
+        ))
     }
 
     var body: some View {
-        NavigationStack(path: $coordinator.path) {
-            WithdrawV2AmountScreen(model: coordinator.amountModel)
-                .navigationDestination(for: Step.self) { step in
-                    switch step {
-                    case .address:
-                        if let addressModel = coordinator.addressModel {
-                            WithdrawV2AddressScreen(model: addressModel)
-                        }
-                    case .review:
-                        if let reviewModel = coordinator.reviewModel {
-                            WithdrawV2ReviewScreen(
-                                model: reviewModel,
-                                refresh: coordinator.refresh,
-                                onBreakdown: coordinator.showBreakdown
-                            )
-                        }
-                    case .breakdown:
-                        if let reviewModel = coordinator.reviewModel {
-                            WithdrawV2BreakdownScreen(model: reviewModel)
-                        }
-                    }
-                }
+        NavigationStack(path: $model.path) {
+            WithdrawV2AmountScreen(model: model.amountModel)
+                .navigationDestination(for: WithdrawV2FlowModel.Step.self, destination: destination)
         }
-    }
-
-    fileprivate enum Step: Hashable {
-        case address
-        case review
-        case breakdown
-    }
-
-    /// Owns every screen's model and the stack's path, so the amount screen exists from the first
-    /// frame and each Next can push the following screen.
-    @MainActor
-    @Observable
-    fileprivate final class Coordinator {
-
-        var path: [Step] = []
-        private(set) var addressModel: WithdrawAddressEntryModel?
-        private(set) var reviewModel: WithdrawReviewModel?
-
-        @ObservationIgnored let refresh: WithdrawQuoteRefresh?
-        @ObservationIgnored private(set) var amountModel: WithdrawAmountEntryModel!
-
-        init(
-            funds: WithdrawEntryFunds,
-            checker: @escaping WithdrawAddressChecker,
-            refresh: WithdrawQuoteRefresh?,
-            onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
-        ) {
-            self.refresh = refresh
-            amountModel = WithdrawAmountEntryModel(funds: funds) { [weak self] amount in
-                guard let self else { return }
-                addressModel = WithdrawAddressEntryModel(
-                    amountMicros: amount,
-                    funds: funds,
-                    checker: checker,
-                    onReview: { [weak self] amount, address in
-                        guard let self else { return }
-                        // Review plans again from the funds entry used, so its card matches the
-                        // amount and ceiling the user just saw.
-                        reviewModel = WithdrawReviewModel(
-                            amountMicros: amount,
-                            address: address,
-                            funds: funds,
-                            onSubmit: onSubmit
-                        )
-                        path.append(.review)
-                    },
-                    onChangeAmount: { [weak self] in self?.path.removeAll() }
-                )
-                path.append(.address)
+        .withdrawSubmissionTray(model.submission, feeMessage: model.feeMessage)
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                model.submission.enterBackground()
+            case .active:
+                Task { await model.submission.enterForeground() }
+            case .inactive:
+                break
+            @unknown default:
+                break
             }
         }
+    }
 
-        func showBreakdown() {
-            guard reviewModel?.card == .mixed else { return }
-            path.append(.breakdown)
+    @ViewBuilder
+    private func destination(_ step: WithdrawV2FlowModel.Step) -> some View {
+        switch step {
+        case .address:
+            if let addressModel = model.addressModel {
+                WithdrawV2AddressScreen(model: addressModel, isOpeningReview: model.isOpeningReview)
+            }
+        case .review:
+            if let reviewModel = model.reviewModel {
+                WithdrawV2ReviewScreen(
+                    model: reviewModel,
+                    submission: model.submission,
+                    refresh: model.refresh,
+                    onBreakdown: model.showBreakdown
+                )
+            }
+        case .breakdown:
+            if let reviewModel = model.reviewModel {
+                WithdrawV2BreakdownScreen(model: reviewModel)
+            }
+        case .receipt:
+            if let receipt = model.submission.receipt {
+                WithdrawV2ReceiptScreen(receipt: receipt, onDone: model.submission.done)
+            }
         }
     }
 }

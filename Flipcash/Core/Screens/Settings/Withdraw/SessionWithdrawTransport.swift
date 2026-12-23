@@ -23,7 +23,7 @@ protocol WithdrawSessionCalls: AnyObject {
     func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata
     func refreshUserFlags() async throws -> UserFlags
     @discardableResult
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool) async throws -> SwapId
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?) async throws -> SwapId
     @discardableResult
     func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
     func pendingSwaps() async throws -> [SwapMetadata]
@@ -63,9 +63,16 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     /// The coordinator for this session, with the account's kept attempt.
-    static func coordinator(session: Session, ratesController: RatesController, defaults: UserDefaults = .standard) -> WithdrawSubmissionCoordinator {
+    ///
+    /// - Parameter calls: Where network calls go, or nil for `session` itself.
+    static func coordinator(
+        session: Session,
+        ratesController: RatesController,
+        calls: (any WithdrawSessionCalls)? = nil,
+        defaults: UserDefaults = .standard
+    ) -> WithdrawSubmissionCoordinator {
         WithdrawSubmissionCoordinator(
-            transport: SessionWithdrawTransport(session: session, ratesController: ratesController),
+            transport: SessionWithdrawTransport(session: session, ratesController: ratesController, calls: calls),
             store: WithdrawSubmissionStore(userID: session.userID, defaults: defaults)
         )
     }
@@ -190,7 +197,8 @@ final class SessionWithdrawTransport: WithdrawTransport {
             in: signed.amount.onChainAmount.mint,
             swapId: swapID,
             fundingIntentID: fundingIntentID,
-            capsToBalance: false
+            capsToBalance: false,
+            maxProofAge: WithdrawAuthorization.maxProofAge
         )
     }
 

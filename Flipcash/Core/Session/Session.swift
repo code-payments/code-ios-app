@@ -958,17 +958,22 @@ class Session {
             throw Error.invalidAmount
         }
         try await fundCreated(
-            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: funder
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState,
+            maxProofAge: WithdrawAuthorization.maxProofAge, through: funder
         )
     }
 
     /// Hands `funder` the funding of a created swap, at `amount` as given.
+    ///
+    /// - Parameter maxProofAge: The oldest `verifiedState` may be once the mints are read, or nil to
+    ///   leave that to the caller.
     private func fundCreated(
         swapId: SwapId,
         fundingIntentID: PublicKey,
         amount: ExchangedFiat,
         to toMint: PublicKey,
         verifiedState: VerifiedState,
+        maxProofAge: TimeInterval? = nil,
         through funder: some CreatedSwapFunder
     ) async throws {
         let fromMint = amount.mint
@@ -992,6 +997,7 @@ class Session {
             }
             sourceCluster = owner.use(mint: fromMint, timeAuthority: vmAuthority)
         }
+        if let maxProofAge { try checkAge(of: verifiedState, within: maxProofAge) }
 
         logger.info("funding created swap", metadata: [
             "swapId": "\(swapId.publicKey.base58)",
@@ -1290,11 +1296,14 @@ class Session {
     ///
     /// - Parameter capsToBalance: Whether an amount above the balance sells the balance instead.
     ///   When false it throws ``Error/insufficientBalance``.
+    /// - Parameter maxProofAge: The oldest `verifiedState` may be once the mint is read, or nil for
+    ///   only the usual limit, checked before the read.
     @discardableResult
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, capsToBalance: Bool = true) async throws -> SwapId {
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, capsToBalance: Bool = true, maxProofAge: TimeInterval? = nil) async throws -> SwapId {
         try assertFresh(verifiedState, operation: "sell", currency: amount.nativeAmount.currency, mint: mint)
 
         let token = try await fetchMintMetadata(mint: mint)
+        if let maxProofAge { try checkAge(of: verifiedState, within: maxProofAge) }
 
         guard let supply = verifiedState.supplyFromBonding else {
             throw Error.missingSupply
@@ -1346,6 +1355,7 @@ class Session {
         fundingIntentID: PublicKey
     ) async throws -> SwapId {
         try assertFresh(verifiedState, operation: "withdrawAsUSDC", currency: amount.nativeAmount.currency, mint: amount.mint)
+        try checkAge(of: verifiedState, within: WithdrawAuthorization.maxProofAge)
         return try await client.withdrawAsUSDC(
             amount: amount,
             verifiedState: verifiedState,
@@ -2358,6 +2368,16 @@ class Session {
             "mint": "\(mint.base58)",
             "ageSeconds": "\(verifiedState.age)",
             "clientMaxAge": "\(VerifiedState.clientMaxAge)"
+        ])
+        throw Error.verifiedStateStale
+    }
+
+    /// Throws `Error.verifiedStateStale` if the proof is older than `limit`.
+    private func checkAge(of verifiedState: VerifiedState, within limit: TimeInterval) throws {
+        guard verifiedState.age > limit else { return }
+        logger.warning("Rejected a proof past the withdrawal's limit", metadata: [
+            "ageSeconds": "\(verifiedState.age)",
+            "limit": "\(limit)"
         ])
         throw Error.verifiedStateStale
     }

@@ -64,35 +64,55 @@ final class WithdrawReviewModel {
     /// is cancelled, and a swipe begun before the change can't submit.
     private(set) var swipeArm = 0
 
-    /// Whether the last refreshed plan can't go ahead. The swipe stays disabled; what review shows
-    /// for it belongs to the failure trays.
-    private(set) var isBlocked = false
+    /// Why the amount can't be sent now, or nil: the last quote failed to load, or its plan can't go
+    /// ahead. A swipe then submits nothing and shows this again. The next quote that lands clears it.
+    private(set) var refusal: WithdrawFailureRoute?
 
     private var generation = 0
 
     @ObservationIgnored private let clock: any Clock<Duration>
+    @ObservationIgnored private let onRefused: @MainActor (WithdrawFailureRoute) -> Void
     @ObservationIgnored private let onSubmit: @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
     @ObservationIgnored private var pillTask: Task<Void, Never>?
 
+    /// - Parameters:
+    ///   - onRefused: Shows why the amount can't be sent: when a refresh first finds out, and again
+    ///     on each swipe until a quote lands.
+    ///   - onSubmit: Gets the terms on screen and the address when a swipe completes.
     init(
         amountMicros: Int64,
         address: PublicKey,
         funds: WithdrawEntryFunds,
         clock: any Clock<Duration> = ContinuousClock(),
+        onRefused: @escaping @MainActor (WithdrawFailureRoute) -> Void = { _ in },
         onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
     ) {
         self.amountMicros = amountMicros
         self.address = address
         self.funds = funds
         self.clock = clock
+        self.onRefused = onRefused
         self.onSubmit = onSubmit
         self.plan = funds.plan(amountMicros: amountMicros)
+        self.refusal = Self.refusal(amountMicros: amountMicros, funds: funds)
+    }
+
+    /// Why `amountMicros` can't be withdrawn from `funds`, or nil when it can.
+    static func refusal(amountMicros: Int64, funds: WithdrawEntryFunds) -> WithdrawFailureRoute? {
+        switch funds.plan(amountMicros: amountMicros)?.status {
+        case .ok:
+            nil
+        case .belowMinimum:
+            .feeExceedsAmount(onlyDone: funds.moneyState == .atOrBelowFee)
+        case .overCeiling, .preflightFailed, nil:
+            .balanceChanged
+        }
     }
 
     // MARK: - Card -
 
     /// The plan the card and the Breakdown draw: ``plan``, or for a plan that fails preflight the
-    /// same plan before preflight. The swipe stays disabled on such a plan.
+    /// same plan before preflight. A swipe on such a plan submits nothing.
     var displayPlan: WithdrawPricedPlan? {
         plan.flatMap { funds.displayPlan(for: $0) }
     }
@@ -177,9 +197,9 @@ final class WithdrawReviewModel {
         return "Updated from \(Self.usdcAmountText(previous)) to \(Self.usdcText(new)) (-\(Self.usdcAmountText(previous - new))). Accept the new amount to continue."
     }
 
-    /// Whether the swipe takes a drag: at rest or just updated, with a plan that can go ahead.
+    /// Whether the swipe takes a drag: at rest or just updated. With a ``refusal`` it still does, so
+    /// the swipe can say why instead of standing disabled with no reason.
     var canSwipe: Bool {
-        guard plan?.status == .ok, !isBlocked else { return false }
         switch phase {
         case .ready, .updated: return true
         case .refreshing, .dropped: return false
@@ -187,16 +207,25 @@ final class WithdrawReviewModel {
     }
 
     /// Plans the amount again from `load`'s funds and lands the new estimate. Does nothing on a
-    /// Dollars-only review, during a refresh, or while 3.5c waits for Accept. When `load` throws,
-    /// the previous estimate stays and the swipe re-enables.
+    /// Dollars-only review, during a refresh, or while 3.5c waits for Accept. When `load` throws or
+    /// the new plan can't go ahead, the previous figures stay under a ``refusal``.
     func refresh(load: @MainActor () async throws -> WithdrawEntryFunds) async {
-        guard isRefreshable, !isBlocked else { return }
+        guard isRefreshable else { return }
         switch phase {
         case .refreshing, .dropped: return
         case .ready, .updated: break
         }
-        guard let shown = displayedEstimateMicros else { return }
-        let previous = Self.displayedCents(shown)
+        let wasRefused = refusal != nil
+        await requote(load: load)
+        if let refusal, !wasRefused { onRefused(refusal) }
+    }
+
+    /// Plans the amount again whatever the card and phase are, for a tray's "Try Again" or "Review
+    /// Again". The new estimate lands as a refresh's does; a Dollars-only card, which carries no
+    /// estimate, just shows its new figures. The caller reads ``refusal``.
+    func requote(load: @MainActor () async throws -> WithdrawEntryFunds) async {
+        let previous = Self.displayedCents(displayedEstimateMicros ?? 0)
+        let hadEstimate = isRefreshable
 
         generation += 1
         let run = generation
@@ -210,22 +239,29 @@ final class WithdrawReviewModel {
         } catch {
             guard run == generation else { return }
             phase = .ready
+            refusal = .rateUnavailable
             return
         }
         guard run == generation else { return }
 
-        guard let freshPlan = fresh.plan(amountMicros: amountMicros),
-              freshPlan.status == .ok,
+        let freshRefusal = Self.refusal(amountMicros: amountMicros, funds: fresh)
+        guard freshRefusal == nil,
+              let freshPlan = fresh.plan(amountMicros: amountMicros),
               let freshReceive = fresh.netUsdcMicros(amountMicros: amountMicros) else {
             phase = .ready
-            isBlocked = true
+            refusal = freshRefusal ?? .balanceChanged
             return
         }
 
         let estimate = Self.displayedCents(freshReceive)
         swipeArm += 1
+        refusal = nil
         funds = fresh
         plan = freshPlan
+        guard hadEstimate || isRefreshable else {
+            phase = .ready
+            return
+        }
         switch WithdrawQuoteLanding(previousMicros: previous, newMicros: estimate) {
         case .updated:
             phase = .updated
@@ -246,7 +282,9 @@ final class WithdrawReviewModel {
     /// The swipe finished. Refused unless `arm` is the swipe on screen now and the review can be
     /// submitted; otherwise hands the exact terms on screen to `onSubmit`.
     func commitSwipe(arm: Int) async throws {
-        guard arm == swipeArm, canSwipe, let plan, let terms = funds.reviewedTerms(plan: plan) else {
+        guard arm == swipeArm, canSwipe else { throw SwipeRefused() }
+        guard refusal == nil, let plan, let terms = funds.reviewedTerms(plan: plan) else {
+            onRefused(refusal ?? .balanceChanged)
             throw SwipeRefused()
         }
         try await onSubmit(terms, address)

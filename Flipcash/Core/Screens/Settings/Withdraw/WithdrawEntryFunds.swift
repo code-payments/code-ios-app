@@ -187,6 +187,29 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// The flat fee as display text.
     var feeText: String { text(micros: feeMicros) }
 
+    /// The same funds with only the Dollars to spend, for while no currency may be converted. The
+    /// ceiling, the hint and every plan then stop at the Dollars held.
+    var dollarsOnly: WithdrawEntryFunds {
+        WithdrawEntryFunds(
+            currency: currency,
+            rate: rate,
+            dollarsQuarks: pricing.dollarsQuarks,
+            sources: [],
+            feeMicros: feeMicros,
+            fee: fee,
+            holdings: holdings,
+            names: names
+        )
+    }
+
+    /// What a withdrawal may spend of these funds while `conversions` holds.
+    func spendable(under conversions: WithdrawConversions) -> WithdrawEntryFunds {
+        switch conversions {
+        case .available: self
+        case .paused: dollarsOnly
+        }
+    }
+
     // MARK: - Session -
 
     /// The funds the session holds now, or nil when the rate or the fee is unknown. A currency with

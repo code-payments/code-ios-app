@@ -17,10 +17,18 @@ struct WithdrawQuoteRefresh {
     static let liveInterval: Duration = .seconds(15)
 
     /// Refreshes from the session's balances, fetched again, at the rates controller's live rates.
+    /// While conversions are paused it holds only the Dollars.
+    ///
+    /// - Parameter calls: Where the fetches go, or nil for `session` itself.
     @MainActor
-    static func live(session: Session, ratesController: RatesController) -> WithdrawQuoteRefresh {
+    static func live(
+        session: Session,
+        ratesController: RatesController,
+        calls: (any WithdrawSessionCalls)? = nil
+    ) -> WithdrawQuoteRefresh {
         WithdrawQuoteRefresh(interval: liveInterval) {
-            try await WithdrawEntryFunds.refreshed(session: session, ratesController: ratesController)
+            try await WithdrawEntryFunds.refreshed(session: session, ratesController: ratesController, calls: calls)
+                .spendable(under: (calls ?? session).withdrawConversions)
         }
     }
 }
@@ -33,11 +41,15 @@ struct WithdrawQuoteRefresh {
 struct WithdrawV2ReviewScreen: View {
 
     @Bindable var model: WithdrawReviewModel
+    let submission: WithdrawSubmissionModel
     let refresh: WithdrawQuoteRefresh?
     let onBreakdown: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingFeesTray = false
+
+    /// The card's opacity while a swipe submits (4.1).
+    static let submittingOpacity = 0.7
 
     /// The smallest side of anything tappable on the card.
     static let minimumHitTarget: CGFloat = 44
@@ -48,6 +60,9 @@ struct WithdrawV2ReviewScreen: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         card
+                            .opacity(submission.isBusy ? Self.submittingOpacity : 1)
+                            .allowsHitTesting(!submission.isBusy)
+                            .animation(.easeOut(duration: 0.2), value: submission.isBusy)
                         status
                     }
                     .padding(20)
@@ -59,6 +74,9 @@ struct WithdrawV2ReviewScreen: View {
         }
         .navigationTitle("Review Withdrawal")
         .toolbarTitleDisplayMode(.inline)
+        // Hiding the button also stops the swipe back.
+        .navigationBarBackButtonHidden(submission.isBusy)
+        .sensoryFeedback(.success, trigger: submission.confirmations)
         .tray(isPresented: $isShowingFeesTray) {
             Tray(
                 title: "Conversion Fees",
@@ -74,6 +92,8 @@ struct WithdrawV2ReviewScreen: View {
                 } catch {
                     return
                 }
+                // A swipe or a tray depends on the quote it was made from.
+                guard !submission.holdsQuote else { continue }
                 await model.refresh(load: refresh.load)
             }
         }
@@ -293,17 +313,40 @@ struct WithdrawV2ReviewScreen: View {
                 .accessibilityIdentifier("withdraw-review-accept")
         } else {
             VStack(spacing: 16) {
-                Text("Withdrawals are irreversible once sent")
+                caption
                     .font(.appTextSmall)
                     .foregroundStyle(Color.textSecondary)
                     .multilineTextAlignment(.center)
                 let arm = model.swipeArm
                 SwipeControl(text: "Swipe to Withdraw") {
                     try await model.commitSwipe(arm: arm)
+                } completion: {
+                    submission.finishConfirmation()
                 }
                 // A new arm rebuilds the control at rest, cancelling any drag in progress.
                 .id(arm)
+                .swipeSuccessTint(.textSuccess)
                 .disabled(!model.canSwipe)
+            }
+        }
+    }
+
+    /// The line over the swipe: the warning, under 3.6's notice after a swipe that didn't go
+    /// through, or 4.1's status while one submits.
+    @ViewBuilder
+    private var caption: some View {
+        if submission.isBusy {
+            Text("Submitting withdrawal…")
+                .accessibilityIdentifier("withdraw-submitting")
+        } else {
+            VStack(spacing: 8) {
+                if submission.showsRetryNotice {
+                    Text("Swipe didn't go through. Swipe again to retry.")
+                        .foregroundStyle(Color.textError)
+                        .accessibilityIdentifier("withdraw-retry-notice")
+                }
+                Text("Withdrawals are irreversible once sent")
+                    .accessibilityIdentifier("withdraw-warning")
             }
         }
     }

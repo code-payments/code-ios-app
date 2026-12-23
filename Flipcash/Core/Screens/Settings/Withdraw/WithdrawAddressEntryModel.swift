@@ -83,10 +83,10 @@ final class WithdrawAddressEntryModel {
     var isShowingFeeTray = false
 
     /// The amount being withdrawn, in display-currency micros.
-    let amountMicros: Int64
+    private(set) var amountMicros: Int64
 
     /// The balances and fee the amount was planned against.
-    let funds: WithdrawEntryFunds
+    private(set) var funds: WithdrawEntryFunds
 
     @ObservationIgnored private let checker: WithdrawAddressChecker
     @ObservationIgnored private let clock: any Clock<Duration>
@@ -149,7 +149,17 @@ final class WithdrawAddressEntryModel {
 
     /// The 2.10 tray's message for the amount and fee.
     var feeTrayMessage: String {
-        "The \(funds.feeText) fee covers your entire \(funds.text(micros: amountMicros)) withdrawal. Enter a larger amount to continue."
+        Self.feeTrayMessage(fee: funds.feeText, amount: funds.text(micros: amountMicros))
+    }
+
+    /// The 2.10 tray's message for `fee` and `amount`, as shown on screen.
+    static func feeTrayMessage(fee: String, amount: String) -> String {
+        "The \(fee) fee covers your entire \(amount) withdrawal. Enter a larger amount to continue."
+    }
+
+    /// The address the server accepted, or nil while there is none.
+    var checkedKey: PublicKey? {
+        canProceed ? validator.validate(address) : nil
     }
 
     // MARK: - Field -
@@ -186,9 +196,15 @@ final class WithdrawAddressEntryModel {
 
     // MARK: - Navigation -
 
+    /// Takes a changed amount or fresh funds, keeping the address and its check.
+    func update(amountMicros: Int64, funds: WithdrawEntryFunds) {
+        self.amountMicros = amountMicros
+        self.funds = funds
+    }
+
     /// Next: an amount the fee covers opens the fee tray; otherwise review gets the amount and address.
     func next() {
-        guard canProceed, let key = validator.validate(address) else { return }
+        guard let key = checkedKey else { return }
         if amountMicros <= funds.feeMicros {
             isShowingFeeTray = true
             return
