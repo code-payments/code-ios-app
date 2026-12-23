@@ -122,15 +122,7 @@ public final class ScriptedServer: Sendable {
             if let bytes = try responder.firstMessage(for: method) {
                 try await writer.write(bytes)
             }
-            let pushing = try responder.pushes(for: method).map { pushes in
-                Task { for await bytes in pushes { try await writer.write(bytes) } }
-            }
-            defer { pushing?.cancel() }
-            // Open until the client cancels: drain what it sends, then wait.
-            while try await iterator.next() != nil {}
-            while true {
-                try await Task.sleep(for: .seconds(3600))
-            }
+            try await hold(iterator, writer: writer, pushes: responder.pushes(for: method), cancellation: cancellation)
         case .unimplemented, .unscripted:
             throw RPCError(code: .unimplemented, message: "not scripted")
         case .refused:
@@ -139,6 +131,39 @@ public final class ScriptedServer: Sendable {
             throw RPCError(code: .permissionDenied, message: "scripted refusal")
         case .violation(let reason):
             fatalError("Scripted scenario violation: \(reason)")
+        }
+    }
+
+    /// Keeps a held stream open until the client cancels, then ends every task it started.
+    private static func hold(
+        _ iterator: RPCAsyncSequence<[UInt8], any Error>.AsyncIterator,
+        writer: RPCWriter<[UInt8]>,
+        pushes: ScriptedPushes?,
+        cancellation: ServerContext.RPCCancellationHandle
+    ) async throws {
+        defer { pushes?.close() }
+        // Safe: only the draining child touches it from here on.
+        nonisolated(unsafe) var inbound = iterator
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            // The transport reports a client cancel here only. It neither cancels this task nor
+            // promises to end the inbound messages.
+            group.addTask {
+                try await cancellation.cancelled
+                throw CancellationError()
+            }
+            // The client's pongs and mint updates need no answer, and a half-close leaves the stream open.
+            group.addTask { while try await inbound.next() != nil {} }
+            if let pushes {
+                group.addTask { for await bytes in pushes.messages { try await writer.write(bytes) } }
+                group.addTask {
+                    while true {
+                        try pushes.ping()
+                        try await Task.sleep(for: .seconds(ScriptedPushes.pingSeconds))
+                    }
+                }
+            }
+            // The first child to throw ends the stream; the group then cancels and awaits the rest.
+            while try await group.next() != nil {}
         }
     }
 

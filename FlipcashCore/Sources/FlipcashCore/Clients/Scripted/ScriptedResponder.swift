@@ -40,6 +40,26 @@ public enum ScriptedReply: Sendable, Equatable {
     }
 }
 
+/// One held stream's subscription to the session's changes.
+struct ScriptedPushes: Sendable {
+    /// How often the stream pings. The app reconnects after two missed pings, or 15 s without one.
+    static let pingSeconds: Int64 = 5
+
+    /// What the stream sends, in order, until ``close``.
+    let messages: AsyncStream<[UInt8]>
+    fileprivate let sink: AsyncStream<[UInt8]>.Continuation
+    /// Removes the subscription, so later changes reach only the streams still open.
+    let close: @Sendable () -> Void
+
+    /// Queues a keepalive behind the messages already waiting.
+    func ping() throws {
+        sink.yield(try Ocp_Currency_V1_StreamLiveMintDataResponse.with {
+            $0.ping.timestamp = .init(date: .now)
+            $0.ping.pingDelay.seconds = Self.pingSeconds
+        }.serializedBytes())
+    }
+}
+
 /// Serializes admission, script advancement and reply construction for one session.
 public final class ScriptedResponder: @unchecked Sendable {
 
@@ -82,7 +102,7 @@ public final class ScriptedResponder: @unchecked Sendable {
             }
             var calls = ScriptedCalls(seed: seed, state: state)
             try feature.register(&calls)
-            try calls.validate(methods: scenario.featureMethods)
+            try calls.validate(methods: scenario.featureMethods, scripts: scenario.rpc.mapValues { $0.script?.count })
             registered.merge(calls.handlers) { _, replacement in replacement }
         }
         guard Set(registered.keys) == Set(scenario.rpc.keys) else {
@@ -136,9 +156,12 @@ public final class ScriptedResponder: @unchecked Sendable {
     }
 
     /// The messages a held stream sends as the session changes, for a feature that sends them.
-    func pushes(for method: String) throws -> AsyncStream<[UInt8]>? {
-        guard method == "ocp.currency.v1.Currency/StreamLiveMintData" else { return nil }
-        return try withState { try $0.withdraw?.subscribe() }
+    func pushes(for method: String) throws -> ScriptedPushes? {
+        guard method == "ocp.currency.v1.Currency/StreamLiveMintData",
+              let (id, messages, sink) = try withState({ try $0.withdraw?.subscribe() }) else { return nil }
+        return ScriptedPushes(messages: messages, sink: sink) { [self] in
+            withState { $0.withdraw?.unsubscribe(id) }
+        }
     }
 
     /// Applies a withdrawal's release when the test signals it, or returns nil when there is none.

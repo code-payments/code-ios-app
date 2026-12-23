@@ -45,14 +45,22 @@ struct WithdrawFeature: ScriptedFeature {
     /// The aliases and markers exist only in the scenario and the log. A request that names one
     /// directly stops the run.
     private func registerMoney(_ calls: inout ScriptedCalls, seed: ScriptedWithdrawSeed) {
-        var names: [String] = []
-        if !seed.sales.isEmpty { names += [ScriptedWithdrawConversation.sale, ScriptedWithdrawConversation.saleFunding] }
-        if seed.send != nil { names += [ScriptedWithdrawConversation.send, ScriptedWithdrawConversation.sendFunding] }
-        if Self.feeIDs.contains(id) { names.append(ScriptedWithdrawLedger.releaseMarker) }
-        if Self.restartIDs.contains(id) { names.append(Self.resumeMarker) }
-        for name in names {
-            calls.reply(name) { _ in throw ScriptedViolation(reason: "\(name) is a log name, not a method") }
+        let refusal = { (name: String) -> ScriptedCalls.Builder in
+            { _ in throw ScriptedViolation(reason: "\(name) is a log name, not a method") }
         }
+        var money: [(name: String, count: Int)] = []
+        if !seed.sales.isEmpty {
+            money += [ScriptedWithdrawConversation.sale, ScriptedWithdrawConversation.saleFunding].map { ($0, seed.sales.count) }
+        }
+        if seed.send != nil {
+            money += [ScriptedWithdrawConversation.send, ScriptedWithdrawConversation.sendFunding].map { ($0, 1) }
+        }
+        for (name, count) in money { calls.reply(name, count: count, refusal(name)) }
+
+        var markers: [String] = []
+        if Self.feeIDs.contains(id) { markers.append(ScriptedWithdrawLedger.releaseMarker) }
+        if Self.restartIDs.contains(id) { markers.append(Self.resumeMarker) }
+        for name in markers { calls.reply(name, refusal(name)) }
     }
 
     private func registerReads(_ calls: inout ScriptedCalls, ledger: ScriptedWithdrawLedger) {
@@ -62,6 +70,13 @@ struct WithdrawFeature: ScriptedFeature {
             let request = try Flipcash_Account_V1_GetUserFlagsRequest(serializedBytes: call.request)
             guard request.userID.value == call.state.account.userId.data else {
                 throw ScriptedViolation(reason: "GetUserFlags for another user")
+            }
+            var unsigned = request
+            unsigned.clearAuth()
+            guard let owner = call.state.payment.owner, request.auth.keyPair.pubKey.value == owner.data,
+                  ScriptedWithdrawLedger.verify(request.auth.keyPair.signature.value, by: owner,
+                                                over: try? unsigned.serializedData()) else {
+                throw ScriptedViolation(reason: "GetUserFlags without the login owner's signature")
             }
             return try Flipcash_Account_V1_GetUserFlagsResponse.with {
                 guard !ledger.deniesUserFlags else {

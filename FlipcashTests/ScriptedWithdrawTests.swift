@@ -1,9 +1,11 @@
 #if DEBUG
 import Foundation
 import notify
+import os
 import Testing
 import FlipcashAPI
 import GRPCCore
+import GRPCNIOTransportHTTP2
 @testable import FlipcashCore
 @testable import Flipcash
 
@@ -44,6 +46,39 @@ struct ScriptedWithdrawTests {
         #expect(calls(Self.resume) == (WithdrawFeature.restartIDs.contains(id) ? 1 : 0))
         #expect(run.responder.isRegistered(ScriptedWithdrawConversation.swapMethod) == (sends == 1))
         #expect(run.scenario.balanceCurrency == (id == "withdraw-changed-terms" ? .cad : .usd))
+    }
+
+    @Test("A money script longer or shorter than the seed's sales and send refuses to load", arguments: [
+        ScriptedWithdrawConversation.sale, ScriptedWithdrawConversation.saleFunding,
+        ScriptedWithdrawConversation.send, ScriptedWithdrawConversation.sendFunding,
+    ], [-1, 1])
+    func malformedCounts(_ name: String, change: Int) throws {
+        // Two sales and one send, so a sale script can lose a step and stay a valid script.
+        let id = "withdraw-two-sales"
+        let load = { (json: String) throws -> ScriptedResponder in
+            let scenario = try ScriptedFixtures.scenario(json: json, id: id)
+            let (_, allowlist) = try ScriptedMode.load(id: id, from: .main)
+            return try ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: false)
+        }
+        let json = try ScriptedFixtures.scenarioJSON(id)
+        _ = try load(json)
+
+        var root = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        var rpc = try #require(root["rpc"] as? [String: Any])
+        var entry = try #require(rpc[name] as? [String: Any])
+        let script = try #require(entry["script"] as? [String])
+        let changed = change > 0 ? script + ["ok"] : Array(script.dropLast())
+        // A script can't be empty, so a send that loses its one step has no script at all.
+        entry["script"] = changed.isEmpty ? nil : changed
+        rpc[name] = entry
+        root["rpc"] = rpc
+        let edited = String(decoding: try JSONSerialization.data(withJSONObject: root), as: UTF8.self)
+        let error = #expect(throws: ScriptedScenarioError.self) { try load(edited) }
+        guard case .invalid(let reason) = error else {
+            Issue.record("\(name) failed with \(String(describing: error))")
+            return
+        }
+        #expect(reason.hasPrefix("\(name) scripts \(changed.count) calls"))
     }
 
     @Test("Each sale's delivered Dollars is what the shipping curve nets for its token quarks", arguments: sending)
@@ -365,14 +400,14 @@ struct ScriptedWithdrawTests {
         let run = try Run("withdraw-changed-terms")
         try await run.connected { client in
             let live = try run.responder.pushes(for: Self.stream)
-            var messages = try #require(live).makeAsyncIterator()
+            var messages = try #require(live).messages.makeAsyncIterator()
             #expect(try Run.rates(await messages.next()) == ["cad": 1.4, "usd": 1])
             #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000])
             notify_post("com.flipcash.scripted.release")
             #expect(try Run.rates(await messages.next()) == ["cad": 1.6, "usd": 1])
 
             let reopened = try run.responder.pushes(for: Self.stream)
-            var later = try #require(reopened).makeAsyncIterator()
+            var later = try #require(reopened).messages.makeAsyncIterator()
             #expect(try Run.rates(await later.next()) == ["cad": 1.6, "usd": 1])
             _ = client
         }
@@ -395,18 +430,134 @@ struct ScriptedWithdrawTests {
         var written = wire.messages.makeAsyncIterator()
         #expect(try Run.rates(await written.next())["cad"] == 1.4)
         _ = await written.next()
+        // The app takes its timeout from the ping, so an unset timestamp or delay is no keepalive.
+        let ping = try Ocp_Currency_V1_StreamLiveMintDataResponse(serializedBytes: #require(await written.next())).ping
+        #expect(ping.hasTimestamp && ping.hasPingDelay)
+        #expect(ping.pingDelay.seconds == ScriptedPushes.pingSeconds)
         try run.release()
         #expect(try Run.rates(await written.next())["cad"] == 1.6)
         task.cancel()
         _ = await task.result
+        #expect(run.ledger.streams.isEmpty)
         #expect(try Run.log() == [Self.stream + " held"])
+    }
+
+    @Test("A client cancel ends a held stream whose reader is still waiting, and nothing is written after it",
+          arguments: ["withdraw-changed-terms", "chat-send-retry"])
+    func cancelInHold(_ id: String) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let responder = try id == "chat-send-retry" ? ScriptedFixtures.responder() : Run(id).responder
+        let streams = { responder.withState { $0.withdraw?.streams.count ?? 0 } }
+        let wire = Wire()
+        // Never finished: the transport may leave the reader suspended after a cancel.
+        let (requests, inbox) = AsyncThrowingStream<[UInt8], any Error>.makeStream()
+        inbox.yield([])
+        let cancellation = ServerContext.RPCCancellationHandle()
+        let ended = OSAllocatedUnfairLock(initialState: false)
+        let task = Task.detached {
+            defer { ended.withLock { $0 = true } }
+            try await ScriptedServer.serve(method: "ocp.currency.v1.Currency/StreamLiveMintData",
+                                           requests: RPCAsyncSequence(wrapping: requests), writer: RPCWriter(wrapping: wire),
+                                           responder: responder, cancellation: cancellation)
+        }
+        defer { task.cancel() }
+        if id == "chat-send-retry" {
+            #expect(try await Run.eventually { try Run.log() == [Self.stream + " held"] })
+        } else {
+            #expect(try await Run.eventually { wire.count == 3 })
+            #expect(streams() == 1)
+        }
+        let written = wire.count
+        #expect(written == (id == "chat-send-retry" ? 0 : 3), "only a withdrawal's stream sends anything")
+        #expect(!ended.withLock { $0 })
+
+        cancellation.cancel()
+        #expect(try await Run.eventually { ended.withLock { $0 } }, "the hold ignored the client's cancel")
+        #expect(streams() == 0)
+        try responder.withState { try $0.withdraw?.release() }
+        #expect(wire.count == written)
+        inbox.finish()
+    }
+
+    @Test("Clients that disconnect over loopback leave no stream behind, and the next one gets a change once")
+    func repeatedDisconnects() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-changed-terms")
+        let server = try await ScriptedServer.start(responder: run.responder)
+        defer { server.stop() }
+        let transport = try HTTP2ClientTransport.Posix(target: .ipv4(address: "127.0.0.1", port: server.port),
+                                                       transportSecurity: .plaintext)
+        try await withGRPCClient(transport: transport) { client in
+            // Each stream stays open for writing, as the app's does.
+            let open = { () -> (call: Task<Void, any Error>, wire: Wire) in
+                let wire = Wire()
+                let call = Task {
+                    try await client.bidirectionalStreaming(
+                        request: StreamingClientRequest(of: [UInt8].self) { writer in
+                            try await writer.write([])
+                            try await Task.sleep(for: .seconds(3600))
+                        },
+                        descriptor: MethodDescriptor(fullyQualifiedService: "ocp.currency.v1.Currency",
+                                                     method: "StreamLiveMintData"),
+                        serializer: RawBytesCodec(), deserializer: RawBytesCodec(), options: .defaults
+                    ) { response in
+                        for try await message in response.messages { try await wire.write(message) }
+                    }
+                }
+                return (call, wire)
+            }
+            for cycle in 1...5 {
+                let (call, wire) = open()
+                #expect(try await Run.eventually { wire.count == 3 }, "stream \(cycle) did not open")
+                #expect(run.ledger.streams.count == 1)
+                call.cancel()
+                #expect(try await Run.eventually { run.ledger.streams.isEmpty }, "stream \(cycle) outlived its client")
+            }
+            let (call, wire) = open()
+            #expect(try await Run.eventually { wire.count == 3 })
+            #expect(run.ledger.streams.count == 1)
+            try run.release()
+            #expect(try await Run.eventually { try wire.all.contains { try Run.rates($0)["cad"] == 1.6 } })
+            #expect(try wire.all.filter { try Run.rates($0)["cad"] == 1.6 }.count == 1)
+            call.cancel()
+            #expect(try await Run.eventually { run.ledger.streams.isEmpty })
+        }
+        #expect(try Run.log() == Array(repeating: Self.stream + " held", count: 6))
+    }
+
+    @Test("The app's streamer keeps one stream past its 15 s timeout and gets the new CAD rate on release",
+          .timeLimit(.minutes(1)))
+    func streamerOutlivesTimeout() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-changed-terms")
+        let protos = VerifiedProtoService(store: InMemoryVerifiedProtoStore())
+        let reads = { (cad: Double) async throws -> Bool in
+            for _ in 0..<200 {
+                if await protos.getVerifiedRate(for: .cad)?.exchangeRate.exchangeRate == cad { return true }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return false
+        }
+        try await run.withClient { client in
+            let streamer = LiveMintDataStreamer(service: CurrencyService(client: client), verifiedProtoService: protos)
+            await streamer.start(mints: [.usdf])
+            #expect(try await reads(1.4))
+            try await Task.sleep(for: .seconds(16))
+            #expect(try Run.log() == [Self.stream + " held"], "the streamer timed out and reconnected")
+            #expect(run.ledger.streams.count == 1)
+            try run.release()
+            #expect(try await reads(1.6))
+            #expect(try Run.log() == [Self.stream + " held"])
+            await streamer.stop()
+            #expect(try await Run.eventually { run.ledger.streams.isEmpty })
+        }
     }
 
     @Test("A sale pushes the reserve it leaves behind")
     func reservePush() async throws {
         let run = try Run("withdraw-mixed")
         let live = try run.responder.pushes(for: Self.stream)
-        var messages = try #require(live).makeAsyncIterator()
+        var messages = try #require(live).messages.makeAsyncIterator()
         _ = await messages.next()
         #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000])
         try await run.connected { service in
@@ -416,6 +567,35 @@ struct ScriptedWithdrawTests {
     }
 
     // MARK: - Reads -
+
+    @Test("User flags answer only a request the login owner signed as sent")
+    func userFlagsAuth() throws {
+        let run = try Run("withdraw-dollars")
+        let other = try #require(KeyPair.generate())
+        let reply = { (request: Flipcash_Account_V1_GetUserFlagsRequest) throws -> ScriptedReply in
+            try run.responder.respond(method: Self.userFlags, request: request.serializedBytes())
+        }
+        let signed = run.userFlagsRequest(signedBy: run.key)
+        guard case .response = try reply(signed) else {
+            Issue.record("the owner's signed request was refused")
+            return
+        }
+
+        var unsigned = signed, corrupted = signed, changed = signed, borrowed = signed
+        unsigned.clearAuth()
+        corrupted.auth.keyPair.signature.value[0] ^= 1
+        changed.platform = .google
+        borrowed.auth = run.userFlagsRequest(signedBy: other).auth
+        borrowed.auth.keyPair.pubKey = run.key.publicKey.proto
+        let bad = [("no auth", unsigned), ("a corrupted signature", corrupted), ("a field changed after signing", changed),
+                   ("another key", run.userFlagsRequest(signedBy: other)), ("another key's signature", borrowed)]
+        for (name, request) in bad {
+            guard case .violation = try reply(request) else {
+                Issue.record("\(name) was answered")
+                continue
+            }
+        }
+    }
 
     @Test("Holdings list Dollars and every seeded token")
     func holdings() throws {
@@ -518,12 +698,28 @@ private final class Run {
         try String(contentsOf: ScriptedCallLog.fileURL, encoding: .utf8).split(separator: "\n").map(String.init)
     }
 
+    /// The request `AccountService` sends for the scenario's user.
+    func userFlagsRequest(signedBy key: KeyPair) -> Flipcash_Account_V1_GetUserFlagsRequest {
+        .with {
+            $0.userID.value = responder.withState { $0.account.userId.data }
+            $0.platform = .apple
+            $0.auth = key.authFor(message: $0)
+        }
+    }
+
+    /// Whether `condition` holds within two seconds.
+    static func eventually(_ condition: () throws -> Bool) async throws -> Bool {
+        for _ in 0..<200 {
+            if try condition() { return true }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try condition()
+    }
+
     /// One read through the server, as the app would make it.
     func served(_ method: String) async throws -> [UInt8] {
         let request: [UInt8] = method.hasSuffix("GetUserFlags")
-            ? try Flipcash_Account_V1_GetUserFlagsRequest.with {
-                $0.userID.value = responder.withState { $0.account.userId.data }
-            }.serializedBytes()
+            ? try userFlagsRequest(signedBy: key).serializedBytes()
             : []
         let wire = Wire()
         let (messages, inbox) = AsyncThrowingStream<[UInt8], any Error>.makeStream()
@@ -539,6 +735,11 @@ private final class Run {
 
     /// Runs `body` with the app's transaction client connected to this session over loopback.
     func connected(_ body: (TransactionService) async throws -> Void) async throws {
+        try await withClient { try await body(TransactionService(client: $0)) }
+    }
+
+    /// Runs `body` with the app's gRPC client connected to this session over loopback.
+    func withClient(_ body: (GRPCClient<AppTransport>) async throws -> Void) async throws {
         let server = try await ScriptedServer.start(responder: responder)
         defer { server.stop() }
         let client = try GRPCTransport.makeClient(for: .init(host: "127.0.0.1", port: server.port, isPlaintext: true))
@@ -547,7 +748,7 @@ private final class Run {
             client.beginGracefulShutdown()
             connection.cancel()
         }
-        try await body(TransactionService(client: client))
+        try await body(client)
     }
 
     func sell(_ sale: ScriptedWithdrawSeed.Sale, through service: TransactionService) async throws -> SwapId {
@@ -735,18 +936,26 @@ private final class Run {
     }
 }
 
-/// Stands in for the transport and yields each message the server writes.
+/// Stands in for the transport: yields and keeps each message the server writes.
 private final class Wire: RPCWriterProtocol, Sendable {
     typealias Element = [UInt8]
     let messages: AsyncStream<[UInt8]>
     private let sink: AsyncStream<[UInt8]>.Continuation
+    private let kept = OSAllocatedUnfairLock<[[UInt8]]>(initialState: [])
 
     init() { (messages, sink) = AsyncStream.makeStream() }
 
-    func write(_ element: [UInt8]) async throws { sink.yield(element) }
+    /// Every message written so far.
+    var all: [[UInt8]] { kept.withLock { $0 } }
+    var count: Int { all.count }
+
+    func write(_ element: [UInt8]) async throws {
+        kept.withLock { $0.append(element) }
+        sink.yield(element)
+    }
 
     func write(contentsOf elements: some Sequence<[UInt8]>) async throws {
-        for element in elements { sink.yield(element) }
+        for element in elements { try await write(element) }
     }
 }
 #endif

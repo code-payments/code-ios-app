@@ -81,7 +81,8 @@ final class ScriptedWithdrawLedger {
     private var swaps: [Swap] = []
     private var servedRates: Set<Data> = []
     private var servedReserves: Set<Data> = []
-    private var streams: [AsyncStream<[UInt8]>.Continuation] = []
+    /// The open mint streams.
+    private(set) var streams: [UUID: AsyncStream<[UInt8]>.Continuation] = [:]
     /// Awaits the test's release signal; false when it timed out or was cancelled.
     let awaitRelease: @Sendable () async -> Bool
 
@@ -124,21 +125,24 @@ final class ScriptedWithdrawLedger {
         try [ratesMessage(), reservesMessage()].compactMap { $0 }
     }
 
-    /// Subscribes a held mint stream: what is served now, then every later change.
-    func subscribe() throws -> AsyncStream<[UInt8]> {
+    /// Subscribes a held mint stream until ``unsubscribe(_:)``: what is served now, then every later change.
+    func subscribe() throws -> (id: UUID, messages: AsyncStream<[UInt8]>, sink: AsyncStream<[UInt8]>.Continuation) {
         let messages = try snapshot()
         let (stream, continuation) = AsyncStream<[UInt8]>.makeStream()
         for message in messages { continuation.yield(message) }
-        streams.append(continuation)
-        return stream
+        let id = UUID()
+        streams[id] = continuation
+        return (id, stream, continuation)
+    }
+
+    /// Ends a stream's messages and stops pushing to it.
+    func unsubscribe(_ id: UUID) {
+        streams.removeValue(forKey: id)?.finish()
     }
 
     private func push(_ message: [UInt8]?) {
         guard let message else { return }
-        streams.removeAll {
-            if case .terminated = $0.yield(message) { return true }
-            return false
-        }
+        for stream in streams.values { stream.yield(message) }
     }
 
     private func ratesMessage() throws -> [UInt8] {
@@ -295,8 +299,8 @@ final class ScriptedWithdrawLedger {
               swapAuthority != owner else { throw refuse("owner or swap authority") }
         var unsigned = start
         unsigned.clearSignature()
-        guard Self.verify(start.proofSignature, by: owner, over: try? metadata.serializedData()),
-              Self.verify(start.signature, by: owner, over: try? unsigned.serializedData()) else {
+        guard Self.verify(start.proofSignature.value, by: owner, over: try? metadata.serializedData()),
+              Self.verify(start.signature.value, by: owner, over: try? unsigned.serializedData()) else {
             throw refuse("StatefulSwap signatures")
         }
         return ScriptedSwapAdmission(step: .swap(leg), owner: owner, swapAuthority: swapAuthority, parameters: parameters,
@@ -338,8 +342,8 @@ final class ScriptedWithdrawLedger {
             )
         }
         let message = transaction.message.encode()
-        guard verify(submit.transactionSignatures[0], by: admission.owner, over: message),
-              verify(submit.transactionSignatures[1], by: admission.swapAuthority, over: message) else {
+        guard verify(submit.transactionSignatures[0].value, by: admission.owner, over: message),
+              verify(submit.transactionSignatures[1].value, by: admission.swapAuthority, over: message) else {
             throw ScriptedPaymentRefusal(reason: "transaction signatures do not verify")
         }
     }
@@ -390,7 +394,7 @@ final class ScriptedWithdrawLedger {
         var unsigned = submit
         unsigned.clearSignature()
         guard submit.owner.value == owner.data,
-              Self.verify(submit.signature, by: owner, over: try? unsigned.serializedData()) else {
+              Self.verify(submit.signature.value, by: owner, over: try? unsigned.serializedData()) else {
             throw refuse("owner or SubmitActions signature")
         }
         guard submit.actions.count == 1, submit.actions[0].id == 0,
@@ -464,7 +468,7 @@ final class ScriptedWithdrawLedger {
         var unsigned = request
         unsigned.clearSignature()
         guard let owner, request.owner.value == owner.data,
-              Self.verify(request.signature, by: owner, over: try? unsigned.serializedData()) else {
+              Self.verify(request.signature.value, by: owner, over: try? unsigned.serializedData()) else {
             throw ScriptedViolation(reason: "GetSwap by another owner")
         }
         return swaps.first { $0.id == request.id.value }.map(proto)
@@ -476,7 +480,7 @@ final class ScriptedWithdrawLedger {
         var unsigned = request
         unsigned.clearSignature()
         guard let owner, request.owner.value == owner.data,
-              Self.verify(request.signature, by: owner, over: try? unsigned.serializedData()) else {
+              Self.verify(request.signature.value, by: owner, over: try? unsigned.serializedData()) else {
             throw ScriptedViolation(reason: "GetPendingSwaps by another owner")
         }
         return swaps.filter { !$0.isFunded }.map(proto)
@@ -496,8 +500,9 @@ final class ScriptedWithdrawLedger {
         }
     }
 
-    private static func verify(_ signature: Ocp_Common_V1_Signature, by key: PublicKey, over data: Data?) -> Bool {
-        guard let data, signature.value.count == 64, let signature = try? Signature(signature.value) else { return false }
+    /// Whether `signature` is the key's signature over `data`.
+    static func verify(_ signature: Data, by key: PublicKey, over data: Data?) -> Bool {
+        guard let data, signature.count == 64, let signature = try? Signature(signature) else { return false }
         return key.verify(signature: signature, data: data)
     }
 
