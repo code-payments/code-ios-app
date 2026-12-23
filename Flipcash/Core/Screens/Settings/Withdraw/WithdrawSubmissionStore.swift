@@ -6,9 +6,14 @@
 import Foundation
 import FlipcashCore
 
+nonisolated private let logger = Logger(label: "flipcash.withdraw-v2")
+
 /// What a Withdraw v2 send remembers across launches, per user: the swap and funding intent ids
 /// each sell and the send started under, written before each call, so a retry or a status check
 /// finds those swaps instead of starting second ones (Q2, Q3).
+///
+/// Every write names the attempt it belongs to and does nothing once another attempt is kept, so
+/// a late result can't overwrite or clear a newer withdrawal's ids.
 ///
 /// Swaps are matched by the kept swap id only, never by currency pair, so a collection payment's
 /// conversion from the same currency is never taken for a withdrawal's.
@@ -16,7 +21,7 @@ import FlipcashCore
 final class WithdrawSubmissionStore {
 
     /// The ids one swap started under.
-    struct KeptIDs: Codable, Equatable, Sendable {
+    nonisolated struct KeptIDs: Codable, Equatable, Sendable {
         let swapID: Data
         let fundingIntentID: Data
 
@@ -28,42 +33,55 @@ final class WithdrawSubmissionStore {
         }
     }
 
-    /// One planned sell of a currency into Dollars.
-    struct KeptSell: Codable, Equatable, Sendable {
+    /// One authorized sell of a currency into Dollars.
+    nonisolated struct KeptSell: Codable, Equatable, Sendable {
         /// The source's mint in base58, the planner id.
         let source: String
-        /// What the sell takes from the source, fee included, in display micros.
-        let soldMicros: Int64
+        /// The exact token quarks the sell takes from the source.
+        let quarks: UInt64
+        /// The Dollars quarks the sell was priced to deliver, after its fee.
+        let netQuarks: UInt64
         let ids: KeptIDs
-        /// Set once the sell read back finalized. A completed sell is never sold again.
-        var completed: Bool = false
+        /// Until when a call for this sell can still reach the server. Nil when no call was made,
+        /// or when every call made was known to be refused.
+        var mayLandUntil: Date?
+        /// When the sell read back finalized. A completed sell is never sold again.
+        var finalizedAt: Date?
+        /// Whether refreshed balances showed the sell's debit and its Dollars. Until they do, the
+        /// balances may still count the sold currency.
+        var delivered: Bool = false
+
+        var completed: Bool { finalizedAt != nil }
+
+        func mayLand(at now: Date) -> Bool { mayLandUntil.map { $0 > now } ?? false }
     }
 
     /// The send of Dollars out as USDC.
-    struct KeptSend: Codable, Equatable, Sendable {
+    nonisolated struct KeptSend: Codable, Equatable, Sendable {
         let ids: KeptIDs
-        /// When the call started. A send whose call never returned can still land until its
-        /// blockhash expires.
-        let startedAt: Date
-        /// Whether `withdrawAsUSDC` returned, with success or an error. A send whose call returned
-        /// and that the server doesn't know can no longer land.
-        var callReturned: Bool = false
+        /// Until when a call for this send can still reach the server. Nil when no call was made,
+        /// or when every call made was known to be refused.
+        var mayLandUntil: Date?
+
+        func mayLand(at now: Date) -> Bool { mayLandUntil.map { $0 > now } ?? false }
     }
 
     /// One swipe's attempt.
-    struct Attempt: Codable, Equatable, Sendable {
+    nonisolated struct Attempt: Codable, Equatable, Sendable {
+        /// Names this attempt in every conditional write.
+        let id: UUID
         /// When the swipe committed. The 4.2 clock runs from here, in wall-clock time (Q48).
         let startedAt: Date
         /// The amount entered, in display micros.
         let amountMicros: Int64
         /// What the review said arrives, in display micros.
         let receiveMicros: Int64
-        /// What arrives in USDC micros, for the receipt.
-        let usdcMicros: Int64
         /// The display currency's code.
         let currency: String
         /// The USDC destination owner in base58.
         let destination: String
+        /// The exact quantities, fee and rate the swipe authorized.
+        let authorization: WithdrawAuthorization
         var sells: [KeptSell] = []
         var send: KeptSend?
         /// Set once the attempt's Withdrawal event fired, so a resume or status check never fires
@@ -72,6 +90,9 @@ final class WithdrawSubmissionStore {
 
         /// The sells that read back finalized.
         var completedSells: [KeptSell] { sells.filter(\.completed) }
+
+        /// What arrives in USDC micros, for the receipt: the signed send less its fee.
+        var usdcMicros: Int64 { Int64(clamping: authorization.netQuarks) }
     }
 
     private let defaults: UserDefaults
@@ -82,28 +103,91 @@ final class WithdrawSubmissionStore {
         self.key = "withdrawV2.attempt.\(userID.uuidString)"
     }
 
+    // MARK: - Attempt -
+
     /// The attempt this account kept, or nil.
     var attempt: Attempt? {
         guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(Attempt.self, from: data)
+        do {
+            return try JSONDecoder().decode(Attempt.self, from: data)
+        } catch {
+            logger.error("Failed to decode the kept withdrawal", metadata: [
+                "bytes": "\(data.count)",
+                "error": "\(error)",
+            ])
+            return nil
+        }
     }
 
-    /// Writes `attempt`, replacing any kept one. Callers write before each call that can move
-    /// money, so the ids survive the app being killed mid-call.
-    func save(_ attempt: Attempt) {
-        guard let data = try? JSONEncoder().encode(attempt) else { return }
-        defaults.set(data, forKey: key)
+    /// Keeps `attempt` in place of the attempt named `replaced`, where nil means none is kept, and
+    /// returns false without writing when a different one is.
+    func begin(_ attempt: Attempt, replacing replaced: UUID?) -> Bool {
+        guard self.attempt?.id == replaced else { return false }
+        return write(attempt)
     }
 
-    /// Changes the kept attempt in place. Does nothing when none is kept.
-    func update(_ change: (inout Attempt) -> Void) {
-        guard var attempt else { return }
-        change(&attempt)
-        save(attempt)
+    /// Updates the kept attempt, and returns false without writing when a different one is kept.
+    /// Callers write before each call that can move money, so the ids survive the app being
+    /// killed mid-call.
+    func save(_ attempt: Attempt) -> Bool {
+        guard self.attempt?.id == attempt.id else { return false }
+        return write(attempt)
     }
 
-    /// Forgets the kept attempt, once nothing it started can still move.
-    func clear() {
+    /// Forgets the attempt named `id` and returns it, or returns nil when it isn't the one kept.
+    @discardableResult
+    func remove(id: UUID) -> Attempt? {
+        guard let attempt, attempt.id == id else { return nil }
         defaults.removeObject(forKey: key)
+        return attempt
+    }
+
+    /// Marks the attempt's Withdrawal event as fired, and returns true only to the first caller.
+    func markReported(id: UUID) -> Bool {
+        guard var attempt, attempt.id == id, !attempt.reported else { return false }
+        attempt.reported = true
+        return write(attempt)
+    }
+
+    private func write(_ attempt: Attempt) -> Bool {
+        do {
+            defaults.set(try JSONEncoder().encode(attempt), forKey: key)
+            return true
+        } catch {
+            logger.error("Failed to encode the withdrawal to keep", metadata: ["error": "\(error)"])
+            return false
+        }
+    }
+
+    // MARK: - Exclusivity -
+
+    /// Accounts with a withdrawal running, across every store in the process.
+    private static var busy: Set<String> = []
+    private static var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// Whether a withdrawal is running for this account, from any coordinator.
+    var isBusy: Bool { Self.busy.contains(key) }
+
+    /// Runs `body` while no other withdrawal runs for this account; later callers wait in order.
+    ///
+    /// The turn is held per account, not per store, so two coordinators can't both read the same
+    /// balances and each start a sell or a send.
+    func exclusively<T>(_ body: () async -> T) async -> T {
+        if Self.busy.contains(key) {
+            await withCheckedContinuation { Self.waiters[key, default: []].append($0) }
+        } else {
+            Self.busy.insert(key)
+        }
+        defer {
+            // The turn passes straight to the next waiter, so no new caller slips in between.
+            if var waiting = Self.waiters[key], !waiting.isEmpty {
+                let next = waiting.removeFirst()
+                Self.waiters[key] = waiting.isEmpty ? nil : waiting
+                next.resume()
+            } else {
+                Self.busy.remove(key)
+            }
+        }
+        return await body()
     }
 }

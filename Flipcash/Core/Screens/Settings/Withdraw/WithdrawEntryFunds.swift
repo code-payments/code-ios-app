@@ -27,6 +27,13 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// The flat withdrawal fee in the display currency, rounded half-up to the smallest unit.
     let feeMicros: Int64
 
+    /// The flat withdrawal fee as the server charges it, in USDF quarks. Signing and the USDC
+    /// figures use this, not the rounded ``feeMicros``.
+    let fee: TokenAmount
+
+    /// Each balance's token quarks by planner id.
+    var holdings: [String: UInt64] = [:]
+
     /// Each balance's currency name by planner id, for the Breakdown rows.
     var names: [String: String] = [:]
 
@@ -82,17 +89,36 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         }
     }
 
-    /// `micros` of the display currency in USDC micros at ``rate``, rounded half-up to the micro.
-    /// The figure "Estimated to receive" and "You receive" show.
-    func usdcMicros(_ micros: Int64) -> Int64 {
-        guard currency != .usd else { return micros }
-        let fx = rate.fx
-        guard fx > 0 else { return 0 }
-        let value = Decimal(micros) / fx
-        var scaled = value
-        var rounded = Decimal()
-        NSDecimalRound(&rounded, &scaled, 0, .plain)
-        return NSDecimalNumber(decimal: rounded).int64Value
+    /// The USDF quarks a send of `amountMicros` takes from Dollars at ``rate``, fee included,
+    /// rounded as the signed amount is. Nil without a usable rate.
+    func amountQuarks(_ amountMicros: Int64) -> UInt64? {
+        guard rate.fx > 0, amountMicros >= 0 else { return nil }
+        return ExchangedFiat(
+            nativeAmount: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: currency),
+            rate: rate
+        ).onChainAmount.quarks
+    }
+
+    /// The USDC micros that arrive when `amountMicros` leaves Dollars: the signed amount less the
+    /// exact fee, not the displayed amounts converted back. Nil when the fee isn't covered.
+    func netUsdcMicros(amountMicros: Int64) -> Int64? {
+        guard let amount = amountQuarks(amountMicros), amount > fee.quarks else { return nil }
+        return Int64(exactly: amount - fee.quarks)
+    }
+
+    /// The terms a swipe on `plan` authorizes, or nil when they can't be signed.
+    func reviewedTerms(plan: WithdrawFundingPlan) -> WithdrawReviewedTerms? {
+        let amountMicros = plan.legs.reduce(0) { $0 + $1.deliveredMicros }
+        guard let amount = amountQuarks(amountMicros), amount > fee.quarks else { return nil }
+        return WithdrawReviewedTerms(
+            plan: plan,
+            currency: currency,
+            fx: rate.fx,
+            amountMicros: amountMicros,
+            amountQuarks: amount,
+            feeQuarks: fee.quarks,
+            feeMicros: feeMicros
+        )
     }
 
     /// What Money offers for these balances before any amount is entered.
@@ -159,8 +185,10 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
 
         var balances: [CollectionFundingBalance] = []
         var names: [String: String] = [:]
+        var holdings: [String: UInt64] = [:]
         for stored in session.balances {
             names[stored.mint.base58] = stored.name
+            holdings[stored.mint.base58] = stored.quarks
             guard let usdMicros = microsIfRepresentable(stored.usdf.value),
                   let fiatMicros = usd.fiatMicros(floorOfUsdMicros: usdMicros) else { return nil }
             balances.append(CollectionFundingBalance(
@@ -173,8 +201,9 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
             balances.append(CollectionFundingBalance(id: dollarsID, fiatMicros: 0, sellFeeBps: 0))
         }
 
-        let fee = session.userFlags?.withdrawalFeeAmount ?? .zero(mint: .usdf)
-        guard let feeUsdMicros = microsIfRepresentable(fee.decimalValue),
+        // Without the flags the fee is unknown, and a review must never show or sign it as zero.
+        guard let fee = session.userFlags?.withdrawalFeeAmount,
+              let feeUsdMicros = microsIfRepresentable(fee.decimalValue),
               let feeFiatMicros = usd.fiatMicros(floorOfUsdMicros: feeUsdMicros) else { return nil }
         let minorDigits = currency.maximumFractionDigits
 
@@ -183,6 +212,8 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
             rate: ratesController.rateForBalanceCurrency(),
             balances: balances,
             feeMicros: roundedHalfUpToUnit(feeFiatMicros, minorDigits: minorDigits),
+            fee: fee,
+            holdings: holdings,
             names: names
         )
     }

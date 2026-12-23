@@ -30,12 +30,13 @@ private enum ReviewFunds {
             balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: dollars, sellFeeBps: 0)]
                 + others.map { CollectionFundingBalance(id: $0.0, fiatMicros: $0.1, sellFeeBps: 100) },
             feeMicros: feeMicros,
+            fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
             names: names
         )
     }
 
     /// Balances already in CAD micros at `fx` CAD per USD.
-    static func cad(fx: Decimal, dollars: Int64, jeffy: Int64, feeMicros: Int64) -> WithdrawEntryFunds {
+    static func cad(fx: Decimal, dollars: Int64, jeffy: Int64, feeMicros: Int64, feeQuarks: UInt64 = 250_000) -> WithdrawEntryFunds {
         WithdrawEntryFunds(
             currency: .cad,
             rate: Rate(fx: fx, currency: .cad),
@@ -44,6 +45,7 @@ private enum ReviewFunds {
                 CollectionFundingBalance(id: Self.jeffy, fiatMicros: jeffy, sellFeeBps: 100),
             ],
             feeMicros: feeMicros,
+            fee: TokenAmount(quarks: feeQuarks, mint: .usdf),
             names: [Self.jeffy: "Jeffy"]
         )
     }
@@ -66,8 +68,8 @@ private enum ReviewFunds {
 private final class Submissions {
     private(set) var plans: [WithdrawFundingPlan] = []
 
-    func record(_ plan: WithdrawFundingPlan, _: PublicKey) {
-        plans.append(plan)
+    func record(_ terms: WithdrawReviewedTerms, _: PublicKey) {
+        plans.append(terms.plan)
     }
 }
 
@@ -104,7 +106,7 @@ private func reviewModel(
         address: .mock,
         funds: funds,
         clock: clock,
-        onSubmit: { plan, address in submissions.record(plan, address) }
+        onSubmit: { terms, address in submissions.record(terms, address) }
     )
 }
 
@@ -370,7 +372,7 @@ struct QuoteRefresh {
     func cadDropShowsNewQuote() async throws {
         let submissions = Submissions()
         // The sandbox's balances, $200.00 of Dollars and $54.65 of Jeffy with a $0.50 fee, at 1.40.
-        let start = ReviewFunds.cad(fx: 1.40, dollars: 280_000_000, jeffy: 76_510_000, feeMicros: 700_000)
+        let start = ReviewFunds.cad(fx: 1.40, dollars: 280_000_000, jeffy: 76_510_000, feeMicros: 700_000, feeQuarks: 500_000)
         let model = reviewModel(amount: 300_000_000, funds: start, submissions: submissions)
         #expect(model.amountText == "CA$300.00")
         #expect(model.feeText == "CA$0.70")
@@ -381,7 +383,7 @@ struct QuoteRefresh {
 
         // At 1.43 the same balances restate higher and the fee rounds to CA$0.72.
         await model.refresh {
-            ReviewFunds.cad(fx: 1.43, dollars: 286_000_000, jeffy: 78_149_500, feeMicros: 720_000)
+            ReviewFunds.cad(fx: 1.43, dollars: 286_000_000, jeffy: 78_149_500, feeMicros: 720_000, feeQuarks: 500_000)
         }
         #expect(model.phase == .dropped(previousMicros: 213_790_000, newMicros: 209_290_000))
         #expect(model.dropMessage == "Updated from $213.79 to $209.29 USDC (-$4.50). Accept the new amount to continue.")
@@ -492,11 +494,11 @@ struct QuoteRefresh {
         let up = reviewModel(amount: 10_500_000, funds: start)
         await up.refresh { ReviewFunds.cad(fx: 1.99, dollars: 0, jeffy: 40_000_000, feeMicros: 500_000) }
         #expect(up.phase == .updated)
-        #expect(up.displayedEstimateMicros == 5_025_126)
+        #expect(up.displayedEstimateMicros == 5_026_382)
 
         let down = reviewModel(amount: 10_500_000, funds: start)
-        await down.refresh { ReviewFunds.cad(fx: 2.5, dollars: 0, jeffy: 40_000_000, feeMicros: 500_000) }
-        #expect(down.phase == .dropped(previousMicros: 5_000_000, newMicros: 4_000_000))
+        await down.refresh { ReviewFunds.cad(fx: 2.5, dollars: 0, jeffy: 40_000_000, feeMicros: 630_000) }
+        #expect(down.phase == .dropped(previousMicros: 5_000_000, newMicros: 3_950_000))
     }
 
     @Test("A failed load keeps the estimate and re-enables the swipe")

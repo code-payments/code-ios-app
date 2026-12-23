@@ -7,15 +7,26 @@ import Foundation
 @testable import FlipcashCore
 
 extension SwapMetadata {
-    static func makeTest(state: SwapState, swapId: SwapId = .generate()) -> SwapMetadata {
+    static func makeTest(
+        state: SwapState,
+        swapId: SwapId = .generate(),
+        from fromMint: PublicKey = .usdf,
+        to toMint: PublicKey = .jeffy,
+        quarks: UInt64 = 1_000_000,
+        feeQuarks: UInt64 = 0,
+        fundingSource: FundingSource = .submitIntent(id: .jeffy),
+        kind: VerifiedSwapMetadata.ClientParameters.Kind = .reserve
+    ) -> SwapMetadata {
         SwapMetadata(
             verifiedMetadata: VerifiedSwapMetadata(
                 clientParameters: VerifiedSwapMetadata.ClientParameters(
                     id: swapId,
-                    fromMint: .usdf,
-                    toMint: .jeffy,
-                    amount: TokenAmount(quarks: 1_000_000, mint: .usdf),
-                    fundingSource: .submitIntent(id: .jeffy)
+                    fromMint: fromMint,
+                    toMint: toMint,
+                    amount: TokenAmount(quarks: quarks, mint: fromMint),
+                    feeAmount: TokenAmount(quarks: feeQuarks, mint: fromMint),
+                    fundingSource: fundingSource,
+                    kind: kind
                 ),
                 serverParameters: VerifiedSwapMetadata.ServerParameters(
                     nonce: .jeffy,

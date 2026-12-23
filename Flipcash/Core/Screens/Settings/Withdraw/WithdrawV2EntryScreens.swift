@@ -203,12 +203,12 @@ struct WithdrawV2EntryFlow: View {
 
     /// - Parameters:
     ///   - refresh: How review refreshes its quote, or nil for no refresh.
-    ///   - onSubmit: Gets the plan and the address when a swipe completes on review.
+    ///   - onSubmit: Gets the reviewed terms and the address when a swipe completes on review.
     init(
         funds: WithdrawEntryFunds,
         checker: @escaping WithdrawAddressChecker,
         refresh: WithdrawQuoteRefresh?,
-        onSubmit: @escaping @MainActor (WithdrawFundingPlan, PublicKey) async throws -> Void
+        onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
     ) {
         _coordinator = State(initialValue: Coordinator(funds: funds, checker: checker, refresh: refresh, onSubmit: onSubmit))
     }
@@ -262,7 +262,7 @@ struct WithdrawV2EntryFlow: View {
             funds: WithdrawEntryFunds,
             checker: @escaping WithdrawAddressChecker,
             refresh: WithdrawQuoteRefresh?,
-            onSubmit: @escaping @MainActor (WithdrawFundingPlan, PublicKey) async throws -> Void
+            onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
         ) {
             self.refresh = refresh
             amountModel = WithdrawAmountEntryModel(funds: funds) { [weak self] amount in

@@ -24,7 +24,8 @@ private enum Funds {
             rate: .oneToOne,
             balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: dollars, sellFeeBps: 0)]
                 + others.map { CollectionFundingBalance(id: $0.0, fiatMicros: $0.1, sellFeeBps: 100) },
-            feeMicros: feeMicros
+            feeMicros: feeMicros,
+            fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf)
         )
     }
 }
@@ -132,7 +133,8 @@ struct AmountEntry {
             currency: .cad,
             rate: Rate(fx: 1.37, currency: .cad),
             balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 254_100_000, sellFeeBps: 0)],
-            feeMicros: 690_000
+            feeMicros: 690_000,
+            fee: TokenAmount(quarks: 500_000, mint: .usdf)
         )
         let model = amountModel(funds)
         model.enteredAmount = "12.50"
@@ -153,7 +155,8 @@ struct AmountEntry {
                 currency: currency,
                 rate: Rate(fx: 1.37, currency: currency),
                 balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 254_100_000, sellFeeBps: 0)],
-                feeMicros: 690_000
+                feeMicros: 690_000,
+                fee: TokenAmount(quarks: 500_000, mint: .usdf)
             )
         }
 
@@ -203,7 +206,8 @@ struct AmountEntry {
                 currency: currency,
                 rate: Rate(fx: 1, currency: currency),
                 balances: [],
-                feeMicros: 0
+                feeMicros: 0,
+                fee: .zero(mint: .usdf)
             ).text(micros: micros)
         }
         #expect(text(.usd) == "$12.50")

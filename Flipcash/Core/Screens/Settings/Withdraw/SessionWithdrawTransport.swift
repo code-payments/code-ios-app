@@ -6,8 +6,27 @@
 import Foundation
 import FlipcashCore
 
-/// Withdraw v2's calls on the live session: sells priced the way Convert prices them, at a fresh
-/// pin for the source mint, and the USDC send through `Session.withdrawAsUSDC` under the kept ids.
+/// The session calls a withdrawal makes over the network. Balances, fees and pins are always read
+/// from the live session, so a stand-in replaces only what the server answers.
+@MainActor
+protocol WithdrawSessionCalls: AnyObject {
+    func fetchBalance() async throws
+    @discardableResult
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
+    @discardableResult
+    func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
+    func pendingSwaps() async throws -> [SwapMetadata]
+    func fundCreatedSwap(swapId: SwapId, fundingIntentID: PublicKey, quarks: UInt64, from fromMint: PublicKey, to toMint: PublicKey, verifiedState: VerifiedState) async throws
+    func swapState(swapId: SwapId) async throws -> SwapState?
+    func pollSwapState(swapId: SwapId, maxAttempts: Int, interval: Duration) async throws -> SwapMetadata
+    func updatePostTransaction()
+}
+
+extension Session: WithdrawSessionCalls {}
+
+/// Withdraw v2's calls on the live session: every sale priced before the first one starts, each
+/// signed at its authorized quarks, and the USDC send through `Session.withdrawAsUSDC` under the
+/// kept ids.
 @MainActor
 final class SessionWithdrawTransport: WithdrawTransport {
 
@@ -19,12 +38,16 @@ final class SessionWithdrawTransport: WithdrawTransport {
 
     private let session: Session
     private let ratesController: RatesController
-    /// Swaps this transport started as sends, so the wait uses the send's longer budget.
-    private var sendSwapIDs: Set<SwapId> = []
+    private let calls: any WithdrawSessionCalls
+    /// The pins the last authorization was priced with, by mint in base58, for signing when a
+    /// newer pin carries another rate.
+    private var pricedPins: [String: VerifiedState] = [:]
 
-    init(session: Session, ratesController: RatesController) {
+    /// - Parameter calls: Where network calls go, or nil for `session` itself.
+    init(session: Session, ratesController: RatesController, calls: (any WithdrawSessionCalls)? = nil) {
         self.session = session
         self.ratesController = ratesController
+        self.calls = calls ?? session
     }
 
     /// The coordinator for this session, with the account's kept attempt.
@@ -36,84 +59,63 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func refreshedFunds() async throws -> WithdrawEntryFunds {
-        try await session.fetchBalance()
+        try await calls.fetchBalance()
         guard let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
             throw WithdrawTransportError.rateUnavailable
         }
         return funds
     }
 
-    func sell(source: PublicKey, micros: Int64, currency: CurrencyCode, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        let fiat = FiatAmount(value: Decimal(micros) / 1_000_000, currency: currency)
-        guard let pin = await ratesController.currentPinnedState(for: currency, mint: source),
-              let amount = session.price(fiat, mint: source, at: pin) else {
-            throw WithdrawTransportError.rateUnavailable
+    func prepare(_ terms: WithdrawReviewedTerms, funds: WithdrawEntryFunds) async throws -> WithdrawAuthorization {
+        var pins: [String: VerifiedState] = [:]
+        for mint in [PublicKey.usdf] + terms.plan.legs.filter(\.conversion).compactMap({ try? PublicKey(base58: $0.source) }) {
+            pins[mint.base58] = await ratesController.currentPinnedState(for: terms.currency, mint: mint)
         }
-        _ = try await session.sell(amount: amount, verifiedState: pin, in: source, swapId: swapID, fundingIntentID: fundingIntentID)
+        let authorization = try WithdrawAuthorization.price(terms: terms, funds: funds, pins: pins)
+        pricedPins = pins
+        return authorization
     }
 
-    func send(amountMicros: Int64, feeMicros: Int64, currency: CurrencyCode, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        guard let pin = await ratesController.currentPinnedState(for: currency, mint: .usdf),
-              let dollars = session.balance(for: .usdf),
-              let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
-            throw WithdrawTransportError.rateUnavailable
-        }
-        // The same check the coordinator ran before any money moved, repeated against the fee
-        // that is about to be signed, so neither can have changed in between.
-        guard funds.currency == currency,
-              funds.feeMicros == feeMicros,
-              funds.dollarsMicros >= amountMicros else {
-            throw WithdrawTransportError.quoteChanged
-        }
-        // Clamped to the Dollars held, so display rounding can never ask more quarks than exist.
-        // The check above leaves only rounding for the clamp to remove.
-        guard let amount = ExchangedFiat.compute(
-            fromEntered: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: currency),
-            rate: pin.rate,
-            mint: .usdf,
-            supplyQuarks: 0,
-            balance: dollars.usdf,
-            tokenBalanceQuarks: dollars.quarks
-        ) else {
-            throw WithdrawTransportError.rateUnavailable
-        }
-        let fee = session.userFlags?.withdrawalFeeAmount ?? .zero(mint: .usdf)
-        sendSwapIDs.insert(swapID)
-        try await session.withdrawAsUSDC(
+    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        let source = try PublicKey(base58: sell.source)
+        let pin = try await signingPin(for: source, under: authorization)
+        let amount = try authorization.signedSale(sell, pin: pin, holdings: session.balance(for: source)?.quarks ?? 0)
+        try await calls.sell(amount: amount, verifiedState: pin, in: source, swapId: swapID, fundingIntentID: fundingIntentID)
+    }
+
+    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        let pin = try await signingPin(for: .usdf, under: authorization)
+        let fee = session.userFlags?.withdrawalFeeAmount
+        let amount = try authorization.signedSend(pin: pin, fee: fee, holdings: session.balance(for: .usdf)?.quarks ?? 0)
+        try await calls.withdrawAsUSDC(
             amount: amount,
             verifiedState: pin,
             destinationOwner: destination,
-            fee: fee,
+            fee: TokenAmount(quarks: authorization.feeQuarks, mint: .usdf),
             swapId: swapID,
             fundingIntentID: fundingIntentID
         )
-        session.updatePostTransaction()
+        calls.updatePostTransaction()
     }
 
-    func pendingSwaps() async throws -> [PendingCollectionSwap] {
-        try await session.pendingSwaps().map { metadata in
-            let parameters = metadata.verifiedMetadata.clientParameters
-            let fundingIntentID: PublicKey?
-            if case .submitIntent(let id) = parameters.fundingSource {
-                fundingIntentID = id
-            } else {
-                fundingIntentID = nil
-            }
-            return PendingCollectionSwap(
-                swapID: metadata.swapId,
-                fundingIntentID: fundingIntentID,
-                fromMint: metadata.fromMint,
-                toMint: metadata.toMint,
-                fundingQuarks: parameters.amount.quarks + parameters.feeAmount.quarks
-            )
-        }
+    private func signingPin(for mint: PublicKey, under authorization: WithdrawAuthorization) async throws -> VerifiedState {
+        let currency = try CurrencyCode(currencyCode: authorization.currency)
+        let latest = await ratesController.currentPinnedState(for: currency, mint: mint)
+        return try authorization.signingPin(latest: latest, priced: pricedPins[mint.base58])
     }
 
-    func fund(_ pending: PendingCollectionSwap, fundingIntentID: PublicKey, currency: CurrencyCode) async throws {
-        guard let pin = await ratesController.currentPinnedState(for: currency, mint: pending.fromMint) else {
+    func pendingSwaps() async throws -> [PendingWithdrawSwap] {
+        try await calls.pendingSwaps().map(PendingWithdrawSwap.init)
+    }
+
+    func fund(_ pending: PendingWithdrawSwap, fundingIntentID: PublicKey, currency: CurrencyCode) async throws {
+        guard let pin = await ratesController.currentPinnedState(for: currency, mint: pending.fromMint), !pin.isStale else {
             throw WithdrawTransportError.rateUnavailable
         }
-        try await session.fundCreatedSwap(
+        guard (session.balance(for: pending.fromMint)?.quarks ?? 0) >= pending.fundingQuarks else {
+            throw WithdrawTransportError.quoteChanged
+        }
+        try await calls.fundCreatedSwap(
             swapId: pending.swapID,
             fundingIntentID: fundingIntentID,
             quarks: pending.fundingQuarks,
@@ -124,18 +126,19 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func state(of swapID: SwapId) async throws -> SwapState? {
-        try await session.swapState(swapId: swapID)
+        try await calls.swapState(swapId: swapID)
     }
 
-    func waitForTerminalState(of swapID: SwapId) async throws -> SwapState {
+    func waitForTerminalState(of swapID: SwapId, isSend: Bool) async throws -> SwapState {
         do {
-            return try await session.pollSwapState(
+            return try await calls.pollSwapState(
                 swapId: swapID,
-                maxAttempts: sendSwapIDs.contains(swapID) ? Self.sendPollAttempts : Self.sellPollAttempts,
+                maxAttempts: isSend ? Self.sendPollAttempts : Self.sellPollAttempts,
                 interval: InlineCompletion.pollInterval
             ).state
         } catch ClientError.swapDenied, ClientError.swapRejected {
-            return .failed
+            // The poll itself was refused, which says nothing about a swap already funded.
+            return .unknown
         }
     }
 
@@ -143,12 +146,37 @@ final class SessionWithdrawTransport: WithdrawTransport {
         ErrorReporting.captureError(error, reason: "Failed to withdraw", metadata: metadata, userFacing: true)
     }
 
-    func trackWithdrawal(amountMicros: Int64, currency: CurrencyCode?, successful: Bool, error: Error?) {
-        let rate = currency.flatMap { ratesController.rate(for: $0) } ?? ratesController.rateForBalanceCurrency()
+    func trackWithdrawal(amountMicros: Int64, currency: CurrencyCode, successful: Bool, error: Error?) {
+        let rate = ratesController.rate(for: currency) ?? ratesController.rateForBalanceCurrency()
         let exchanged = ExchangedFiat(
             nativeAmount: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: rate.currency),
             rate: rate
         )
         Analytics.withdrawal(exchangedFiat: exchanged, successful: successful, error: error)
+    }
+}
+
+extension PendingWithdrawSwap {
+    /// The terms the server recorded for a swap waiting on its funding.
+    init(_ metadata: SwapMetadata) {
+        let parameters = metadata.verifiedMetadata.clientParameters
+        let fundingIntentID: PublicKey? = switch parameters.fundingSource {
+        case .submitIntent(let id): id
+        default: nil
+        }
+        let destinationOwner: PublicKey? = switch parameters.kind {
+        case .stablecoin(let owner): owner
+        case .reserve: nil
+        }
+        self.init(
+            swapID: metadata.swapId,
+            state: metadata.state,
+            fundingIntentID: fundingIntentID,
+            fromMint: metadata.fromMint,
+            toMint: metadata.toMint,
+            destinationOwner: destinationOwner,
+            amountQuarks: parameters.amount.quarks,
+            feeQuarks: parameters.feeAmount.quarks
+        )
     }
 }

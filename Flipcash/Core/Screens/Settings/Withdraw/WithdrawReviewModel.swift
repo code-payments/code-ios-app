@@ -71,7 +71,7 @@ final class WithdrawReviewModel {
     private var generation = 0
 
     @ObservationIgnored private let clock: any Clock<Duration>
-    @ObservationIgnored private let onSubmit: @MainActor (WithdrawFundingPlan, PublicKey) async throws -> Void
+    @ObservationIgnored private let onSubmit: @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
     @ObservationIgnored private var pillTask: Task<Void, Never>?
 
     init(
@@ -79,7 +79,7 @@ final class WithdrawReviewModel {
         address: PublicKey,
         funds: WithdrawEntryFunds,
         clock: any Clock<Duration> = ContinuousClock(),
-        onSubmit: @escaping @MainActor (WithdrawFundingPlan, PublicKey) async throws -> Void
+        onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
     ) {
         self.amountMicros = amountMicros
         self.address = address
@@ -118,9 +118,10 @@ final class WithdrawReviewModel {
         card == .mixed ? "Estimated to receive" : "You receive"
     }
 
-    /// The estimate on screen in USDC micros: the amount less the flat fee.
+    /// The estimate on screen in USDC micros: the signed amount less the exact flat fee.
     var displayedEstimateMicros: Int64? {
-        displayPlan?.receiveMicros.map(funds.usdcMicros)
+        guard displayPlan?.receiveMicros != nil else { return nil }
+        return funds.netUsdcMicros(amountMicros: amountMicros)
     }
 
     /// The result row's value, as "$9.98 USDC".
@@ -215,13 +216,13 @@ final class WithdrawReviewModel {
 
         guard let freshPlan = fresh.plan(amountMicros: amountMicros),
               freshPlan.status == .ok,
-              let freshReceive = freshPlan.receiveMicros else {
+              let freshReceive = fresh.netUsdcMicros(amountMicros: amountMicros) else {
             phase = .ready
             isBlocked = true
             return
         }
 
-        let estimate = Self.displayedCents(fresh.usdcMicros(freshReceive))
+        let estimate = Self.displayedCents(freshReceive)
         swipeArm += 1
         funds = fresh
         plan = freshPlan
@@ -243,10 +244,12 @@ final class WithdrawReviewModel {
     }
 
     /// The swipe finished. Refused unless `arm` is the swipe on screen now and the review can be
-    /// submitted; otherwise hands the plan to `onSubmit`.
+    /// submitted; otherwise hands the exact terms on screen to `onSubmit`.
     func commitSwipe(arm: Int) async throws {
-        guard arm == swipeArm, canSwipe, let plan else { throw SwipeRefused() }
-        try await onSubmit(plan, address)
+        guard arm == swipeArm, canSwipe, let plan, let terms = funds.reviewedTerms(plan: plan) else {
+            throw SwipeRefused()
+        }
+        try await onSubmit(terms, address)
     }
 
     private func schedulePillEnd(run: Int) {

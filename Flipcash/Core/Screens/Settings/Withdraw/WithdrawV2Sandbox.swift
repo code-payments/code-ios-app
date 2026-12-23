@@ -206,6 +206,7 @@ struct WithdrawV2Sandbox: View {
                     CollectionFundingBalance(id: PublicKey.usdc.base58, fiatMicros: 54_650_000, sellFeeBps: 100),
                 ],
                 feeMicros: feeMicros,
+                fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
                 names: [PublicKey.usdc.base58: "Jeffy"]
             )
         }
@@ -223,6 +224,7 @@ struct WithdrawV2Sandbox: View {
                         CollectionFundingBalance(id: PublicKey.usdc.base58, fiatMicros: 54_650_000, sellFeeBps: 100),
                     ],
                     feeMicros: 500_000,
+                    fee: TokenAmount(quarks: 500_000, mint: .usdf),
                     names: [PublicKey.usdc.base58: "Jeffy"]
                 )
             case .cad:
@@ -234,6 +236,7 @@ struct WithdrawV2Sandbox: View {
                         CollectionFundingBalance(id: PublicKey.usdc.base58, fiatMicros: Self.restate(54_650_000, fx: fx), sellFeeBps: 100),
                     ],
                     feeMicros: WithdrawEntryFunds.roundedHalfUpToUnit(Self.restate(500_000, fx: fx), minorDigits: 2),
+                    fee: TokenAmount(quarks: 500_000, mint: .usdf),
                     names: [PublicKey.usdc.base58: "Jeffy"]
                 )
             case .manyCurrencies:
@@ -249,6 +252,7 @@ struct WithdrawV2Sandbox: View {
                     rate: Rate(fx: 1, currency: .usd),
                     balances: balances,
                     feeMicros: 500_000,
+                    fee: TokenAmount(quarks: 500_000, mint: .usdf),
                     names: names
                 )
             }
