@@ -19,6 +19,7 @@ struct WithdrawV2AmountScreen: View {
             title: WithdrawAmountEntryModel.title,
             enteredAmount: $model.enteredAmount,
             subtitle: model.subtitle,
+            displayOverride: model.displayOverride,
             canProceed: model.canProceed,
             onProceed: model.next
         )

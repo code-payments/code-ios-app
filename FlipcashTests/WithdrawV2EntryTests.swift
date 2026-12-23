@@ -146,6 +146,56 @@ struct AmountEntry {
         #expect(model.hint == "Minimum withdrawal CA$0.70")
     }
 
+    @Test("A6: the amount screen's field and limit line print CA$ for CAD; USD and euros keep the shared path")
+    func amountScreenSymbols() throws {
+        func funds(_ currency: CurrencyCode) -> WithdrawEntryFunds {
+            WithdrawEntryFunds(
+                currency: currency,
+                rate: Rate(fx: 1.37, currency: currency),
+                balances: [CollectionFundingBalance(id: WithdrawEntryFunds.dollarsID, fiatMicros: 254_100_000, sellFeeBps: 0)],
+                feeMicros: 690_000
+            )
+        }
+
+        let cad = amountModel(funds(.cad))
+        #expect(cad.displayOverride == EnterAmountView.DisplayOverride(currency: .cad, symbol: "CA$"))
+        let override = try #require(cad.displayOverride)
+        // The line the view prints is the hint's own text, floored ceiling included.
+        func line(_ model: WithdrawAmountEntryModel) throws -> String {
+            guard case .balanceWithLimit(let balance) = model.subtitle else {
+                Issue.record("Expected the ceiling as a balance subtitle")
+                return ""
+            }
+            return "Enter up to \(override.text(for: balance.nativeAmount))"
+        }
+        #expect(try line(cad) == "Enter up to CA$254.10")
+        // Over the ceiling the line stays the ceiling, and the hint agrees with it.
+        cad.enteredAmount = "300"
+        #expect(cad.hint == "Enter up to CA$254.10")
+        #expect(try line(cad) == cad.hint)
+
+        // The field's formatter is a copy: the cached one still prints a bare "$".
+        let shared = NumberFormatter.fiat(currency: .cad, minimumFractionDigits: 0)
+        let drawn = override.formatter(from: shared)
+        #expect(drawn !== shared)
+        #expect(drawn.string(from: Decimal(string: "12.5")!) == "CA$12.5")
+        #expect(drawn.string(byConvertingString: "12") == "CA$12")
+        #expect(drawn.string(from: Decimal(string: "-12.5")!) == "-CA$12.5")
+        #expect(shared.string(from: Decimal(string: "12.5")!) == "$12.5")
+        #expect(NumberFormatter.fiat(currency: .cad, minimumFractionDigits: 0).positivePrefix == "$")
+
+        // USD and a non-dollar currency take no override and keep the shared "Enter up to" balance.
+        for currency in [CurrencyCode.usd, .eur] {
+            let model = amountModel(funds(currency))
+            #expect(model.displayOverride == nil)
+            guard case .balanceWithLimit = model.subtitle else {
+                Issue.record("Expected the shared balance subtitle for \(currency)")
+                return
+            }
+        }
+        #expect(EnterAmountView.DisplayOverride(currency: .usd, symbol: nil).formatter(from: shared) === shared)
+    }
+
     @Test("Q22: other dollar currencies carry their own symbol; USD and non-dollar symbols are unchanged")
     func dollarCurrencySymbols() {
         func text(_ currency: CurrencyCode, _ micros: Int64 = 12_500_000) -> String {

@@ -94,6 +94,14 @@ final class WithdrawAmountEntryModel {
         ))
     }
 
+    /// The currency and symbol the amount is drawn in, nil for USD and for currencies whose shared
+    /// symbol already reads right.
+    var displayOverride: EnterAmountView.DisplayOverride? {
+        WithdrawEntryFunds.dollarPrefix(for: funds.currency).map {
+            EnterAmountView.DisplayOverride(currency: funds.currency, symbol: $0)
+        }
+    }
+
     // MARK: - Actions -
 
     /// Next: below the minimum it explains and stays; otherwise it hands the amount on.
