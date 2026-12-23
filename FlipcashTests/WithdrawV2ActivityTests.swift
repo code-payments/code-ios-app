@@ -240,6 +240,27 @@ struct WithdrawV2ActivityTests {
         host.expectNoDroppedRows()
     }
 
+    @Test("Open Details ask the feed about a processing withdrawal, show its result and stop asking")
+    func details_pending_settlesFromItsOwnSync() async throws {
+        let feed = StubHistoryFeed(items: [Feed.settled])
+        let host = try Host.details(Feed.pending, historyFeed: feed.feed)
+        defer { host.close() }
+
+        try await host.waitForRow("Status", "Completed")
+        #expect(feed.itemRequests == 1)
+    }
+
+    @Test("Details of a settled withdrawal ask the feed nothing")
+    func details_settled_doesNotSync() async throws {
+        let feed = StubHistoryFeed(items: [])
+        let host = try Host.details(Feed.completed, historyFeed: feed.feed)
+        defer { host.close() }
+
+        try await host.waitForRow("Status", "Completed")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(feed.entryRequests == 0)
+    }
+
     @Test("Other entries keep the Details they have today", arguments: [Feed.received, Feed.conversion])
     func details_unrelatedEntry_isUnchanged(entry: Activity) async throws {
         let host = try Host.details(entry)
@@ -379,6 +400,8 @@ private final class Host {
             rootView: view
                 .injectingEnvironment(from: sessionContainer)
                 .injectingEnvironment(from: Container.mock)
+                // A bare hosting controller reads `.background`, unlike the app's own scene.
+                .environment(\.scenePhase, .active)
         )
         window.makeKeyAndVisible()
     }
@@ -392,8 +415,11 @@ private final class Host {
     }
 
     /// Details opened on `activity`, which is stored too.
-    static func details(_ activity: Activity) throws -> Host {
-        Host(try container([activity]), NavigationStack { TransactionDetailsScreen(activity: activity) })
+    static func details(_ activity: Activity, historyFeed: HistoryController.Feed? = nil) throws -> Host {
+        Host(
+            try container([activity], historyFeed: historyFeed),
+            NavigationStack { TransactionDetailsScreen(activity: activity) }
+        )
     }
 
     /// Recent Activity on its own, over whatever `feed` holds.
@@ -411,8 +437,11 @@ private final class Host {
         return Host(try container([]), Section(feed: feed))
     }
 
-    private static func container(_ activities: [Activity]) throws -> SessionContainer {
-        let sessionContainer = try SessionContainer.makeTest(holdings: []) { try $0.insertActivities(activities: activities) }
+    private static func container(
+        _ activities: [Activity],
+        historyFeed: HistoryController.Feed? = nil
+    ) throws -> SessionContainer {
+        let sessionContainer = try SessionContainer.makeTest(holdings: [], historyFeed: historyFeed) { try $0.insertActivities(activities: activities) }
         sessionContainer.ratesController.configureTestRates(balanceCurrency: .usd, rates: [.oneToOne])
         return sessionContainer
     }

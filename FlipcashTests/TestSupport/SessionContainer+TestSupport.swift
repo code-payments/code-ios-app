@@ -48,6 +48,7 @@ extension SessionContainer {
     /// - Parameter storedProofs: verified rate proofs already on disk, as after a relaunch. The
     ///   proof service warm-loads them without publishing, so the rate cache doesn't see them.
     /// - Parameter userID: the signed-in user, for a seed that stores rows the viewer sent or owns.
+    /// - Parameter historyFeed: what a history sync reads, in place of the offline client that fails every request.
     /// - Parameter seed: writes more rows before any controller reads the database, as a relaunch
     ///   would find them.
     static func makeTest(
@@ -57,6 +58,7 @@ extension SessionContainer {
         fundingDefaults: UserDefaults? = nil,
         storedProofs: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = [],
         userID: UserID = UUID(),
+        historyFeed: HistoryController.Feed? = nil,
         seed: (Database) throws -> Void = { _ in }
     ) throws -> SessionContainer {
         let database = try Database(
@@ -92,7 +94,8 @@ extension SessionContainer {
         // One history controller on this database, as production wires it. Each `HistoryController.mock`
         // opens another SQLite file, and suites running in parallel exhaust the host's file descriptors.
         let ratesController = RatesController(container: .mock, database: database)
-        let historyController = HistoryController(container: .mock, database: database, owner: .mock)
+        let historyController = historyFeed.map { HistoryController(database: database, feed: $0) }
+            ?? HistoryController(container: .mock, database: database, owner: .mock)
         let session = Session(
             container: .mock,
             historyController: historyController,

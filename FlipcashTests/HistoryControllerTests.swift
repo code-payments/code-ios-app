@@ -166,4 +166,101 @@ struct HistoryControllerTests {
         #expect(activities[0].cancellableCashLinkMetadata == nil)
         #expect(activities[0].title == "Cancelled $1.00")
     }
+
+    // MARK: - sync
+
+    private static let pendingEntry = makeCashLinkActivity(state: .pending, canCancel: true, title: "Sending $1.00")
+    private static let settledEntry = makeCashLinkActivity(state: .completed, canCancel: false, title: "Sent $1.00")
+
+    /// A controller over one stored pending entry, which `stub` answers for.
+    private static func makePendingController(stub: StubHistoryFeed) throws -> (HistoryController, Database) {
+        let database = try Database(inMemory: .current)
+        try database.insertActivities(activities: [pendingEntry])
+        return (HistoryController(database: database, feed: stub.feed), database)
+    }
+
+    @Test("Syncs asked for during a slow one run once after it, and its stale answer never replaces the settled entry")
+    func sync_duringSlowSync_runsOnceAfter() async throws {
+        let stub = StubHistoryFeed(items: [Self.pendingEntry])
+        stub.holdsItems = true
+        let (controller, database) = try Self.makePendingController(stub: stub)
+
+        controller.sync()
+        try await waitUntil { stub.itemRequests == 1 }
+
+        stub.items = [Self.settledEntry]
+        controller.sync()
+        controller.sync()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(stub.itemRequests == 1)
+
+        stub.release()
+        try await waitUntil { stub.itemRequests == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(stub.entryRequests == 2)
+        #expect(stub.itemRequests == 2)
+        #expect(stub.mostItemRequestsAtOnce == 1)
+        #expect(try database.getActivity(id: Self.pendingEntry.id)?.state == .completed)
+    }
+
+    @Test("A sync after one has finished runs on its own")
+    func sync_afterFinishedSync_runsAgain() async throws {
+        let stub = StubHistoryFeed(items: [Self.pendingEntry])
+        let (controller, _) = try Self.makePendingController(stub: stub)
+
+        controller.sync()
+        try await waitUntil { stub.itemRequests == 1 && controller.syncState == .synced }
+        controller.sync()
+        try await waitUntil { stub.itemRequests == 2 }
+    }
+
+    @Test("Repeated syncs share one in flight and wait for a slow one instead of stacking up")
+    func repeatedSync_slowServer_neverOverlaps() async throws {
+        let stub = StubHistoryFeed(items: [Self.pendingEntry])
+        stub.holdsItems = true
+        let (controller, _) = try Self.makePendingController(stub: stub)
+
+        controller.sync()
+        let polling = Task { await controller.sync(every: .milliseconds(10)) { true } }
+        try await waitUntil { stub.itemRequests == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(stub.itemRequests == 1)
+
+        stub.release()
+        try await waitUntil { stub.itemRequests >= 3 }
+        polling.cancel()
+        await polling.value
+        #expect(stub.mostItemRequestsAtOnce == 1)
+    }
+
+    @Test("Repeated syncs stop once the entry settles")
+    func repeatedSync_settled_stops() async throws {
+        let stub = StubHistoryFeed(items: [Self.settledEntry])
+        let (controller, database) = try Self.makePendingController(stub: stub)
+
+        await controller.sync(every: .milliseconds(10)) {
+            (try? database.getActivity(id: Self.pendingEntry.id)?.state) == .pending
+        }
+
+        #expect(stub.entryRequests == 1)
+        #expect(try database.getActivity(id: Self.pendingEntry.id)?.state == .completed)
+    }
+
+    @Test("Cancelling repeated syncs asks for nothing more and lets the one in flight finish")
+    func repeatedSync_cancelled_stops() async throws {
+        let stub = StubHistoryFeed(items: [Self.settledEntry])
+        stub.holdsItems = true
+        let (controller, database) = try Self.makePendingController(stub: stub)
+
+        let polling = Task { await controller.sync(every: .milliseconds(10)) { true } }
+        try await waitUntil { stub.itemRequests == 1 }
+        polling.cancel()
+        stub.release()
+        await polling.value
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(stub.entryRequests == 1)
+        #expect(try database.getActivity(id: Self.pendingEntry.id)?.state == .completed)
+    }
 }

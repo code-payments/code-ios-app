@@ -31,6 +31,7 @@ struct TransactionDetailsScreen: View {
     @Environment(RatesController.self) private var ratesController
     @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     private var session: Session { sessionContainer.session }
 
@@ -61,6 +62,11 @@ struct TransactionDetailsScreen: View {
 
     private var isUnsettledWithdrawal: Bool {
         isWithdrawal && TransactionStatus(activity: activity) == .pending
+    }
+
+    /// Whether to keep asking the feed: only for an unsettled withdrawal, and only with the app in front.
+    private var awaitsSettlement: Bool {
+        isUnsettledWithdrawal && scenePhase == .active
     }
 
     private var details: TransactionDetails {
@@ -154,11 +160,8 @@ struct TransactionDetailsScreen: View {
             reloadWithdrawal()
         }
         // Settling moves no balance, so nothing else syncs the feed while this screen is open.
-        .task(id: isUnsettledWithdrawal) {
-            while isUnsettledWithdrawal, !Task.isCancelled {
-                sessionContainer.historyController.sync()
-                try? await Task.sleep(for: Self.settlementSyncInterval)
-            }
+        .task(id: awaitsSettlement) {
+            await sessionContainer.historyController.sync(every: Self.settlementSyncInterval) { awaitsSettlement }
         }
     }
 
