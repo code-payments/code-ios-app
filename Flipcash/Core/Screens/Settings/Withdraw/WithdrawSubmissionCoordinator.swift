@@ -22,7 +22,9 @@ protocol WithdrawTransport: AnyObject {
     func sell(source: PublicKey, micros: Int64, currency: CurrencyCode, swapID: SwapId, fundingIntentID: PublicKey) async throws
     /// Starts the send of `amountMicros` of Dollars, in `currency`, out as USDC to `destination`,
     /// less the flat fee, under the given ids. Returns once the funding intent is submitted.
-    func send(amountMicros: Int64, currency: CurrencyCode, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws
+    /// Throws ``WithdrawTransportError/quoteChanged``, before signing, when the fee is no longer
+    /// `feeMicros` or the Dollars no longer cover `amountMicros`.
+    func send(amountMicros: Int64, feeMicros: Int64, currency: CurrencyCode, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws
     /// The account's swaps waiting on their funding (GetPendingSwaps).
     func pendingSwaps() async throws -> [PendingCollectionSwap]
     /// Funds `pending` under the funding intent id the server recorded for it.
@@ -41,6 +43,8 @@ protocol WithdrawTransport: AnyObject {
 nonisolated enum WithdrawTransportError: Error, Equatable {
     /// No fresh rate or pinned state was available, so nothing was signed.
     case rateUnavailable
+    /// The fee or the Dollars held changed after the pre-money check, so nothing was signed.
+    case quoteChanged
 }
 
 // MARK: - State -
@@ -578,8 +582,9 @@ final class WithdrawSubmissionCoordinator {
         }
 
         do {
+            let feeMicros = attempt.amountMicros - attempt.receiveMicros
             try await bounded { [transport, amountMicros = attempt.amountMicros] in
-                try await transport.send(amountMicros: amountMicros, currency: currency, destination: destination, swapID: swapID, fundingIntentID: intent)
+                try await transport.send(amountMicros: amountMicros, feeMicros: feeMicros, currency: currency, destination: destination, swapID: swapID, fundingIntentID: intent)
             }
         } catch let error where Self.isTimeout(error) {
             // The call may still land: only a read can say what happened.
@@ -733,7 +738,7 @@ final class WithdrawSubmissionCoordinator {
         switch error {
         case WithdrawTransportError.rateUnavailable, Session.Error.verifiedStateStale:
             return .rateUnavailable
-        case Session.Error.insufficientBalance:
+        case Session.Error.insufficientBalance, WithdrawTransportError.quoteChanged:
             return .balanceChanged
         case IntentWithdrawError.feeExceedsAmount:
             return .feeExceedsAmount(onlyDone: false)

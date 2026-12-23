@@ -74,6 +74,7 @@ private final class FakeTransport: WithdrawTransport {
     /// One-shot errors a sell throws, by source.
     var sellErrors: [String: Error] = [:]
     var sendError: Error?
+    var sentFees: [Int64] = []
     /// Whether a send call records its swap on the server before it answers or hangs.
     var sendLands = true
     /// Calls that never answer and ignore cancellation, as a stalled stream does.
@@ -124,8 +125,9 @@ private final class FakeTransport: WithdrawTransport {
         await hangIfUnanswered(.sell)
     }
 
-    func send(amountMicros: Int64, currency: CurrencyCode, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+    func send(amountMicros: Int64, feeMicros: Int64, currency: CurrencyCode, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
         events.append("send")
+        sentFees.append(feeMicros)
         let kept = store?.attempt?.send?.ids
         if kept?.swap != swapID || kept?.fundingIntent != fundingIntentID {
             idsKeptBeforeCalls = false
@@ -665,5 +667,27 @@ struct WithdrawV2SubmissionTests {
 
         #expect(rig.coordinator.state == .failed(.swipeAgain))
         #expect(rig.store.attempt?.send?.callReturned == true)
+    }
+
+    @Test("The send carries the reviewed fee, and a fee or balance changed at signing shows 4.3b")
+    func quoteChangedAtSend() async throws {
+        let rig = Rig(funds: [Funds.dollarsOnly])
+        rig.transport.sendError = WithdrawTransportError.quoteChanged
+
+        await rig.submit(try plan(Funds.dollarsOnly))
+
+        #expect(rig.transport.sentFees == [250_000])
+        #expect(rig.coordinator.state == .failed(.balanceChanged))
+        #expect(rig.store.attempt?.send?.callReturned == true)
+    }
+
+    @Test("A fee or balance changed at signing after a finished sell shows 4.3d")
+    func quoteChangedAfterSell() async throws {
+        let rig = Rig(funds: [Funds.mixed, Funds.mixedDelivered])
+        rig.transport.sendError = WithdrawTransportError.quoteChanged
+
+        await rig.submit(try plan(Funds.mixed))
+
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
     }
 }

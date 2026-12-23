@@ -52,12 +52,21 @@ final class SessionWithdrawTransport: WithdrawTransport {
         _ = try await session.sell(amount: amount, verifiedState: pin, in: source, swapId: swapID, fundingIntentID: fundingIntentID)
     }
 
-    func send(amountMicros: Int64, currency: CurrencyCode, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+    func send(amountMicros: Int64, feeMicros: Int64, currency: CurrencyCode, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
         guard let pin = await ratesController.currentPinnedState(for: currency, mint: .usdf),
-              let dollars = session.balance(for: .usdf) else {
+              let dollars = session.balance(for: .usdf),
+              let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
             throw WithdrawTransportError.rateUnavailable
         }
+        // The same check the coordinator ran before any money moved, repeated against the fee
+        // that is about to be signed, so neither can have changed in between.
+        guard funds.currency == currency,
+              funds.feeMicros == feeMicros,
+              funds.dollarsMicros >= amountMicros else {
+            throw WithdrawTransportError.quoteChanged
+        }
         // Clamped to the Dollars held, so display rounding can never ask more quarks than exist.
+        // The check above leaves only rounding for the clamp to remove.
         guard let amount = ExchangedFiat.compute(
             fromEntered: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: currency),
             rate: pin.rate,
