@@ -159,8 +159,9 @@ struct ActivityRow: View {
     /// went or that it is still on its way.
     @ViewBuilder private func subtitle(_ line: String) -> some View {
         if activity.kind == .withdrew {
-            // Redraws once, when "Just now" stops being true.
-            TimelineView(.explicit([.distantPast, WithdrawalRowContent.justNowEnd(for: activity.date)])) { _ in
+            // Redraws once, when "Just now" stops being true. SwiftUI never redraws for a schedule's last
+            // date, so `.distantFuture` follows the one that matters.
+            TimelineView(.explicit([.distantPast, WithdrawalRowContent.justNowEnd(for: activity.date), .distantFuture])) { _ in
                 Text(WithdrawalRowContent.subtitle(for: activity, time: line, now: .now))
             }
         } else {

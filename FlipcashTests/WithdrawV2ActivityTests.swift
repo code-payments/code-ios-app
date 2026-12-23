@@ -43,6 +43,17 @@ struct WithdrawV2ActivityTests {
         #expect(WithdrawalRowContent.subtitle(for: entry, time: "Today", now: entry.date.addingTimeInterval(age)) == expected)
     }
 
+    @Test("A row on screen stops reading Just now when its first minute ends")
+    func row_firstMinuteEnds_dropsJustNow() async throws {
+        let sent = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 - 54).rounded(.down))
+        let host = try Host.rows(RowFeed([Feed.withdrawal(id: .testMint(index: 41), date: sent, swap: .succeeded)]))
+        defer { host.close() }
+
+        try await host.waitForText("USDC on Solana · Just now")
+        try await host.waitForNoText("Just now")
+        #expect(host.contains("USDC on Solana"), "\(host.labels)")
+    }
+
     @Test("A processing withdrawal never reads Just now")
     func rowSubtitle_pendingFirstMinute_readsProcessing() {
         let entry = Feed.pending
@@ -488,6 +499,10 @@ private final class Host {
 
     func waitForText(_ text: String) async throws {
         try await wait(for: text) { self.contains(text) }
+    }
+
+    func waitForNoText(_ text: String) async throws {
+        try await wait(for: "end of \(text)") { !self.contains(text) }
     }
 
     func waitForRow(_ label: String, _ value: String) async throws {
