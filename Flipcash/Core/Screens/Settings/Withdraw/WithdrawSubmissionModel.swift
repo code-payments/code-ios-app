@@ -30,7 +30,8 @@ final class WithdrawSubmissionModel {
     enum Tray: Equatable, Identifiable {
         /// 4.2.
         case stillProcessing
-        /// One of the 4.3 trays, or 2.10. Never ``WithdrawFailureRoute/swipeAgain``.
+        /// One of the 4.3 trays, or 2.10. Never ``WithdrawFailureRoute/swipeAgain`` or
+        /// ``WithdrawFailureRoute/feeChanged``.
         case failure(WithdrawFailureRoute)
 
         var id: String { "\(self)" }
@@ -45,6 +46,9 @@ final class WithdrawSubmissionModel {
 
     /// The swipe ended with nothing to play: a tray, 4.4 or nothing shows instead.
     struct EndedQuietly: Error {}
+
+    /// How long 3.6's shake gets before a fresh quote rebuilds the swipe under it.
+    static let shakeTime: Duration = .milliseconds(500)
 
     private(set) var phase: Phase = .idle
     private(set) var tray: Tray?
@@ -66,6 +70,10 @@ final class WithdrawSubmissionModel {
     /// Plans the amount again from fresh funds, returning why it can't go ahead, or nil. Submits
     /// nothing.
     @ObservationIgnored var onRequote: @MainActor () async -> WithdrawFailureRoute? = { nil }
+    /// Stops the swipe on Review until fresh terms land, because a fee it shows is no longer charged.
+    @ObservationIgnored var onFeeChanged: @MainActor () -> Void = {}
+    /// Loads Review's terms again in place, returning why they can't be sent, or nil. Submits nothing.
+    @ObservationIgnored var onRefreshTerms: @MainActor () async -> WithdrawFailureRoute? = { nil }
     /// Fetches the balance amount entry shows.
     @ObservationIgnored var onReloadBalance: @MainActor () async -> Void = {}
     /// Returns to amount entry.
@@ -76,6 +84,8 @@ final class WithdrawSubmissionModel {
     /// How a failed swipe ends. Held until its run returns, because the coordinator ignores a next
     /// swipe while one runs.
     @ObservationIgnored private var failure: Result<Void, any Error>?
+    /// Whether the run in progress ended on a changed fee, so Review needs fresh terms.
+    @ObservationIgnored private var needsFreshTerms = false
     @ObservationIgnored private var confirmed: WithdrawReceipt?
     @ObservationIgnored private var isInBackground = false
     /// Whether the app left the foreground since the swipe, so its outcome plays nothing (Q35).
@@ -110,14 +120,25 @@ final class WithdrawSubmissionModel {
         phase = .submitting
         showsRetryNotice = false
         failure = nil
+        needsFreshTerms = false
         leftForeground = isInBackground
         try await withCheckedThrowingContinuation { continuation in
             swipe = continuation
             Task {
                 await coordinator.submit(terms: terms, address: address)
                 endSwipe(failure ?? .failure(EndedQuietly()))
+                await refreshTermsIfNeeded()
             }
         }
+    }
+
+    /// Loads fresh terms after a changed fee. The user reads them and swipes again themselves.
+    private func refreshTermsIfNeeded() async {
+        guard needsFreshTerms else { return }
+        needsFreshTerms = false
+        try? await Task.sleep(for: Self.shakeTime)
+        guard !holdsQuote, let refusal = await onRefreshTerms() else { return }
+        present(refusal: refusal)
     }
 
     /// The check held for its second: opens 4.4, once.
@@ -150,11 +171,16 @@ final class WithdrawSubmissionModel {
         case .failed(let route):
             let plays = phase == .submitting && !leftForeground
             phase = .idle
-            if route == .swipeAgain {
+            switch route {
+            case .swipeAgain, .feeChanged:
                 present(nil)
                 showsRetryNotice = true
                 failure = .failure(plays ? SwipeControlFailure() : EndedQuietly())
-            } else {
+                if route == .feeChanged {
+                    needsFreshTerms = true
+                    onFeeChanged()
+                }
+            case .rateUnavailable, .balanceChanged, .feeExceedsAmount, .couldNotComplete, .partiallyConverted:
                 present(.failure(route))
                 failure = .failure(EndedQuietly())
             }

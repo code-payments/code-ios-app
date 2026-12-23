@@ -82,9 +82,11 @@ nonisolated struct PendingWithdrawSwap: Equatable, Sendable {
 nonisolated enum WithdrawTransportError: Error, Equatable {
     /// No fresh rate or pinned state was available, so nothing was signed.
     case rateUnavailable
-    /// The rate, fee, price or balances no longer match what the review showed, so nothing was
-    /// signed.
+    /// The rate, price or balances no longer match what the review showed, so nothing was signed.
     case quoteChanged
+    /// The flat fee or a pool's fee no longer matches what the review showed, and nothing else
+    /// stands in the way, so nothing was signed.
+    case feeChanged
     /// The withdrawal needs a sale while ``WithdrawConversions/paused``, so nothing was signed.
     case conversionsPaused
     /// The server doesn't list Dollars and every source as accounts it tracks, so no balance would
@@ -101,6 +103,8 @@ nonisolated enum WithdrawFailureRoute: Equatable, Sendable {
     /// 3.6, "Swipe didn't go through. Swipe again to retry." A known failure before anything
     /// moved.
     case swipeAgain
+    /// 3.6 as well, but a fee changed since the review, so the swipe waits for a fresh one.
+    case feeChanged
     /// 4.3a, "Rate Unavailable".
     case rateUnavailable
     /// 4.3b, "Insufficient Balance": the balances or the plan changed before the send.
@@ -435,6 +439,7 @@ final class WithdrawSubmissionCoordinator {
             case .finalized:
                 attempt.sells[index].finalizedAt = now()
                 guard persist(attempt) else { return .failed(.partiallyConverted, nil) }
+                guard provesSignedFees(of: &attempt) else { return .unknown }
             case .unknown:
                 return .unknown
             case .abandoned:
@@ -504,8 +509,8 @@ final class WithdrawSubmissionCoordinator {
             case .overCeiling:
                 return .failure(Refusal(route: .balanceChanged))
             }
-            guard funds.feeMicros == terms.feeMicros,
-                  funds.fee.quarks == terms.feeQuarks else {
+            // The same fee showing differently is the quote's doing, not a new fee.
+            guard funds.fee.quarks != terms.feeQuarks || funds.feeMicros == terms.feeMicros else {
                 return .failure(Refusal(route: .balanceChanged))
             }
             // Sales are sized to the Dollars reviewed. An earlier sale that already paid in would
@@ -514,7 +519,10 @@ final class WithdrawSubmissionCoordinator {
                     || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 == terms.plan.heldDollarsQuarks else {
                 return .failure(Refusal(route: .balanceChanged))
             }
-            return .success(try await bounded { [transport] in try await transport.prepare(terms, funds: funds) })
+            let authorization = try await bounded { [transport] in try await transport.prepare(terms, funds: funds) }
+            // Checked last, so a new fee is only named when nothing else stops the swipe.
+            guard funds.fee.quarks == terms.feeQuarks else { throw WithdrawTransportError.feeChanged }
+            return .success(authorization)
         } catch {
             return .failure(Refusal(route: WithdrawCallFailure(error).route ?? .swipeAgain, error: error))
         }
@@ -558,6 +566,7 @@ final class WithdrawSubmissionCoordinator {
             }
         }
 
+        var sendFailed = false
         if let send = kept.send {
             let isSame = Self.sameTerms(kept, swipe)
             switch await settle(.send, of: kept, pending: pending) {
@@ -566,7 +575,7 @@ final class WithdrawSubmissionCoordinator {
             case .inFlight, .unreadable:
                 return .stop(.unknown)
             case .failed:
-                break
+                sendFailed = true
             case .none:
                 // Ids no call was made under are dropped, so no two attempts ever share a swap.
                 if send.mayLand { return .stop(.unknown) }
@@ -615,6 +624,12 @@ final class WithdrawSubmissionCoordinator {
             case .abandoned:
                 break
             }
+        }
+
+        // Nothing new is sent on top of a sale whose fee isn't known. The server's own answer that the
+        // send failed still stands.
+        guard provesSignedFees(of: &kept) else {
+            return .stop(sendFailed ? .failed(.partiallyConverted, nil) : .unknown)
         }
 
         // Planning from balances read before a sell finalized would sell the same currency again.
@@ -748,28 +763,40 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
-    /// Writes `attempt` when it is still the one kept, and returns whether it was.
+    /// Writes `attempt` when it is still the one kept, and returns whether it was. A higher fee
+    /// already kept for one of its sales stays.
     private func persist(_ attempt: WithdrawSubmissionStore.Attempt) -> Bool {
+        var attempt = attempt
+        takeSignedFees(into: &attempt)
         guard store.save(attempt) else { return false }
         if swipe?.attempt?.id == attempt.id { swipe?.attempt = attempt }
         return true
     }
 
     /// Keeps the conversion fee `sell` is signed at with the attempt before it is sent, so every
-    /// later check counts it. Throws when the attempt is no longer the one kept.
+    /// later check counts it. A lower fee never replaces one an earlier call was signed at, since
+    /// that call can still land. Throws when the attempt is no longer the one kept.
     private func keepSignedFee(of sell: WithdrawAuthorization.Sell, in attempt: WithdrawSubmissionStore.Attempt) -> WillSignSale {
         { [weak self, id = attempt.id] feeQuarks in
             // Changes only the kept copy's fee. A call that outlived its budget can get here late.
             guard let self, var kept = store.attempt, kept.id == id else { throw WithdrawTransportError.quoteChanged }
-            kept.authorization.signedFeeQuarks[sell.source] = feeQuarks
+            kept.authorization.keepSignedFees([sell.source: feeQuarks])
             guard persist(kept) else { throw WithdrawTransportError.quoteChanged }
         }
     }
 
-    /// Copies the fees kept while a call ran into `attempt`, so writing it doesn't drop them.
+    /// Counts the fees kept with the stored copy in `attempt` too, so writing it never lowers them.
     private func takeSignedFees(into attempt: inout WithdrawSubmissionStore.Attempt) {
         guard let kept = store.attempt, kept.id == attempt.id else { return }
-        attempt.authorization.signedFeeQuarks = kept.authorization.signedFeeQuarks
+        attempt.authorization.keepSignedFees(kept.authorization.signedFeeQuarks)
+    }
+
+    /// Whether every finished sale of `attempt` has the fee it was signed at kept.
+    private func provesSignedFees(of attempt: inout WithdrawSubmissionStore.Attempt) -> Bool {
+        takeSignedFees(into: &attempt)
+        guard let sell = attempt.completedSells.first(where: { !attempt.hasSignedFee(of: $0) }) else { return true }
+        logger.warning("A finished sale has no usable signed fee", metadata: ["swapId": "\(sell.ids.swap.map { "\($0)" } ?? "nil")"])
+        return false
     }
 
     /// Starts a leg no call was made for and waits for it to finalize.
@@ -852,7 +879,18 @@ final class WithdrawSubmissionCoordinator {
             return mayLand(leg, in: attempt) ? .unknown : .abandoned
         }
 
+        takeSignedFees(into: &attempt)
         let authorization = attempt.authorization
+        // Without the fee every earlier call may have been signed at, nothing shows what funding this
+        // leg would add up to.
+        let signed = switch leg {
+        case .sell(let index): attempt.sells[..<index] + (mayLand(leg, in: attempt) ? [attempt.sells[index]] : [])
+        case .send: attempt.sells[...]
+        }
+        guard signed.allSatisfy(attempt.hasSignedFee) else {
+            logger.warning("A kept sale has no usable signed fee", metadata: ["swapId": "\(swap)"])
+            return .unknown
+        }
         let paidIn = attempt.converted?.sells ?? []
         let paidInSales = paidIn.compactMap(\.sale)
         // A kept sale that can't be read back proves nothing, so nothing it paid for is funded.
@@ -887,8 +925,12 @@ final class WithdrawSubmissionCoordinator {
                 try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding, willSign: willSign)
             }
             // Nothing funds it at these terms again, so the swipe is planned anew.
-            if case .failed(_, WithdrawTransportError.quoteChanged?) = settlement { return .abandoned }
-            return settlement
+            switch settlement {
+            case .failed(_, WithdrawTransportError.quoteChanged?), .failed(_, WithdrawTransportError.feeChanged?):
+                return .abandoned
+            case .finalized, .unknown, .failed, .abandoned:
+                return settlement
+            }
         case .finalized: return .finalized
         case .inFlight: return await wait(for: swap, sale: sale)
         case .failed: return .failed(.couldNotComplete, nil)
@@ -1024,7 +1066,7 @@ final class WithdrawSubmissionCoordinator {
             case .neverStarted: break
             }
         }
-        guard let converted = await sellsReading(attempt) else { return nil }
+        guard let converted = await sellsReading(attempt, sendFailed: sendFailed) else { return nil }
         if converted { return .failed(.partiallyConverted, nil) }
         return .failed(isOwn || (isSame && sendFailed) ? .couldNotComplete : .swipeAgain, nil)
     }
@@ -1049,17 +1091,22 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
-    /// Whether anything was converted, or nil while a sell may still move money.
-    private func sellsReading(_ attempt: WithdrawSubmissionStore.Attempt) async -> Bool? {
+    /// Whether anything was converted, or nil while a sell may still move money. Also nil when a
+    /// finished sell's signed fee isn't known, unless `sendFailed` already settles the withdrawal.
+    private func sellsReading(_ attempt: WithdrawSubmissionStore.Attempt, sendFailed: Bool) async -> Bool? {
         var converted = attempt.earlier != nil
         for sell in attempt.sells {
+            let isProven = sendFailed || attempt.hasSignedFee(of: sell)
             if sell.completed {
+                guard isProven else { return nil }
                 converted = true
                 continue
             }
             guard let sale = sell.sale else { return nil }
             switch await reading(of: sell.ids, sale: sale, mayLand: sell.mayLand) {
-            case .finalized: converted = true
+            case .finalized:
+                guard isProven else { return nil }
+                converted = true
             case .moving: return nil
             case .failed, .neverStarted: break
             }

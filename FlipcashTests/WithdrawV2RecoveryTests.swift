@@ -291,6 +291,7 @@ struct WithdrawV2RecoveryTests {
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
         let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
         kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: mayLand)]
+        if mayLand { kept.authorization.keepSignedFees([sale.source: sale.soldQuarks - sale.deliveredQuarks]) }
         kept.earlier = earlier
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.pending = [PendingWithdrawSwap(
@@ -643,6 +644,7 @@ struct WithdrawV2RecoveryTests {
             source: leg.source, quarks: leg.tokenQuarks, netQuarks: leg.deliveredQuarks, ids: sell, mayLand: true,
             finalizedAt: sale == .completed ? rig.wall.date : nil
         )]
+        kept.keepReviewedFees()
         kept.send = .init(ids: send, mayLand: true)
         #expect(rig.store.begin(kept, replacing: nil))
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
@@ -817,6 +819,118 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.coordinator.state == .stillProcessing)
         #expect(rig.transport.moneyCalls.isEmpty)
         #expect(rig.store.attempt?.send?.ids.swap == ids.swapID)
+    }
+
+    /// The fee kept for a finished sale.
+    enum SaleFee: CaseIterable, Sendable {
+        case reviewed, missing, impossible
+    }
+
+    /// What the server says about the send of a withdrawal whose sale finished.
+    enum KeptSendReading: CaseIterable, Sendable {
+        case notMade, created, finalized, failed
+    }
+
+    /// Keeps `mixed`'s withdrawal with its only sale finished, then its send as `reading` says.
+    private func keptFinishedSale(
+        in rig: WithdrawRig,
+        fee: SaleFee,
+        recorded: Bool,
+        send reading: KeptSendReading
+    ) throws -> WithdrawSubmissionStore.Attempt {
+        let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
+        let sell = WithdrawSubmissionStore.KeptIDs.generate()
+        var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
+        kept.sells = [.init(
+            source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: sell, mayLand: true,
+            finalizedAt: recorded ? rig.wall.date : nil
+        )]
+        switch fee {
+        case .reviewed: kept.keepReviewedFees()
+        case .missing: break
+        case .impossible: kept.authorization.keepSignedFees([sale.source: sale.soldQuarks + 1])
+        }
+        rig.transport.serverStates[try #require(sell.swap)] = .finalized
+        if reading != .notMade {
+            let ids = WithdrawSubmissionStore.KeptIDs.generate()
+            let swapID = try #require(ids.swap)
+            let state: SwapState = switch reading {
+            case .notMade, .created: .created
+            case .finalized: .finalized
+            case .failed: .failed
+            }
+            kept.send = .init(ids: ids, mayLand: true)
+            rig.transport.serverStates[swapID] = state
+            rig.transport.pending = [PendingWithdrawSwap(
+                swapID: swapID,
+                state: state,
+                fundingIntentID: ids.fundingIntent,
+                fromMint: .usdf,
+                toMint: .usdc,
+                destinationOwner: WithdrawFunds.destination,
+                amountQuarks: kept.authorization.netQuarks,
+                feeQuarks: kept.authorization.feeQuarks
+            )]
+        }
+        #expect(rig.store.begin(kept, replacing: nil))
+        return kept
+    }
+
+    @Test("The last sale paying in doesn't let a send go out unless the fee it was signed at is kept",
+          arguments: SaleFee.allCases, [KeptSendReading.notMade, .created])
+    func finishedSale_sendNeedsSignedFee(fee: SaleFee, send: KeptSendReading) async throws {
+        // A send is only ever made once its sale is recorded as finished.
+        for recorded in send == .created ? [true] : [true, false] {
+            let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
+            let kept = try keptFinishedSale(in: rig, fee: fee, recorded: recorded, send: send)
+
+            await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+
+            if fee == .reviewed {
+                #expect(rig.transport.moneyCalls == [send == .created ? "fund" : "send"])
+                #expect(rig.succeeded)
+                continue
+            }
+            await rig.coordinator.checkStatus()
+            #expect(rig.coordinator.state == .stillProcessing)
+            #expect(rig.transport.moneyCalls.isEmpty)
+            #expect(rig.store.attempt?.id == kept.id)
+            #expect(rig.store.attempt?.sells.map(\.ids) == kept.sells.map(\.ids))
+            #expect(rig.store.attempt?.send == kept.send)
+        }
+    }
+
+    @Test("The server's final answer about the send stands when the sale's signed fee isn't kept",
+          arguments: [SaleFee.missing, .impossible], [KeptSendReading.finalized, .failed])
+    func finishedSend_ignoresSignedFee(fee: SaleFee, send: KeptSendReading) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
+        let kept = try keptFinishedSale(in: rig, fee: fee, recorded: true, send: send)
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+
+        #expect(rig.transport.moneyCalls.isEmpty)
+        if send == .finalized {
+            #expect(rig.succeeded)
+        } else {
+            #expect(rig.coordinator.state == .failed(.partiallyConverted))
+            #expect(rig.store.attempt?.id == kept.id)
+        }
+    }
+
+    @Test("A sale made without its signed fee kept stops before the send, and Check Status keeps 4.2")
+    func finishedSale_feeNeverKept_sendsNothing() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        rig.transport.reportsSignedFees = false
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        await rig.coordinator.checkStatus()
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.transport.moneyCalls == ["sell jeffy"])
+        let kept = try #require(rig.store.attempt)
+        #expect(kept.sells.first?.completed == true)
+        #expect(kept.sells.first?.ids.swap == rig.transport.sells.first?.swapID)
+        #expect(kept.send == nil)
     }
 
     @Test("Check Status on a send that failed after a sale only reads, and shows 4.3d")

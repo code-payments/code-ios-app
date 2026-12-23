@@ -68,6 +68,10 @@ final class WithdrawReviewModel {
     /// ahead. A swipe then submits nothing and shows this again. The next quote that lands clears it.
     private(set) var refusal: WithdrawFailureRoute?
 
+    /// Whether a fee on screen is no longer charged. Only a quote that lands clears it, so a failed
+    /// load never re-arms the swipe on the old terms.
+    private(set) var needsFreshTerms = false
+
     private var generation = 0
 
     @ObservationIgnored private let clock: any Clock<Duration>
@@ -176,7 +180,7 @@ final class WithdrawReviewModel {
     /// The pill under the card, or nil.
     var pill: Pill? {
         switch phase {
-        case .refreshing: .updating
+        case .refreshing: isRefreshable ? .updating : nil
         case .updated: .updated
         case .ready, .dropped: nil
         }
@@ -198,19 +202,26 @@ final class WithdrawReviewModel {
     }
 
     /// Whether the swipe takes a drag: at rest or just updated. With a ``refusal`` it still does, so
-    /// the swipe can say why instead of standing disabled with no reason.
+    /// the swipe can say why instead of standing disabled with no reason. While it
+    /// ``needsFreshTerms`` it doesn't.
     var canSwipe: Bool {
         switch phase {
-        case .ready, .updated: return true
+        case .ready, .updated: return !needsFreshTerms
         case .refreshing, .dropped: return false
         }
     }
 
+    /// Stops the swipe until fresh terms land, because a fee on screen is no longer charged.
+    func requireFreshTerms() {
+        needsFreshTerms = true
+    }
+
     /// Plans the amount again from `load`'s funds and lands the new estimate. Does nothing on a
-    /// Dollars-only review, during a refresh, or while 3.5c waits for Accept. When `load` throws or
+    /// Dollars-only review that isn't waiting for fresh terms, during a refresh, or while 3.5c waits
+    /// for Accept. When `load` throws or
     /// the new plan can't go ahead, the previous figures stay under a ``refusal``.
     func refresh(load: @MainActor () async throws -> WithdrawEntryFunds) async {
-        guard isRefreshable else { return }
+        guard isRefreshable || needsFreshTerms else { return }
         switch phase {
         case .refreshing, .dropped: return
         case .ready, .updated: break
@@ -256,6 +267,7 @@ final class WithdrawReviewModel {
         let estimate = Self.displayedCents(freshReceive)
         swipeArm += 1
         refusal = nil
+        needsFreshTerms = false
         funds = fresh
         plan = freshPlan
         guard hadEstimate || isRefreshable else {

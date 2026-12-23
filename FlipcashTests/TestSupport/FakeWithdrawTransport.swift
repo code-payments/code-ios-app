@@ -121,6 +121,16 @@ enum WithdrawFunds {
     }
 }
 
+extension WithdrawSubmissionStore.Attempt {
+
+    /// Keeps the reviewed fee of every sale, as a call that signed them at the review would.
+    mutating func keepReviewedFees() {
+        for sell in authorization.sells {
+            authorization.keepSignedFees([sell.source: sell.soldQuarks - sell.netQuarks])
+        }
+    }
+}
+
 extension WithdrawSource {
 
     /// The curve supply every priced test balance sits on: 50,000 tokens.
@@ -200,6 +210,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var failWaits: FailWaits = .none
     /// One-shot errors a sell throws, by source.
     var sellErrors: [String: Error] = [:]
+    /// Whether a sell reports the fee it is signed at before it is sent.
+    var reportsSignedFees = true
     var sendError: Error?
     var fundError: Error?
     var sentFees: [UInt64] = []
@@ -288,7 +300,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if store?.attempt?.sells.contains(where: { $0.ids.swap == swapID && $0.ids.fundingIntent == fundingIntentID }) != true {
             idsKeptBeforeCalls = false
         }
-        try willSign(sell.soldQuarks - sell.netQuarks)
+        if reportsSignedFees { try willSign(sell.soldQuarks - sell.netQuarks) }
         sells.append((sell.source, sell.quarks, swapID, fundingIntentID))
         if let error = sellErrors.removeValue(forKey: sell.source) { throw error }
         if sellLands { serverStates[swapID] = .funding }

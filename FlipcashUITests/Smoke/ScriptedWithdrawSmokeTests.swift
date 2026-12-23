@@ -64,6 +64,28 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
         knob.press(forDuration: 0.1, thenDragTo: swipe.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)))
     }
 
+    /// Asserts the swipe was refused in place with the retry line, without blaming the balance or
+    /// asking to accept a new amount, and that it re-arms on `receive`.
+    func assertSwipeAgain(receive: String) {
+        let notice = app.staticTexts["withdraw-retry-notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 30), visibleText())
+        XCTAssertEqual(notice.label, "Swipe didn't go through. Swipe again to retry.")
+        capture("swipe-failed")
+
+        let landed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", receive),
+            object: app.staticTexts["withdraw-review-receive"]
+        )
+        let armed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: swipe)
+        XCTAssertEqual(XCTWaiter().wait(for: [landed, armed], timeout: 20), .completed, visibleText())
+        capture("review-new-terms")
+
+        XCTAssertTrue(notice.exists)
+        XCTAssertFalse(app.staticTexts["Insufficient Balance"].exists)
+        XCTAssertFalse(app.buttons["withdraw-review-accept"].exists)
+        XCTAssertFalse(receiptTitle.exists)
+    }
+
     /// Applies the scenario's `release` event. Not named `release`, which would override NSObject's.
     func postScriptedRelease() {
         XCTAssertEqual(notify_post("com.flipcash.scripted.release"), UInt32(NOTIFY_STATUS_OK))
@@ -156,17 +178,8 @@ final class ScriptedWithdrawFeeChangedSmokeTests: ScriptedWithdrawTestCase {
         postScriptedRelease()
         swipeToWithdraw()
 
-        XCTAssertTrue(app.staticTexts["Insufficient Balance"].waitForExistence(timeout: 30), visibleText())
-        capture("balance-changed")
-        XCTAssertFalse(receiptTitle.exists)
-
-        waitUntilHittableAndTap(app.buttons["Change Amount"])
-        waitUntilHittableAndTap(AmountEntryScreen(app: app).nextButton)
-        waitUntilHittableAndTap(app.buttons["withdraw-address-next"])
-        let receive = app.staticTexts["withdraw-review-receive"]
-        XCTAssertTrue(receive.waitForExistence(timeout: 30), visibleText())
-        capture("review-new-fee")
-        XCTAssertEqual(receive.label, "$9.50 USDC")
+        assertSwipeAgain(receive: "$9.50 USDC")
+        XCTAssertFalse(app.descendants(matching: .any)["withdraw-review-pill"].exists)
     }
 }
 
@@ -179,9 +192,7 @@ final class ScriptedWithdrawPoolFeeChangedSmokeTests: ScriptedWithdrawTestCase {
         postScriptedRelease()
         swipeToWithdraw()
 
-        XCTAssertTrue(app.staticTexts["Insufficient Balance"].waitForExistence(timeout: 30), visibleText())
-        capture("balance-changed")
-        XCTAssertFalse(receiptTitle.exists)
+        assertSwipeAgain(receive: "$9.75 USDC")
     }
 }
 

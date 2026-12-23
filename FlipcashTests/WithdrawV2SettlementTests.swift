@@ -27,6 +27,7 @@ struct WithdrawV2SettlementTests {
         let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
         kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: mayLand)]
+        kept.keepReviewedFees()
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.serverStates[swapID] = state
         rig.transport.pending = [PendingWithdrawSwap(

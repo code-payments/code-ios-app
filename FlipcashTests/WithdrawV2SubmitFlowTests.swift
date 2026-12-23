@@ -398,6 +398,100 @@ struct Failures {
         #expect(try flow.review.canSwipe)
     }
 
+    @Test("A dearer fee shows the retry line, shows the new terms in place, and sends only after a fresh swipe")
+    func feeChanged_reviewsInPlace() async throws {
+        let dearer = WithdrawFunds.usd(dollars: 20_000_000, feeMicros: 500_000)
+        let flow = FlowRig(WithdrawFunds.dollarsOnly, submitted: [dearer])
+        try await flow.reachReview()
+        #expect(try flow.review.receiveText == "$9.75 USDC")
+        flow.fresh = dearer
+
+        #expect(try await flow.swipe() == .shook)
+        #expect(flow.submission.showsRetryNotice)
+        #expect(flow.submission.tray == nil)
+        #expect(try !flow.review.canSwipe)
+        #expect(try await flow.swipe() == .refused)
+
+        try await WithdrawRig.until { flow.model.reviewModel?.canSwipe == true }
+        #expect(try flow.review.receiveText == "$9.50 USDC")
+        #expect(try flow.review.phase == .ready)
+        #expect(try flow.review.pill == nil)
+        #expect(flow.submission.showsRetryNotice)
+        #expect(flow.submission.tray == nil)
+        #expect(flow.model.path == [.address, .review])
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+
+        #expect(try await flow.swipe() == .confirmed)
+        #expect(flow.rig.transport.sends.count == 1)
+    }
+
+    @Test("Terms that can't be fetched after a fee change never re-arm the swipe")
+    func feeChanged_failedRefreshStaysLocked() async throws {
+        let dearer = WithdrawFunds.usd(dollars: 20_000_000, feeMicros: 500_000)
+        let flow = FlowRig(WithdrawFunds.dollarsOnly, submitted: [dearer])
+        try await flow.reachReview()
+        flow.fresh = nil
+
+        #expect(try await flow.swipe() == .shook)
+        try await WithdrawRig.until { flow.submission.tray != nil }
+        #expect(flow.submission.tray == .failure(.rateUnavailable))
+        #expect(try !flow.review.canSwipe)
+        #expect(try await flow.swipe() == .refused)
+
+        await flow.submission.retry()
+        #expect(try !flow.review.canSwipe)
+
+        flow.fresh = dearer
+        await flow.submission.retry()
+        #expect(flow.submission.tray == nil)
+        #expect(try flow.review.canSwipe)
+        #expect(try flow.review.receiveText == "$9.50 USDC")
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("A pool fee one point higher needs a fresh swipe even though the shown amounts don't move")
+    func poolFeeChanged_needsFreshSwipe() async throws {
+        let shownFunds = WithdrawFunds.mixed
+        let dearer = WithdrawEntryFunds(
+            currency: .usd,
+            rate: .oneToOne,
+            dollarsQuarks: 4_000_000,
+            sources: [.held(WithdrawFunds.jeffy, WithdrawSource.worth(WithdrawFunds.jeffy, 20_000_000).tokenQuarks, bps: 101)],
+            feeMicros: shownFunds.feeMicros,
+            fee: shownFunds.fee,
+            names: shownFunds.names
+        )
+        let flow = FlowRig(shownFunds, submitted: [dearer])
+        try await flow.reachReview()
+        let shown = try (flow.review.receiveText, flow.review.conversionFeesText)
+        flow.fresh = dearer
+        // The transport's own tests prove a pool fee one point higher is refused this way.
+        flow.rig.transport.prepareError = WithdrawTransportError.feeChanged
+
+        #expect(try await flow.swipe() == .shook)
+        #expect(flow.submission.showsRetryNotice)
+        #expect(flow.submission.tray == nil)
+        #expect(try !flow.review.canSwipe)
+
+        try await WithdrawRig.until { flow.model.reviewModel?.canSwipe == true }
+        #expect(try flow.review.funds == dearer)
+        #expect(try (flow.review.receiveText, flow.review.conversionFeesText) == shown)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("A smaller balance names the balance even when the fee rose too")
+    func balanceAndFeeChanged_namesBalance() async throws {
+        let flow = FlowRig(
+            WithdrawFunds.dollarsOnly,
+            submitted: [WithdrawFunds.usd(dollars: 5_000_000, feeMicros: 500_000)]
+        )
+        try await flow.reachReview()
+        #expect(try await flow.swipe() == .quiet)
+        #expect(flow.submission.tray == .failure(.balanceChanged))
+        #expect(!flow.submission.showsRetryNotice)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
     @Test("A smaller balance opens Insufficient Balance; Change Amount keeps the amount over the new balance")
     func balanceChanged_changeAmount() async throws {
         let smaller = WithdrawFunds.usd(dollars: 5_000_000)

@@ -159,11 +159,9 @@ final class SessionWithdrawTransport: WithdrawTransport {
         }
     }
 
-    /// Throws unless the server charges the flat fee the review showed. Call inside ``readTerms(_:)``.
-    private func checkFlatFee(under authorization: WithdrawAuthorization) async throws -> TokenAmount {
-        let fee = try await calls.refreshUserFlags().withdrawalFeeAmount
-        guard fee.quarks == authorization.feeQuarks else { throw WithdrawTransportError.quoteChanged }
-        return fee
+    /// The flat fee the server charges now. Call inside ``readTerms(_:)``.
+    private func flatFee() async throws -> TokenAmount {
+        try await calls.refreshUserFlags().withdrawalFeeAmount
     }
 
     /// What the pool of each of `sources` charges to sell, in basis points. Read from the server,
@@ -218,12 +216,10 @@ final class SessionWithdrawTransport: WithdrawTransport {
 
     /// Prices `sell` and every sale after it against what the server charges and the newest proofs
     /// held. The proofs are picked after the reads, so a slow read can't let one go stale unseen.
+    /// Throws ``WithdrawTransportError/feeChanged`` only when a fee is all that changed.
     private func signedSale(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization) async throws -> WithdrawAuthorization.SignedSale {
         let sources = authorization.sells.drop { $0 != sell }.map(\.source)
-        let sellFeeBps = try await readTerms {
-            _ = try await checkFlatFee(under: authorization)
-            return try await poolFees(of: sources)
-        }
+        let (fee, sellFeeBps) = try await readTerms { (try await flatFee(), try await poolFees(of: sources)) }
         let pins = try await pins(
             for: [WithdrawEntryFunds.dollarsID] + sources,
             in: CurrencyCode(currencyCode: authorization.currency)
@@ -231,11 +227,18 @@ final class SessionWithdrawTransport: WithdrawTransport {
         let holdings = Dictionary(uniqueKeysWithValues: sources.map { source in
             (source, (try? PublicKey(base58: source)).flatMap { session.balance(for: $0)?.quarks } ?? 0)
         })
-        return try authorization.signedSale(sell, market: .init(pins: pins, sellFeeBps: sellFeeBps, holdings: holdings))
+        do {
+            let signed = try authorization.signedSale(sell, market: .init(pins: pins, sellFeeBps: sellFeeBps, holdings: holdings))
+            guard fee.quarks == authorization.feeQuarks else { throw WithdrawTransportError.feeChanged }
+            return signed
+        } catch WithdrawTransportError.feeChanged
+            where !authorization.covers(dollars: session.balance(for: .usdf)?.quarks ?? 0, from: sell) {
+            throw WithdrawTransportError.quoteChanged
+        }
     }
 
     private func signedSend(under authorization: WithdrawAuthorization) async throws -> (ExchangedFiat, VerifiedState) {
-        let fee = try await readTerms { try await checkFlatFee(under: authorization) }
+        let fee = try await readTerms { try await flatFee() }
         let currency = try CurrencyCode(currencyCode: authorization.currency)
         guard let pin = await ratesController.currentPinnedState(for: currency, mint: .usdf) else {
             throw WithdrawTransportError.rateUnavailable

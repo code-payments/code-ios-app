@@ -56,6 +56,8 @@ final class WithdrawV2FlowModel {
         submission.onExit = onExit
         submission.onReceipt = { [weak self] in self?.path.append(.receipt) }
         submission.onRequote = { [weak self] in await self?.requote() }
+        submission.onFeeChanged = { [weak self] in self?.reviewModel?.requireFreshTerms() }
+        submission.onRefreshTerms = { [weak self] in await self?.refreshReviewTerms() }
         submission.onReloadBalance = { [weak self] in await self?.reloadBalance() }
         submission.onChangeAmount = { [weak self] in self?.path.removeAll() }
     }
@@ -142,13 +144,19 @@ final class WithdrawV2FlowModel {
 
     private func requote() async -> WithdrawFailureRoute? {
         guard let refresh else { return nil }
-        if path.contains(.review), let reviewModel {
-            await reviewModel.requote(load: refresh.load)
-            if reviewModel.refusal == nil { adopt(reviewModel.funds) }
-            return reviewModel.refusal
-        }
+        if path.contains(.review) { return await refreshReviewTerms() }
         guard let addressModel, let address = addressModel.checkedKey else { return nil }
         return await planReview(amountMicros: addressModel.amountMicros, address: address, load: refresh.load)
+    }
+
+    /// Loads the terms of the Review on screen again, returning why they can't be sent, or nil. Does
+    /// nothing once the user left it.
+    private func refreshReviewTerms() async -> WithdrawFailureRoute? {
+        guard let refresh, path.contains(.review), let reviewModel else { return nil }
+        await reviewModel.requote(load: refresh.load)
+        guard path.contains(.review), self.reviewModel === reviewModel else { return nil }
+        if reviewModel.refusal == nil { adopt(reviewModel.funds) }
+        return reviewModel.refusal
     }
 
     /// Fetches the balance again. The last known one stays when that fails, and Review fetches its

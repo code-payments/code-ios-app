@@ -121,6 +121,13 @@ final class WithdrawSubmissionStore {
         /// The sells that read back finalized.
         var completedSells: [KeptSell] { sells.filter(\.completed) }
 
+        /// Whether the highest fee `sell` may have been signed at is kept. Its payment arriving
+        /// doesn't show what it was charged.
+        func hasSignedFee(of sell: KeptSell) -> Bool {
+            guard let authorized = authorization.sells.first(where: { $0.source == sell.source }) else { return false }
+            return authorization.hasSignedFees(for: [authorized])
+        }
+
         /// Whether a sell at `index` or later may still land without having read back finalized.
         func hasUncertainSell(from index: Int = 0) -> Bool {
             sells.dropFirst(index).contains { !$0.completed && $0.mayLand }

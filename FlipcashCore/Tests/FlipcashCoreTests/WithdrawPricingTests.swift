@@ -490,6 +490,27 @@ import Testing
         #expect(approval.prices(from: 1, in: now) == nil)
     }
 
+    @Test("A sale signed again counts at the higher of its earlier fee and the one charged now")
+    func retriedSale_countsHighestPossibleFee() throws {
+        let case_ = try #require(Self.fixture.pricingApprovals.first { $0.name == "approve-conversion-fees-cross-a-cent" })
+        let approval = try Self.reviewed(case_.input.approved, pricingCase: case_.pricingCase)
+        let first = approval.sales[0]
+        let second = approval.sales[1].source
+        let pricingCase = try #require(Self.fixture.pricingCases.first { $0.name == case_.pricingCase })
+        let reviewed = try #require(pricingCase.input.sources.first { $0.id == first.source })
+        let refreshed = try #require(case_.input.refreshed.sources.first { $0.id == second })
+        let now = [first.source: Self.source(reviewed), second: Self.source(refreshed)]
+        try #require(now[first.source]?.price(selling: first.price.tokenQuarks)?.feeQuarks == 52_228)
+        try #require(now[second]?.price(selling: approval.sales[1].price.tokenQuarks)?.feeQuarks == 32_768)
+
+        // $0.084996 shows the reviewed $0.08, and $0.085004 shows $0.09.
+        #expect(approval.prices(in: now)?.count == 2)
+        #expect(approval.prices(from: 0, in: now, signedFees: [first.source: 52_228])?.count == 2)
+        #expect(approval.prices(from: 0, in: now, signedFees: [first.source: 52_236]) == nil)
+        #expect(approval.prices(from: 0, in: now, signedFees: [first.source: .max]) == nil)
+        #expect(approval.prices(from: 1, in: now, signedFees: [first.source: .max]) == nil)
+    }
+
     // MARK: - Sweep -
 
     /// What stops an approved withdrawal at a reserve, counted over the sweep.

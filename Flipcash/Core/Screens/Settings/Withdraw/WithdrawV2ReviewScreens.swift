@@ -8,7 +8,7 @@ import FlipcashUI
 import FlipcashCore
 
 /// How a review refreshes its quote: every `interval`, from `load`'s funds. Only the mixed card
-/// refreshes.
+/// refreshes, or any card whose fee changed until fresh terms land.
 struct WithdrawQuoteRefresh {
     let interval: Duration
     let load: @MainActor () async throws -> WithdrawEntryFunds
@@ -85,7 +85,7 @@ struct WithdrawV2ReviewScreen: View {
             )
         }
         .task(id: refresh == nil) {
-            guard let refresh, model.isRefreshable else { return }
+            guard let refresh else { return }
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: refresh.interval)

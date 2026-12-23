@@ -96,7 +96,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     private let funder = FundingRecorder()
     private var sellIDs: Set<SwapId> = []
     /// The terms each sale or funding was made under.
-    private var recorded: [SwapId: SwapTerms] = [:]
+    fileprivate var recorded: [SwapId: SwapTerms] = [:]
 
     /// What the server records about a swap, besides its state.
     struct SwapTerms {
@@ -241,6 +241,7 @@ private struct Production {
     let calls: FakeSessionCalls
     let transport: SessionWithdrawTransport
     let store: WithdrawSubmissionStore
+    private let defaults: UserDefaults
     let coordinator: WithdrawSubmissionCoordinator
 
     /// Holds `dollars` in USDF quarks, or no Dollars row when nil, and `tokens` of each launchpad
@@ -270,10 +271,8 @@ private struct Production {
         })
         calls = FakeSessionCalls(session: container.session)
         transport = SessionWithdrawTransport(session: container.session, ratesController: container.ratesController, calls: calls)
-        store = WithdrawSubmissionStore(
-            userID: container.session.userID,
-            defaults: UserDefaults(suiteName: "WithdrawV2TransportTests.\(UUID().uuidString)")!
-        )
+        defaults = UserDefaults(suiteName: "WithdrawV2TransportTests.\(UUID().uuidString)")!
+        store = WithdrawSubmissionStore(userID: container.session.userID, defaults: defaults)
         coordinator = Self.coordinator(over: transport, store: store)
     }
 
@@ -309,12 +308,22 @@ private struct Production {
         SessionWithdrawTransport(session: container.session, ratesController: container.ratesController, calls: calls)
     }
 
-    /// Keeps a sale for `terms` from before a relaunch, which the server holds in
-    /// CREATED, and returns its swap id.
-    func keepCreatedSale(_ terms: WithdrawReviewedTerms) async throws -> SwapId {
+    /// The store a relaunch reads from what was persisted.
+    func reloadedStore() -> WithdrawSubmissionStore {
+        WithdrawSubmissionStore(userID: container.session.userID, defaults: defaults)
+    }
+
+    /// Keeps a sale for `terms` from before a relaunch, which may have been signed at `signedFee`, or
+    /// at the reviewed fee, and which the server holds in CREATED. Returns its swap id.
+    func keepCreatedSale(_ terms: WithdrawReviewedTerms, signedFee: SignedFee = .reviewed) async throws -> SwapId {
         let earlier = relaunched()
-        let authorization = try await earlier.prepare(terms, funds: try await earlier.refreshedFunds())
+        var authorization = try await earlier.prepare(terms, funds: try await earlier.refreshedFunds())
         let sale = try #require(authorization.sells.first)
+        switch signedFee {
+        case .reviewed: authorization.keepSignedFees([sale.source: sale.soldQuarks - sale.netQuarks])
+        case .quarks(let quarks): authorization.keepSignedFees([sale.source: quarks])
+        case .missing: break
+        }
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         let swapID = try #require(ids.swap)
         let kept = WithdrawSubmissionStore.Attempt(
@@ -328,12 +337,23 @@ private struct Production {
             sells: [.init(source: sale.source, quarks: sale.quarks, netQuarks: sale.netQuarks, ids: ids, mayLand: true)]
         )
         try #require(store.begin(kept, replacing: nil))
+        let terms = FakeSessionCalls.SwapTerms(
+            swapID: swapID, from: try PublicKey(base58: sale.source), to: .usdf, quarks: sale.quarks,
+            fundingSource: .submitIntent(id: try #require(ids.fundingIntent))
+        )
+        calls.recorded[swapID] = terms
         calls.states[swapID] = .created
         calls.pending = [.makeTest(
-            state: .created, swapId: swapID, from: try PublicKey(base58: sale.source), to: .usdf, quarks: sale.quarks,
-            fundingSource: .submitIntent(id: try #require(ids.fundingIntent)), kind: .reserve
+            state: .created, swapId: swapID, from: terms.from, to: terms.to, quarks: terms.quarks,
+            fundingSource: terms.fundingSource, kind: terms.kind
         )]
         return swapID
+    }
+
+    /// The fee kept for a sale made before a relaunch.
+    enum SignedFee: Sendable {
+        case reviewed, missing
+        case quarks(UInt64)
     }
 
     func submit(_ terms: WithdrawReviewedTerms) async {
@@ -391,22 +411,27 @@ private struct Production {
 }
 
 /// Runs `beforeSend` once the send's ids are kept and before it is signed, and `beforeSell`
-/// with each sale's number, from 1, once its ids are kept.
+/// with each sale's number, from 1, once its ids are kept. `beforeFund` gets the number of each kept
+/// swap funded again.
 private final class ChangingTransport: WithdrawTransport {
     private let base: SessionWithdrawTransport
     private let beforeSell: (Int) async throws -> Void
     private let beforeSend: () async throws -> Void
+    private let beforeFund: (Int) async throws -> Void
     private(set) var sellCalls = 0
+    private(set) var fundCalls = 0
     private(set) var sendCalls = 0
 
     init(
         base: SessionWithdrawTransport,
         beforeSell: @escaping (Int) async throws -> Void = { _ in },
-        beforeSend: @escaping () async throws -> Void = {}
+        beforeSend: @escaping () async throws -> Void = {},
+        beforeFund: @escaping (Int) async throws -> Void = { _ in }
     ) {
         self.base = base
         self.beforeSell = beforeSell
         self.beforeSend = beforeSend
+        self.beforeFund = beforeFund
     }
 
     func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
@@ -436,6 +461,8 @@ private final class ChangingTransport: WithdrawTransport {
     func pendingSwaps() async throws -> [PendingWithdrawSwap] { try await base.pendingSwaps() }
 
     func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {
+        fundCalls += 1
+        try await beforeFund(fundCalls)
         try await base.fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: willSign)
     }
 
@@ -822,7 +849,7 @@ struct WithdrawV2TransportTests {
 
         await rig.submit(terms)
 
-        #expect(rig.coordinator.state == .failed(.balanceChanged))
+        #expect(rig.coordinator.state == .failed(.feeChanged))
         #expect(rig.calls.sells.isEmpty)
         #expect(rig.calls.withdrawals.isEmpty)
         #expect(rig.store.attempt == nil)
@@ -929,7 +956,13 @@ struct WithdrawV2TransportTests {
 
         #expect(transport.sendCalls == 1)
         let unread = change == .rate || change == .noFlags
-        let route: WithdrawFailureRoute = afterSale ? .partiallyConverted : unread ? .rateUnavailable : .balanceChanged
+        let route: WithdrawFailureRoute = if afterSale {
+            .partiallyConverted
+        } else if unread {
+            .rateUnavailable
+        } else {
+            change == .withdrawalFee ? .feeChanged : .balanceChanged
+        }
         #expect(coordinator.state == .failed(route))
         #expect(rig.calls.sells.count == (afterSale ? 1 : 0))
         #expect(rig.calls.withdrawals.isEmpty)
@@ -941,6 +974,15 @@ struct WithdrawV2TransportTests {
 
         /// Whether the terms couldn't be read, as opposed to read and different.
         var isUnread: Bool { self == .noMetadata || self == .noFlags }
+
+        /// What the change shows when nothing was sold yet.
+        var refusal: WithdrawFailureRoute {
+            switch self {
+            case .poolFeeUp, .poolFeeOnePoint, .withdrawalFee: .feeChanged
+            case .noMetadata, .noFlags: .rateUnavailable
+            case .reserveLower, .reserveHigher, .tokens: .balanceChanged
+            }
+        }
     }
 
     /// The sale being dispatched, and the one whose terms changed.
@@ -995,7 +1037,7 @@ struct WithdrawV2TransportTests {
         #expect(transport.sellCalls == number)
         #expect(rig.calls.sells.map(\.mint) == (number == 1 ? [] : [.jeffy]))
         #expect(rig.calls.withdrawals.isEmpty)
-        let route: WithdrawFailureRoute = number == 2 ? .partiallyConverted : change.isUnread ? .rateUnavailable : .balanceChanged
+        let route: WithdrawFailureRoute = number == 2 ? .partiallyConverted : change.refusal
         #expect(coordinator.state == .failed(route))
         // The ids were kept before the terms were read again, and nothing went out under them.
         let sells = try #require(rig.store.attempt?.sells)
@@ -1070,7 +1112,7 @@ struct WithdrawV2TransportTests {
         rig.calls.serverFlags = feeQuarks.map { .fixture(withdrawalFeeAmount: TokenAmount(quarks: $0, mint: .usdf)) }
         rig.calls.flagsError = feeQuarks == nil ? URLError(.timedOut) : nil
 
-        await #expect(throws: feeQuarks == nil ? WithdrawTransportError.rateUnavailable : .quoteChanged) {
+        await #expect(throws: feeQuarks == nil ? WithdrawTransportError.rateUnavailable : .feeChanged) {
             try await rig.transport.send(authorization, destination: WithdrawFunds.destination, swapID: .generate(), fundingIntentID: .generate()!)
         }
         #expect(rig.calls.withdrawals.isEmpty)
@@ -1253,7 +1295,7 @@ struct WithdrawV2TransportTests {
         guard let signed = move.signed else {
             #expect(rig.calls.sells.isEmpty)
             #expect(rig.calls.withdrawals.isEmpty)
-            #expect(coordinator.state == .failed(.balanceChanged))
+            #expect(coordinator.state == .failed(move.atDispatch.sellFeeBps > 100 ? .feeChanged : .balanceChanged))
             return
         }
         #expect(rig.calls.sells.map(\.quarks) == [5_802_277_826_707])
@@ -1349,6 +1391,126 @@ struct WithdrawV2TransportTests {
             #expect(rig.calls.withdrawals.isEmpty)
             #expect(coordinator.state == .failed(.partiallyConverted))
         }
+    }
+
+    @Test("A kept sale is funded again only while the highest fee it may have been signed at still fits the review",
+          arguments: [52_236, 52_228] as [UInt64])
+    func createdSale_countsHighestPossibleFee(signedFee: UInt64) async throws {
+        let (rig, terms) = try await feesUnderHalfACent()
+        let swapID = try await rig.keepCreatedSale(terms, signedFee: .quarks(signedFee))
+        // The second sale's fee is $0.032768 before the retry, which would sign the first at $0.052228.
+        await rig.moveReserve(of: [.second], to: supply + 200 * token)
+
+        await rig.submit(terms)
+
+        // $0.084996 shows the reviewed $0.08, and $0.085004 shows $0.09.
+        #expect(rig.calls.funded.map(\.swapID) == (signedFee == 52_228 ? [swapID] : []))
+        #expect(rig.coordinator.state == (signedFee == 52_228 ? .failed(.partiallyConverted) : .stillProcessing))
+        #expect(rig.calls.sells.isEmpty)
+        #expect(rig.calls.withdrawals.isEmpty)
+        let kept = try #require(rig.reloadedStore().attempt)
+        #expect(kept.sells.first?.ids.swap == swapID)
+        #expect(kept.authorization.signedFeeQuarks == [PublicKey.jeffy.base58: signedFee])
+    }
+
+    @Test("A kept sale whose signed fee is missing or impossible holds at 4.2 with its ids and is never funded",
+          arguments: [nil, .max, 5_222_874] as [UInt64?])
+    func createdSale_withoutSignedFee_holds(signedFee: UInt64?) async throws {
+        let (rig, terms) = try await feesUnderHalfACent()
+        let swapID = try await rig.keepCreatedSale(terms, signedFee: signedFee.map { .quarks($0) } ?? .missing)
+        let before = try #require(rig.store.attempt)
+        try #require(before.authorization.sells.first?.soldQuarks ?? .max < 5_222_874)
+
+        await rig.submit(terms)
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.calls.funded.isEmpty)
+        #expect(rig.calls.sells.isEmpty)
+        #expect(rig.calls.withdrawals.isEmpty)
+        let kept = try #require(rig.reloadedStore().attempt)
+        #expect(kept.sells.first?.ids.swap == swapID)
+        #expect(kept.sells.first?.mayLand == true)
+        #expect(kept.authorization.signedFeeQuarks == before.authorization.signedFeeQuarks)
+    }
+
+    /// How a retry of a sale loses its own answer.
+    enum LostRetry: CaseIterable, Sendable {
+        case timedOut, alreadyExists
+
+        var error: any Error {
+            switch self {
+            case .timedOut: URLError(.timedOut)
+            case .alreadyExists: ErrorSwap.fundingIntent(.staleState([], kinds: [.intentAlreadyExists]))
+            }
+        }
+    }
+
+    /// The first call signs the first sale at $0.052236, 170 tokens above the review, and the retry
+    /// signs it at $0.052228.
+    @Test("A retry at a lower fee never replaces the higher one a lost call may have been signed at",
+          arguments: LostRetry.allCases, [170, 0] as [UInt64])
+    func createdSale_retriedLower_keepsHighestFee(lost: LostRetry, tokensAdded: UInt64) async throws {
+        let (rig, terms) = try await feesUnderHalfACent()
+        let firstFee: UInt64 = tokensAdded == 0 ? 52_228 : 52_236
+        await rig.moveReserve(of: [.jeffy], to: supply + tokensAdded * token)
+        rig.calls.onSaleSigned = {
+            for swapID in Array(rig.calls.states.keys) { rig.calls.states[swapID] = .created }
+            throw URLError(.timedOut)
+        }
+
+        await rig.submit(terms)
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        let kept = try #require(rig.reloadedStore().attempt)
+        try #require(kept.authorization.signedFeeQuarks == [PublicKey.jeffy.base58: firstFee])
+        let swapIDs = try kept.sells.map { try #require($0.ids.swap) }
+        rig.calls.pending = try kept.sells.map { sell in
+            .makeTest(
+                state: .created, swapId: try #require(sell.ids.swap), from: try PublicKey(base58: sell.source), to: .usdf,
+                quarks: sell.quarks, fundingSource: .submitIntent(id: try #require(sell.ids.fundingIntent)), kind: .reserve
+            )
+        }
+        for swapID in swapIDs { rig.calls.states[swapID] = .created }
+
+        // Relaunch with the pool back where it was reviewed. The second pool rises once the first
+        // sale is done.
+        await rig.moveReserve(of: [.jeffy], to: supply)
+        var feesAtRetry: [[String: UInt64]] = []
+        rig.calls.onSaleSigned = {
+            feesAtRetry.append(try #require(rig.reloadedStore().attempt).authorization.signedFeeQuarks)
+            if rig.calls.funded.count == 1 { throw lost.error }
+        }
+        let store = rig.reloadedStore()
+        let transport = ChangingTransport(base: rig.relaunched(), beforeFund: { call in
+            if call == 2 { await rig.moveReserve(of: [.second], to: supply + 200 * token) }
+        })
+        let coordinator = Production.coordinator(over: transport, store: store)
+
+        await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
+
+        #expect(transport.fundCalls == 2)
+        #expect(feesAtRetry.first == [PublicKey.jeffy.base58: firstFee])
+        #expect(rig.calls.funded.map(\.swapID) == (tokensAdded == 0 ? swapIDs : [swapIDs[0]]))
+        #expect(rig.calls.sells.count == 1)
+        #expect(rig.calls.withdrawals.isEmpty)
+        #expect(coordinator.state == .failed(.partiallyConverted))
+        #expect(rig.reloadedStore().attempt?.authorization.signedFeeQuarks[PublicKey.jeffy.base58] == firstFee)
+    }
+
+    @Test("A sale the server failed leaves its signed fee with its own attempt")
+    func failedSale_feeIsNotCarriedOver() async throws {
+        let (rig, terms) = try await feesUnderHalfACent()
+        let swapID = try await rig.keepCreatedSale(terms, signedFee: .quarks(52_236))
+        rig.calls.states[swapID] = .failed
+        rig.calls.pending = []
+        await rig.moveReserve(of: [.second], to: supply + 200 * token)
+
+        await rig.submit(terms)
+
+        #expect(rig.calls.funded.isEmpty)
+        #expect(rig.calls.sells.count == 2)
+        #expect(!rig.calls.sellTerms.map(\.swapID).contains(swapID))
+        #expect(rig.calls.withdrawals.map(\.quarks) == [8_420_000])
     }
 
     enum Moment: CaseIterable, Sendable {
@@ -1701,7 +1863,7 @@ struct WithdrawV2TransportTests {
             #expect(!rig.calls.sells.isEmpty)
         } else {
             #expect(rig.calls.sells.isEmpty)
-            #expect(rig.coordinator.state == .failed(.balanceChanged))
+            #expect(rig.coordinator.state == .failed(change == .poolFee ? .feeChanged : .balanceChanged))
             #expect(rig.store.attempt == nil)
         }
         #expect(rig.calls.withdrawals.isEmpty)
@@ -1759,12 +1921,12 @@ struct WithdrawV2TransportTests {
         case missingReserve, lowerSupply, oneMoreQuark, showsMore, poolFee, poolFeeOnePoint, withdrawalFee, noFlags, noMetadata, tokens
         case rateTooOld, reserveTooOld
 
-        /// The conversion fee the sale is still signed at, or nil when it can't be.
+        /// The highest conversion fee the sale may have been signed at once it is funded again, or nil
+        /// when it can't be. The earlier call's $0.060606 still counts after the pool's fee fell.
         var signedFee: UInt64? {
             switch self {
-            case .none: 60_606
+            case .none, .poolFeeDown: 60_606
             case .higherSupply: 60_612
-            case .poolFeeDown: 60_000
             case .missingReserve, .lowerSupply, .oneMoreQuark, .showsMore, .poolFee, .poolFeeOnePoint, .withdrawalFee,
                  .noFlags, .noMetadata, .tokens, .rateTooOld, .reserveTooOld: nil
             }
@@ -1927,10 +2089,11 @@ struct WithdrawV2TransportTests {
         #expect(funding.verifiedState.supplyFromBonding == supplyQuarks)
         #expect(funding.verifiedState.rate == rate)
 
-        // The review stays the approval, and the fee signed is the one now charged.
+        // The review stays the approval, and the fee kept is the highest either call was signed at.
         let signed = try #require(after)
         #expect(signed.sells == kept.authorization.sells)
-        #expect(signed.signedFeeQuarks == [PublicKey.jeffy.base58: try HalfCent.price(at: supplyQuarks).feeQuarks])
+        let fees = [try HalfCent.price(at: supply).feeQuarks, try HalfCent.price(at: supplyQuarks).feeQuarks]
+        #expect(signed.signedFeeQuarks[PublicKey.jeffy.base58] == fees.max())
 
         if supplyQuarks == HalfCent.refreshedSupplies.last {
             let repriced = ExchangedFiat.compute(

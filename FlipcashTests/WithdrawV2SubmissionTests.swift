@@ -123,6 +123,7 @@ struct WithdrawV2SubmissionTests {
             .init(source: $0.source, quarks: $0.quarks, netQuarks: $0.netQuarks, ids: .generate(), finalizedAt: rig.wall.date)
         }
         try #require(kept.sells.count == 2)
+        kept.keepReviewedFees()
         #expect(rig.store.begin(kept, replacing: nil))
         var left = before.holdings
         for sell in kept.sells { left[sell.source, default: 0] -= sell.quarks }
@@ -433,6 +434,7 @@ struct WithdrawV2SubmissionTests {
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
         let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
         kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
+        kept.authorization.keepSignedFees([sale.source: sale.soldQuarks - sale.deliveredQuarks])
         kept.reported = true
         #expect(rig.store.begin(kept, replacing: nil))
         func created(_ swapID: SwapId, funding: PublicKey) -> PendingWithdrawSwap {
@@ -538,7 +540,7 @@ struct WithdrawV2SubmissionTests {
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
-        #expect(rig.coordinator.state == .failed(.balanceChanged))
+        #expect(rig.coordinator.state == .failed(.feeChanged))
         #expect(rig.transport.moneyCalls.isEmpty)
     }
 

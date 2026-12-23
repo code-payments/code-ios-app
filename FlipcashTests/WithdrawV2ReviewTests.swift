@@ -510,6 +510,30 @@ struct QuoteRefresh {
         #expect(down.phase == .dropped(previousMicros: 5_000_000, newMicros: 3_950_000))
     }
 
+    @Test("Terms marked stale lock the swipe through a failed load, until valid ones land")
+    func requireFreshTerms_locksUntilLanded() async {
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.dollarsOnly)
+        model.requireFreshTerms()
+        #expect(!model.canSwipe)
+        #expect(model.pill == nil)
+
+        await model.refresh { throw LoadFailed() }
+        #expect(!model.canSwipe)
+
+        let gate = GatedLoad()
+        let refresh = Task { await model.refresh { try await gate.load() } }
+        while !gate.isWaiting { await Task.yield() }
+        #expect(!model.canSwipe)
+        #expect(model.pill == nil)
+
+        gate.release(ReviewFunds.usd(dollars: 25_000_000, others: [], feeMicros: 500_000))
+        await refresh.value
+        #expect(model.canSwipe)
+        #expect(model.phase == .ready)
+        #expect(model.pill == nil)
+        #expect(model.receiveText == "$9.50 USDC")
+    }
+
     @Test("A failed load keeps the estimate on screen and says why, and a swipe on it sends nothing")
     func loadFails() async {
         let submissions = Submissions()

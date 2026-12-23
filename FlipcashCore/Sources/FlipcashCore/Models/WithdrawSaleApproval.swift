@@ -40,8 +40,9 @@ public struct WithdrawSaleApproval: Sendable {
     ///
     /// Every sale has to deliver its own approved share, at no higher pool fee and at least one
     /// smallest unit. No sale's amount or fee may show higher than in the review, and neither may
-    /// the fees together. Sales before `start` count at `signedFees`, the USDF quarks each was
-    /// signed at, and one missing there fails the check.
+    /// the fees together. `signedFees` holds the highest fee, in USDF quarks, each sale may already
+    /// have been signed at. Sales before `start` count at it, and one missing there fails the check.
+    /// A later sale found there counts at that fee or the fee now, whichever is higher.
     public func prices(
         from start: Int = 0,
         in sources: [String: WithdrawSource],
@@ -50,16 +51,29 @@ public struct WithdrawSaleApproval: Sendable {
         var prices: [WithdrawSalePrice] = []
         var fees: UInt64 = 0
         for sale in sales[..<start] {
-            guard let signed = signedFees[sale.source] else { return nil }
-            fees += signed
+            guard let signed = signedFees[sale.source], let sum = Self.sum(fees, signed) else { return nil }
+            fees = sum
         }
         for sale in sales[start...] {
             guard let source = sources[sale.source], let now = price(sale, in: source) else { return nil }
+            // Signing the sale again doesn't take back the reply that was lost, so either may land.
+            guard let sum = Self.sum(fees, max(now.feeQuarks, signedFees[sale.source] ?? 0)) else { return nil }
             prices.append(now)
-            fees += now.feeQuarks
+            fees = sum
         }
-        guard !showsHigher(fees, than: sales.reduce(0) { $0 + $1.price.feeQuarks }) else { return nil }
+        var approved: UInt64 = 0
+        for sale in sales {
+            guard let sum = Self.sum(approved, sale.price.feeQuarks) else { return nil }
+            approved = sum
+        }
+        guard !showsHigher(fees, than: approved) else { return nil }
         return prices
+    }
+
+    /// The sum, or nil when it overflows. Kept fees are read back from disk, so any value can appear.
+    private static func sum(_ fees: UInt64, _ fee: UInt64) -> UInt64? {
+        let (sum, overflow) = fees.addingReportingOverflow(fee)
+        return overflow ? nil : sum
     }
 
     private func price(_ sale: Sale, in source: WithdrawSource) -> WithdrawSalePrice? {
