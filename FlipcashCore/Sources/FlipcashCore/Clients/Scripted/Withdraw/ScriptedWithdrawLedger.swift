@@ -486,6 +486,69 @@ final class ScriptedWithdrawLedger {
         return swaps.filter { !$0.isFunded }.map(proto)
     }
 
+    /// The login owner's primary vaults that match the request's filter, keyed by vault address.
+    ///
+    /// Every seeded mint has one, including an empty one. Another owner, a bad signature or a
+    /// malformed filter stops the run.
+    func accounts(_ bytes: [UInt8], owner: PublicKey?, dollars: UInt64) throws -> [String: Ocp_Account_V1_TokenAccountInfo] {
+        let request = try Ocp_Account_V1_GetTokenAccountInfosRequest(serializedBytes: bytes)
+        var unsigned = request
+        unsigned.clearSignature()
+        // Both owners sign the request as it was before either signature was set.
+        if request.hasRequestingOwner { unsigned.clearRequestingOwnerSignature() }
+        let signed = try? unsigned.serializedData()
+        guard let owner, request.owner.value == owner.data,
+              Self.verify(request.signature.value, by: owner, over: signed) else {
+            throw ScriptedViolation(reason: "GetTokenAccountInfos without the login owner's signature")
+        }
+        if request.hasRequestingOwner {
+            guard request.requestingOwner.value == owner.data,
+                  Self.verify(request.requestingOwnerSignature.value, by: owner, over: signed) else {
+                throw ScriptedViolation(reason: "GetTokenAccountInfos requested by another owner")
+            }
+        }
+
+        // Dollars uses the app's own USDF authority, as the send's funding source does.
+        let holdings = [(mint: PublicKey.usdf, authority: PublicKey.usdcAuthority, quarks: dollars)]
+            + tokens.map { (mint: $0.mint, authority: $0.vmAuthority, quarks: $0.held) }
+        let accounts = holdings.map { holding in
+            let vault = TimelockDerivedAccounts(owner: owner, mint: holding.mint, timeAuthority: holding.authority).vault.publicKey
+            return (vault: vault, info: Ocp_Account_V1_TokenAccountInfo.with {
+                $0.address = vault.solanaAccountID
+                $0.owner = owner.solanaAccountID
+                $0.authority = owner.solanaAccountID
+                $0.mint = holding.mint.solanaAccountID
+                $0.accountType = .primary
+                $0.balanceSource = .cache
+                $0.balance = holding.quarks
+                $0.managementState = .locked
+                $0.blockchainState = .exists
+            })
+        }
+
+        let matching: [(vault: PublicKey, info: Ocp_Account_V1_TokenAccountInfo)]
+        switch request.filter {
+        case nil:
+            matching = accounts
+        case .filterByAccountType(let type)?:
+            matching = accounts.filter { $0.info.accountType == type }
+        case .filterByTokenAddress(let address)?:
+            let address = try Self.filterKey(address)
+            matching = accounts.filter { $0.vault == address }
+        case .filterByMintAddress(let mint)?:
+            let mint = try Self.filterKey(mint)
+            matching = accounts.filter { $0.info.mint.value == mint.data }
+        }
+        return Dictionary(uniqueKeysWithValues: matching.map { ($0.vault.base58, $0.info) })
+    }
+
+    private static func filterKey(_ id: Ocp_Common_V1_SolanaAccountId) throws -> PublicKey {
+        guard let key = try? PublicKey(id.value) else {
+            throw ScriptedViolation(reason: "GetTokenAccountInfos filters by a malformed address")
+        }
+        return key
+    }
+
     private func proto(_ swap: Swap) -> Ocp_Transaction_V1_SwapMetadata {
         .with {
             $0.verifiedMetadata = swap.metadata

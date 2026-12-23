@@ -597,17 +597,142 @@ struct ScriptedWithdrawTests {
         }
     }
 
-    @Test("Holdings list Dollars and every seeded token")
-    func holdings() throws {
+    @Test("Each held mint has one locked, cached primary vault, empty ones included", arguments: WithdrawFeature.ids.sorted())
+    func accounts(_ id: String) throws {
+        let run = try Run(id)
+        let answer = try run.accounts()
+        #expect(answer.result == .ok)
+        try run.expectVaults(answer, dollars: run.seed.dollarsUsdfQuarks,
+                             held: Dictionary(uniqueKeysWithValues: run.ledger.tokens.map { ($0.id, $0.seed.tokenQuarks) }))
+    }
+
+    @Test("Account filters match one mint, one vault or one type, and a miss is not found")
+    func accountFilters() throws {
         let run = try Run("withdraw-two-sales")
-        let request = try Ocp_Account_V1_GetTokenAccountInfosRequest.with {
+        let token = try #require(run.ledger.tokens.first)
+        let vault = run.vault(token.mint, authority: token.vmAuthority)
+        let mints = { (filter: Ocp_Account_V1_GetTokenAccountInfosRequest.OneOf_Filter) throws -> Set<Data> in
+            let answer = try run.accounts(filter)
+            #expect(answer.result == (answer.tokenAccountInfos.isEmpty ? .notFound : .ok))
+            return Set(answer.tokenAccountInfos.values.map(\.mint.value))
+        }
+        #expect(try mints(.filterByMintAddress(token.mint.solanaAccountID)) == [token.mint.data])
+        #expect(try mints(.filterByMintAddress(PublicKey.usdf.solanaAccountID)) == [PublicKey.usdf.data])
+        #expect(try mints(.filterByTokenAddress(vault.solanaAccountID)) == [token.mint.data])
+        #expect(try mints(.filterByAccountType(.primary)) == Set(run.ledger.tokens.map(\.mint.data) + [PublicKey.usdf.data]))
+        #expect(try mints(.filterByMintAddress(PublicKey.usdc.solanaAccountID)).isEmpty)
+        #expect(try mints(.filterByTokenAddress(token.mint.solanaAccountID)).isEmpty)
+        #expect(try mints(.filterByAccountType(.pool)).isEmpty)
+    }
+
+    @Test("The shipping account service reads the vaults with each request it signs")
+    func accountService() async throws {
+        let run = try Run("withdraw-mixed")
+        let tokens = run.ledger.tokens
+        try await run.withClient { client in
+            let service = AccountInfoService(client: client)
+            let primaries = try await withCheckedThrowingContinuation { continuation in
+                service.fetchPrimaryAccounts(owner: run.key) { continuation.resume(with: $0.mapError { $0 as any Error }) }
+            }
+            #expect(primaries.map(\.mint.base58).sorted() == ([.usdf] + tokens.map(\.mint)).map(\.base58).sorted())
+            #expect(primaries.allSatisfy {
+                $0.owner == run.key.publicKey && $0.authority == run.key.publicKey
+                    && $0.balanceSource == .cache && $0.managementState == .locked
+            })
+            #expect(primaries.first { $0.mint == .usdf }?.address == run.cluster.vaultPublicKey)
+
+            // The signature over a request that also names a requesting owner.
+            let primary = try await withCheckedThrowingContinuation { continuation in
+                service.fetchAccountInfo(type: .primary, owner: run.key, requestingOwner: run.key) {
+                    continuation.resume(with: $0.mapError { $0 as any Error })
+                }
+            }
+            #expect(primaries.map(\.address).contains(primary.address))
+
+            let usdc = try await withCheckedThrowingContinuation { continuation in
+                service.fetchAssociatedTokenAccount(owner: run.key, mint: .usdc) {
+                    continuation.resume(with: $0.mapError { $0 as any Error })
+                }
+            }
+            #expect(usdc == nil)
+        }
+    }
+
+    @Test("An account request the login owner did not sign as sent stops the run")
+    func accountsAuth() throws {
+        let run = try Run("withdraw-two-sales")
+        let other = try #require(KeyPair.generate())
+        let signed = run.accountsRequest()
+        var unsigned = signed, corrupted = signed, changed = signed, borrowed = signed, ownerless = signed
+        unsigned.clearSignature()
+        corrupted.signature.value[0] ^= 1
+        changed.filterByMintAddress = PublicKey.usdf.solanaAccountID
+        borrowed.signature = run.accountsRequest(owner: other).signature
+        ownerless.clearOwner()
+
+        var requested = Ocp_Account_V1_GetTokenAccountInfosRequest.with {
             $0.owner = run.key.publicKey.solanaAccountID
-        }.serializedBytes() as [UInt8]
-        let bytes = try ScriptedFixtures.response(run.responder, "ocp.account.v1.Account/GetTokenAccountInfos", request)
-        let infos = try Ocp_Account_V1_GetTokenAccountInfosResponse(serializedBytes: bytes).tokenAccountInfos
-        var expected = Dictionary(uniqueKeysWithValues: run.ledger.tokens.map { ($0.mint.base58, $0.seed.tokenQuarks) })
-        expected[PublicKey.usdf.base58] = 0
-        #expect(infos.mapValues(\.balance) == expected)
+            $0.requestingOwner = other.publicKey.solanaAccountID
+        }
+        let signatures = (requested.sign(with: run.key) as Ocp_Common_V1_Signature, requested.sign(with: other) as Ocp_Common_V1_Signature)
+        (requested.signature, requested.requestingOwnerSignature) = signatures
+        var halfSigned = Ocp_Account_V1_GetTokenAccountInfosRequest.with {
+            $0.owner = run.key.publicKey.solanaAccountID
+            $0.requestingOwner = run.key.publicKey.solanaAccountID
+        }
+        halfSigned.signature = halfSigned.sign(with: run.key)
+        let short = Ocp_Common_V1_SolanaAccountId.with { $0.value = Data(repeating: 1, count: 31) }
+
+        let bad = [
+            ("no signature", unsigned), ("a corrupted signature", corrupted), ("a filter added after signing", changed),
+            ("another owner", run.accountsRequest(owner: other)), ("another key's signature", borrowed), ("no owner", ownerless),
+            ("another requesting owner", requested), ("an unsigned requesting owner", halfSigned),
+            ("a short mint filter", run.accountsRequest(.filterByMintAddress(short))),
+            ("a short vault filter", run.accountsRequest(.filterByTokenAddress(short))),
+        ]
+        for (name, request) in bad {
+            guard case .violation = try run.responder.respond(method: Run.accountInfos, request: request.serializedBytes()) else {
+                Issue.record("\(name) was answered")
+                continue
+            }
+        }
+        guard case .violation = run.responder.respond(method: Run.accountInfos, request: [0xFF]) else {
+            Issue.record("undecodable bytes were answered")
+            return
+        }
+    }
+
+    @Test("A read after a sale's GetSwap says finalized shows its credit once", arguments: ["withdraw-mixed", "withdraw-two-sales"])
+    func settledCredit(_ id: String) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run(id)
+        var dollars = run.seed.dollarsUsdfQuarks
+        var held = Dictionary(uniqueKeysWithValues: run.ledger.tokens.map { ($0.id, $0.seed.tokenQuarks) })
+        try await run.connected { service in
+            for sale in run.seed.sales {
+                try run.expectVaults(run.accounts(), dollars: dollars, held: held)
+                let swap = try await run.sell(sale, through: service)
+                #expect(try run.state(of: swap) == .finalized)
+                dollars += sale.deliveredUsdfQuarks
+                held[sale.source, default: 0] -= sale.tokenQuarks
+                // Repeating either read must not credit the sale again.
+                for _ in 0..<2 {
+                    try run.expectVaults(run.accounts(), dollars: dollars, held: held)
+                    #expect(try run.state(of: swap) == .finalized)
+                }
+            }
+        }
+        let sale = [ScriptedWithdrawConversation.sale + " ok", ScriptedWithdrawConversation.saleFunding + " ok"]
+        #expect(try Run.log() == run.seed.sales.flatMap { _ in sale })
+    }
+
+    @Test("A sale that is created but not funded credits nothing")
+    func unfundedSale() throws {
+        let run = try Run("withdraw-two-sales")
+        let sale = try #require(run.seed.sales.first)
+        let before = try run.accounts()
+        try run.commitSwap(run.initiateSale(quarks: sale.tokenQuarks, token: run.token(sale.source)))
+        #expect(try run.accounts() == before)
     }
 
     @Test("The scripted destination is valid, and a check of any other address stops the run")
@@ -729,6 +854,51 @@ private final class Run {
                                        writer: RPCWriter(wrapping: wire), responder: responder, cancellation: .init())
         var written = wire.messages.makeAsyncIterator()
         return try #require(await written.next())
+    }
+
+    // MARK: Accounts
+
+    static let accountInfos = "ocp.account.v1.Account/GetTokenAccountInfos"
+
+    /// The request `AccountInfoService` signs, for the session's own key unless another is given.
+    func accountsRequest(_ filter: Ocp_Account_V1_GetTokenAccountInfosRequest.OneOf_Filter? = nil,
+                         owner: KeyPair? = nil) -> Ocp_Account_V1_GetTokenAccountInfosRequest {
+        let owner = owner ?? key
+        return .with {
+            $0.owner = owner.publicKey.solanaAccountID
+            $0.filter = filter
+            $0.signature = $0.sign(with: owner)
+        }
+    }
+
+    func accounts(_ filter: Ocp_Account_V1_GetTokenAccountInfosRequest.OneOf_Filter? = nil) throws
+        -> Ocp_Account_V1_GetTokenAccountInfosResponse {
+        try .init(serializedBytes: ScriptedFixtures.response(responder, Self.accountInfos, accountsRequest(filter).serializedBytes()))
+    }
+
+    /// The vault the app derives for one of the session's mints.
+    func vault(_ mint: PublicKey, authority: PublicKey) -> PublicKey {
+        AccountCluster(authority: DerivedKey(path: .primary(), keyPair: key), mint: mint, timeAuthority: authority).vaultPublicKey
+    }
+
+    /// Expects exactly one managed vault per mint, at the address the app derives, with these balances.
+    func expectVaults(_ answer: Ocp_Account_V1_GetTokenAccountInfosResponse, dollars: UInt64, held: [String: UInt64]) throws {
+        let infos = answer.tokenAccountInfos
+        #expect(infos.count == ledger.tokens.count + 1)
+        var expected = [(PublicKey.usdf, cluster.vaultPublicKey, dollars)]
+        for token in ledger.tokens {
+            expected.append((token.mint, vault(token.mint, authority: token.vmAuthority), try #require(held[token.id])))
+        }
+        let owner = key.publicKey.solanaAccountID
+        for (mint, vault, quarks) in expected {
+            #expect(infos.values.filter { $0.mint.value == mint.data }.count == 1)
+            let info = try #require(infos[vault.base58])
+            #expect(info.address == vault.solanaAccountID && info.mint == mint.solanaAccountID)
+            #expect(info.owner == owner && info.authority == owner)
+            #expect(info.accountType == .primary && info.balanceSource == .cache)
+            #expect(info.managementState == .locked && info.blockchainState == .exists)
+            #expect(info.balance == quarks)
+        }
     }
 
     // MARK: Shipping client

@@ -60,7 +60,7 @@ struct WithdrawFeature: ScriptedFeature {
         var markers: [String] = []
         if Self.feeIDs.contains(id) { markers.append(ScriptedWithdrawLedger.releaseMarker) }
         if Self.restartIDs.contains(id) { markers.append(Self.resumeMarker) }
-        for name in markers { calls.reply(name, refusal(name)) }
+        for name in markers { calls.reply(name, count: 1, refusal(name)) }
     }
 
     private func registerReads(_ calls: inout ScriptedCalls, ledger: ScriptedWithdrawLedger) {
@@ -90,21 +90,10 @@ struct WithdrawFeature: ScriptedFeature {
         }
 
         calls.reply("ocp.account.v1.Account/GetTokenAccountInfos") { call in
-            let owner = try Ocp_Account_V1_GetTokenAccountInfosRequest(serializedBytes: call.request).owner
-            let holdings = [(PublicKey.usdf, call.state.balance)] + ledger.tokens.map { ($0.mint, $0.held) }
+            let accounts = try ledger.accounts(call.request, owner: call.state.payment.owner, dollars: call.state.balance)
             return try Ocp_Account_V1_GetTokenAccountInfosResponse.with {
-                $0.result = .ok
-                for (mint, quarks) in holdings {
-                    $0.tokenAccountInfos[mint.base58] = .with {
-                        $0.address = owner
-                        $0.owner = owner
-                        $0.authority = owner
-                        $0.mint = mint.solanaAccountID
-                        $0.accountType = .primary
-                        $0.balanceSource = .blockchain
-                        $0.balance = quarks
-                    }
-                }
+                $0.result = accounts.isEmpty ? .notFound : .ok
+                $0.tokenAccountInfos = accounts
             }.serializedBytes()
         }
 
