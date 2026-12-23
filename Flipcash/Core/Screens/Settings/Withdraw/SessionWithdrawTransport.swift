@@ -5,14 +5,16 @@
 
 import Foundation
 import FlipcashCore
+import FlipcashStore
 
 /// The session calls a withdrawal makes over the network. Balances, fees and pins are always read
 /// from the live session, so a stand-in replaces only what the server answers.
 @MainActor
 protocol WithdrawSessionCalls: AnyObject {
-    func fetchBalance() async throws
+    func fetchHoldings() async throws -> [PublicKey: UInt64]
+    func fetchMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata
     @discardableResult
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool) async throws -> SwapId
     @discardableResult
     func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
     func pendingSwaps() async throws -> [SwapMetadata]
@@ -59,9 +61,15 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func refreshedFunds() async throws -> WithdrawEntryFunds {
-        try await calls.fetchBalance()
+        let fetched = try await calls.fetchHoldings()
         guard let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
             throw WithdrawTransportError.rateUnavailable
+        }
+        // A row that wasn't stored, or that another fetch wrote, would mix two moments' balances.
+        guard funds.holdings.allSatisfy({ mint, quarks in
+            (try? PublicKey(base58: mint)).flatMap { fetched[$0] } ?? 0 == quarks
+        }) else {
+            throw WithdrawTransportError.quoteChanged
         }
         return funds
     }
@@ -72,21 +80,41 @@ final class SessionWithdrawTransport: WithdrawTransport {
             pins[mint.base58] = await ratesController.currentPinnedState(for: terms.currency, mint: mint)
         }
         let authorization = try WithdrawAuthorization.price(terms: terms, funds: funds, pins: pins)
+        for sell in authorization.sells { try await checkMetadata(for: sell) }
         pricedPins = pins
         return authorization
     }
 
+    /// Throws unless the source can be sold at the reviewed fee: its VM and launchpad metadata are
+    /// known, and its pool charges what the review showed.
+    private func checkMetadata(for sell: WithdrawAuthorization.Sell) async throws {
+        let stored: StoredMintMetadata
+        do {
+            stored = try await calls.fetchMintMetadata(mint: try PublicKey(base58: sell.source))
+        } catch Session.Error.mintNotFound {
+            throw WithdrawTransportError.quoteChanged
+        }
+        guard stored.metadata.vmMetadata != nil,
+              let launchpad = stored.metadata.launchpadMetadata,
+              Int64(LaunchpadFee.poolSellFeeBps(launchpad.sellFeeBps)) == sell.sellFeeBps else {
+            throw WithdrawTransportError.quoteChanged
+        }
+    }
+
     func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        let source = try PublicKey(base58: sell.source)
-        let pin = try await signingPin(for: source, under: authorization)
-        let amount = try authorization.signedSale(sell, pin: pin, holdings: session.balance(for: source)?.quarks ?? 0)
-        try await calls.sell(amount: amount, verifiedState: pin, in: source, swapId: swapID, fundingIntentID: fundingIntentID)
+        let (amount, pin) = try await signedSale(sell, under: authorization)
+        try await calls.sell(
+            amount: amount,
+            verifiedState: pin,
+            in: amount.onChainAmount.mint,
+            swapId: swapID,
+            fundingIntentID: fundingIntentID,
+            capsToBalance: false
+        )
     }
 
     func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        let pin = try await signingPin(for: .usdf, under: authorization)
-        let fee = session.userFlags?.withdrawalFeeAmount
-        let amount = try authorization.signedSend(pin: pin, fee: fee, holdings: session.balance(for: .usdf)?.quarks ?? 0)
+        let (amount, pin) = try await signedSend(under: authorization)
         try await calls.withdrawAsUSDC(
             amount: amount,
             verifiedState: pin,
@@ -96,6 +124,23 @@ final class SessionWithdrawTransport: WithdrawTransport {
             fundingIntentID: fundingIntentID
         )
         calls.updatePostTransaction()
+    }
+
+    private func signedSale(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization) async throws -> (ExchangedFiat, VerifiedState) {
+        let source = try PublicKey(base58: sell.source)
+        try await checkMetadata(for: sell)
+        let pin = try await signingPin(for: source, under: authorization)
+        return (try authorization.signedSale(sell, pin: pin, holdings: session.balance(for: source)?.quarks ?? 0), pin)
+    }
+
+    private func signedSend(under authorization: WithdrawAuthorization) async throws -> (ExchangedFiat, VerifiedState) {
+        let pin = try await signingPin(for: .usdf, under: authorization)
+        let amount = try authorization.signedSend(
+            pin: pin,
+            fee: session.userFlags?.withdrawalFeeAmount,
+            holdings: session.balance(for: .usdf)?.quarks ?? 0
+        )
+        return (amount, pin)
     }
 
     private func signingPin(for mint: PublicKey, under authorization: WithdrawAuthorization) async throws -> VerifiedState {
@@ -108,11 +153,13 @@ final class SessionWithdrawTransport: WithdrawTransport {
         try await calls.pendingSwaps().map(PendingWithdrawSwap.init)
     }
 
-    func fund(_ pending: PendingWithdrawSwap, fundingIntentID: PublicKey, currency: CurrencyCode) async throws {
-        guard let pin = await ratesController.currentPinnedState(for: currency, mint: pending.fromMint), !pin.isStale else {
-            throw WithdrawTransportError.rateUnavailable
+    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey) async throws {
+        let (amount, pin) = if let sell {
+            try await signedSale(sell, under: authorization)
+        } else {
+            try await signedSend(under: authorization)
         }
-        guard (session.balance(for: pending.fromMint)?.quarks ?? 0) >= pending.fundingQuarks else {
+        guard amount.onChainAmount == TokenAmount(quarks: pending.fundingQuarks, mint: pending.fromMint) else {
             throw WithdrawTransportError.quoteChanged
         }
         try await calls.fundCreatedSwap(

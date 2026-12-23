@@ -42,28 +42,40 @@ final class WithdrawSubmissionStore {
         /// The Dollars quarks the sell was priced to deliver, after its fee.
         let netQuarks: UInt64
         let ids: KeptIDs
-        /// Until when a call for this sell can still reach the server. Nil when no call was made,
-        /// or when every call made was known to be refused.
-        var mayLandUntil: Date?
+        /// Whether a call for this sell can still reach the server: one was made and not known to be
+        /// refused. Only the server's own answer about the swap settles it, however long that takes.
+        var mayLand: Bool = false
         /// When the sell read back finalized. A completed sell is never sold again.
         var finalizedAt: Date?
-        /// Whether refreshed balances showed the sell's debit and its Dollars. Until they do, the
-        /// balances may still count the sold currency.
-        var delivered: Bool = false
 
         var completed: Bool { finalizedAt != nil }
-
-        func mayLand(at now: Date) -> Bool { mayLandUntil.map { $0 > now } ?? false }
     }
 
     /// The send of Dollars out as USDC.
     nonisolated struct KeptSend: Codable, Equatable, Sendable {
         let ids: KeptIDs
-        /// Until when a call for this send can still reach the server. Nil when no call was made,
-        /// or when every call made was known to be refused.
-        var mayLandUntil: Date?
+        /// Whether a call for this send can still reach the server: one was made and not known to be
+        /// refused. Only the server's own answer about the swap settles it, however long that takes.
+        var mayLand: Bool = false
+    }
 
-        func mayLand(at now: Date) -> Bool { mayLandUntil.map { $0 > now } ?? false }
+    /// What finished sells left the account holding. Balances that don't show it yet may still
+    /// count the sold currency, so nothing more is sold from them.
+    nonisolated struct Converted: Codable, Equatable, Sendable {
+        /// The most each sold source can still hold, keyed by mint in base58.
+        let sourcesAtMost: [String: UInt64]
+        /// The Dollars held before the sells plus everything they were priced to deliver.
+        let dollarsAtLeast: UInt64
+
+        /// Whether `holdings` show every sell's debit. A source missing from them shows nothing.
+        func isDebited(in holdings: [String: UInt64]) -> Bool {
+            sourcesAtMost.allSatisfy { source, most in holdings[source].map { $0 <= most } ?? false }
+        }
+
+        /// Whether `holdings` show every sell's debit and all of its Dollars.
+        func isDelivered(in holdings: [String: UInt64]) -> Bool {
+            isDebited(in: holdings) && (holdings[WithdrawEntryFunds.dollarsID] ?? 0) >= dollarsAtLeast
+        }
     }
 
     /// One swipe's attempt.
@@ -84,12 +96,30 @@ final class WithdrawSubmissionStore {
         let authorization: WithdrawAuthorization
         var sells: [KeptSell] = []
         var send: KeptSend?
+        /// What the sells of the attempts this one replaced left behind, or nil when none finished.
+        var earlier: Converted?
         /// Set once the attempt's Withdrawal event fired, so a resume or status check never fires
         /// it a second time (Q32).
         var reported: Bool = false
 
         /// The sells that read back finalized.
         var completedSells: [KeptSell] { sells.filter(\.completed) }
+
+        /// What every finished sell left behind, earlier attempts included, or nil when none
+        /// finished.
+        var converted: Converted? {
+            guard !completedSells.isEmpty else { return earlier }
+            let before = authorization.holdingsBefore
+            var sources = earlier?.sourcesAtMost ?? [:]
+            var dollars = before[WithdrawEntryFunds.dollarsID] ?? 0
+            for sell in completedSells {
+                let (left, underflow) = (before[sell.source] ?? 0).subtractingReportingOverflow(sell.quarks)
+                sources[sell.source] = underflow ? 0 : left
+                let (sum, overflow) = dollars.addingReportingOverflow(sell.netQuarks)
+                dollars = overflow ? .max : sum
+            }
+            return Converted(sourcesAtMost: sources, dollarsAtLeast: dollars)
+        }
 
         /// What arrives in USDC micros, for the receipt: the signed send less its fee.
         var usdcMicros: Int64 { Int64(clamping: authorization.netQuarks) }
@@ -104,6 +134,10 @@ final class WithdrawSubmissionStore {
     }
 
     // MARK: - Attempt -
+
+    /// Whether something is kept that can't be read. Its swaps may still move money, so nothing
+    /// replaces it.
+    var isUnreadable: Bool { defaults.object(forKey: key) != nil && attempt == nil }
 
     /// The attempt this account kept, or nil.
     var attempt: Attempt? {
@@ -120,9 +154,9 @@ final class WithdrawSubmissionStore {
     }
 
     /// Keeps `attempt` in place of the attempt named `replaced`, where nil means none is kept, and
-    /// returns false without writing when a different one is.
+    /// returns false without writing when a different one is or the kept one can't be read.
     func begin(_ attempt: Attempt, replacing replaced: UUID?) -> Bool {
-        guard self.attempt?.id == replaced else { return false }
+        guard !isUnreadable, self.attempt?.id == replaced else { return false }
         return write(attempt)
     }
 

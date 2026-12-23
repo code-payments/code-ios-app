@@ -84,6 +84,86 @@ struct WithdrawV2SubmissionTests {
         #expect(relaunched.succeeded)
     }
 
+    @Test("A snapshot that regresses before its sales show is not refreshed into a new plan")
+    func deliveredThenRegressed_sellsNothing() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.mixed)
+        await rig.submit(reviewed)
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+
+        let relaunched = WithdrawRig(funds: [WithdrawFunds.mixedDelivered, WithdrawFunds.mixed], sharing: rig)
+        await relaunched.submit(reviewed)
+        #expect(relaunched.transport.events == ["refresh"])
+        await relaunched.submit(reviewed)
+
+        #expect(relaunched.transport.moneyCalls.isEmpty)
+        #expect(relaunched.coordinator.state == .failed(.partiallyConverted))
+    }
+
+    @Test("Sales whose Dollars arrive one at a time are not topped up with another sale")
+    func staggeredCredits_sellNothing() async throws {
+        let before = WithdrawFunds.usd(dollars: 0, others: [(WithdrawFunds.speck, 3_010_101), (WithdrawFunds.jeffy, 120_000_000)])
+        let rig = WithdrawRig(funds: [before])
+        var kept = try WithdrawFunds.kept(before, 100_000_000, startedAt: rig.wall.date)
+        kept.sells = kept.authorization.sells.map {
+            .init(source: $0.source, quarks: $0.quarks, netQuarks: $0.netQuarks, ids: .generate(), finalizedAt: rig.wall.date)
+        }
+        try #require(kept.sells.count == 2)
+        #expect(rig.store.begin(kept, replacing: nil))
+        let left = try #require(kept.converted).sourcesAtMost
+        let delivered = { (dollars: UInt64) in
+            WithdrawFunds.usd(dollars: Int64(dollars), others: [
+                (WithdrawFunds.speck, Int64(left[WithdrawFunds.speck] ?? 0)),
+                (WithdrawFunds.jeffy, Int64(left[WithdrawFunds.jeffy] ?? 0)),
+            ])
+        }
+
+        // Both debits show, but only the larger sale's Dollars.
+        let partly = delivered(kept.sells.map(\.netQuarks).max()!)
+        rig.transport.funds = [partly]
+        let topUp = try WithdrawFunds.plan(partly, 100_000_000)
+        try #require(!topUp.legs.filter(\.conversion).isEmpty)
+        await rig.submit(topUp)
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+
+        let fully = delivered(kept.sells.map(\.netQuarks).reduce(0, +))
+        rig.transport.funds = [fully]
+        await rig.submit(try WithdrawFunds.plan(fully, 100_000_000))
+        #expect(rig.transport.moneyCalls == ["send"])
+        #expect(rig.succeeded)
+    }
+
+    @Test("Balances with no row for the sold currency prove no sale")
+    func missingSource_sendsNothing() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        let missing = WithdrawFunds.usd(dollars: 10_000_000)
+        rig.transport.funds = [missing]
+        rig.transport.events = []
+        await rig.submit(try WithdrawFunds.plan(missing))
+
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+    }
+
+    @Test("A sale the balances never show is not sold again after 601 seconds, even once more of it is held")
+    func undeliveredSale_after601Seconds_sellsNothing() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        #expect(rig.transport.sells.count == 1)
+
+        rig.wall.date += 601
+        let refilled = WithdrawFunds.usd(dollars: 4_000_000, others: [(WithdrawFunds.jeffy, 25_000_000)])
+        rig.transport.funds = [refilled]
+        await rig.submit(try WithdrawFunds.plan(refilled))
+
+        #expect(rig.transport.sells.count == 1)
+        #expect(rig.transport.sends.isEmpty)
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+    }
+
     // MARK: Duplicates
 
     @Test("A second swipe while one runs starts no second send")
@@ -109,7 +189,7 @@ struct WithdrawV2SubmissionTests {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, startedAt: rig.wall.date)
-        kept.send = .init(ids: ids, mayLandUntil: rig.wall.date + 120)
+        kept.send = .init(ids: ids, mayLand: true)
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.serverStates[ids.swap!] = .funding
 
@@ -138,7 +218,7 @@ struct WithdrawV2SubmissionTests {
     func otherSendMayLand() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, 5_000_000, startedAt: rig.wall.date - 10)
-        kept.send = .init(ids: .generate(), mayLandUntil: rig.wall.date + 110)
+        kept.send = .init(ids: .generate(), mayLand: true)
         #expect(rig.store.begin(kept, replacing: nil))
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
@@ -265,7 +345,7 @@ struct WithdrawV2SubmissionTests {
         let jeffy = try PublicKey(base58: WithdrawFunds.jeffy)
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
-        kept.sells = [.init(source: WithdrawFunds.jeffy, quarks: 6_060_606, netQuarks: 6_000_000, ids: ids, mayLandUntil: rig.wall.date + 60)]
+        kept.sells = [.init(source: WithdrawFunds.jeffy, quarks: 6_060_606, netQuarks: 6_000_000, ids: ids, mayLand: true)]
         kept.reported = true
         #expect(rig.store.begin(kept, replacing: nil))
         func created(_ swapID: SwapId, funding: PublicKey) -> PendingWithdrawSwap {
@@ -425,7 +505,7 @@ struct WithdrawV2SubmissionTests {
 
         #expect(rig.coordinator.state == .failed(.swipeAgain))
         let send = try #require(rig.store.attempt?.send)
-        #expect(send.mayLandUntil == nil)
+        #expect(!send.mayLand)
     }
 
     @Test("The send carries the reviewed fee, and a fee or balance changed at signing shows 4.3b")
@@ -438,7 +518,7 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.transport.sentFees == [250_000])
         #expect(rig.coordinator.state == .failed(.balanceChanged))
         let send = try #require(rig.store.attempt?.send)
-        #expect(send.mayLandUntil == nil)
+        #expect(!send.mayLand)
     }
 
     @Test("A fee or balance changed at signing after a finished sell shows 4.3d")

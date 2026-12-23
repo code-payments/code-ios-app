@@ -139,7 +139,7 @@ struct WithdrawV2RecoveryTests {
         let swapID = try #require(ids.swap)
         let fundingIntentID = try #require(ids.fundingIntent)
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, startedAt: rig.wall.date)
-        kept.send = .init(ids: ids, mayLandUntil: rig.wall.date + 60)
+        kept.send = .init(ids: ids, mayLand: true)
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.pending = [PendingWithdrawSwap(
             swapID: swapID,
@@ -179,13 +179,20 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.transport.moneyCalls.isEmpty)
         #expect(rig.coordinator.state == .stillProcessing)
 
-        rig.wall.date += 121
+        rig.wall.date += 601
         await rig.submit(reviewed)
+        await rig.coordinator.checkStatus()
+        await rig.coordinator.resume()
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .stillProcessing)
 
-        #expect(rig.transport.funded.isEmpty)
-        #expect(rig.transport.sends.count == 1)
-        #expect(rig.transport.sends.first?.swapID != ids.swapID)
-        #expect(rig.succeeded)
+        let next = relaunched(rig, funds: [WithdrawFunds.dollarsOnly])
+        await next.submit(reviewed)
+        #expect(next.transport.moneyCalls.isEmpty)
+        #expect(next.coordinator.state == .stillProcessing)
+        #expect(next.store.attempt?.send?.ids.swap == ids.swapID)
+        #expect(next.store.attempt?.send?.ids.fundingIntent == ids.fundingIntentID)
+        #expect((rig.transport.tracked + next.transport.tracked).isEmpty)
     }
 
     @Test("A created send another device moved on is followed, never funded or sent again", arguments: [
@@ -253,6 +260,390 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.coordinator.state == .stillProcessing)
     }
 
+    // MARK: Uncertain calls never expire
+
+    /// The same account after a restart, over the same server.
+    private func relaunched(_ rig: WithdrawRig, funds: [WithdrawEntryFunds]) -> WithdrawRig {
+        let next = WithdrawRig(funds: funds, sharing: rig)
+        next.transport.serverStates = rig.transport.serverStates
+        next.transport.pending = rig.transport.pending
+        return next
+    }
+
+    /// Keeps `mixed`'s $10.00 withdrawal with its Jeffy sell created and listed on the server.
+    private func keptCreatedSell(in rig: WithdrawRig, mayLand: Bool, earlier: WithdrawSubmissionStore.Converted? = nil) throws -> SwapId {
+        let ids = WithdrawSubmissionStore.KeptIDs.generate()
+        let swapID = try #require(ids.swap)
+        var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
+        kept.sells = [.init(source: WithdrawFunds.jeffy, quarks: 6_060_606, netQuarks: 6_000_000, ids: ids, mayLand: mayLand)]
+        kept.earlier = earlier
+        #expect(rig.store.begin(kept, replacing: nil))
+        rig.transport.pending = [PendingWithdrawSwap(
+            swapID: swapID,
+            state: .created,
+            fundingIntentID: try #require(ids.fundingIntent),
+            fromMint: try PublicKey(base58: WithdrawFunds.jeffy),
+            toMint: .usdf,
+            destinationOwner: nil,
+            amountQuarks: 6_060_606,
+            feeQuarks: 0
+        )]
+        rig.transport.serverStates[swapID] = .created
+        return swapID
+    }
+
+    @Test("A created send missing from the first pending list is listed again, then funded under its kept ids")
+    func createdSend_listedLate_isFundedOnce() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        let ids = try keptSend(in: rig)
+        rig.transport.pendingSequence = [[]]
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
+
+        #expect(rig.transport.moneyCalls == ["fund"])
+        #expect(rig.transport.funded.map(\.fundingIntentID) == [ids.fundingIntentID])
+        #expect(rig.succeeded)
+    }
+
+    @Test("A created send the pending list never shows holds at 4.2 until the server finalizes it")
+    func createdSend_neverListed_holdsUntilFinalized() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        let ids = try keptSend(in: rig)
+        rig.transport.pending = []
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+
+        await rig.submit(reviewed)
+        rig.wall.date += 601
+        await rig.submit(reviewed)
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .stillProcessing)
+
+        rig.transport.serverStates[ids.swapID] = .finalized
+        await rig.submit(reviewed)
+
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.succeeded)
+        #expect(rig.transport.tracked.map(\.successful) == [true])
+    }
+
+    @Test("A send call that never answered holds at 4.2 past 120 seconds, a restart and Check Status")
+    func lostSend_neverExpires() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        rig.transport.sendLands = false
+        rig.transport.unanswered = [.send]
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+
+        await rig.submit(reviewed)
+        #expect(rig.coordinator.state == .stillProcessing)
+        let swapID = try #require(rig.store.attempt?.send?.ids.swap)
+
+        rig.wall.date += 121
+        await rig.submit(reviewed)
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.transport.sends.count == 1)
+
+        let next = relaunched(rig, funds: [WithdrawFunds.dollarsOnly])
+        await next.submit(reviewed)
+        await next.coordinator.resume()
+        #expect(next.coordinator.state == .stillProcessing)
+        #expect(next.store.attempt?.send?.ids.swap == swapID)
+
+        next.transport.serverStates[swapID] = .finalized
+        await next.coordinator.checkStatus()
+
+        #expect(next.succeeded)
+        #expect(next.transport.moneyCalls.isEmpty)
+        #expect((rig.transport.tracked + next.transport.tracked).map(\.successful) == [true])
+    }
+
+    @Test("A sell call that never answered is never sold again, and counts once it lands after a restart")
+    func lostSell_neverExpires() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        rig.transport.sellLands = false
+        rig.transport.unanswered = [.sell]
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.mixed)
+
+        await rig.submit(reviewed)
+        rig.wall.date += 601
+        await rig.submit(reviewed)
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.transport.moneyCalls == ["sell jeffy"])
+        let swapID = try #require(rig.transport.sells.first?.swapID)
+
+        let next = relaunched(rig, funds: [WithdrawFunds.mixed])
+        await next.submit(reviewed)
+        await next.coordinator.checkStatus()
+        #expect(next.coordinator.state == .stillProcessing)
+        #expect(next.transport.moneyCalls.isEmpty)
+
+        next.transport.serverStates[swapID] = .finalized
+        next.transport.funds = [WithdrawFunds.mixedDelivered]
+        await next.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+
+        #expect(next.transport.moneyCalls == ["send"])
+        #expect(next.succeeded)
+    }
+
+    @Test("A funding call that never answered is only ever repeated under the same ids")
+    func lostFunding_keepsItsIDs() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        let ids = try keptSend(in: rig)
+        rig.transport.fundError = URLError(.timedOut)
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+
+        await rig.submit(reviewed)
+        #expect(rig.coordinator.state == .stillProcessing)
+        rig.wall.date += 121
+        await rig.submit(reviewed)
+        #expect(rig.coordinator.state == .stillProcessing)
+
+        let next = relaunched(rig, funds: [WithdrawFunds.dollarsOnly])
+        await next.submit(reviewed)
+
+        #expect(next.succeeded)
+        #expect((rig.transport.funded + next.transport.funded).allSatisfy {
+            $0.swapID == ids.swapID && $0.fundingIntentID == ids.fundingIntentID
+        })
+        #expect(rig.transport.sends.isEmpty)
+        #expect(next.transport.sends.isEmpty)
+    }
+
+    @Test("A funding call whose answer arrives after a restart is followed, not repeated")
+    func lateFunding_isFollowed() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        let ids = try keptSend(in: rig)
+        rig.transport.fundError = URLError(.timedOut)
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+        await rig.submit(reviewed)
+
+        let next = relaunched(rig, funds: [WithdrawFunds.dollarsOnly])
+        next.transport.serverStates[ids.swapID] = .funding
+        next.transport.waitAnswer = .unknown
+        await next.submit(reviewed)
+        #expect(next.coordinator.state == .stillProcessing)
+
+        next.transport.serverStates[ids.swapID] = .finalized
+        await next.coordinator.checkStatus()
+
+        #expect(next.succeeded)
+        #expect(next.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("An attempt that can't be read back holds at 4.2 and is never overwritten")
+    func unreadableAttempt_holds() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        let key = "withdrawV2.attempt.\(rig.userID.uuidString)"
+        let unreadable = Data("x".utf8)
+        rig.defaults.set(unreadable, forKey: key)
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
+        await rig.coordinator.checkStatus()
+        await rig.coordinator.resume()
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.defaults.data(forKey: key) == unreadable)
+    }
+
+    // MARK: An unseen send comes before new sales
+
+    @Test("A send the server shows only after the first read ends the swipe before any sale")
+    func unseenSend_thenFinalized_sellsNothing() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        let ids = try keptSend(in: rig)
+        rig.transport.pending = []
+        rig.transport.serverStates[ids.swapID] = .finalized
+        rig.transport.stateSequence[ids.swapID] = [nil]
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.succeeded)
+        #expect(rig.transport.tracked.map(\.successful) == [true])
+    }
+
+    @Test("A send the server never showed blocks new sales for the same amount and wallet")
+    func unseenSend_blocksSales() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        let ids = try keptSend(in: rig)
+        rig.transport.pending = []
+        rig.transport.serverStates[ids.swapID] = nil
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .stillProcessing)
+
+        rig.transport.serverStates[ids.swapID] = .finalized
+        await rig.coordinator.checkStatus()
+
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.succeeded)
+        #expect(rig.transport.tracked.map(\.successful) == [true])
+    }
+
+    // MARK: A status read belongs to one attempt and leg
+
+    @Test("A sale read that answers late never retires another coordinator's send")
+    func lateSaleRead_otherCoordinatorsSend_isKept() async throws {
+        let first = WithdrawRig(funds: [WithdrawFunds.mixed], callTimeout: .seconds(5))
+        first.transport.waitAnswer = .unknown
+        await first.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        #expect(first.coordinator.state == .stillProcessing)
+        let sale = try #require(first.transport.sells.first?.swapID)
+
+        first.transport.serverStates[sale] = .finalized
+        first.transport.holdNextState = true
+        let status = Task { await first.coordinator.checkStatus() }
+        try await WithdrawRig.until { first.transport.heldState != nil }
+
+        let second = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: first, callTimeout: .seconds(5))
+        second.transport.serverStates[sale] = .finalized
+        second.transport.sendError = URLError(.timedOut)
+        await second.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+        #expect(second.coordinator.state == .stillProcessing)
+        let kept = try #require(second.store.attempt)
+        #expect(kept.send != nil)
+
+        first.transport.heldState?.resume()
+        await status.value
+
+        #expect(first.coordinator.state == .stillProcessing)
+        #expect(first.store.attempt == kept)
+        #expect(first.transport.moneyCalls == ["sell jeffy"])
+        #expect(first.transport.tracked.isEmpty)
+    }
+
+    @Test("A sale read that answers after the run moved on to its send ends nothing")
+    func lateSaleRead_ownSend_isKept() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered], callTimeout: .seconds(5))
+        rig.transport.holdNextWait = true
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.mixed)
+        let run = Task { await rig.submit(reviewed) }
+        try await WithdrawRig.until { rig.transport.heldWait != nil }
+
+        rig.transport.serverStates[try #require(rig.transport.sells.first?.swapID)] = .finalized
+        rig.transport.holdNextState = true
+        let status = Task { await rig.coordinator.checkStatus() }
+        try await WithdrawRig.until { rig.transport.heldState != nil }
+
+        rig.transport.sendError = URLError(.timedOut)
+        rig.transport.heldWait?.resume()
+        await run.value
+        #expect(rig.coordinator.state == .stillProcessing)
+        let kept = try #require(rig.store.attempt)
+        #expect(kept.send != nil)
+
+        rig.transport.heldState?.resume()
+        await status.value
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.store.attempt == kept)
+        #expect(rig.transport.tracked.isEmpty)
+    }
+
+    // MARK: Recovered swaps are authorized like new ones
+
+    @Test("A created CAD send is not funded once the rate moved under an unchanged displayed fee")
+    func createdSend_rateMoved_isNotFunded() async throws {
+        let reviewed = WithdrawFunds.cad(fx: 1.341, dollars: 26_820_000, feeMicros: 340_000)
+        let refreshed = WithdrawFunds.cad(fx: 1.359, dollars: 27_180_000, feeMicros: 340_000)
+        let terms = try #require(reviewed.reviewedTerms(plan: try WithdrawFunds.plan(reviewed, 10_080_000)))
+
+        for (funds, isFunded) in [(reviewed, true), (refreshed, false)] {
+            let rig = WithdrawRig(funds: [funds])
+            let ids = WithdrawSubmissionStore.KeptIDs.generate()
+            let swapID = try #require(ids.swap)
+            var kept = try WithdrawFunds.kept(reviewed, 10_080_000, startedAt: rig.wall.date)
+            kept.send = .init(ids: ids, mayLand: true)
+            #expect(rig.store.begin(kept, replacing: nil))
+            rig.transport.pending = [PendingWithdrawSwap(
+                swapID: swapID,
+                state: .created,
+                fundingIntentID: try #require(ids.fundingIntent),
+                fromMint: .usdf,
+                toMint: .usdc,
+                destinationOwner: WithdrawFunds.destination,
+                amountQuarks: kept.authorization.netQuarks,
+                feeQuarks: kept.authorization.feeQuarks
+            )]
+            rig.transport.serverStates[swapID] = .created
+
+            await rig.submit(terms: terms)
+
+            #expect(rig.transport.moneyCalls == (isFunded ? ["fund"] : []))
+            #expect(rig.succeeded == isFunded)
+            #expect((rig.coordinator.state == .stillProcessing) != isFunded)
+        }
+    }
+
+    // MARK: Precedence over every kept leg
+
+    @Test("A created send that fails after a completed sale shows 4.3d, and an unseen one shows 4.2", arguments: [
+        ([SwapState?.some(.created), .failed], WithdrawSubmissionState.failed(.partiallyConverted)),
+        ([nil], .stillProcessing),
+    ])
+    func keptSend_afterSale_precedence(reads: [SwapState?], expected: WithdrawSubmissionState) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
+        let ids = try keptSend(in: rig)
+        var kept = try #require(rig.store.attempt)
+        kept.earlier = .init(sourcesAtMost: [WithdrawFunds.jeffy: 13_939_394], dollarsAtLeast: 10_000_000)
+        #expect(rig.store.save(kept))
+        rig.transport.stateSequence[ids.swapID] = reads
+        if reads == [nil] {
+            rig.transport.pending = []
+            rig.transport.serverStates[ids.swapID] = nil
+        }
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+
+        #expect(rig.coordinator.state == expected)
+        #expect(rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("Check Status on a send that failed after a sale only reads, and shows 4.3d")
+    func checkStatus_failedSendAfterSale_partiallyConverted() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        rig.transport.sendError = URLError(.timedOut)
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        #expect(rig.coordinator.state == .stillProcessing)
+
+        rig.transport.serverStates[try #require(rig.store.attempt?.send?.ids.swap)] = .failed
+        rig.transport.events = []
+        await rig.coordinator.checkStatus()
+
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(!rig.transport.events.isEmpty)
+        #expect(rig.transport.events.allSatisfy { $0 == "state" })
+    }
+
+    @Test("A refused funding shows its own route, unless an earlier sale was converted", arguments: [false, true])
+    func createdSell_refused_precedence(hasEarlierSale: Bool) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        _ = try keptCreatedSell(in: rig, mayLand: false, earlier: hasEarlierSale
+            ? .init(sourcesAtMost: [WithdrawFunds.speck: 0], dollarsAtLeast: 4_000_000)
+            : nil)
+        rig.transport.fundError = ErrorSwap.denied([], kinds: [.insufficientSellFee], messages: [])
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        #expect(rig.coordinator.state == .failed(hasEarlierSale ? .partiallyConverted : .feeExceedsAmount(onlyDone: false)))
+        #expect(rig.transport.moneyCalls == ["fund"])
+    }
+
+    @Test("A created sell whose earlier funding may still land stays at 4.2 when a new one is refused")
+    func createdSell_refusedAfterLostFunding_holds() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        let swapID = try keptCreatedSell(in: rig, mayLand: true)
+        rig.transport.fundError = ErrorSwap.denied([], kinds: [.insufficientSellFee], messages: [])
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.store.attempt?.sells.first?.ids.swap == swapID)
+        #expect(rig.store.attempt?.sells.first?.mayLand == true)
+        #expect(rig.transport.sells.isEmpty)
+    }
+
     // MARK: Reviewed terms
 
     @Test("A CAD receipt shows the USDC the send delivers, not the rounded display amounts converted back")
@@ -306,7 +697,7 @@ struct WithdrawV2RecoveryTests {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, 5_000_000, startedAt: rig.wall.date)
-        kept.send = .init(ids: ids, mayLandUntil: rig.wall.date + 60)
+        kept.send = .init(ids: ids, mayLand: true)
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.serverStates[ids.swap!] = state
         let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
@@ -329,7 +720,7 @@ struct WithdrawV2RecoveryTests {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, 5_000_000, startedAt: rig.wall.date)
-        kept.send = .init(ids: ids, mayLandUntil: rig.wall.date + 60)
+        kept.send = .init(ids: ids, mayLand: true)
         #expect(rig.store.begin(kept, replacing: nil))
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
         #expect(rig.coordinator.state == .stillProcessing)
@@ -362,7 +753,7 @@ struct WithdrawV2RecoveryTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
         #expect(rig.coordinator.state == .stillProcessing)
-        #expect(rig.store.attempt?.send?.mayLandUntil == rig.wall.date + 120)
+        #expect(rig.store.attempt?.send?.mayLand == true)
 
         rig.transport.events = []
         await rig.coordinator.checkStatus()

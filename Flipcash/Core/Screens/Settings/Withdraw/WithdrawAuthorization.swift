@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import struct BigDecimal.BigDecimal
 import FlipcashCore
 
 /// The exact terms the review showed when the swipe committed. Everything signed afterwards is
@@ -87,21 +88,12 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
             }
         }
 
-        var sells = try conversions.map { leg in
+        let sells = try conversions.map { leg in
             try price(leg, terms: terms, unitMicros: funds.unitMicros, holdings: funds.holdings[leg.source] ?? 0, pins: pins)
         }
         let dollars = funds.holdings[dollarsID] ?? 0
-        if let last = sells.indices.last {
-            sells[last] = try covering(
-                terms.amountQuarks,
-                dollars: dollars,
-                sells: sells,
-                holdings: funds.holdings[sells[last].source] ?? 0,
-                fx: terms.fx,
-                pin: pins[sells[last].source]
-            )
-        }
-        guard funded(terms.amountQuarks, dollars: dollars, sells: sells) else {
+        // One quark short is refused too: selling more than was reviewed needs a fresh review.
+        guard total(dollars: dollars, sells: sells) >= terms.amountQuarks else {
             throw WithdrawTransportError.quoteChanged
         }
 
@@ -130,22 +122,8 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
               let supply = pin.supplyFromBonding else {
             throw WithdrawTransportError.rateUnavailable
         }
-        let entered = FiatAmount(value: Decimal(leg.soldMicros) / 1_000_000, currency: terms.currency)
-        // Past the curve's value `compute` lowers the amount to the whole supply instead of failing.
-        guard let exchanged = ExchangedFiat.compute(fromEntered: entered, rate: pin.rate, mint: mint, supplyQuarks: supply),
-              exchanged.nativeAmount == entered else {
+        guard let quarks = tokenQuarks(worth: leg.soldMicros, rate: pin.rate, supply: supply), quarks <= holdings else {
             throw WithdrawTransportError.quoteChanged
-        }
-
-        var quarks = exchanged.onChainAmount.quarks
-        if quarks > holdings {
-            // The displayed balance is itself rounded, so a whole-balance sale can price past the
-            // balance by up to one USDF quark's worth of tokens. Anything more is a real shortfall.
-            guard let net = netQuarks(of: quarks, feeBps: leg.sellFeeBps, supply: supply),
-                  quarks - holdings <= quarksPerDollarQuark(quarks, net: net) else {
-                throw WithdrawTransportError.quoteChanged
-            }
-            quarks = holdings
         }
         guard quarks > 0, quarks <= supply,
               let net = netQuarks(of: quarks, feeBps: leg.sellFeeBps, supply: supply), net > 0,
@@ -161,35 +139,19 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
         )
     }
 
-    /// The last sale, raised by the few token quarks that rounding each leg to a whole quark left
-    /// uncovered. A larger gap means the price moved, and is refused rather than sold for.
-    private static func covering(
-        _ amount: UInt64,
-        dollars: UInt64,
-        sells: [Sell],
-        holdings: UInt64,
-        fx: Decimal,
-        pin: VerifiedState?
-    ) throws -> Sell {
-        guard var last = sells.last, let supply = pin?.supplyFromBonding, fx > 0 else {
-            throw WithdrawTransportError.rateUnavailable
+    /// The most token quarks worth no more than `micros` of display currency, or nil when the curve
+    /// can't price it. Floored, since a rounded quantity could sell more than was reviewed.
+    private static func tokenQuarks(worth micros: Int64, rate: Rate, supply: UInt64) -> UInt64? {
+        guard let supply = Int(exactly: supply), let valuation = DiscreteBondingCurve().tokensForValueExchange(
+            fiat: BigDecimal(Decimal(micros) / 1_000_000),
+            fiatRate: BigDecimal(rate.fx),
+            supplyQuarks: supply
+        ) else {
+            return nil
         }
-        // One display micro is worth this many USDF quarks, and each leg rounds by at most one.
-        let perMicro = max(1, NSDecimalNumber(decimal: (1 / fx).rounded(.up)).uint64Value)
-        let tolerance = UInt64(sells.count + 1) * perMicro
-        let others = sells.dropLast()
-
-        for round in 0..<4 {
-            let covered = total(dollars: dollars, sells: others + [last])
-            guard covered < amount else { return last }
-            let shortfall = amount - covered
-            guard round > 0 || shortfall <= tolerance else { break }
-            let quarks = last.quarks + quarksPerDollarQuark(last.quarks, net: last.netQuarks) * shortfall
-            guard quarks <= holdings, quarks <= supply,
-                  let net = netQuarks(of: quarks, feeBps: last.sellFeeBps, supply: supply) else { break }
-            last = Sell(source: last.source, soldMicros: last.soldMicros, quarks: quarks, netQuarks: net, sellFeeBps: last.sellFeeBps)
-        }
-        return last
+        let quarks = (valuation.tokens.asDecimal() * Decimal(DiscreteBondingCurve.quarksPerToken)).rounded(.down)
+        guard quarks >= 0, quarks <= Decimal(UInt64.max) else { return nil }
+        return NSDecimalNumber(decimal: quarks).uint64Value
     }
 
     private static func total(dollars: UInt64, sells: some Sequence<Sell>) -> UInt64 {
@@ -197,15 +159,6 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
             let (next, overflow) = sum.addingReportingOverflow(sell.netQuarks)
             return overflow ? .max : next
         }
-    }
-
-    private static func funded(_ amount: UInt64, dollars: UInt64, sells: [Sell]) -> Bool {
-        total(dollars: dollars, sells: sells) >= amount
-    }
-
-    /// Token quarks that sell for at least one USDF quark, at a sale's average price.
-    private static func quarksPerDollarQuark(_ quarks: UInt64, net: UInt64) -> UInt64 {
-        quarks / max(1, net) + 1
     }
 
     /// The USDF quarks a sale delivers after its fee, floored as the chain pays it, or nil when the

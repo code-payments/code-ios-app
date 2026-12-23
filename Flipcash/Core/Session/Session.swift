@@ -785,6 +785,12 @@ class Session {
     
     /// Reads the primary accounts and their mints from the server and stores the balances.
     func fetchBalance() async throws {
+        _ = try await fetchHoldings()
+    }
+
+    /// Fetches and stores the balances as ``fetchBalance()`` does, and returns the quarks the server
+    /// answered for each mint, so a caller can tell whether `balances` shows that same answer.
+    func fetchHoldings() async throws -> [PublicKey: UInt64] {
         let now = Date.now
         
         let accounts     = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
@@ -803,6 +809,7 @@ class Session {
 
         storeBalances(accounts, at: now)
         serverBalanceObserver?(now, accounts.map { (mint: $0.mint, quarks: $0.quarks) })
+        return Dictionary(accounts.map { ($0.mint, $0.quarks) }, uniquingKeysWith: { $1 })
     }
 
     /// Writes `accounts`' balances and reads them back, so `balances` shows them as soon as this
@@ -873,6 +880,10 @@ class Session {
         verifiedState: VerifiedState
     ) async throws {
         try assertFresh(verifiedState, operation: "fundCreatedSwap", currency: verifiedState.rate.currency, mint: fromMint)
+
+        guard fromMint == .usdf || verifiedState.supplyFromBonding != nil else {
+            throw Error.missingSupply
+        }
 
         // Dollars sides use the built-in USDF metadata, as `buy` and `sell` do. A
         // Withdraw v2 send swaps USDF to USDC, which also has built-in metadata.
@@ -1185,8 +1196,12 @@ class Session {
         return metadata.swapId
     }
 
+    /// Sells `amount` of `mint` for Dollars.
+    ///
+    /// - Parameter capsToBalance: Whether an amount above the balance sells the balance instead.
+    ///   When false it throws ``Error/insufficientBalance``.
     @discardableResult
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey) async throws -> SwapId {
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, capsToBalance: Bool = true) async throws -> SwapId {
         try assertFresh(verifiedState, operation: "sell", currency: amount.nativeAmount.currency, mint: mint)
 
         let token = try await fetchMintMetadata(mint: mint)
@@ -1202,6 +1217,7 @@ class Session {
         if let balance = balance(for: mint),
            amount.onChainAmount.quarks > balance.quarks,
            mint != .usdf {
+            guard capsToBalance else { throw Error.insufficientBalance }
             logger.error("Sell workaround branch fired — pinning should have prevented this", metadata: [
                 "currency": "\(amount.nativeAmount.currency.rawValue)",
                 "mint": "\(mint.base58)",

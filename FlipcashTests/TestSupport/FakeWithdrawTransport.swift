@@ -50,9 +50,9 @@ enum WithdrawFunds {
     /// No Dollars, $3.00 of Speck and $20.00 of Jeffy: two sells, Speck first.
     static let twoSells = usd(dollars: 0, others: [(speck, 3_000_000), (jeffy, 20_000_000)])
     /// `twoSells` once only its Speck sell delivered.
-    static let speckDelivered = usd(dollars: 2_970_000, others: [(jeffy, 20_000_000)])
+    static let speckDelivered = usd(dollars: 2_970_000, others: [(speck, 0), (jeffy, 20_000_000)])
     /// `twoSells` once both sells delivered.
-    static let twoDelivered = usd(dollars: 10_000_000, others: [(jeffy, 12_898_989)])
+    static let twoDelivered = usd(dollars: 10_000_000, others: [(speck, 0), (jeffy, 12_898_989)])
 
     /// The covered plan for `amountMicros` over `funds`.
     static func plan(_ funds: WithdrawEntryFunds, _ amountMicros: Int64 = 10_000_000) throws -> WithdrawFundingPlan {
@@ -113,7 +113,7 @@ final class WithdrawWall {
 @MainActor
 final class FakeWithdrawTransport: WithdrawTransport {
 
-    enum Call: Hashable { case send, sell, wait, refresh }
+    enum Call: Hashable { case send, sell, wait, refresh, fund }
     enum FailWaits { case none, sends, all }
 
     var events: [String] = []
@@ -130,6 +130,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var stateSequence: [SwapId: [SwapState?]] = [:]
     var stateError: Error?
     var pending: [PendingWithdrawSwap] = []
+    /// Lists `pendingSwaps()` answers, in order, before it falls back to `pending`.
+    var pendingSequence: [[PendingWithdrawSwap]] = []
     /// What every wait answers when set; a missing one leaves each swap to finalize.
     var waitAnswer: SwapState?
     /// Makes waits answer `.failed`: for every swap, or only for sends.
@@ -137,9 +139,12 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// One-shot errors a sell throws, by source.
     var sellErrors: [String: Error] = [:]
     var sendError: Error?
+    var fundError: Error?
     var sentFees: [UInt64] = []
     /// Whether a send call records its swap on the server before it answers or hangs.
     var sendLands = true
+    /// Whether a sell call records its swap on the server before it answers or hangs.
+    var sellLands = true
     /// Calls that never answer and ignore cancellation, as a stalled stream does.
     var unanswered: Set<Call> = []
     /// Holds the send until the test resumes it.
@@ -151,6 +156,9 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// Holds the next state read, its answer already taken, until the test resumes it.
     var holdNextState = false
     var heldState: CheckedContinuation<Void, Never>?
+    /// Holds the next wait before it answers until the test resumes it.
+    var holdNextWait = false
+    var heldWait: CheckedContinuation<Void, Never>?
     var reports: [(error: Error, metadata: [String: String])] = []
     var tracked: [(amountMicros: Int64, successful: Bool)] = []
     /// Whether every sell and send call found its ids already kept.
@@ -204,7 +212,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         }
         sells.append((sell.source, sell.quarks, swapID, fundingIntentID))
         if let error = sellErrors.removeValue(forKey: sell.source) { throw error }
-        serverStates[swapID] = .funding
+        if sellLands { serverStates[swapID] = .funding }
         await hangIfUnanswered(.sell)
     }
 
@@ -231,13 +239,20 @@ final class FakeWithdrawTransport: WithdrawTransport {
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] {
         events.append("pending")
-        return pending
+        return pendingSequence.isEmpty ? pending : pendingSequence.removeFirst()
     }
 
-    func fund(_ pending: PendingWithdrawSwap, fundingIntentID: PublicKey, currency: CurrencyCode) async throws {
+    func fund(
+        _ pending: PendingWithdrawSwap,
+        sell: WithdrawAuthorization.Sell?,
+        under authorization: WithdrawAuthorization,
+        fundingIntentID: PublicKey
+    ) async throws {
         events.append("fund")
         funded.append((pending.swapID, fundingIntentID))
+        if let fundError { throw fundError }
         serverStates[pending.swapID] = .funding
+        await hangIfUnanswered(.fund)
     }
 
     func state(of swapID: SwapId) async throws -> SwapState? {
@@ -259,12 +274,17 @@ final class FakeWithdrawTransport: WithdrawTransport {
 
     func waitForTerminalState(of swapID: SwapId, isSend: Bool) async throws -> SwapState {
         events.append("wait")
+        if holdNextWait {
+            holdNextWait = false
+            await withCheckedContinuation { heldWait = $0 }
+        }
         await hangIfUnanswered(.wait)
         let result: SwapState
         switch failWaits {
         case .all: result = .failed
         case .sends where isSend: result = .failed
-        case .sends, .none: result = waitAnswer ?? .finalized
+        // Waiting never finalizes a swap the server has not seen.
+        case .sends, .none: result = waitAnswer ?? (serverStates[swapID] == nil ? .unknown : .finalized)
         }
         if result != .unknown { serverStates[swapID] = result }
         return result
@@ -314,11 +334,10 @@ struct WithdrawRig {
             store: store,
             timing: .init(
                 callTimeout: callTimeout,
-                waitTimeout: .milliseconds(150),
+                waitTimeout: callTimeout,
                 deliveryChecks: 3,
                 deliveryInterval: .zero,
-                stillProcessingAfter: 30,
-                landingWindow: 120
+                stillProcessingAfter: 30
             ),
             now: { wall.date },
             sleep: { duration in
