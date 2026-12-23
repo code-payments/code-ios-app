@@ -157,7 +157,7 @@ public struct PaymentRequestTicketView: View {
     static let padding: CGFloat = 16
     /// The perforation's row, with the dashed line and the notches' centres at its middle.
     static let perforationHeight: CGFloat = 18
-    /// The most paid faces drawn before the count carries the rest.
+    /// The maximum number of circles in the paid row, including the overflow count.
     public static let maxFaces = 5
 
     @State private var perforationY: CGFloat = 0
@@ -214,15 +214,22 @@ public struct PaymentRequestTicketView: View {
     /// The foot's inset inside the ticket, under the perforation's row.
     static let footInsets = EdgeInsets(top: 4, leading: padding, bottom: padding, trailing: padding)
 
-    /// Each of `userIDs` as `named` names them, else unnamed, in `userIDs`' order.
-    nonisolated static func faces(of userIDs: [UserID], named: [ChatAuthor]) -> [ChatAuthor] {
+    /// The payers that fit in ticket order and the remaining count when the last circle holds overflow.
+    static func faces(
+        of userIDs: [UserID], named: [ChatAuthor], paidCount: Int, width: CGFloat
+    ) -> (shown: [ChatAuthor], overflow: Int) {
+        guard paidCount > 0, !userIDs.isEmpty, width >= PaidFaces.size else { return ([], 0) }
+        let capacity = Int((width + PaidFaces.spacing) / (PaidFaces.size + PaidFaces.spacing))
+        let slots = min(maxFaces, capacity)
+        let limit = paidCount > slots ? slots - 1 : paidCount
         let byID = Dictionary(named.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return userIDs.map { byID[$0] ?? ChatAuthor(id: $0, name: "") }
+        let shown = userIDs.prefix(limit).map { byID[$0] ?? ChatAuthor(id: $0, name: "") }
+        return (shown, paidCount > slots ? paidCount - shown.count : 0)
     }
 }
 
 /// The ticket below its perforation: the paid faces with the count trailing, or the count alone
-/// when nobody has paid, then the action.
+/// when faces are unavailable or don't fit, then the action.
 struct PaymentRequestTicketFoot: View {
 
     let ticket: PaymentRequestTicket
@@ -232,14 +239,24 @@ struct PaymentRequestTicketFoot: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                if case .group(_, let paidPayers) = ticket.status, !paidPayers.isEmpty {
-                    PaidFaces(faces: PaymentRequestTicketView.faces(of: Array(paidPayers.prefix(PaymentRequestTicketView.maxFaces)), named: paidFaces), avatars: avatars)
-                        .id(paidPayers)
-                        .transition(.identity)
-                        .ticketElement(.faces)
+            HStack(spacing: 0) {
+                if case .group(let count, let paidPayers) = ticket.status, count > 0, !paidPayers.isEmpty {
+                    GeometryReader { proxy in
+                        // Reserve the gap from the space left after the label takes its full width.
+                        let faces = PaymentRequestTicketView.faces(
+                            of: paidPayers, named: paidFaces, paidCount: count, width: proxy.size.width - PaidFaces.spacing
+                        )
+                        if !faces.shown.isEmpty || faces.overflow > 0 {
+                            PaidFaces(faces: faces.shown, overflow: faces.overflow, avatars: avatars)
+                                .ticketElement(.faces)
+                        }
+                    }
+                    .frame(height: PaidFaces.size)
+                    .id(paidPayers)
+                    .transition(.identity)
+                } else if hasPayments {
+                    Spacer(minLength: 0)
                 }
-                if hasPayments { Spacer(minLength: 0) }
                 Group {
                     if hasPayments {
                         Text(ticket.status.text)
@@ -251,6 +268,7 @@ struct PaymentRequestTicketFoot: View {
                 }
                 .font(.appTextCaption)
                 .foregroundStyle(Color.textSecondary)
+                .layoutPriority(1)
                 .ticketElement(.status)
             }
             // A positive count keeps its trailing position even while the faces are unavailable.
@@ -424,14 +442,16 @@ private struct PayAction: ViewModifier {
     }
 }
 
-/// The paid members' faces, side by side, each with a small success check.
+/// Checked payer faces followed by an unchecked count of any overflow.
 private struct PaidFaces: View {
     let faces: [ChatAuthor]
+    let overflow: Int
     let avatars: [UserID: Data]
     static let size: CGFloat = 26
+    static let spacing: CGFloat = 6
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Self.spacing) {
             ForEach(faces, id: \.id) { face in
                 ContactAvatarView(
                     id: face.id.uuidString,
@@ -446,6 +466,19 @@ private struct PaidFaces: View {
                             .foregroundStyle(Color.success)
                             .background(Circle().fill(Color.backgroundMain).padding(1))
                             .offset(x: 2, y: 2)
+                    }
+            }
+            if overflow > 0 {
+                Text("+\(overflow)")
+                    .font(AppFont.default(size: Self.size * 16 / 44, weight: .bold).fixedFont)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(.horizontal, 2)
+                    .frame(width: Self.size, height: Self.size)
+                    .background(LinearGradient.avatarPlaceholder, in: Circle())
+                    .overlay {
+                        Circle().strokeBorder(Color(uiColor: ChatStyle.avatarStroke), lineWidth: ChatStyle.avatarStrokeWidth)
                     }
             }
         }
