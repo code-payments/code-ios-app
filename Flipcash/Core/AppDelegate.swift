@@ -73,7 +73,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             BetaFlags.shared.applyLaunchArgumentOverrides()
         }
 
-        if CommandLine.arguments.contains("--request-push") {
+        // A Withdraw v2 sandbox has no Firebase and reaches no live service, so it asks for no push token.
+        let allowsPushArguments = !Container.isWithdrawSandbox()
+
+        if allowsPushArguments, CommandLine.arguments.contains("--request-push") {
             // Developer-only. The notification prompt is otherwise reachable
             // only from onboarding or a money flow (swap, currency launch, add
             // money), so a device that skipped onboarding has no way to reach
@@ -85,7 +88,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
 
-        if CommandLine.arguments.contains("--copy-push-token") {
+        if allowsPushArguments, CommandLine.arguments.contains("--copy-push-token") {
             // Developer-only. See PushController.copyTokenToPasteboard.
             Task { @MainActor in
                 await PushController.copyTokenToPasteboard()

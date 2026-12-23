@@ -135,8 +135,14 @@ enum ScriptedMode {
     /// it signs in with is never written to the device keychain or synced, and is gone when the
     /// process exits. It shows balances in the scenario's currency, USD unless a withdrawal
     /// names another, without touching the device's stored choice. It then starts the server and waits until it listens, so
-    /// ``Container/network`` can read its port. A normal launch changes nothing.
-    static func prepareLaunch(arguments: [String] = CommandLine.arguments, bundle: Bundle = .main) {
+    /// ``Container/network`` can read its port. A Withdraw v2 sandbox
+    /// with no scenario also moves the keychain, so the account stored on the device never signs in
+    /// behind it. A normal launch changes nothing.
+    static func prepareLaunch(
+        arguments: [String] = CommandLine.arguments,
+        bundle: Bundle = .main,
+        useProcessMemoryKeychain: () -> Void = Keychain.useProcessMemory
+    ) {
         let launch: ScriptedLaunch
         do {
             launch = try parse(arguments: arguments)
@@ -146,10 +152,12 @@ enum ScriptedMode {
 
         switch launch {
         case .off:
-            break
+            if WithdrawV2Sandbox.isRequested(in: arguments) {
+                useProcessMemoryKeychain()
+            }
 
         case .scenario(let id, let recording):
-            Keychain.useProcessMemory()
+            useProcessMemoryKeychain()
             let responder: ScriptedResponder
             do {
                 try ScriptedCallLog.reset(recording: recording)

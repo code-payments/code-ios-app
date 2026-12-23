@@ -261,6 +261,17 @@ struct WithdrawV2ActivityTests {
         #expect(feed.entryRequests == 0)
     }
 
+    // MARK: - Sandbox
+
+    @Test("The sandbox still opens its entry screen on an offline container")
+    func sandbox_offline_showsEntry() async throws {
+        #expect(Container.mock.client.network == .offline)
+        let host = try Host.sandbox()
+        defer { host.close() }
+
+        try await host.waitForText("Enter up to $254.10")
+    }
+
     @Test("Other entries keep the Details they have today", arguments: [Feed.received, Feed.conversion])
     func details_unrelatedEntry_isUnchanged(entry: Activity) async throws {
         let host = try Host.details(entry)
@@ -420,6 +431,11 @@ private final class Host {
             try container([activity], historyFeed: historyFeed),
             NavigationStack { TransactionDetailsScreen(activity: activity) }
         )
+    }
+
+    /// The Withdraw v2 sandbox as a plain `--withdraw-v2-sandbox` launch shows it.
+    static func sandbox() throws -> Host {
+        Host(try container([]), WithdrawV2Sandbox(container: .mock))
     }
 
     /// Recent Activity on its own, over whatever `feed` holds.
