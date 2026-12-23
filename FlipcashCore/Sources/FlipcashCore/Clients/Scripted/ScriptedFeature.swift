@@ -20,6 +20,8 @@ public final class ScriptedState {
     public let account: ScriptedScenario.Account
     /// The one payment this session may take, and what it has served toward it.
     public let payment = ScriptedPaymentLedger()
+    /// The one withdrawal this session may make; nil unless the scenario is a withdrawal.
+    var withdraw: ScriptedWithdrawLedger?
 
     init(scenario: ScriptedScenario) {
         account = scenario.account

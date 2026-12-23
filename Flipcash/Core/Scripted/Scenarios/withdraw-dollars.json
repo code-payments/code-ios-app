@@ -1,0 +1,68 @@
+{
+  "schema": 2,
+  "id": "withdraw-dollars",
+  "base": "scripted-base",
+  "seeds": {
+    "default": {
+      "vector": "executable_cases/exec-dollars-only-partial",
+      "currency": "USD",
+      "fxRate": "1",
+      "amount": "10.00",
+      "withdrawalFeeUsdfQuarks": 250000,
+      "dollarsUsdfQuarks": 25000000,
+      "vmAuthority": "8b75cffc906719921429acf2c310984574c3952207e50da252e16a4e6cf555d8",
+      "tokens": [],
+      "destination": {
+        "address": "9Rue1JwJedqLRxVNnBa9xQMopvGMjBNJPwbfdnV3b36d",
+        "accountType": "owner",
+        "isValid": true,
+        "requiresInitialization": false
+      },
+      "sales": [],
+      "send": {
+        "usdfQuarks": 10000000,
+        "feeUsdfQuarks": 250000
+      },
+      "timeline": [
+        {
+          "on": "launch",
+          "sendState": "finalized"
+        }
+      ],
+      "screens": [
+        "4.4"
+      ]
+    }
+  },
+  "rpc": {
+    "ocp.transaction.v1.Transaction/CanWithdrawToAccount": {},
+    "ocp.transaction.v1.Transaction/GetSwap": {},
+    "ocp.transaction.v1.Transaction/GetPendingSwaps": {},
+    "ocp.account.v1.Account/GetTokenAccountInfos": {},
+    "ocp.currency.v1.Currency/GetMints": {},
+    "ocp.currency.v1.Currency/StreamLiveMintData": {},
+    "ocp.transaction.v1.Transaction/StatefulSwapSend": {
+      "script": [
+        "ok"
+      ]
+    },
+    "ocp.transaction.v1.Transaction/SubmitIntentSendFunding": {
+      "script": [
+        "ok"
+      ]
+    }
+  },
+  "hold": [
+    "ocp.currency.v1.Currency/StreamLiveMintData"
+  ],
+  "platforms": {
+    "ios": {
+      "rpc": {
+        "flipcash.account.v1.Account/GetUserFlags": {}
+      },
+      "optional": [
+        "ocp.transaction.v1.Transaction/GetPendingSwaps"
+      ]
+    }
+  }
+}

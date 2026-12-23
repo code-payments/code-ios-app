@@ -30,11 +30,13 @@ public final class ScriptedServer: Sendable {
     public let responder: ScriptedResponder
 
     private let serving: Task<Void, any Error>
+    private let releasing: Task<Void, Never>?
 
     private init(port: Int, responder: ScriptedResponder, serving: Task<Void, any Error>) {
         self.port = port
         self.responder = responder
         self.serving = serving
+        releasing = responder.releaseOnSignal()
     }
 
     /// Starts serving `responder`'s methods and returns once the server listens.
@@ -101,8 +103,15 @@ public final class ScriptedServer: Sendable {
             return
         }
 
-        let reply = responder.respond(method: method, request: first)
-        ScriptedCallLog.append(method: method, outcome: reply.outcome)
+        if let alias = ScriptedWithdrawConversation.alias(method: method, first: first, responder: responder) {
+            try await ScriptedWithdrawConversation.serve(alias: alias, method: method, first: first, iterator: &iterator,
+                                                         writer: writer, responder: responder, cancellation: cancellation)
+            return
+        }
+
+        let reply = responder.respond(method: method, request: first) {
+            ScriptedCallLog.append(method: method, outcome: $0.outcome)
+        }
 
         switch reply {
         case .response(let bytes):
@@ -113,6 +122,10 @@ public final class ScriptedServer: Sendable {
             if let bytes = try responder.firstMessage(for: method) {
                 try await writer.write(bytes)
             }
+            let pushing = try responder.pushes(for: method).map { pushes in
+                Task { for await bytes in pushes { try await writer.write(bytes) } }
+            }
+            defer { pushing?.cancel() }
             // Open until the client cancels: drain what it sends, then wait.
             while try await iterator.next() != nil {}
             while true {
@@ -132,6 +145,7 @@ public final class ScriptedServer: Sendable {
     /// Stops the server.
     public func stop() {
         serving.cancel()
+        releasing?.cancel()
     }
 }
 

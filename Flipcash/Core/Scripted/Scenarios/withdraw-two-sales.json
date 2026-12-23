@@ -1,0 +1,126 @@
+{
+  "schema": 2,
+  "id": "withdraw-two-sales",
+  "base": "scripted-base",
+  "seeds": {
+    "default": {
+      "vector": "pricing_cases/price-two-currencies-no-dollars",
+      "currency": "USD",
+      "fxRate": "1",
+      "amount": "10.00",
+      "withdrawalFeeUsdfQuarks": 250000,
+      "dollarsUsdfQuarks": 0,
+      "vmAuthority": "8b75cffc906719921429acf2c310984574c3952207e50da252e16a4e6cf555d8",
+      "tokens": [
+        {
+          "id": "mock",
+          "name": "Mock",
+          "symbol": "MOCK",
+          "decimals": 10,
+          "mint": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "vmAuthority": "8b75cffc906719921429acf2c310984574c3952207e50da252e16a4e6cf555d8",
+          "currencyConfig": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "liquidityPool": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+          "seed": "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4",
+          "authority": "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+          "mintVault": "b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6",
+          "coreMintVault": "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
+          "tokenQuarks": 20000000000000,
+          "supplyQuarks": 500000000000000,
+          "poolSellFeeBps": null
+        },
+        {
+          "id": "jeffy",
+          "name": "Jeffy",
+          "symbol": "JFY",
+          "decimals": 10,
+          "mint": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "vmAuthority": "8b75cffc906719921429acf2c310984574c3952207e50da252e16a4e6cf555d8",
+          "currencyConfig": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "liquidityPool": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "seed": "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+          "authority": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "mintVault": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+          "coreMintVault": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+          "tokenQuarks": 5000000000000,
+          "supplyQuarks": 500000000000000,
+          "poolSellFeeBps": null
+        }
+      ],
+      "destination": {
+        "address": "9Rue1JwJedqLRxVNnBa9xQMopvGMjBNJPwbfdnV3b36d",
+        "accountType": "owner",
+        "isValid": true,
+        "requiresInitialization": false
+      },
+      "sales": [
+        {
+          "source": "jeffy",
+          "tokenQuarks": 5000000000000,
+          "deliveredUsdfQuarks": 5170571
+        },
+        {
+          "source": "mock",
+          "tokenQuarks": 4670053670135,
+          "deliveredUsdfQuarks": 4829429
+        }
+      ],
+      "send": {
+        "usdfQuarks": 10000000,
+        "feeUsdfQuarks": 250000
+      },
+      "timeline": [
+        {
+          "on": "launch",
+          "sendState": "finalized"
+        }
+      ],
+      "screens": [
+        "4.4"
+      ]
+    }
+  },
+  "rpc": {
+    "ocp.transaction.v1.Transaction/CanWithdrawToAccount": {},
+    "ocp.transaction.v1.Transaction/GetSwap": {},
+    "ocp.transaction.v1.Transaction/GetPendingSwaps": {},
+    "ocp.account.v1.Account/GetTokenAccountInfos": {},
+    "ocp.currency.v1.Currency/GetMints": {},
+    "ocp.currency.v1.Currency/StreamLiveMintData": {},
+    "ocp.transaction.v1.Transaction/StatefulSwapSale": {
+      "script": [
+        "ok",
+        "ok"
+      ]
+    },
+    "ocp.transaction.v1.Transaction/SubmitIntentSaleFunding": {
+      "script": [
+        "ok",
+        "ok"
+      ]
+    },
+    "ocp.transaction.v1.Transaction/StatefulSwapSend": {
+      "script": [
+        "ok"
+      ]
+    },
+    "ocp.transaction.v1.Transaction/SubmitIntentSendFunding": {
+      "script": [
+        "ok"
+      ]
+    }
+  },
+  "hold": [
+    "ocp.currency.v1.Currency/StreamLiveMintData"
+  ],
+  "platforms": {
+    "ios": {
+      "rpc": {
+        "flipcash.account.v1.Account/GetUserFlags": {}
+      },
+      "optional": [
+        "ocp.transaction.v1.Transaction/GetPendingSwaps"
+      ]
+    }
+  }
+}

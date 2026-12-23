@@ -197,6 +197,26 @@ struct ScriptedScenarioTests {
             }
         }
 
+        @Test("Only the withdrawal scenarios take GetUserFlags out of the base allowlist, by exact id")
+        func withdrawalUserFlags() throws {
+            let method = "flipcash.account.v1.Account/GetUserFlags"
+            for id in ["withdraw-dollars", "withdraw-flat-fee-changed", "withdraw-flat-fee-unavailable"] {
+                let (scenario, list) = try ScriptedMode.load(id: id, from: .main)
+                #expect(scenario.rpc.keys.contains(method))
+                #expect(!list.unimplemented.contains(method))
+            }
+            for id in ["scripted-base", "chat-send-retry", "request-pay"] {
+                #expect(try ScriptedMode.load(id: id, from: .main).1.unimplemented.contains(method))
+            }
+            let unlisted = try ScriptedFixtures.scenarioJSON("withdraw-dollars")
+                .replacing("\"id\":\"withdraw-dollars\"", with: "\"id\":\"withdraw-dollars-2\"")
+            let scenario = try ScriptedFixtures.scenario(json: unlisted, id: "withdraw-dollars-2")
+            let base = #"{"scenario":"scripted-base","unimplemented":["flipcash.account.v1.Account/GetUserFlags"]}"#
+            #expect(throws: ScriptedScenarioError.self) {
+                try ScriptedAllowlist(scenario: scenario, files: ["scripted-base": Data(base.utf8)])
+            }
+        }
+
         @Test("A base allowlist cannot mask a feature's scripted method")
         func baseOverlap_throws() throws {
             let scenario = try ScriptedFixtures.scenario()

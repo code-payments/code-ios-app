@@ -1,0 +1,752 @@
+#if DEBUG
+import Foundation
+import notify
+import Testing
+import FlipcashAPI
+import GRPCCore
+@testable import FlipcashCore
+@testable import Flipcash
+
+/// The Withdraw v2 scenarios offline: the shipping transaction client against the scripted server.
+@MainActor
+@Suite("Scripted withdrawal", .serialized)
+struct ScriptedWithdrawTests {
+    private static let stream = "ocp.currency.v1.Currency/StreamLiveMintData"
+    private static let userFlags = "flipcash.account.v1.Account/GetUserFlags"
+    private static let getMints = "ocp.currency.v1.Currency/GetMints"
+    private static let service = "ocp.transaction.v1.Transaction/"
+    private static let release = "scripted.session/Release"
+    private static let resume = "scripted.session/Resume"
+    nonisolated private static let sending = WithdrawFeature.ids.subtracting(WithdrawFeature.feeIDs).sorted()
+
+    // MARK: - Fixtures -
+
+    @Test("The feature serves the twelve shared scenarios by exact id")
+    func ids() {
+        #expect(WithdrawFeature.ids == [
+            "withdraw-changed-terms", "withdraw-dollars", "withdraw-flat-fee-changed", "withdraw-flat-fee-unavailable",
+            "withdraw-mixed", "withdraw-pending", "withdraw-pool-fee-changed", "withdraw-restart-failed",
+            "withdraw-restart-failed-converted", "withdraw-restart-success", "withdraw-restart-success-converted",
+            "withdraw-two-sales",
+        ])
+    }
+
+    @Test("A fixture scripts one alias call per sale and send, and its markers", arguments: WithdrawFeature.ids.sorted())
+    func scripts(_ id: String) throws {
+        let run = try Run(id)
+        let calls = { (name: String) in run.scenario.rpc[name]?.script?.count ?? 0 }
+        let sends = run.seed.send == nil ? 0 : 1
+        #expect(calls(ScriptedWithdrawConversation.sale) == run.seed.sales.count)
+        #expect(calls(ScriptedWithdrawConversation.saleFunding) == run.seed.sales.count)
+        #expect(calls(ScriptedWithdrawConversation.send) == sends)
+        #expect(calls(ScriptedWithdrawConversation.sendFunding) == sends)
+        #expect(calls(Self.release) == (WithdrawFeature.feeIDs.contains(id) ? 1 : 0))
+        #expect(calls(Self.resume) == (WithdrawFeature.restartIDs.contains(id) ? 1 : 0))
+        #expect(run.responder.isRegistered(ScriptedWithdrawConversation.swapMethod) == (sends == 1))
+        #expect(run.scenario.balanceCurrency == (id == "withdraw-changed-terms" ? .cad : .usd))
+    }
+
+    @Test("Each sale's delivered Dollars is what the shipping curve nets for its token quarks", arguments: sending)
+    func deliveredAmounts(_ id: String) throws {
+        let seed = try Run(id).seed
+        for sale in seed.sales {
+            let token = try #require(seed.tokens?.first { $0.id == sale.source })
+            let estimate = try #require(DiscreteBondingCurve().sell(
+                tokenQuarks: Int(sale.tokenQuarks), feeBps: 100, supplyQuarks: Int(token.supplyQuarks)
+            ))
+            var micros = estimate.netUSDF.asDecimal() * 1_000_000, floored = Decimal()
+            NSDecimalRound(&floored, &micros, 0, .down)
+            #expect(floored == Decimal(sale.deliveredUsdfQuarks))
+        }
+    }
+
+    @Test("A request that names an alias or a marker on the wire stops the run", arguments: WithdrawFeature.ids.sorted())
+    func directAliases(_ id: String) throws {
+        let run = try Run(id)
+        let names = run.scenario.rpc.keys.filter {
+            [ScriptedWithdrawConversation.sale, ScriptedWithdrawConversation.saleFunding, ScriptedWithdrawConversation.send,
+             ScriptedWithdrawConversation.sendFunding, Self.release, Self.resume].contains($0)
+        }
+        #expect(!names.isEmpty)
+        for name in names {
+            guard case .violation = run.responder.respond(method: name, request: []) else {
+                Issue.record("\(name) answered a wire request")
+                continue
+            }
+        }
+    }
+
+    // MARK: - Money -
+
+    @Test("The shipping client's sales, send and funding pass once, in order, and move the seeded money", arguments: sending)
+    func roundTrip(_ id: String) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run(id)
+        if id == "withdraw-changed-terms" { try run.release() }
+        try await run.connected { service in
+            for sale in run.seed.sales {
+                let swap = try await run.sell(sale, through: service)
+                #expect(try run.state(of: swap) == .finalized)
+            }
+            let send = try #require(run.seed.send)
+            let swap = try await run.send(through: service)
+            let launch = run.seed.event(.launch)?.sendState
+            #expect(try run.state(of: swap) == (launch == .finalized ? .finalized : .submitting))
+
+            if id != "withdraw-changed-terms" { try run.release() }
+            // Only the pending scenario finalizes in this process. A restart scenario stays
+            // submitting, because no restart happened.
+            let isRestart = WithdrawFeature.restartIDs.contains(id)
+            #expect(try run.state(of: swap) == (isRestart ? .submitting : .finalized))
+
+            let delivered = run.seed.sales.map(\.deliveredUsdfQuarks).reduce(0, +)
+            #expect(run.responder.withState { $0.balance } == run.seed.dollarsUsdfQuarks + delivered - send.usdfQuarks)
+            for token in run.seed.tokens ?? [] {
+                let sold = run.seed.sales.filter { $0.source == token.id }.map(\.tokenQuarks).reduce(0, +)
+                let left = run.ledger.tokens.first { $0.id == token.id }
+                #expect(left?.held == token.tokenQuarks - sold)
+                #expect(left?.supply == token.supplyQuarks - sold)
+            }
+        }
+        let sales = [ScriptedWithdrawConversation.sale, ScriptedWithdrawConversation.saleFunding]
+        let sends = [ScriptedWithdrawConversation.send, ScriptedWithdrawConversation.sendFunding]
+        let expected = (run.seed.sales.flatMap { _ in sales } + sends).map { $0 + " ok" }
+        #expect(try Run.log() == expected)
+    }
+
+    @Test("A second send after the first one finished is refused and moves nothing")
+    func duplicateSend() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-dollars")
+        try await run.connected { service in
+            _ = try await run.send(through: service)
+            await #expect(throws: (any Error).self) { try await run.send(through: service) }
+        }
+        #expect(run.responder.withState { $0.balance } == 15_000_000)
+        #expect(try Run.log() == [
+            ScriptedWithdrawConversation.send + " ok", ScriptedWithdrawConversation.sendFunding + " ok",
+            ScriptedWithdrawConversation.send + " violation",
+        ])
+    }
+
+    @Test("A sale funded at the rate from before CAD moved is refused, and the new rate is taken")
+    func changedTerms() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-changed-terms")
+        let token = try run.token("jeffy")
+        let sale = try #require(run.seed.sales.first)
+        let old = try run.proofs()
+        let swap = try run.initiateSale(quarks: sale.tokenQuarks, token: token)
+        try run.commitSwap(swap)
+        try run.release()
+        let refused = try run.funding(of: swap, quarks: sale.tokenQuarks, token: token, proofs: old)
+        #expect(throws: ScriptedPaymentRefusal.self) { try run.admitFunding(refused) }
+        let current = try run.funding(of: swap, quarks: sale.tokenQuarks, token: token, proofs: run.proofs())
+        #expect(throws: Never.self) { try run.admitFunding(current) }
+    }
+
+    enum SwapFault: CaseIterable {
+        case amount, fee, destination, version, fromMint, toMint, owner, authority, proof, signature, funding, sameID, sale
+    }
+
+    @Test("A correctly framed send with one wrong term is refused", arguments: SwapFault.allCases)
+    func swapFaults(_ fault: SwapFault) throws {
+        let run = try Run("withdraw-dollars")
+        #expect(throws: Never.self) { try run.admitSwap(run.initiateSend()) }
+
+        let other = try #require(KeyPair.generate())
+        var request = try run.initiateSend { terms in
+            switch fault {
+            case .amount: terms.swapAmount += 1
+            case .fee: terms.feeAmount -= 1
+            case .destination: terms.destinationOwner = other.publicKey.solanaAccountID
+            case .version: terms.swapVersion += 1
+            case .fromMint: terms.fromMint = PublicKey.usdc.solanaAccountID
+            case .toMint: terms.toMint = PublicKey.usdf.solanaAccountID
+            case .funding: terms.fundingSource = .unknown
+            case .sameID: terms.fundingID = try! PublicKey(terms.id.value).base58
+            case .owner, .authority, .proof, .signature, .sale: break
+            }
+        }
+        switch fault {
+        case .owner:
+            request.initiate.owner = other.publicKey.solanaAccountID
+            run.sign(&request)
+        case .authority:
+            request.initiate.swapAuthority = request.initiate.owner
+            run.sign(&request)
+        case .proof:
+            request.initiate.proofSignature.value[0] ^= 1
+            run.sign(&request)
+        case .signature:
+            request.initiate.signature.value[0] ^= 1
+        case .sale:
+            let token = try Run("withdraw-mixed").token("jeffy")
+            request = try run.initiateSale(quarks: 5_802_277_826_707, token: token)
+        default: break
+        }
+        #expect(throws: ScriptedPaymentRefusal.self) { try run.admitSwap(request) }
+        #expect(run.ledger.position == 0)
+    }
+
+    enum FundingFault: CaseIterable {
+        case early, intent, transferAmount, exchangeAmount, nativeAmount, rate, reserve, destination, owner, source
+        case notWithdrawal, indirect, twoActions, signature
+    }
+
+    @Test("A signed sale funding with one wrong field is refused", arguments: FundingFault.allCases)
+    func fundingFaults(_ fault: FundingFault) throws {
+        let run = try Run("withdraw-mixed")
+        let token = try run.token("jeffy"), quarks = try #require(run.seed.sales.first).tokenQuarks
+        let swap = try run.initiateSale(quarks: quarks, token: token)
+        let proofs = try run.proofs()
+        var request = try run.funding(of: swap, quarks: quarks, token: token, proofs: proofs)
+        if fault == .early {
+            #expect(throws: ScriptedPaymentRefusal.self) { try run.admitFunding(request) }
+            return
+        }
+        try run.commitSwap(swap)
+        #expect(throws: Never.self) { try run.admitFunding(request) }
+
+        let other = try #require(KeyPair.generate()).publicKey.solanaAccountID
+        var actions = request.submitActions
+        switch fault {
+        case .early: break
+        case .intent: actions.id.value = other.value
+        case .transferAmount: actions.actions[0].noPrivacyTransfer.amount += 1
+        case .exchangeAmount: actions.metadata.sendPublicPayment.clientExchangeData.quarks += 1
+        case .nativeAmount: actions.metadata.sendPublicPayment.clientExchangeData.nativeAmount += 0.000_001
+        case .rate:
+            actions.metadata.sendPublicPayment.clientExchangeData.coreMintFiatExchangeRate.exchangeRate.timestamp.seconds -= 1
+        case .reserve:
+            actions.metadata.sendPublicPayment.clientExchangeData.launchpadCurrencyReserveState.reserveState.supplyFromBonding -= 1
+        case .destination:
+            actions.metadata.sendPublicPayment.destination = other
+            actions.actions[0].noPrivacyTransfer.destination = other
+        case .owner: actions.metadata.sendPublicPayment.destinationOwner = other
+        case .source:
+            actions.metadata.sendPublicPayment.source = other
+            actions.actions[0].noPrivacyTransfer.source = other
+        case .notWithdrawal: actions.metadata.sendPublicPayment.isWithdrawal = false
+        case .indirect: actions.metadata.sendPublicPayment.isIndirectSend = true
+        case .twoActions: actions.actions.append(actions.actions[0])
+        case .signature: break
+        }
+        actions.clearSignature()
+        actions.signature = actions.sign(with: run.key)
+        if fault == .signature { actions.signature.value[0] ^= 1 }
+        request.submitActions = actions
+        #expect(throws: ScriptedPaymentRefusal.self) { try run.admitFunding(request) }
+        #expect(run.ledger.position == 1)
+    }
+
+    @Test("Bad transaction signatures are refused through the server, and nothing is created")
+    func badTransactionSignatures() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-dollars")
+        let wire = Wire(), request = try run.initiateSend()
+        let (messages, inbox) = AsyncThrowingStream<[UInt8], any Error>.makeStream()
+        inbox.yield(try request.serializedBytes())
+        inbox.yield(try Ocp_Transaction_V1_StatefulSwapRequest.with {
+            $0.submitSignatures.transactionSignatures = [.with { $0.value = Data(repeating: 1, count: 64) },
+                                                         .with { $0.value = Data(repeating: 2, count: 64) }]
+        }.serializedBytes())
+        inbox.finish()
+        await #expect {
+            try await ScriptedServer.serve(
+                method: ScriptedWithdrawConversation.swapMethod, requests: RPCAsyncSequence(wrapping: messages),
+                writer: RPCWriter(wrapping: wire), responder: run.responder, cancellation: .init()
+            )
+        } throws: { ($0 as? RPCError)?.code == .permissionDenied }
+        #expect(run.ledger.position == 0)
+        #expect(try Run.log() == [ScriptedWithdrawConversation.send + " violation"])
+    }
+
+    @Test("A funding whose client cancelled before Success moves nothing")
+    func cancelledBeforeSuccess() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-dollars")
+        let swap = try run.initiateSend()
+        try run.commitSwap(swap)
+        let intent = try run.sendIntent(of: swap)
+        let first = try intent.requestToSubmitActions(owner: run.key).serializedBytes() as [UInt8]
+        let wire = Wire(), responder = run.responder, cancellation = ServerContext.RPCCancellationHandle()
+        let (messages, inbox) = AsyncThrowingStream<[UInt8], any Error>.makeStream()
+        inbox.yield(first)
+        let call = Task.detached {
+            try await ScriptedServer.serve(
+                method: "ocp.transaction.v1.Transaction/SubmitIntent", requests: RPCAsyncSequence(wrapping: messages),
+                writer: RPCWriter(wrapping: wire), responder: responder, cancellation: cancellation
+            )
+        }
+        var written = wire.messages.makeAsyncIterator()
+        let reply = try Ocp_Transaction_V1_SubmitIntentResponse(serializedBytes: #require(await written.next()))
+        let served = try #require(reply.serverParameters.serverParameters.first?.nonces.first)
+        try intent.apply(parameters: [.init(actionID: 0, parameter: nil, configs: [
+            .init(nonce: PublicKey(served.nonce.value), blockhash: Hash(served.blockhash.value)),
+        ])])
+        cancellation.cancel()
+        inbox.yield(try intent.requestToSubmitSignatures().serializedBytes())
+        inbox.finish()
+        await #expect { try await call.value } throws: { ($0 as? RPCError)?.message.contains("cancelled") == true }
+        #expect(run.ledger.position == 1)
+        #expect(run.responder.withState { $0.balance } == 25_000_000)
+        #expect(try Run.log() == [ScriptedWithdrawConversation.sendFunding + " violation"])
+    }
+
+    @Test("request-pay still refuses a withdrawal")
+    func requestPayRefusesWithdrawal() throws {
+        let withdrawal = try Run("withdraw-dollars")
+        let swap = try withdrawal.initiateSend()
+        let request = try withdrawal.sendFunding(of: swap)
+        let (scenario, allowed) = try ScriptedMode.load(id: "request-pay", from: .main)
+        let payment = try ScriptedResponder(scenario: scenario, allowlist: allowed, isRecording: false)
+        try Run.login(payment, key: withdrawal.key)
+        #expect(!payment.isRegistered(ScriptedWithdrawConversation.swapMethod))
+        #expect {
+            try payment.withState { _ = try $0.payment.admit(request.serializedBytes()) }
+        } throws: { ($0 as? ScriptedPaymentRefusal)?.reason.hasPrefix("rule 2:") == true }
+    }
+
+    // MARK: - Fee fixtures -
+
+    @Test("A fee scenario serves the old fee, logs Release once, then serves the new answer",
+          arguments: WithdrawFeature.feeIDs.sorted())
+    func feeRelease(_ id: String) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run(id)
+        let read = id == "withdraw-pool-fee-changed" ? Self.getMints : Self.userFlags
+        let first = try await run.served(read)
+        try run.release()
+        try run.release()
+        let second = try await run.served(read)
+        #expect(try Run.log() == [read + " ok", Self.release + " ok", read + " ok"])
+
+        switch id {
+        case "withdraw-pool-fee-changed":
+            let mint = try #require(run.ledger.tokens.first).mint.base58
+            let before = try Ocp_Currency_V1_GetMintsResponse(serializedBytes: first).metadataByAddress[mint]
+            let after = try Ocp_Currency_V1_GetMintsResponse(serializedBytes: second).metadataByAddress[mint]
+            #expect(before?.launchpadMetadata.sellFeeBps == 100)
+            #expect(after?.launchpadMetadata.sellFeeBps == 101)
+        default:
+            let before = try Flipcash_Account_V1_GetUserFlagsResponse(serializedBytes: first)
+            let after = try Flipcash_Account_V1_GetUserFlagsResponse(serializedBytes: second)
+            #expect(before.result == .ok && before.userFlags.withdrawalFeeAmount == 250_000)
+            if id == "withdraw-flat-fee-changed" {
+                #expect(after.result == .ok && after.userFlags.withdrawalFeeAmount == 500_000)
+            } else {
+                #expect(after.result == .denied && !after.hasUserFlags)
+            }
+        }
+    }
+
+    @Test("A fee scenario refuses a withdrawal's funding and serves no StatefulSwap",
+          arguments: WithdrawFeature.feeIDs.sorted())
+    func feeMovesNoMoney(_ id: String) throws {
+        let run = try Run(id)
+        #expect(!run.responder.isRegistered(ScriptedWithdrawConversation.swapMethod))
+        let other = try Run("withdraw-dollars", key: run.key)
+        let swap = try other.initiateSend()
+        #expect(throws: ScriptedPaymentRefusal.self) { try run.admitSwap(swap) }
+        let reply = try run.responder.respond(method: Self.service + "SubmitIntent",
+                                              request: other.sendFunding(of: swap).serializedBytes())
+        guard case .refused = reply else {
+            Issue.record("SubmitIntent answered \(reply)")
+            return
+        }
+    }
+
+    // MARK: - Live data -
+
+    @Test("An open mint stream gets the new CAD rate when the test signals the release")
+    func heldRateRelease() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-changed-terms")
+        try await run.connected { client in
+            let live = try run.responder.pushes(for: Self.stream)
+            var messages = try #require(live).makeAsyncIterator()
+            #expect(try Run.rates(await messages.next()) == ["cad": 1.4, "usd": 1])
+            #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000])
+            notify_post("com.flipcash.scripted.release")
+            #expect(try Run.rates(await messages.next()) == ["cad": 1.6, "usd": 1])
+
+            let reopened = try run.responder.pushes(for: Self.stream)
+            var later = try #require(reopened).makeAsyncIterator()
+            #expect(try Run.rates(await later.next()) == ["cad": 1.6, "usd": 1])
+            _ = client
+        }
+        #expect(try Run.log().isEmpty)
+    }
+
+    @Test("The server writes later pushes to a held stream")
+    func heldStreamWrites() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run("withdraw-changed-terms")
+        let wire = Wire()
+        let (requests, inbox) = AsyncThrowingStream<[UInt8], any Error>.makeStream()
+        inbox.yield([])
+        let responder = run.responder
+        let task = Task.detached {
+            try await ScriptedServer.serve(method: "ocp.currency.v1.Currency/StreamLiveMintData",
+                                           requests: RPCAsyncSequence(wrapping: requests), writer: RPCWriter(wrapping: wire),
+                                           responder: responder, cancellation: .init())
+        }
+        var written = wire.messages.makeAsyncIterator()
+        #expect(try Run.rates(await written.next())["cad"] == 1.4)
+        _ = await written.next()
+        try run.release()
+        #expect(try Run.rates(await written.next())["cad"] == 1.6)
+        task.cancel()
+        _ = await task.result
+        #expect(try Run.log() == [Self.stream + " held"])
+    }
+
+    @Test("A sale pushes the reserve it leaves behind")
+    func reservePush() async throws {
+        let run = try Run("withdraw-mixed")
+        let live = try run.responder.pushes(for: Self.stream)
+        var messages = try #require(live).makeAsyncIterator()
+        _ = await messages.next()
+        #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000])
+        try await run.connected { service in
+            _ = try await run.sell(#require(run.seed.sales.first), through: service)
+        }
+        #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000 - 5_802_277_826_707])
+    }
+
+    // MARK: - Reads -
+
+    @Test("Holdings list Dollars and every seeded token")
+    func holdings() throws {
+        let run = try Run("withdraw-two-sales")
+        let request = try Ocp_Account_V1_GetTokenAccountInfosRequest.with {
+            $0.owner = run.key.publicKey.solanaAccountID
+        }.serializedBytes() as [UInt8]
+        let bytes = try ScriptedFixtures.response(run.responder, "ocp.account.v1.Account/GetTokenAccountInfos", request)
+        let infos = try Ocp_Account_V1_GetTokenAccountInfosResponse(serializedBytes: bytes).tokenAccountInfos
+        var expected = Dictionary(uniqueKeysWithValues: run.ledger.tokens.map { ($0.mint.base58, $0.seed.tokenQuarks) })
+        expected[PublicKey.usdf.base58] = 0
+        #expect(infos.mapValues(\.balance) == expected)
+    }
+
+    @Test("The scripted destination is valid, and a check of any other address stops the run")
+    func destination() throws {
+        let run = try Run("withdraw-dollars")
+        let method = Self.service + "CanWithdrawToAccount"
+        let request = { (account: PublicKey) throws -> [UInt8] in
+            try Ocp_Transaction_V1_CanWithdrawToAccountRequest.with {
+                $0.account = account.solanaAccountID
+                $0.mint = PublicKey.usdc.solanaAccountID
+            }.serializedBytes()
+        }
+        let bytes = try ScriptedFixtures.response(run.responder, method, request(run.ledger.destination))
+        let answer = try Ocp_Transaction_V1_CanWithdrawToAccountResponse(serializedBytes: bytes)
+        #expect(answer.isValidPaymentDestination && answer.accountType == .ownerAccount && !answer.requiresInitialization)
+        guard case .violation = try run.responder.respond(method: method, request: request(run.key.publicKey)) else {
+            Issue.record("another destination was answered")
+            return
+        }
+    }
+
+    @Test("A created swap is pending until funded, and only its owner can read swaps")
+    func pendingSwaps() throws {
+        let run = try Run("withdraw-dollars")
+        let method = Self.service + "GetPendingSwaps"
+        let query = { (key: KeyPair) throws -> [UInt8] in
+            var request = Ocp_Transaction_V1_GetPendingSwapsRequest.with { $0.owner = key.publicKey.solanaAccountID }
+            request.signature = request.sign(with: key)
+            return try request.serializedBytes()
+        }
+        let read = {
+            try Ocp_Transaction_V1_GetPendingSwapsResponse(
+                serializedBytes: ScriptedFixtures.response(run.responder, method, query(run.key)))
+        }
+        #expect(try read().result == .notFound)
+        let swap = try run.initiateSend()
+        try run.commitSwap(swap)
+        #expect(try read().swaps.map(\.state) == [.created])
+        #expect(try read().swaps.first.flatMap(SwapMetadata.init)?.swapId.publicKey.data == swap.initiate.stablecoin.id.value)
+        try run.commitFunding(run.sendFunding(of: swap))
+        #expect(try read().result == .notFound)
+
+        let other = try #require(KeyPair.generate())
+        guard case .violation = try run.responder.respond(method: method, request: query(other)) else {
+            Issue.record("another owner read the swaps")
+            return
+        }
+    }
+}
+
+// MARK: - Run -
+
+/// One scripted withdrawal session, logged in with a key made for the test.
+@MainActor
+private final class Run {
+    typealias SwapRequest = Ocp_Transaction_V1_StatefulSwapRequest
+    typealias IntentRequest = Ocp_Transaction_V1_SubmitIntentRequest
+
+    let scenario: ScriptedScenario
+    let responder: ScriptedResponder
+    let key: KeyPair
+    let ledger: ScriptedWithdrawLedger
+    var seed: ScriptedWithdrawSeed { ledger.seed }
+    /// The account cluster the app's session uses for Dollars.
+    var cluster: AccountCluster {
+        AccountCluster(authority: DerivedKey(path: .primary(), keyPair: key), mint: .usdf, timeAuthority: .usdcAuthority)
+    }
+
+    init(_ id: String, key: KeyPair? = nil) throws {
+        let (scenario, allowlist) = try ScriptedMode.load(id: id, from: .main)
+        self.scenario = scenario
+        responder = try ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: false)
+        self.key = try #require(key ?? KeyPair.generate())
+        ledger = try #require(responder.withState { $0.withdraw })
+        try Self.login(responder, key: self.key)
+    }
+
+    static func login(_ responder: ScriptedResponder, key: KeyPair) throws {
+        let login = try Flipcash_Account_V1_LoginRequest.with {
+            $0.auth.keyPair.pubKey.value = key.publicKey.data
+        }.serializedBytes() as [UInt8]
+        _ = try ScriptedFixtures.response(responder, "flipcash.account.v1.Account/Login", login)
+    }
+
+    func release() throws { try responder.withState { try $0.withdraw?.release() } }
+
+    static func log() throws -> [String] {
+        try String(contentsOf: ScriptedCallLog.fileURL, encoding: .utf8).split(separator: "\n").map(String.init)
+    }
+
+    /// One read through the server, as the app would make it.
+    func served(_ method: String) async throws -> [UInt8] {
+        let request: [UInt8] = method.hasSuffix("GetUserFlags")
+            ? try Flipcash_Account_V1_GetUserFlagsRequest.with {
+                $0.userID.value = responder.withState { $0.account.userId.data }
+            }.serializedBytes()
+            : []
+        let wire = Wire()
+        let (messages, inbox) = AsyncThrowingStream<[UInt8], any Error>.makeStream()
+        inbox.yield(request)
+        inbox.finish()
+        try await ScriptedServer.serve(method: method, requests: RPCAsyncSequence(wrapping: messages),
+                                       writer: RPCWriter(wrapping: wire), responder: responder, cancellation: .init())
+        var written = wire.messages.makeAsyncIterator()
+        return try #require(await written.next())
+    }
+
+    // MARK: Shipping client
+
+    /// Runs `body` with the app's transaction client connected to this session over loopback.
+    func connected(_ body: (TransactionService) async throws -> Void) async throws {
+        let server = try await ScriptedServer.start(responder: responder)
+        defer { server.stop() }
+        let client = try GRPCTransport.makeClient(for: .init(host: "127.0.0.1", port: server.port, isPlaintext: true))
+        let connection = Task { try await client.runConnections() }
+        defer {
+            client.beginGracefulShutdown()
+            connection.cancel()
+        }
+        try await body(TransactionService(client: client))
+    }
+
+    func sell(_ sale: ScriptedWithdrawSeed.Sale, through service: TransactionService) async throws -> SwapId {
+        let token = try token(sale.source), proofs = try proofs()
+        let state = VerifiedState(rateProto: proofs.rate, reserveProto: proofs.reserves[token.address.data])
+        let amount = try saleAmount(quarks: sale.tokenQuarks, token: token, state: state)
+        return try await withCheckedThrowingContinuation { continuation in
+            service.sell(amount: amount, verifiedState: state, in: token, owner: cluster) {
+                continuation.resume(with: $0.mapError { $0 as any Error })
+            }
+        }
+    }
+
+    func send(through service: TransactionService) async throws -> SwapId {
+        let send = try #require(seed.send), proofs = try proofs()
+        return try await withCheckedThrowingContinuation { continuation in
+            service.withdrawAsUSDC(
+                amount: sendAmount(rate: proofs.rate), verifiedState: VerifiedState(rateProto: proofs.rate),
+                destinationOwner: ledger.destination, fee: TokenAmount(quarks: send.feeUsdfQuarks, mint: .usdf),
+                sourceCluster: cluster
+            ) {
+                continuation.resume(with: $0.mapError { $0 as any Error })
+            }
+        }
+    }
+
+    func state(of swap: SwapId) throws -> SwapState {
+        var request = Ocp_Transaction_V1_GetSwapRequest()
+        request.id = swap.codeSwapID
+        request.owner = key.publicKey.solanaAccountID
+        request.signature = request.sign(with: key)
+        let bytes = try ScriptedFixtures.response(responder, "ocp.transaction.v1.Transaction/GetSwap", request.serializedBytes())
+        let answer = try Ocp_Transaction_V1_GetSwapResponse(serializedBytes: bytes)
+        return try #require(SwapMetadata(answer.swap)).state
+    }
+
+    // MARK: Prices
+
+    struct Proofs {
+        let rate: Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate
+        let reserves: [Data: Ocp_Currency_V1_VerifiedLaunchpadCurrencyReserveState]
+    }
+
+    /// The scenario currency's rate and every reserve, as the live stream serves them now.
+    func proofs() throws -> Proofs {
+        let messages = try responder.withState { state in
+            let ledger = try #require(state.withdraw)
+            return try ledger.snapshot().map { try Ocp_Currency_V1_StreamLiveMintDataResponse(serializedBytes: $0) }
+        }
+        let rates = messages.flatMap(\.data.coreMintFiatExchangeRates.exchangeRates)
+        let reserves = messages.flatMap(\.data.launchpadCurrencyReserveStates.reserveStates)
+        return Proofs(
+            rate: try #require(rates.first { $0.exchangeRate.currencyCode == seed.currency.lowercased() }),
+            reserves: Dictionary(uniqueKeysWithValues: reserves.map { ($0.reserveState.mint.value, $0) })
+        )
+    }
+
+    static func rates(_ bytes: [UInt8]?) throws -> [String: Double] {
+        let message = try Ocp_Currency_V1_StreamLiveMintDataResponse(serializedBytes: #require(bytes))
+        return Dictionary(uniqueKeysWithValues: message.data.coreMintFiatExchangeRates.exchangeRates.map {
+            ($0.exchangeRate.currencyCode, $0.exchangeRate.exchangeRate)
+        })
+    }
+
+    static func supplies(_ bytes: [UInt8]?) throws -> [UInt64] {
+        try Ocp_Currency_V1_StreamLiveMintDataResponse(serializedBytes: #require(bytes))
+            .data.launchpadCurrencyReserveStates.reserveStates.map(\.reserveState.supplyFromBonding)
+    }
+
+    /// The token as the app reads it from `GetMints`.
+    func token(_ id: String) throws -> MintMetadata {
+        let bytes = try ScriptedFixtures.response(responder, "ocp.currency.v1.Currency/GetMints", [])
+        let mint = try #require(ledger.tokens.first { $0.id == id }).mint.base58
+        return try MintMetadata(#require(Ocp_Currency_V1_GetMintsResponse(serializedBytes: bytes).metadataByAddress[mint]))
+    }
+
+    /// The amount `WithdrawAuthorization.signedSale` signs.
+    private func saleAmount(quarks: UInt64, token: MintMetadata, state: VerifiedState) throws -> ExchangedFiat {
+        let onChain = TokenAmount(quarks: quarks, mint: token.address)
+        let gross = ExchangedFiat.compute(onChainAmount: onChain, rate: state.rate, supplyQuarks: state.supplyFromBonding).nativeAmount
+        var micros = gross.value * 1_000_000, rounded = Decimal()
+        NSDecimalRound(&rounded, &micros, 0, .plain)
+        return ExchangedFiat(onChainAmount: onChain, nativeAmount: FiatAmount(value: rounded / 1_000_000, currency: gross.currency),
+                             currencyRate: state.rate)
+    }
+
+    /// The amount `WithdrawAuthorization.signedSend` signs.
+    private func sendAmount(rate: Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate) -> ExchangedFiat {
+        let rate = VerifiedState(rateProto: rate).rate
+        return ExchangedFiat(nativeAmount: FiatAmount(value: Decimal(string: seed.amount)!, currency: rate.currency), rate: rate)
+    }
+
+    // MARK: Hand-built requests
+
+    func initiateSale(quarks: UInt64, token: MintMetadata) throws -> SwapRequest {
+        let terms = try Ocp_Transaction_V1_StatefulSwapRequest.Initiate.ReserveSwapClientParameters.with {
+            $0.id = SwapId.generate().codeSwapID
+            $0.fromMint = token.address.solanaAccountID
+            $0.toMint = PublicKey.usdf.solanaAccountID
+            $0.swapAmount = quarks
+            $0.fundingSource = .submitIntent
+            $0.fundingID = try #require(KeyPair.generate()).publicKey.base58
+        }
+        return try initiate(.reserve(terms), proof: .with { $0.reserve.clientParameters = terms })
+    }
+
+    func initiateSend(
+        _ change: (inout Ocp_Transaction_V1_StatefulSwapRequest.Initiate.CoinbaseStableSwapperClientParameters) -> Void = { _ in }
+    ) throws -> SwapRequest {
+        let send = try #require(seed.send)
+        let terms = try Ocp_Transaction_V1_StatefulSwapRequest.Initiate.CoinbaseStableSwapperClientParameters.with {
+            $0.id = SwapId.generate().codeSwapID
+            $0.fromMint = PublicKey.usdf.solanaAccountID
+            $0.toMint = PublicKey.usdc.solanaAccountID
+            $0.swapAmount = send.usdfQuarks - send.feeUsdfQuarks
+            $0.feeAmount = send.feeUsdfQuarks
+            $0.destinationOwner = ledger.destination.solanaAccountID
+            $0.swapVersion = CoinbaseStableSwapperProgram.SwapV2.version
+            $0.fundingSource = .submitIntent
+            $0.fundingID = try #require(KeyPair.generate()).publicKey.base58
+            change(&$0)
+        }
+        return try initiate(.stablecoin(terms), proof: .with { $0.stablecoin.clientParameters = terms })
+    }
+
+    private func initiate(_ kind: Ocp_Transaction_V1_StatefulSwapRequest.Initiate.OneOf_Kind,
+                          proof: Ocp_Transaction_V1_VerifiedSwapMetadata) throws -> SwapRequest {
+        let authority = try #require(KeyPair.generate())
+        var request = SwapRequest.with {
+            $0.initiate.kind = kind
+            $0.initiate.owner = key.publicKey.solanaAccountID
+            $0.initiate.swapAuthority = authority.publicKey.solanaAccountID
+            $0.initiate.proofSignature = proof.sign(with: key)
+        }
+        sign(&request)
+        return request
+    }
+
+    func sign(_ request: inout SwapRequest) {
+        request.initiate.clearSignature()
+        request.initiate.signature = request.initiate.sign(with: key)
+    }
+
+    func funding(of swap: SwapRequest, quarks: UInt64, token: MintMetadata, proofs: Proofs) throws -> IntentRequest {
+        let state = VerifiedState(rateProto: proofs.rate, reserveProto: proofs.reserves[token.address.data])
+        let terms = swap.initiate.reserve
+        return try IntentFundSwap(
+            intentID: PublicKey(base58: terms.fundingID), swapId: #require(SwapId(terms.id)),
+            sourceCluster: cluster.use(mint: token.address, timeAuthority: #require(token.vmMetadata).authority),
+            amount: saleAmount(quarks: quarks, token: token, state: state), verifiedState: state, fromMint: token, toMint: .usdf
+        ).requestToSubmitActions(owner: key)
+    }
+
+    func sendFunding(of swap: SwapRequest) throws -> IntentRequest {
+        try sendIntent(of: swap).requestToSubmitActions(owner: key)
+    }
+
+    func sendIntent(of swap: SwapRequest) throws -> IntentFundSwap {
+        let proofs = try proofs(), terms = swap.initiate.stablecoin
+        return try IntentFundSwap(
+            intentID: PublicKey(base58: terms.fundingID), swapId: #require(SwapId(terms.id)), sourceCluster: cluster,
+            amount: sendAmount(rate: proofs.rate), verifiedState: VerifiedState(rateProto: proofs.rate),
+            fromMint: .usdf, toMint: .usdc
+        )
+    }
+
+    @discardableResult
+    func admitSwap(_ request: SwapRequest) throws -> ScriptedSwapAdmission {
+        try responder.withState { try ledger.admitSwap(request.serializedBytes(), owner: $0.payment.owner) }
+    }
+
+    @discardableResult
+    func admitFunding(_ request: IntentRequest) throws -> ScriptedFundingAdmission {
+        try responder.withState { try ledger.admitFunding(request.serializedBytes(), owner: $0.payment.owner) }
+    }
+
+    func commitSwap(_ request: SwapRequest) throws {
+        let admission = try admitSwap(request)
+        try responder.withState { _ in try ledger.commit(admission) }
+    }
+
+    func commitFunding(_ request: IntentRequest) throws {
+        let admission = try admitFunding(request)
+        try responder.withState { try ledger.commit(admission, state: $0) }
+    }
+}
+
+/// Stands in for the transport and yields each message the server writes.
+private final class Wire: RPCWriterProtocol, Sendable {
+    typealias Element = [UInt8]
+    let messages: AsyncStream<[UInt8]>
+    private let sink: AsyncStream<[UInt8]>.Continuation
+
+    init() { (messages, sink) = AsyncStream.makeStream() }
+
+    func write(_ element: [UInt8]) async throws { sink.yield(element) }
+
+    func write(contentsOf elements: some Sequence<[UInt8]>) async throws {
+        for element in elements { sink.yield(element) }
+    }
+}
+#endif

@@ -35,6 +35,8 @@ struct ScriptedPaymentAdmission {
     let quarks: UInt64
     /// The VM time authority both vaults derive from.
     let vmAuthority: PublicKey
+    /// The mint being moved.
+    var mint: PublicKey = .usdf
 }
 
 /// A payment the scripted server answers with PERMISSION_DENIED and logs as a violation.
@@ -131,10 +133,10 @@ public final class ScriptedPaymentLedger {
         // payer's public key sits beside a throwaway private key.
         let signer = DerivedKey(path: .primary(), keyPair: KeyPair(publicKey: admission.owner, privateKey: throwaway.privateKey))
         var transfer = ActionTransfer(
-            amount: TokenAmount(quarks: admission.quarks, mint: .usdf),
-            sourceCluster: AccountCluster(authority: signer, mint: .usdf, timeAuthority: admission.vmAuthority),
+            amount: TokenAmount(quarks: admission.quarks, mint: admission.mint),
+            sourceCluster: AccountCluster(authority: signer, mint: admission.mint, timeAuthority: admission.vmAuthority),
             destination: admission.destination,
-            mint: .usdf
+            mint: admission.mint
         )
         transfer.serverParameter = ServerParameter(actionID: 0, parameter: nil, configs: [.init(nonce: nonce, blockhash: blockhash)])
         guard transfer.source == admission.source, let messages = try? transfer.compactMessages(), messages.count == 1,
