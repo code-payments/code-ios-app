@@ -91,10 +91,11 @@ private struct Production {
     let store: WithdrawSubmissionStore
     let coordinator: WithdrawSubmissionCoordinator
 
-    /// Holds `dollars` in USDF quarks and `tokens` of each launchpad mint, each priced at `supply`.
-    init(dollars: UInt64, tokens: [(PublicKey, UInt64)] = [], feeQuarks: UInt64 = 250_000) async throws {
+    /// Holds `dollars` in USDF quarks, or no Dollars row when nil, and `tokens` of each launchpad
+    /// mint, each priced at `supply`.
+    init(dollars: UInt64?, tokens: [(PublicKey, UInt64)] = [], feeQuarks: UInt64 = 250_000) async throws {
         container = try SessionContainer.makeTest(
-            holdings: [.init(mint: .usdf, quarks: dollars)]
+            holdings: (dollars.map { [.init(mint: .usdf, quarks: $0)] } ?? [])
                 + tokens.map { .init(mint: .makeLaunchpad(address: $0.0, supplyFromBonding: supply), quarks: $0.1) }
         )
         container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [.oneToOne])
@@ -110,7 +111,12 @@ private struct Production {
             userID: container.session.userID,
             defaults: UserDefaults(suiteName: "WithdrawV2TransportTests.\(UUID().uuidString)")!
         )
-        coordinator = WithdrawSubmissionCoordinator(
+        coordinator = Self.coordinator(over: transport, store: store)
+    }
+
+    /// The coordinator a launch starts with, over `store`'s kept attempt.
+    static func coordinator(over transport: any WithdrawTransport, store: WithdrawSubmissionStore) -> WithdrawSubmissionCoordinator {
+        WithdrawSubmissionCoordinator(
             transport: transport,
             store: store,
             timing: .init(
@@ -184,6 +190,52 @@ private struct Production {
         }
         container.session.storeBalances(accounts, at: .now)
     }
+}
+
+/// Runs `beforeSend` once the send's ids are kept and before `sender` signs it.
+private final class ChangingTransport: WithdrawTransport {
+    private let base: SessionWithdrawTransport
+    private let sender: SessionWithdrawTransport
+    private let beforeSend: () async throws -> Void
+    private(set) var sendCalls = 0
+
+    init(base: SessionWithdrawTransport, sender: SessionWithdrawTransport, beforeSend: @escaping () async throws -> Void) {
+        self.base = base
+        self.sender = sender
+        self.beforeSend = beforeSend
+    }
+
+    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        sendCalls += 1
+        try await beforeSend()
+        try await sender.send(authorization, destination: destination, swapID: swapID, fundingIntentID: fundingIntentID)
+    }
+
+    func refreshedFunds() async throws -> WithdrawEntryFunds { try await base.refreshedFunds() }
+
+    func prepare(_ terms: WithdrawReviewedTerms, funds: WithdrawEntryFunds) async throws -> WithdrawAuthorization {
+        try await base.prepare(terms, funds: funds)
+    }
+
+    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        try await base.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID)
+    }
+
+    func pendingSwaps() async throws -> [PendingWithdrawSwap] { try await base.pendingSwaps() }
+
+    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey) async throws {
+        try await base.fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID)
+    }
+
+    func state(of swapID: SwapId) async throws -> SwapState? { try await base.state(of: swapID) }
+
+    func waitForTerminalState(of swapID: SwapId, isSend: Bool) async throws -> SwapState {
+        try await base.waitForTerminalState(of: swapID, isSend: isSend)
+    }
+
+    func reportFailure(_ error: Error, metadata: [String: String]) {}
+
+    func trackWithdrawal(amountMicros: Int64, currency: CurrencyCode, successful: Bool, error: Error?) {}
 }
 
 @MainActor
@@ -291,6 +343,109 @@ struct WithdrawV2TransportTests {
         }
         rig.calls.holdings = [.usdf: 4_000_050, .jeffy: 2_000 * token]
         #expect(try await rig.transport.refreshedFunds().holdings[WithdrawEntryFunds.dollarsID] == 4_000_050)
+    }
+
+    @Test("A positive balance the server lists and the session never stored is refused, Dollars included")
+    func refreshedFunds_unstoredRow_quoteChanged() async throws {
+        let rig = try await Production(dollars: nil, tokens: [(.jeffy, 2_000 * token)])
+        rig.calls.holdings = [.usdf: 10_000_000, .jeffy: 2_000 * token]
+
+        await #expect(throws: WithdrawTransportError.quoteChanged) {
+            _ = try await rig.transport.refreshedFunds()
+        }
+        rig.calls.holdings = [.jeffy: 2_000 * token]
+        #expect(try await rig.transport.refreshedFunds().holdings == [PublicKey.jeffy.base58: 2_000 * token])
+    }
+
+    @Test("A stored row the server left out is refused when positive, and proves nothing when zero", arguments: [0, 5])
+    func refreshedFunds_rowLeftOut(stored: UInt64) async throws {
+        let rig = try await Production(dollars: 10_000_000, tokens: [(.jeffy, stored)])
+        rig.calls.holdings = [.usdf: 10_000_000]
+
+        if stored == 0 {
+            #expect(try await rig.transport.refreshedFunds().holdings == [WithdrawEntryFunds.dollarsID: 10_000_000])
+            rig.calls.holdings = [.usdf: 10_000_000, .jeffy: 0]
+            #expect(try await rig.transport.refreshedFunds().holdings == [WithdrawEntryFunds.dollarsID: 10_000_000, PublicKey.jeffy.base58: 0])
+        } else {
+            await #expect(throws: WithdrawTransportError.quoteChanged) {
+                _ = try await rig.transport.refreshedFunds()
+            }
+        }
+    }
+
+    @Test("After a relaunch, a sale of everything held is not taken as delivered until the server lists its row")
+    func relaunch_soldRowLeftOut_holdsUntilListed() async throws {
+        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
+        await rig.submit(try rig.terms())
+        var kept = try #require(rig.store.attempt)
+        let sale = try #require(kept.sells.first)
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+        // Reads as a sale of the whole balance, so its cached row is zero.
+        kept.earlier = .init(
+            approved: .init(currency: kept.currency, amountMicros: kept.amountMicros, amountQuarks: 10_000_000),
+            sourcesAtMost: [PublicKey.jeffy.base58: 0],
+            dollarsAtLeast: 4_000_050 + sale.netQuarks
+        )
+        kept.sells = []
+        try #require(rig.store.save(kept))
+        try rig.hold([.usdf: 4_000_050 + sale.netQuarks, .jeffy: 0])
+        let terms = try rig.terms()
+        let next = Production.coordinator(over: rig.relaunched(), store: rig.store)
+
+        rig.calls.holdings = [.usdf: 4_000_050 + sale.netQuarks]
+        await next.submit(terms: terms, address: WithdrawFunds.destination)
+        #expect(next.state == .failed(.partiallyConverted))
+        #expect(rig.calls.withdrawals.isEmpty)
+
+        rig.calls.holdings = [.usdf: 4_000_050 + sale.netQuarks, .jeffy: 0]
+        await next.submit(terms: terms, address: WithdrawFunds.destination)
+        #expect(rig.calls.withdrawals.map(\.quarks) == [10_000_000])
+        #expect(rig.calls.sells.count == 1)
+        guard case .succeeded = next.state else {
+            Issue.record("Expected success, got \(next.state)")
+            return
+        }
+    }
+
+    enum Change: CaseIterable, Sendable {
+        case withdrawalFee, noFlags, rate, dollars
+    }
+
+    @Test("A fee, rate or balance that changed after the ids were kept is not signed, and the sale before it shows 4.3d",
+          arguments: Change.allCases, [false, true])
+    func submit_changedAfterPersistence_sendsNothing(change: Change, afterSale: Bool) async throws {
+        let rig = try await Production(dollars: afterSale ? 4_000_050 : 20_000_000, tokens: afterSale ? [(.jeffy, 2_000 * token)] : [])
+        let terms = try rig.terms()
+        let pins = rig.container.ratesController.verifiedProtoService
+        // A priced rate that expired is one the sending transport no longer has.
+        let transport = ChangingTransport(base: rig.transport, sender: change == .rate ? rig.relaunched() : rig.transport) {
+            switch change {
+            case .withdrawalFee:
+                rig.container.session.userFlags = .fixture(withdrawalFeeAmount: TokenAmount(quarks: 600_000, mint: .usdf))
+            case .noFlags:
+                rig.container.session.userFlags = nil
+            case .rate:
+                await pins.clear()
+                await pins.saveRates([.staleRate()])
+            case .dollars:
+                try rig.hold([.usdf: 9_999_999])
+            }
+        }
+        if afterSale {
+            rig.calls.onSellFinalized = {
+                let sale = try #require(rig.store.attempt?.authorization.sells.first)
+                try rig.hold([.usdf: 4_000_050 + sale.netQuarks, .jeffy: 2_000 * token - sale.quarks])
+            }
+        }
+        let coordinator = Production.coordinator(over: transport, store: rig.store)
+
+        await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
+
+        #expect(transport.sendCalls == 1)
+        #expect(coordinator.state == .failed(afterSale ? .partiallyConverted : change == .rate ? .rateUnavailable : .balanceChanged))
+        #expect(rig.calls.sells.count == (afterSale ? 1 : 0))
+        #expect(rig.calls.withdrawals.isEmpty)
+        #expect(rig.store.attempt?.send?.mayLand == false)
     }
 
     // MARK: Signing

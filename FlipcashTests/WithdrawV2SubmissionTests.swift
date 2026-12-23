@@ -134,6 +134,55 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.succeeded)
     }
 
+    /// $1.00 of Dollars and $9.00 of Jeffy: a $5.00 withdrawal sells Jeffy for $4.00.
+    private static let oneAndNine = WithdrawFunds.usd(dollars: 1_000_000, others: [(WithdrawFunds.jeffy, 9_000_000)])
+    private nonisolated static let nineLessSale: Int64 = 9_000_000 - 4_040_404
+
+    @Test("A credit that doesn't show the whole sale never lets another one start, across relaunches", arguments: [
+        // $3.98 from elsewhere while the $4.00 sale is still missing, before and after its debit shows.
+        (3_980_000, 9_000_000),
+        (3_980_000, nineLessSale),
+        // A deposit as large as the sale, with the sale's debit missing or its row left out.
+        (4_000_000, 9_000_000),
+        (4_000_000, nil),
+    ] as [(Int64, Int64?)])
+    func unrelatedCredit_sellsNothing(credit: Int64, jeffy: Int64?) async throws {
+        let rig = WithdrawRig(funds: [Self.oneAndNine])
+        await rig.submit(try WithdrawFunds.plan(Self.oneAndNine, 5_000_000))
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(rig.transport.sells.map(\.quarks) == [UInt64(9_000_000 - Self.nineLessSale)])
+        let kept = try #require(rig.store.attempt)
+
+        let credited = WithdrawFunds.usd(dollars: 1_000_000 + credit, others: jeffy.map { [(WithdrawFunds.jeffy, $0)] } ?? [])
+        for _ in 0..<2 {
+            let next = WithdrawRig(funds: [credited], sharing: rig)
+            // A review from before the credit, then one that counts it.
+            await next.submit(try WithdrawFunds.plan(Self.oneAndNine, 5_000_000))
+            await next.submit(try WithdrawFunds.plan(credited, 5_000_000))
+            #expect(next.transport.moneyCalls.isEmpty)
+            #expect(next.coordinator.state == .failed(.partiallyConverted))
+            #expect(next.store.attempt == kept)
+        }
+    }
+
+    @Test("A deposit equal to a sale pays for the approved amount only, never for a larger withdrawal that sells more")
+    func equalDeposit_neverGrowsTheWithdrawal() async throws {
+        let rig = WithdrawRig(funds: [Self.oneAndNine])
+        await rig.submit(try WithdrawFunds.plan(Self.oneAndNine, 5_000_000))
+        #expect(rig.transport.sells.count == 1)
+
+        // The debit shows and $4.00 arrived, which a deposit would show just as well.
+        let credited = WithdrawFunds.usd(dollars: 5_000_000, others: [(WithdrawFunds.jeffy, Self.nineLessSale)])
+        let next = WithdrawRig(funds: [credited], sharing: rig)
+        await next.submit(try WithdrawFunds.plan(credited, 8_000_000))
+        #expect(next.transport.moneyCalls.isEmpty)
+        #expect(next.coordinator.state == .failed(.partiallyConverted))
+
+        await next.submit(try WithdrawFunds.plan(credited, 5_000_000))
+        #expect(next.transport.moneyCalls == ["send"])
+        #expect(next.succeeded)
+    }
+
     @Test("Balances with no row for the sold currency prove no sale")
     func missingSource_sendsNothing() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])

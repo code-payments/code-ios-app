@@ -128,6 +128,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var serverStates: [SwapId: SwapState] = [:]
     /// Answers `state(of:)` gives per swap id before it falls back to `serverStates`.
     var stateSequence: [SwapId: [SwapState?]] = [:]
+    /// The swaps `state(of:)` was asked about, in order.
+    var stateReads: [SwapId] = []
     var stateError: Error?
     var pending: [PendingWithdrawSwap] = []
     /// Lists `pendingSwaps()` answers, in order, before it falls back to `pending`.
@@ -257,6 +259,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
 
     func state(of swapID: SwapId) async throws -> SwapState? {
         events.append("state")
+        stateReads.append(swapID)
         if let stateError { throw stateError }
         let answer: SwapState?
         if var queued = stateSequence[swapID], !queued.isEmpty {

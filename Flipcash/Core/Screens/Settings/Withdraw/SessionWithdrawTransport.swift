@@ -62,14 +62,18 @@ final class SessionWithdrawTransport: WithdrawTransport {
 
     func refreshedFunds() async throws -> WithdrawEntryFunds {
         let fetched = try await calls.fetchHoldings()
-        guard let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
+        guard var funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
             throw WithdrawTransportError.rateUnavailable
         }
+        let answered = Dictionary(uniqueKeysWithValues: fetched.map { ($0.key.base58, $0.value) })
         // A row that wasn't stored, or that another fetch wrote, would mix two moments' balances.
-        guard funds.holdings.allSatisfy({ mint, quarks in
-            (try? PublicKey(base58: mint)).flatMap { fetched[$0] } ?? 0 == quarks
-        }) else {
+        guard answered.allSatisfy({ mint, quarks in funds.holdings[mint] ?? 0 == quarks }) else {
             throw WithdrawTransportError.quoteChanged
+        }
+        for (mint, quarks) in funds.holdings where answered[mint] == nil {
+            guard quarks == 0 else { throw WithdrawTransportError.quoteChanged }
+            // Without the server's own answer, a cached zero is no evidence that a sale debited it.
+            funds.holdings[mint] = nil
         }
         return funds
     }

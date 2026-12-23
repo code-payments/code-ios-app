@@ -62,6 +62,18 @@ final class WithdrawSubmissionStore {
     /// What finished sells left the account holding. Balances that don't show it yet may still
     /// count the sold currency, so nothing more is sold from them.
     nonisolated struct Converted: Codable, Equatable, Sendable {
+        /// The amount one review approved, in the currency it was shown in and in Dollars.
+        nonisolated struct Approved: Codable, Equatable, Sendable {
+            /// The display currency's code.
+            let currency: String
+            /// The amount entered, in display micros.
+            let amountMicros: Int64
+            /// The amount in Dollars quarks.
+            let amountQuarks: UInt64
+        }
+
+        /// What the withdrawal that started selling was approved to send.
+        let approved: Approved
         /// The most each sold source can still hold, keyed by mint in base58.
         let sourcesAtMost: [String: UInt64]
         /// The Dollars held before the sells plus everything they were priced to deliver.
@@ -75,6 +87,14 @@ final class WithdrawSubmissionStore {
         /// Whether `holdings` show every sell's debit and all of its Dollars.
         func isDelivered(in holdings: [String: UInt64]) -> Bool {
             isDebited(in: holdings) && (holdings[WithdrawEntryFunds.dollarsID] ?? 0) >= dollarsAtLeast
+        }
+
+        /// Whether a later swipe for this amount may sell more. The balances can't say whether
+        /// Dollars came from a sale or from a deposit that hides a missing one, so an interrupted
+        /// conversion is only ever finished, never grown past what its review approved.
+        func allowsSales(currency: String, amountMicros: Int64, amountQuarks: UInt64) -> Bool {
+            amountQuarks <= approved.amountQuarks
+                || (currency == approved.currency && amountMicros <= approved.amountMicros)
         }
     }
 
@@ -105,6 +125,11 @@ final class WithdrawSubmissionStore {
         /// The sells that read back finalized.
         var completedSells: [KeptSell] { sells.filter(\.completed) }
 
+        /// Whether a sell at `index` or later may still land without having read back finalized.
+        func hasUncertainSell(from index: Int = 0) -> Bool {
+            sells.dropFirst(index).contains { !$0.completed && $0.mayLand }
+        }
+
         /// What every finished sell left behind, earlier attempts included, or nil when none
         /// finished.
         var converted: Converted? {
@@ -118,7 +143,8 @@ final class WithdrawSubmissionStore {
                 let (sum, overflow) = dollars.addingReportingOverflow(sell.netQuarks)
                 dollars = overflow ? .max : sum
             }
-            return Converted(sourcesAtMost: sources, dollarsAtLeast: dollars)
+            let approved = Converted.Approved(currency: currency, amountMicros: amountMicros, amountQuarks: authorization.amountQuarks)
+            return Converted(approved: earlier?.approved ?? approved, sourcesAtMost: sources, dollarsAtLeast: dollars)
         }
 
         /// What arrives in USDC micros, for the receipt: the signed send less its fee.
