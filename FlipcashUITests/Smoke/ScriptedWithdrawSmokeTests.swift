@@ -1,0 +1,231 @@
+#if DEBUG
+import XCTest
+import notify
+
+/// Drives the production Withdraw v2 flow against the strict in-process server. Each scenario gets
+/// its own class, because the scenario is a launch argument.
+class ScriptedWithdrawTestCase: BaseUITestCase {
+
+    /// The scenario to launch with.
+    var scenario: String { "" }
+
+    override var additionalLaunchArguments: [String] { ["--e2e-scenario", scenario] }
+
+    private static let withdrawTriggerURL = URL(string: "flipcash://e2e-scripted-withdraw")!
+    private static let address = "9Rue1JwJedqLRxVNnBa9xQMopvGMjBNJPwbfdnV3b36d"
+
+    var receiptTitle: XCUIElement { app.staticTexts["withdraw-receipt-title"] }
+    var swipe: XCUIElement { app.buttons["Swipe to Withdraw"] }
+
+    /// Signs in, opens the flow and enters `digits` and the scenario's address, ending on Review.
+    func openReview(digits: String) throws {
+        try requireScriptedLaunch(scenario)
+        app.open(Self.loginTriggerURL)
+        allowPushNotificationsIfNeeded()
+        assertMainScreenReached()
+
+        openWithdraw()
+        let amount = AmountEntryScreen(app: app)
+        XCTAssertTrue(amount.keypadZero.waitForExistence(timeout: 30), visibleText())
+        for digit in digits {
+            waitUntilHittableAndTap(amount.keypadButton(String(digit)))
+        }
+        capture("amount")
+        waitUntilHittableAndTap(amount.nextButton)
+
+        let field = app.textFields["withdraw-address-field"]
+        waitUntilHittableAndTap(field)
+        // Return ends editing, which is when a typed address is checked.
+        field.typeText(Self.address + "\n")
+        XCTAssertTrue(app.staticTexts["Valid Solana address"].waitForExistence(timeout: 15), visibleText())
+        capture("address")
+        waitUntilHittableAndTap(app.buttons["withdraw-address-next"])
+
+        XCTAssertTrue(app.staticTexts["withdraw-warning"].waitForExistence(timeout: 30), visibleText())
+        capture("review")
+    }
+
+    /// Sends the trigger to the running app. `app.open(_:)` would relaunch it, and the scripted
+    /// account lives only in that process.
+    private func openWithdraw() {
+        XCUIDevice.shared.system.open(Self.withdrawTriggerURL)
+        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if prompt.waitForExistence(timeout: 3) { prompt.tap() }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+    }
+
+    /// Drags the swipe control's thumb to the end.
+    func swipeToWithdraw() {
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(swipe.waitForExistence(timeout: 10), visibleText())
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: swipe)
+        XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 20), .completed)
+        let knob = swipe.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5))
+        knob.press(forDuration: 0.1, thenDragTo: swipe.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)))
+    }
+
+    /// Applies the scenario's `release` event. Not named `release`, which would override NSObject's.
+    func postScriptedRelease() {
+        XCTAssertEqual(notify_post("com.flipcash.scripted.release"), UInt32(NOTIFY_STATUS_OK))
+    }
+
+    /// Asserts the receipt for `amount` to the scenario's address, then leaves the flow.
+    func assertReceiptAndFinish(amount: String) {
+        XCTAssertTrue(receiptTitle.waitForExistence(timeout: 30), visibleText())
+        XCTAssertEqual(receiptTitle.label, "Withdrawal Sent")
+        XCTAssertEqual(app.staticTexts["withdraw-receipt-amount"].label, amount)
+        XCTAssertEqual(app.staticTexts["withdraw-receipt-destination"].label, "Sent on Solana to \(Self.address)")
+        XCTAssertFalse(swipe.exists)
+        capture("receipt")
+        waitUntilHittableAndTap(app.buttons["withdraw-receipt-done"])
+        assertMainScreenReached()
+        XCTAssertFalse(receiptTitle.exists)
+    }
+
+    /// Keeps a screenshot named after the scenario and `state` in the result bundle.
+    func capture(_ state: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "\(scenario)-\(state)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
+
+/// A Dollars-only send that stays unsettled past 30 s, then confirms from Check Status.
+final class ScriptedWithdrawPendingSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-pending" }
+
+    func testStillProcessingThenReceipt() throws {
+        try openReview(digits: "10")
+        swipeToWithdraw()
+
+        XCTAssertTrue(app.staticTexts["withdraw-submitting"].waitForExistence(timeout: 10), visibleText())
+        capture("submitting")
+        XCTAssertFalse(app.staticTexts["Still Processing"].exists)
+
+        XCTAssertTrue(app.staticTexts["Still Processing"].waitForExistence(timeout: 45), visibleText())
+        XCTAssertFalse(app.staticTexts["withdraw-submitting"].exists)
+        capture("still-processing")
+
+        // Still unsettled: Check Status polls and the tray stays.
+        waitUntilHittableAndTap(app.buttons["Check Status"])
+        XCTAssertTrue(app.staticTexts["Still Processing"].exists)
+        XCTAssertFalse(receiptTitle.exists)
+
+        postScriptedRelease()
+        if app.buttons["Check Status"].exists, !receiptTitle.exists {
+            waitUntilHittableAndTap(app.buttons["Check Status"])
+        }
+        assertReceiptAndFinish(amount: "$9.75 USDC")
+    }
+}
+
+/// A Dollars-only send that confirms in place.
+final class ScriptedWithdrawDollarsSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-dollars" }
+
+    func testSendsOnce() throws {
+        try openReview(digits: "10")
+        swipeToWithdraw()
+        assertReceiptAndFinish(amount: "$9.75 USDC")
+    }
+}
+
+/// The flat fee can't be read at the swipe, so nothing is sent and the swipe re-arms.
+final class ScriptedWithdrawFeeUnavailableSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-flat-fee-unavailable" }
+
+    func testSwipeIsRefused() throws {
+        try openReview(digits: "10")
+        postScriptedRelease()
+        swipeToWithdraw()
+
+        let notice = app.staticTexts["withdraw-retry-notice"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 30), visibleText())
+        capture("swipe-failed")
+        XCTAssertEqual(notice.label, "Swipe didn't go through. Swipe again to retry.")
+        XCTAssertTrue(swipe.waitForExistence(timeout: 5), visibleText())
+        XCTAssertFalse(receiptTitle.exists)
+    }
+}
+
+/// The flat fee doubles before the swipe, so nothing is sent until the new fee is reviewed.
+final class ScriptedWithdrawFeeChangedSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-flat-fee-changed" }
+
+    func testChangedFeeIsReviewedAgain() throws {
+        try openReview(digits: "10")
+        XCTAssertEqual(app.staticTexts["withdraw-review-receive"].label, "$9.75 USDC")
+        postScriptedRelease()
+        swipeToWithdraw()
+
+        XCTAssertTrue(app.staticTexts["Insufficient Balance"].waitForExistence(timeout: 30), visibleText())
+        capture("balance-changed")
+        XCTAssertFalse(receiptTitle.exists)
+
+        waitUntilHittableAndTap(app.buttons["Change Amount"])
+        waitUntilHittableAndTap(AmountEntryScreen(app: app).nextButton)
+        waitUntilHittableAndTap(app.buttons["withdraw-address-next"])
+        let receive = app.staticTexts["withdraw-review-receive"]
+        XCTAssertTrue(receive.waitForExistence(timeout: 30), visibleText())
+        capture("review-new-fee")
+        XCTAssertEqual(receive.label, "$9.50 USDC")
+    }
+}
+
+/// The pool's sell fee rises before the swipe, so nothing is sold or sent.
+final class ScriptedWithdrawPoolFeeChangedSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-pool-fee-changed" }
+
+    func testSwipeIsRefused() throws {
+        try openReview(digits: "10")
+        postScriptedRelease()
+        swipeToWithdraw()
+
+        XCTAssertTrue(app.staticTexts["Insufficient Balance"].waitForExistence(timeout: 30), visibleText())
+        capture("balance-changed")
+        XCTAssertFalse(receiptTitle.exists)
+    }
+}
+
+/// The CAD rate moves on Review, so the new amount has to be accepted before the swipe.
+final class ScriptedWithdrawChangedTermsSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-changed-terms" }
+
+    func testNewAmountIsAcceptedThenSent() throws {
+        try openReview(digits: "14")
+        postScriptedRelease()
+
+        let accept = app.buttons["withdraw-review-accept"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 40), visibleText())
+        XCTAssertFalse(swipe.exists)
+        capture("receive-amount-changed")
+        waitUntilHittableAndTap(accept)
+
+        swipeToWithdraw()
+        assertReceiptAndFinish(amount: "$8.50 USDC")
+    }
+}
+
+/// One sale into Dollars, then one send.
+final class ScriptedWithdrawMixedSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-mixed" }
+
+    func testSellsThenSends() throws {
+        try openReview(digits: "10")
+        swipeToWithdraw()
+        assertReceiptAndFinish(amount: "$9.75 USDC")
+    }
+}
+
+/// Two sales into Dollars, then one send.
+final class ScriptedWithdrawTwoSalesSmokeTests: ScriptedWithdrawTestCase {
+    override var scenario: String { "withdraw-two-sales" }
+
+    func testSellsBothThenSends() throws {
+        try openReview(digits: "10")
+        swipeToWithdraw()
+        assertReceiptAndFinish(amount: "$9.75 USDC")
+    }
+}
+#endif
