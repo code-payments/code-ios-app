@@ -20,7 +20,7 @@ struct WithdrawV2SubmissionTests {
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
-        #expect(rig.transport.events == ["refresh", "send", "wait"])
+        #expect(rig.transport.events == ["pending", "refresh", "pending", "send", "wait"])
         #expect(rig.coordinator.state == .succeeded(WithdrawReceipt(
             receiveMicros: 9_750_000,
             usdcMicros: 9_750_000,
@@ -41,11 +41,11 @@ struct WithdrawV2SubmissionTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.twoSells))
 
         #expect(rig.transport.events == [
+            "pending", "refresh",
+            "pending", "sell speck", "wait",
+            "pending", "sell jeffy", "wait",
             "refresh",
-            "sell speck", "wait",
-            "sell jeffy", "wait",
-            "refresh",
-            "send", "wait",
+            "pending", "send", "wait",
         ])
         #expect(rig.transport.idsKeptBeforeCalls)
         #expect(rig.succeeded)
@@ -58,7 +58,12 @@ struct WithdrawV2SubmissionTests {
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 
-        #expect(rig.transport.events == ["refresh", "sell jeffy", "wait", "unproven", "refresh", "send", "wait"])
+        #expect(rig.transport.events == [
+            "pending", "refresh",
+            "pending", "sell jeffy", "wait",
+            "unproven", "refresh",
+            "pending", "send", "wait",
+        ])
         let sold = try #require(rig.transport.sells.first)
         let sale = WithdrawSale(
             swapID: sold.swapID,
@@ -107,7 +112,7 @@ struct WithdrawV2SubmissionTests {
         let relaunched = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: rig)
         relaunched.transport.serverStates = rig.transport.serverStates
         await relaunched.submit(reviewed)
-        #expect(relaunched.transport.events == ["refresh"])
+        #expect(relaunched.transport.events == ["refresh", "pending"])
         await relaunched.submit(reviewed)
 
         #expect(relaunched.transport.moneyCalls.isEmpty)
@@ -330,7 +335,7 @@ struct WithdrawV2SubmissionTests {
 
         rig.transport.events = []
         await rig.coordinator.checkStatus()
-        #expect(rig.transport.events == ["state"])
+        #expect(rig.transport.events == ["pending", "state"])
         #expect(rig.coordinator.state == .stillProcessing)
 
         let swapID = try #require(rig.store.attempt?.send?.ids.swap)

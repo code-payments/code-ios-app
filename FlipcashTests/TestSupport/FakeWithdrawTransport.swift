@@ -204,6 +204,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var pending: [PendingWithdrawSwap] = []
     /// Lists `pendingSwaps()` answers, in order, before it falls back to `pending`.
     var pendingSequence: [[PendingWithdrawSwap]] = []
+    /// Thrown by `pendingSwaps()` once `pendingSequence` is spent.
+    var pendingError: Error?
     /// Keeps the next `pendingSwaps()` from answering until ``heldPending`` resumes.
     var holdPending = false
     private(set) var heldPending: CheckedContinuation<Void, Never>?
@@ -338,7 +340,9 @@ final class FakeWithdrawTransport: WithdrawTransport {
             holdPending = false
             await withCheckedContinuation { heldPending = $0 }
         }
-        return pendingSequence.isEmpty ? pending : pendingSequence.removeFirst()
+        if !pendingSequence.isEmpty { return pendingSequence.removeFirst() }
+        if let pendingError { throw pendingError }
+        return pending
     }
 
     func fund(

@@ -35,7 +35,7 @@ struct WithdrawV2LifecycleTests {
         let repeated = Task { await rig.submit(plan) }
         for _ in 0..<20 { await Task.yield() }
         #expect(rig.coordinator.blocksRepeat)
-        #expect(rig.transport.events == ["refresh"])
+        #expect(rig.transport.events == ["pending", "refresh"])
 
         rig.transport.heldRefresh?.resume()
         await running.value

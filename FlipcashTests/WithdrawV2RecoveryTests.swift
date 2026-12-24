@@ -90,7 +90,7 @@ struct WithdrawV2RecoveryTests {
         await second.coordinator.checkStatus()
 
         #expect(second.coordinator.state == .superseded)
-        #expect(second.transport.events.allSatisfy { $0 == "state" })
+        #expect(second.transport.events == ["pending", "state"])
         await first.coordinator.checkStatus()
         #expect(first.coordinator.state == .failed(.couldNotComplete))
         #expect((first.transport.tracked + second.transport.tracked).map(\.successful) == [false])
@@ -616,7 +616,7 @@ struct WithdrawV2RecoveryTests {
 
         #expect(isAwaited ? reader.coordinator.state == .superseded : reader.succeeded)
         #expect(Set(reader.transport.stateReads) == [older])
-        #expect(reader.transport.events.allSatisfy { $0 == "state" })
+        #expect(reader.transport.events == ["pending", "state", "pending", "state"])
         #expect(reader.transport.tracked.isEmpty)
         #expect(other.transport.events == otherEvents)
         #expect(other.transport.tracked.map(\.successful) == [true])
@@ -648,7 +648,7 @@ struct WithdrawV2RecoveryTests {
 
         #expect(next.coordinator.state == .failed(afterSale ? .partiallyConverted : .couldNotComplete))
         #expect(!next.transport.events.isEmpty)
-        #expect(next.transport.events.allSatisfy { $0 == "state" })
+        #expect(next.transport.events == ["pending", "state"])
         #expect(next.transport.tracked.map(\.successful) == [false])
 
         await next.submit(reviewed)
@@ -719,7 +719,7 @@ struct WithdrawV2RecoveryTests {
         await rig.coordinator.checkStatus()
         await rig.coordinator.resume()
         #expect(rig.coordinator.state == .stillProcessing)
-        #expect(rig.transport.events.allSatisfy { $0 == "state" })
+        #expect(rig.transport.events == ["pending", "state", "pending", "state"])
         #expect(rig.transport.tracked.count == 1)
 
         let next = relaunched(rig, funds: [WithdrawFunds.mixed])
@@ -735,7 +735,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.events = []
         await next.coordinator.checkStatus()
         #expect(next.coordinator.state == .failed(.partiallyConverted))
-        #expect(next.transport.events.allSatisfy { $0 == "state" })
+        #expect(next.transport.events == ["pending", "state"])
 
         next.transport.funds = [WithdrawFunds.mixedDelivered]
         await next.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
@@ -977,7 +977,7 @@ struct WithdrawV2RecoveryTests {
 
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
         #expect(!rig.transport.events.isEmpty)
-        #expect(rig.transport.events.allSatisfy { $0 == "state" })
+        #expect(rig.transport.events == ["pending", "state"])
     }
 
     @Test("A refused funding shows its own route, unless an earlier sale was converted", arguments: [false, true])
@@ -1095,7 +1095,7 @@ struct WithdrawV2RecoveryTests {
         await rig.coordinator.checkStatus()
 
         #expect(rig.coordinator.state == .superseded)
-        #expect(rig.transport.events.allSatisfy { $0 == "state" })
+        #expect(rig.transport.events == ["pending", "state"])
         #expect(rig.transport.tracked.map(\.amountMicros) == [5_000_000])
         #expect(rig.transport.tracked.map(\.successful) == [true])
     }
@@ -1121,7 +1121,7 @@ struct WithdrawV2RecoveryTests {
 
         rig.transport.events = []
         await rig.coordinator.checkStatus()
-        #expect(rig.transport.events == ["state"])
+        #expect(rig.transport.events == ["pending", "state"])
         #expect(rig.coordinator.state == .stillProcessing)
     }
 

@@ -27,7 +27,7 @@ nonisolated enum WithdrawCallFailure: Equatable {
             case .quoteChanged: self = .refused(.balanceChanged)
             case .feeChanged: self = .refused(.feeChanged)
             case .conversionsPaused, .accountsUntracked, .saleUnproven: self = .refused(.couldNotComplete)
-            case .signedOut: self = .refused(nil)
+            case .otherWithdrawalPending, .signedOut: self = .refused(nil)
             }
         case let error as Session.Error:
             switch error {
