@@ -552,7 +552,7 @@ struct WithdrawV2SubmissionTests {
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly, 1_000_000))
 
-        #expect(rig.coordinator.state == .failed(.feeExceedsAmount(onlyDone: false)))
+        #expect(rig.coordinator.state == .failed(.feeExceedsAmount(onlyDone: false, feeText: "$1.00")))
         #expect(rig.transport.moneyCalls.isEmpty)
     }
 
@@ -562,7 +562,7 @@ struct WithdrawV2SubmissionTests {
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.usd(dollars: 1_000_000), 1_000_000))
 
-        #expect(rig.coordinator.state == .failed(.feeExceedsAmount(onlyDone: true)))
+        #expect(rig.coordinator.state == .failed(.feeExceedsAmount(onlyDone: true, feeText: "$1.00")))
         #expect(rig.transport.moneyCalls.isEmpty)
     }
 

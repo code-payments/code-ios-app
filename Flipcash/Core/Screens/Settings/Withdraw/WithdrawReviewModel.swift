@@ -107,7 +107,7 @@ final class WithdrawReviewModel {
         case .ok:
             nil
         case .belowMinimum:
-            .feeExceedsAmount(onlyDone: funds.moneyState == .atOrBelowFee)
+            .feeExceedsAmount(onlyDone: funds.moneyState == .atOrBelowFee, feeText: funds.feeText)
         case .overCeiling, .preflightFailed, nil:
             .balanceChanged
         }

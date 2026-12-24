@@ -112,7 +112,9 @@ nonisolated enum WithdrawFailureRoute: Equatable, Sendable {
     /// 4.3b, "Insufficient Balance": the balances or the plan changed before the send.
     case balanceChanged
     /// 2.10, "Enter a Larger Amount". `onlyDone` when the whole balance is at or below the fee.
-    case feeExceedsAmount(onlyDone: Bool)
+    /// `feeText` is the fee that refused it, which the screen may not show yet, or nil when only the
+    /// server knows it.
+    case feeExceedsAmount(onlyDone: Bool, feeText: String? = nil)
     /// 4.3c, "Couldn't Complete Withdrawal": the send failed, or a failure no other route names.
     case couldNotComplete
     /// 4.3d, "Withdrawal Couldn't Be Sent": a failure after at least one currency was converted.
@@ -648,7 +650,7 @@ final class WithdrawSubmissionCoordinator {
                 // that grew or a new one takes nothing away from what was approved.
                 break
             case .belowMinimum:
-                return .failure(Refusal(route: .feeExceedsAmount(onlyDone: funds.moneyState == .atOrBelowFee)))
+                return .failure(Refusal(route: .feeExceedsAmount(onlyDone: funds.moneyState == .atOrBelowFee, feeText: funds.feeText)))
             case .overCeiling:
                 return .failure(Refusal(route: .balanceChanged))
             }

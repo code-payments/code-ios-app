@@ -26,8 +26,8 @@ extension WithdrawSubmissionModel.Tray {
         }
     }
 
-    /// The tray's message. `feeMessage` is 2.10's, which names the fee and the amount on screen.
-    func message(feeMessage: String) -> String {
+    /// The tray's message. `feeMessage` is 2.10's, given the fee that refused the withdrawal.
+    func message(feeMessage: (String?) -> String) -> String {
         switch self {
         case .stillProcessing:
             "This is taking longer than usual. Your withdrawal will show in Recent Activity once it settles."
@@ -35,7 +35,7 @@ extension WithdrawSubmissionModel.Tray {
             switch route {
             case .rateUnavailable: "Couldn't get a fresh rate. Please try again."
             case .balanceChanged: "Your balance changed before this withdrawal could be sent."
-            case .feeExceedsAmount: feeMessage
+            case .feeExceedsAmount(_, let feeText): feeMessage(feeText)
             case .couldNotComplete, .swipeAgain, .feeChanged: "Please try again."
             case .partiallyConverted:
                 "Some currencies were converted to Dollars, and your money is safe in Flipcash. Review your updated balance to try again."
@@ -70,7 +70,7 @@ extension WithdrawSubmissionModel.Tray: TrayCloseButtonOption {
 private struct WithdrawSubmissionTray: ViewModifier {
 
     let submission: WithdrawSubmissionModel
-    let feeMessage: String
+    let feeMessage: (String?) -> String
 
     private var item: Binding<WithdrawSubmissionModel.Tray?> {
         Binding(get: { submission.tray }, set: { if $0 == nil { submission.trayClosed() } })
@@ -106,9 +106,9 @@ private struct WithdrawSubmissionTray: ViewModifier {
                     TrayAction("Cancel", role: .secondary) { submission.done() },
                     pending("Change Amount", .changeAmount) { await submission.changeAmount() },
                 ]
-            case .feeExceedsAmount(onlyDone: true):
+            case .feeExceedsAmount(onlyDone: true, _):
                 [done(role: .primary)]
-            case .feeExceedsAmount(onlyDone: false):
+            case .feeExceedsAmount(onlyDone: false, _):
                 [
                     TrayAction("Cancel", role: .secondary) { submission.cancel() },
                     pending("Change Amount", .changeAmount) { await submission.changeAmount() },
@@ -145,7 +145,7 @@ private struct WithdrawSubmissionTray: ViewModifier {
 
 extension View {
     /// Shows `submission`'s trays over this view.
-    func withdrawSubmissionTray(_ submission: WithdrawSubmissionModel, feeMessage: String) -> some View {
+    func withdrawSubmissionTray(_ submission: WithdrawSubmissionModel, feeMessage: @escaping (String?) -> String) -> some View {
         modifier(WithdrawSubmissionTray(submission: submission, feeMessage: feeMessage))
     }
 }
@@ -230,7 +230,7 @@ struct WithdrawV2Screen: View {
                 .tray(isPresented: .constant(opening?.isUnavailable == true), isDismissable: false) {
                     Tray(
                         title: WithdrawSubmissionModel.Tray.failure(.rateUnavailable).title,
-                        message: WithdrawSubmissionModel.Tray.failure(.rateUnavailable).message(feeMessage: ""),
+                        message: WithdrawSubmissionModel.Tray.failure(.rateUnavailable).message(feeMessage: { _ in "" }),
                         style: WithdrawSubmissionModel.Tray.failure(.rateUnavailable).style,
                         actions: [
                             TrayAction("Cancel", role: .secondary, action: onExit),

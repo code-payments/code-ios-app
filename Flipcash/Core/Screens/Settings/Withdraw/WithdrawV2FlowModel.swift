@@ -131,13 +131,14 @@ final class WithdrawV2FlowModel {
 
     // MARK: - Trays -
 
-    /// The 2.10 tray's message for the amount on screen.
-    var feeMessage: String {
+    /// The 2.10 tray's message for the amount on screen and `refusedFee`, or the fee on screen when
+    /// that is nil.
+    func feeMessage(refusedFee: String?) -> String {
         let model = reviewModel
         let amount = path.contains(.review) ? model?.amountText : nil
         let fee = path.contains(.review) ? model?.feeText : nil
         return WithdrawAddressEntryModel.feeTrayMessage(
-            fee: fee ?? amountModel.funds.feeText,
+            fee: refusedFee ?? fee ?? amountModel.funds.feeText,
             amount: amount ?? amountModel.funds.text(micros: addressModel?.amountMicros ?? amountModel.amountMicros)
         )
     }

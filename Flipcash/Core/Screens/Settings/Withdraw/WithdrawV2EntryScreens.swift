@@ -244,7 +244,7 @@ struct WithdrawV2EntryFlow: View {
                 }
                 .navigationDestination(for: WithdrawV2FlowModel.Step.self, destination: destination)
         }
-        .withdrawSubmissionTray(model.submission, feeMessage: model.feeMessage)
+        .withdrawSubmissionTray(model.submission, feeMessage: model.feeMessage(refusedFee:))
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:

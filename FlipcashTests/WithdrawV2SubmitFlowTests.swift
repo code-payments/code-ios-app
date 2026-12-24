@@ -297,6 +297,69 @@ struct Outcome {
         #expect(flow.rig.store.attempt?.send != nil)
     }
 
+    @Test("Leaving while Check Status still reads goes to Money, and its late answer shows and sends nothing", arguments: [true, false], [SwapState.finalized, .failed, .submitting])
+    func leavingDuringCheckStatus(byDone: Bool, answer: SwapState) async throws {
+        let flow = FlowRig(WithdrawFunds.dollarsOnly, callTimeout: .seconds(5))
+        flow.rig.transport.waitAnswer = .unknown
+        try await flow.reachReview()
+        #expect(try await flow.swipe() == .quiet)
+        #expect(flow.submission.tray == .stillProcessing)
+
+        flow.rig.transport.serverStates[try flow.sentSwap] = answer
+        flow.rig.transport.holdNextState = true
+        let status = Task { await flow.submission.checkStatus() }
+        try await WithdrawRig.until { flow.rig.transport.heldState != nil }
+        if byDone { flow.submission.done() } else { flow.submission.trayClosed() }
+
+        #expect(flow.exits == 1)
+        #expect(flow.submission.tray == nil)
+        #expect(flow.rig.coordinator.blocksRepeat)
+
+        flow.rig.transport.heldState?.resume()
+        await status.value
+
+        #expect(flow.exits == 1)
+        #expect(flow.submission.receipt == nil)
+        #expect(flow.submission.tray == nil)
+        #expect(flow.model.path.last != .receipt)
+        #expect(flow.rig.coordinator.blocksRepeat == (answer == .submitting))
+        #expect(flow.rig.transport.moneyCalls == ["send"])
+    }
+
+    @Test("The same withdrawal made twice on purpose is two sends, each with its own ids and receipt")
+    func identicalWithdrawal_afterSettlement_sendsAgain() async throws {
+        let first = FlowRig(WithdrawFunds.dollarsOnly, callTimeout: .seconds(5))
+        try await first.reachReview()
+        #expect(try await first.swipe() == .confirmed)
+        first.submission.finishConfirmation()
+        let firstReceipt = try #require(first.submission.receipt)
+        #expect(first.rig.store.attempt == nil)
+        first.submission.done()
+        #expect(first.exits == 1)
+
+        let second = FlowRig(WithdrawFunds.dollarsOnly, sharing: first.rig, callTimeout: .seconds(5))
+        #expect(second.submission.receipt == nil)
+        try await second.reachReview()
+        #expect(second.submission.receipt == nil)
+        #expect(second.rig.transport.events.isEmpty, "Only a swipe may start the second one")
+
+        #expect(try await second.swipe() == .confirmed)
+        second.submission.finishConfirmation()
+        let secondReceipt = try #require(second.submission.receipt)
+        #expect(second.model.path.last == .receipt)
+        #expect(secondReceipt == firstReceipt, "The same terms read the same")
+
+        let a = try #require(first.rig.transport.sends.first)
+        let b = try #require(second.rig.transport.sends.first)
+        #expect(first.rig.transport.sends.count == 1)
+        #expect(second.rig.transport.sends.count == 1)
+        #expect(a.amountMicros == b.amountMicros)
+        #expect(a.swapID != b.swapID)
+        #expect(a.fundingIntentID != b.fundingIntentID)
+        #expect(first.rig.transport.tracked.map(\.successful) == [true])
+        #expect(second.rig.transport.tracked.map(\.successful) == [true])
+    }
+
     @Test("Withdrawing again from Money after leaving a send pending never sends it twice", arguments: [
         (SwapState.submitting, WithdrawSubmissionModel.Tray?.some(.stillProcessing)),
         (.finalized, nil),
@@ -722,16 +785,38 @@ struct Failures {
         #expect(flow.rig.transport.moneyCalls.isEmpty)
     }
 
-    @Test("A smaller balance names the balance even when the fee rose too")
+    @Test("A balance that fell from $10 to $5 names the balance, even while the fee rose from $0.25 to $0.50")
     func balanceAndFeeChanged_namesBalance() async throws {
         let flow = FlowRig(
-            WithdrawFunds.dollarsOnly,
+            WithdrawFunds.usd(dollars: 10_000_000),
             submitted: [WithdrawFunds.usd(dollars: 5_000_000, feeMicros: 500_000)]
         )
         try await flow.reachReview()
+        #expect(try flow.review.receiveText == "$9.75 USDC")
         #expect(try await flow.swipe() == .quiet)
-        #expect(flow.submission.tray == .failure(.balanceChanged))
+
+        let tray = try #require(flow.submission.tray)
+        #expect(tray == .failure(.balanceChanged))
+        #expect(tray.title == "Insufficient Balance")
+        #expect(tray.message(feeMessage: flow.model.feeMessage(refusedFee:)) == "Your balance changed before this withdrawal could be sent.")
         #expect(!flow.submission.showsRetryNotice)
+        #expect(flow.termsRefreshes == 0)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+        #expect(flow.rig.store.attempt == nil)
+    }
+
+    @Test("A $10 balance that still covers $10 takes the same fee rise as a changed fee, not a low balance")
+    func feeRose_wholeBalance_staysOnReview() async throws {
+        let dearer = WithdrawFunds.usd(dollars: 10_000_000, feeMicros: 500_000)
+        let flow = FlowRig(WithdrawFunds.usd(dollars: 10_000_000), submitted: [dearer])
+        try await flow.reachReview()
+        flow.fresh = dearer
+        #expect(try await flow.swipe() == .shook)
+
+        #expect(flow.submission.tray == nil)
+        #expect(flow.submission.showsRetryNotice)
+        try await WithdrawRig.until { flow.model.reviewModel?.canSwipe == true }
+        #expect(try flow.review.receiveText == "$9.50 USDC")
         #expect(flow.rig.transport.moneyCalls.isEmpty)
     }
 
@@ -760,7 +845,10 @@ struct Failures {
         let flow = FlowRig(WithdrawFunds.dollarsOnly, submitted: [dearer])
         try await flow.reachReview("1")
         #expect(try await flow.swipe() == .quiet)
-        #expect(flow.submission.tray == .failure(.feeExceedsAmount(onlyDone: false)))
+        let tray = try #require(flow.submission.tray)
+        #expect(tray == .failure(.feeExceedsAmount(onlyDone: false, feeText: "$1.00")))
+        #expect(tray.title == "Enter a Larger Amount")
+        #expect(tray.message(feeMessage: flow.model.feeMessage(refusedFee:)) == "The $1.00 fee covers your entire $1.00 withdrawal. Enter a larger amount to continue.")
         flow.submission.cancel()
         #expect(flow.model.path == [.address, .review])
 
@@ -778,7 +866,27 @@ struct Failures {
         let flow = FlowRig(WithdrawFunds.dollarsOnly, submitted: [short])
         try await flow.reachReview("1")
         #expect(try await flow.swipe() == .quiet)
-        #expect(flow.submission.tray == .failure(.feeExceedsAmount(onlyDone: true)))
+        let tray = try #require(flow.submission.tray)
+        #expect(tray == .failure(.feeExceedsAmount(onlyDone: true, feeText: "$1.00")))
+        #expect(tray.message(feeMessage: flow.model.feeMessage(refusedFee:)) == "The $1.00 fee covers your entire $1.00 withdrawal. Enter a larger amount to continue.")
+    }
+
+    @Test("A fee that outgrows the amount while Review loads it again is the one the tray names")
+    func feeExceedsAmount_onRetry() async throws {
+        let dearer = WithdrawFunds.usd(dollars: 20_000_000, feeMicros: 1_000_000)
+        let flow = FlowRig(WithdrawFunds.dollarsOnly)
+        flow.rig.transport.failWaits = .all
+        try await flow.reachReview("1")
+        #expect(try await flow.swipe() == .quiet)
+        #expect(flow.submission.tray == .failure(.couldNotComplete))
+
+        flow.fresh = dearer
+        await flow.submission.retry()
+
+        let tray = try #require(flow.submission.tray)
+        #expect(tray.title == "Enter a Larger Amount")
+        #expect(tray.message(feeMessage: flow.model.feeMessage(refusedFee:)) == "The $1.00 fee covers your entire $1.00 withdrawal. Enter a larger amount to continue.")
+        #expect(flow.rig.transport.sends.count == 1)
     }
 
     @Test("A confirmed failure offers a retry that waits for a new swipe under new ids")
@@ -876,7 +984,7 @@ struct Failures {
     func trayCopy(tray: WithdrawSubmissionModel.Tray, title: String, message: String) {
         let fee = WithdrawAddressEntryModel.feeTrayMessage(fee: "$1.00", amount: "$0.75")
         #expect(tray.title == title)
-        #expect(tray.message(feeMessage: fee) == message)
+        #expect(tray.message(feeMessage: { _ in fee }) == message)
     }
 }
 
