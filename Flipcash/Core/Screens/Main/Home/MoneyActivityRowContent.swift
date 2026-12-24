@@ -108,7 +108,7 @@ extension WithdrawSubmissionCoordinator.Processing {
     func isListed(in activities: [Activity]) -> Bool {
         activities.contains { activity in
             guard activity.kind == .withdrew, WithdrawalRowContent.leavesAsUSDC(activity) else { return false }
-            let earliest = activity.state == .pending ? startedAt.addingTimeInterval(-Self.clockSlack) : startedAt
+            let earliest = TransactionStatus(activity: activity) == .pending ? startedAt.addingTimeInterval(-Self.clockSlack) : startedAt
             return activity.date >= earliest
         }
     }

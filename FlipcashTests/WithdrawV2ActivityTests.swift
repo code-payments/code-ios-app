@@ -235,6 +235,18 @@ struct WithdrawV2ActivityTests {
         // The server's clock can run behind the phone's.
         (Feed.withdrawal(id: .testMint(index: 20), state: .pending, swap: .pending), 60, true),
         (Feed.withdrawal(id: .testMint(index: 20), state: .pending, swap: nil), 0, true),
+        // The server completes its record at commit, so only the swap tells it is still processing.
+        (Feed.withdrawal(id: .testMint(index: 20), state: .completed, swap: .pending), 60, true),
+        (Feed.withdrawal(id: .testMint(index: 20), state: .completed, swap: .pending), 300, true),
+        // A swap that landed leaves the row to the server's own record, which is still pending.
+        (Feed.withdrawal(id: .testMint(index: 20), state: .pending, swap: .succeeded), 60, true),
+        // Past what two clocks may differ by.
+        (Feed.withdrawal(id: .testMint(index: 20), state: .completed, swap: .pending), 301, false),
+        (Feed.withdrawal(id: .testMint(index: 20), state: .pending, swap: .pending), 301, false),
+        // Settled, so the earlier time is real however close it is.
+        (Feed.withdrawal(id: .testMint(index: 20), state: .completed, swap: .succeeded), 60, false),
+        (Feed.withdrawal(id: .testMint(index: 20), state: .completed, swap: .failed), 60, false),
+        (Feed.unknownSwap, 60, false),
         (Feed.settled, -1, true),
         (Feed.settledAsFailed, -1, true),
         // Settled before this swipe, so it is an earlier withdrawal of the same amount.
