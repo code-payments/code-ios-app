@@ -571,8 +571,9 @@ final class WithdrawSubmissionCoordinator {
         guard !isStopped else { return .unknown }
 
         // 3. Keep every id before the first call.
+        let attemptID = UUID()
         var attempt = WithdrawSubmissionStore.Attempt(
-            id: UUID(),
+            id: attemptID,
             startedAt: swipe.startedAt,
             amountMicros: terms.amountMicros,
             receiveMicros: reviewedReceive,
@@ -588,7 +589,8 @@ final class WithdrawSubmissionCoordinator {
                     netQuarks: sell.netQuarks,
                     ids: .generate(),
                     dollarsBefore: read.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
-                    heldBefore: read.holdings[sell.source] ?? 0
+                    heldBefore: read.holdings[sell.source] ?? 0,
+                    attemptID: attemptID
                 )
             },
             earlier: carried.converted

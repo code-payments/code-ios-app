@@ -52,6 +52,9 @@ final class WithdrawSubmissionStore {
         var dollarsBefore: UInt64?
         /// The source's token quarks held then.
         var heldBefore: UInt64?
+        /// The attempt that made this sell, or nil for a sell kept before it was recorded. Sells of
+        /// different attempts can share a ``dollarsBefore`` and are never one swipe's.
+        var attemptID: UUID?
 
         var completed: Bool { finalizedAt != nil }
 
@@ -116,11 +119,20 @@ final class WithdrawSubmissionStore {
         func creditMayLag(dollars: UInt64, held: (String) -> UInt64, at date: Date) -> Bool {
             guard let last = sells.compactMap({ sell in sell.finalizedAt.map { (sell, $0) } }).max(by: { $0.1 < $1.1 }),
                   let before = last.0.dollarsBefore else { return false }
+            // A clock that moved back keeps the refusal only as far as the window, so a wrong clock
+            // can't hold it for hours.
             let age = date.timeIntervalSince(last.1)
-            guard age < Self.creditLagWindow else { return false }
-            // The sells of the swipe that made the last one, which share its Dollars reading.
-            let made = sells.filter { $0.completed && $0.dollarsBefore == before }
-            let expected = made.reduce(before) { $0 + $1.netQuarks }
+            guard age >= -Self.creditLagWindow, age < Self.creditLagWindow else { return false }
+            // The sells of the swipe that made the last one. Sells of other attempts can start from the
+            // same Dollars, so only the attempt id tells them apart; a sell kept without one stands alone.
+            let made = last.0.attemptID.map { id in sells.filter { $0.completed && $0.attemptID == id } } ?? [last.0]
+            // Net quarks that can't be summed can't be compared with the Dollars, so nothing is refused.
+            var expected = before
+            for sell in made {
+                let (sum, overflow) = expected.addingReportingOverflow(sell.netQuarks)
+                if overflow { return false }
+                expected = sum
+            }
             guard dollars >= before, dollars < expected else { return false }
             return made.allSatisfy { sell in
                 guard let heldBefore = sell.heldBefore else { return false }
