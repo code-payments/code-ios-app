@@ -27,6 +27,7 @@ struct WithdrawV2ActivityTests {
         (Feed.pendingWithoutSwap, "Withdrawal", "Processing · Today"),
         (Feed.failedWithoutSwap, "Withdrawal failed", "Today"),
         (Feed.sameMint, "Withdrawal", "Today"),
+        (Feed.unknownSwap, "Withdrawal", "USDC on Solana · Today"),
     ])
     func rowContent_byFeedEntry(entry: Activity, title: String, subtitle: String) {
         #expect(WithdrawalRowContent.title(for: entry) == title)
@@ -64,7 +65,7 @@ struct WithdrawV2ActivityTests {
 
     @Test("The store gives back each feed entry as the feed sent it", arguments: [
         Feed.pending, Feed.completed, Feed.withoutSwap, Feed.failed, Feed.sameMint, Feed.conversion, Feed.received,
-        Feed.pendingWithoutSwap, Feed.failedWithoutSwap, Feed.unknownWithoutSwap,
+        Feed.pendingWithoutSwap, Feed.failedWithoutSwap, Feed.unknownWithoutSwap, Feed.unknownSwap,
     ])
     func store_roundTripsEntry(entry: Activity) throws {
         let database = try Database(inMemory: .current)
@@ -217,6 +218,18 @@ struct WithdrawV2ActivityTests {
         host.expectNoDroppedRows()
     }
 
+    @Test("Details of a withdrawal whose swap doesn't say how it went claim no result")
+    func details_unknownSwap_showsNoResult() async throws {
+        let host = try Host.details(Feed.unknownSwap)
+        defer { host.close() }
+
+        try await host.waitForRow("Status", TransactionStatus.unknown.label)
+        try await host.waitForRow("Withdrawal amount", "$10.00")
+        #expect(!host.contains("Completed"), "\(host.labels)")
+        #expect(!host.contains("Amount sent"), "\(host.labels)")
+        host.expectNoDroppedRows()
+    }
+
     @Test("Processing Details turn into completed ones in place when the feed settles the withdrawal", arguments: [
         (Feed.settled, "Completed", true),
         (Feed.settledAsFailed, "Failed", false),
@@ -307,6 +320,17 @@ private enum Feed {
     static let failedWithoutSwap = withdrawal(id: .testMint(index: 9), state: .failed, swap: nil)
     static let unknownWithoutSwap = withdrawal(id: .testMint(index: 10), state: .unknown, swap: nil)
 
+    /// Completed with an amount sent, though its swap's state is one this build can't read.
+    static let unknownSwap = Activity(
+        id: .testMint(index: 11),
+        state: .completed,
+        kind: .withdrew,
+        title: "Withdrew",
+        exchangedFiat: tenDollars,
+        date: date,
+        metadata: .swap(swap(.unknown, sent: true))
+    )
+
     /// Currency Info sends a currency out as itself.
     static let sameMint = Activity(
         id: .testMint(index: 5),
@@ -367,14 +391,15 @@ private enum Feed {
     }
 
     /// $10.00 of Dollars to USDC for $0.50. What arrives is known only once the swap succeeds.
-    private static func swap(_ state: Activity.SwapMetadata.State) -> Activity.SwapMetadata {
-        Activity.SwapMetadata(
+    private static func swap(_ state: Activity.SwapMetadata.State, sent: Bool = false) -> Activity.SwapMetadata {
+        let sent = sent || state == .succeeded
+        return Activity.SwapMetadata(
             fromMint: .usdf,
             fromQuarks: 10_000_000,
             fromFiat: .usd(10),
             toMint: .usdc,
-            toQuarks: state == .succeeded ? 9_500_000 : nil,
-            toFiat: state == .succeeded ? .usd(9.5) : nil,
+            toQuarks: sent ? 9_500_000 : nil,
+            toFiat: sent ? .usd(9.5) : nil,
             fee: .usd(0.5),
             state: state
         )

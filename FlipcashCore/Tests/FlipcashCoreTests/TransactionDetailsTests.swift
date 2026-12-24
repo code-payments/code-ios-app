@@ -462,6 +462,34 @@ struct TransactionDetailsTests {
         #expect(details.received == received)
     }
 
+    @Test("A withdrawal whose swap doesn't say how it went never reads completed or shows an amount sent", arguments: [
+        (Activity.State.completed, TransactionStatus.unknown),
+        (.pending, .pending),
+        (.failed, .failed),
+        (.unknown, .unknown),
+    ])
+    func withdrawal_unknownSwap_neverCompletes(state: Activity.State, status: TransactionStatus) {
+        let details = TransactionDetails(
+            activity: activity(kind: .withdrew, title: "Withdrew", state: state, metadata: swapMetadata(state: .unknown))
+        )
+
+        #expect(details.status == status)
+        #expect(details.fee == .usd(1))
+        #expect(details.received == nil)
+    }
+
+    @Test("A completed entry still reads completed when its swap succeeded, had nothing to swap, or is a conversion's", arguments: [
+        (Activity.Kind.withdrew, Activity.SwapMetadata.State.succeeded),
+        (.withdrew, .none),
+        (.swapped, .unknown),
+        (.swapped, .succeeded),
+    ])
+    func completedEntry_otherSwaps_stayCompleted(kind: Activity.Kind, state: Activity.SwapMetadata.State) {
+        let entry = activity(kind: kind, title: "Entry", metadata: swapMetadata(state: state))
+
+        #expect(TransactionStatus(activity: entry) == .completed)
+    }
+
     @Test("A withdrawal with no swap reads its entry's state, with no fee and no amount sent", arguments: [
         (Activity.State.pending, TransactionStatus.pending),
         (.failed, .failed),

@@ -185,6 +185,31 @@ struct ActivityProtoMappingTests {
         #expect(activity.state == .completed)
     }
 
+    @Test("A completed entry's withdrawal reads completed only when one of its two swap states says it succeeded", arguments: [
+        (Flipcash_Activity_V1_SwapState.unknown, Flipcash_Activity_V1_SwapState.unknown, TransactionStatus.unknown),
+        (.UNRECOGNIZED(9), .unknown, .unknown),
+        (.unknown, .UNRECOGNIZED(9), .unknown),
+        (.unknown, .succeeded, .completed),
+        (.UNRECOGNIZED(9), .succeeded, .completed),
+        (.succeeded, .unknown, .completed),
+        (.UNRECOGNIZED(9), .failed, .failed),
+    ])
+    func withdrewCrypto_readableSwap_completesOnlyOnSuccess(
+        current: Flipcash_Activity_V1_SwapState,
+        deprecated: Flipcash_Activity_V1_SwapState,
+        expected: TransactionStatus
+    ) throws {
+        var withdrew = Flipcash_Activity_V1_WithdrewCryptoNotificationMetadata()
+        withdrew.swapMetadata = Self.withdrawalSwap(state: current, sent: 9.5)
+        withdrew.swapState = deprecated
+
+        let details = TransactionDetails(activity: try Activity(baseNotification(metadata: .withdrewCrypto(withdrew))))
+
+        #expect(details.status == expected)
+        #expect(details.fee == .usd(0.5))
+        #expect(details.received == (expected == .completed ? .usd(9.5) : nil))
+    }
+
     @Test("With only the deprecated state, a withdrawal takes its status from it and carries no fee", arguments: [
         (Flipcash_Activity_V1_SwapState.pending, Activity.State.pending),
         (.failed, .failed),

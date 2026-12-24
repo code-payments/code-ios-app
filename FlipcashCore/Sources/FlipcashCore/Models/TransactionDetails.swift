@@ -312,7 +312,8 @@ extension TransactionStatus {
     ///
     /// A conversion or withdrawal is settled by its swap, not by the notification:
     /// the entry itself completes as soon as the source side is debited, so a
-    /// failed swap would otherwise read "Completed".
+    /// failed swap would otherwise read "Completed". A completed withdrawal whose swap
+    /// doesn't say how it went reads as unknown.
     public init(activity: Activity) {
         if let swap = activity.swapMetadata {
             switch swap.state {
@@ -321,6 +322,9 @@ extension TransactionStatus {
                 return
             case .pending:
                 self = .pending
+                return
+            case .unknown where activity.kind == .withdrew && activity.state == .completed:
+                self = .unknown
                 return
             case .unknown, .succeeded, .none:
                 break
