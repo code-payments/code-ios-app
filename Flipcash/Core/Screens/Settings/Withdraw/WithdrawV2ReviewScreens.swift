@@ -129,6 +129,7 @@ struct WithdrawV2ReviewScreen: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(model.conversionFeesText)
                         .accessibilityIdentifier("withdraw-review-conversion-fees")
                         Spacer()
                         Text(model.conversionFeesText)
@@ -136,6 +137,8 @@ struct WithdrawV2ReviewScreen: View {
                             .foregroundStyle(Color.textMain)
                             .monospacedDigit()
                             .contentTransition(digitTransition)
+                            // The button reads it as its value.
+                            .accessibilityHidden(true)
                     }
                     .frame(minHeight: Self.minimumHitTarget)
                 } else {

@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 import FlipcashCore
 @testable import FlipcashCore
@@ -165,6 +166,30 @@ struct Cards {
         #expect(model.isRefreshable)
         #expect(model.showsWarning)
         #expect(model.canSwipe)
+    }
+
+    @Test("R3: Conversion fees reads as one button with its value, and still opens its tray")
+    func conversionFeesButton() async throws {
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
+        let host = HostedWindow(NavigationStack {
+            WithdrawV2ReviewScreen(
+                model: model,
+                submission: WithdrawSubmissionModel(coordinator: nil),
+                refresh: nil,
+                onBreakdown: {}
+            )
+        })
+        defer { host.close() }
+        let fees = { host.elements.first { $0.accessibilityLabel?.hasPrefix("Conversion fees") == true } }
+        try await waitUntil { fees() != nil }
+
+        let button = try #require(fees())
+        #expect(button.accessibilityTraits.contains(.button))
+        #expect(button.accessibilityValue == "$0.06")
+        // Read once: not again as a text of its own beside the button.
+        #expect(host.element("$0.06") == nil)
+        #expect(button.accessibilityActivate())
+        try await waitUntil { host.element("Conversion Fees") != nil }
     }
 
     @Test("R2: a non-USD amount reads in USDC at the current rate")

@@ -331,7 +331,15 @@ private struct SwipingTrack: View {
         }
     }
 
-    // Every swap between the arrow and the progress snaps.
+    private var loadingLook: SwipeLoadingLook {
+        SwipeLoadingLook.resolve(loadsStill: loadsStill, reduceMotion: reduceMotion)
+    }
+
+    /// Every swap of the thumb's icon snaps, except a still loading glyph's to the success check.
+    private var iconSwap: Animation? {
+        state == .success ? loadingLook.checkFade : nil
+    }
+
     private var thumbIcon: some View {
         ZStack {
             switch state {
@@ -340,7 +348,7 @@ private struct SwipingTrack: View {
                     .iconSize(SwipeMetrics.arrowSize)
                     .foregroundStyle(.textMain)
             case .loading:
-                switch SwipeLoadingLook.resolve(loadsStill: loadsStill, reduceMotion: reduceMotion) {
+                switch loadingLook {
                 case .spinner:
                     ButtonStateLabel(text, state: .loading)
                         .tint(.textSecondary)
@@ -358,7 +366,7 @@ private struct SwipingTrack: View {
                     .foregroundStyle(.textMain)
             }
         }
-        .animation(nil, value: state)
+        .animation(iconSwap, value: state)
     }
 }
 

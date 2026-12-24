@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 import FlipcashCore
 import FlipcashUI
@@ -431,6 +432,79 @@ struct AddressEntry {
         #expect(model.isEmpty)
         #expect(model.address == "")
         #expect(model.status == .idle)
+    }
+
+    /// The address screen at `typeSize`, in a window.
+    private func host(_ model: WithdrawAddressEntryModel, _ typeSize: DynamicTypeSize) -> HostedWindow {
+        HostedWindow(
+            NavigationStack { WithdrawV2AddressScreen(model: model) }
+                .environment(\.dynamicTypeSize, typeSize)
+        )
+    }
+
+    /// The size `text` needs on one line in the field's button font.
+    private func size(of text: String, _ typeSize: DynamicTypeSize) -> CGSize {
+        UIHostingController(
+            rootView: Text(text).font(.appTextSmall).fixedSize().environment(\.dynamicTypeSize, typeSize)
+        ).sizeThatFits(in: CGSize(width: 1000, height: 1000))
+    }
+
+    @Test("The address field is 56 pt by default and grows with its text", arguments: [DynamicTypeSize.large, .accessibility5])
+    func fieldGrows(typeSize: DynamicTypeSize) async throws {
+        let model = make(checker: GatedChecker())
+        model.edit("abc")
+        model.fieldLostFocus()
+        let status = try #require(model.statusText)
+        let host = host(model, typeSize)
+        defer { host.close() }
+        try await waitUntil { host.element(status) != nil && host.element("Clear") != nil }
+
+        let caption = try #require(host.element("Solana address")).accessibilityFrame
+        let message = try #require(host.element(status)).accessibilityFrame
+        let input = try #require(host.window.descendants(of: UITextField.self).first)
+        let clear = try #require(host.element("Clear")).accessibilityFrame
+        // The 8 pt above the field and the 10 pt under it are all that's between the two texts.
+        let height = message.minY - caption.maxY - 18
+        // At 56 pt the field leaves 6 pt above and below its 44 pt button; larger text keeps that.
+        let needed = max(input.intrinsicContentSize.height, size(of: "Clear", typeSize).height, 44) + 12
+
+        if typeSize == .large {
+            #expect(abs(height - 56) <= 1, "\(height)")
+        } else {
+            #expect(needed > 56, "\(needed)")
+            #expect(height >= needed - 0.5, "\(height) for \(needed)")
+        }
+        #expect(clear.minY >= caption.maxY && clear.maxY <= message.minY)
+        #expect(clear.maxX <= host.window.bounds.maxX)
+        #expect(host.element("Next") != nil)
+    }
+
+    @Test("Retry is 75 by 44 pt by default and grows to hold its word", arguments: [DynamicTypeSize.large, .accessibility5])
+    func retryGrows(typeSize: DynamicTypeSize) async throws {
+        let checker = GatedChecker()
+        let model = make(checker: checker)
+        model.paste(valid)
+        try await waitUntil { checker.calls.count == 1 }
+        checker.resolve(.failure(URLError(.timedOut)))
+        try await waitUntil(model) { $0.status == .failed }
+        let host = host(model, typeSize)
+        defer { host.close() }
+        try await waitUntil { host.element("Retry") != nil }
+
+        let retry = try #require(host.element("Retry"))
+        let frame = retry.accessibilityFrame
+        let needed = size(of: "Retry", typeSize)
+        if typeSize == .large {
+            #expect(abs(frame.width - 75) <= 1 && abs(frame.height - 44) <= 1, "\(frame)")
+        } else {
+            #expect(needed.width > 75 && needed.height > 44, "\(needed)")
+            #expect(frame.width >= needed.width - 1 && frame.height >= needed.height - 1, "\(frame) for \(needed)")
+        }
+        #expect(frame.maxX <= host.window.bounds.maxX)
+        #expect(retry.accessibilityActivate())
+        try await waitUntil { checker.calls.count == 2 }
+        checker.resolve(.success(.valid))
+        try await waitUntil(model) { $0.status == .valid }
     }
 
     @Test("B3: the wallet tray opens and OK dismisses it")

@@ -120,7 +120,7 @@ struct WithdrawV2AddressScreen: View {
     }
 
     private var field: some View {
-        InputContainer(size: .regular) {
+        InputContainer(size: .regular, growsWithContent: true) {
             HStack(spacing: 8) {
                 TextField("Enter address", text: addressBinding)
                     .accessibilityIdentifier("withdraw-address-field")
@@ -147,6 +147,8 @@ struct WithdrawV2AddressScreen: View {
             }
             .padding(.leading, 15)
             .padding(.trailing, 8)
+            // What the 44 pt button leaves at 56 pt, kept as the text grows.
+            .padding(.vertical, 6)
         }
         .overlay {
             RoundedRectangle(cornerRadius: Metrics.buttonRadius)
@@ -178,7 +180,8 @@ struct WithdrawV2AddressScreen: View {
                     Button(action: model.retry) {
                         Text("Retry")
                             .foregroundStyle(Color.textMain)
-                            .frame(width: 75, height: 44, alignment: .trailing)
+                            .fixedSize()
+                            .frame(minWidth: 75, minHeight: 44, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
                 }

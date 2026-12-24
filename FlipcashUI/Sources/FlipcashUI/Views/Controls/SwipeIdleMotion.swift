@@ -43,6 +43,14 @@ nonisolated enum SwipeLoadingLook: Equatable {
     static func resolve(loadsStill: Bool, reduceMotion: Bool) -> SwipeLoadingLook {
         loadsStill && reduceMotion ? .still : .spinner
     }
+
+    /// How the thumb changes to the success check: the still glyph fades to it, the spinner snaps.
+    @MainActor var checkFade: Animation? {
+        switch self {
+        case .spinner: nil
+        case .still: .easeInOut(duration: SwipeMetrics.reduceMotionFade)
+        }
+    }
 }
 
 extension EnvironmentValues {
