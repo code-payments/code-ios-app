@@ -47,6 +47,11 @@ final class WithdrawSubmissionStore {
         var mayLand: Bool = false
         /// When the sell read back finalized. A completed sell is never sold again.
         var finalizedAt: Date?
+        /// The Dollars quarks the account held when the swipe that made this sell was authorized, or
+        /// nil for a sell kept before it was recorded.
+        var dollarsBefore: UInt64?
+        /// The source's token quarks held then.
+        var heldBefore: UInt64?
 
         var completed: Bool { finalizedAt != nil }
 
@@ -91,6 +96,37 @@ final class WithdrawSubmissionStore {
         func allowsSales(currency: String, amountMicros: Int64, amountQuarks: UInt64) -> Bool {
             amountQuarks <= approved.amountQuarks
                 || (currency == approved.currency && amountMicros <= approved.amountMicros)
+        }
+
+        /// How long after the last sell finalized a balance that still shows none of its credit is
+        /// taken for a credit that is late rather than one that never comes. Past it a new review is
+        /// believed. There is no other bound: a credit that never shows is not detectable from here.
+        static let creditLagWindow: TimeInterval = 60
+
+        /// Whether the last sells to finalize may have paid in Dollars that `dollars` doesn't show yet,
+        /// so a balance read now can't tell a sold currency from one still held.
+        ///
+        /// True while the last sell finalized less than ``creditLagWindow`` ago and the balances still
+        /// match what it left: the Dollars at least what they were and short of that plus the sells'
+        /// net, and each sold token either untouched or debited by exactly what was sold. Any other
+        /// holdings (the credit shown, Dollars spent, a token moved) end it. A sell kept without its
+        /// readings can't show it, so it never holds.
+        ///
+        /// - Parameter held: The token quarks held for a mint's base58.
+        func creditMayLag(dollars: UInt64, held: (String) -> UInt64, at date: Date) -> Bool {
+            guard let last = sells.compactMap({ sell in sell.finalizedAt.map { (sell, $0) } }).max(by: { $0.1 < $1.1 }),
+                  let before = last.0.dollarsBefore else { return false }
+            let age = date.timeIntervalSince(last.1)
+            guard age < Self.creditLagWindow else { return false }
+            // The sells of the swipe that made the last one, which share its Dollars reading.
+            let made = sells.filter { $0.completed && $0.dollarsBefore == before }
+            let expected = made.reduce(before) { $0 + $1.netQuarks }
+            guard dollars >= before, dollars < expected else { return false }
+            return made.allSatisfy { sell in
+                guard let heldBefore = sell.heldBefore else { return false }
+                let now = held(sell.source)
+                return now == heldBefore || now == heldBefore - min(heldBefore, sell.quarks)
+            }
         }
     }
 

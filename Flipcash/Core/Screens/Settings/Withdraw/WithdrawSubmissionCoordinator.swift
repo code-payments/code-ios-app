@@ -562,8 +562,9 @@ final class WithdrawSubmissionCoordinator {
         // 2. Check the rate, balances, fee and allocation, and price every leg, before any money
         // moves.
         let authorization: WithdrawAuthorization
+        let read: WithdrawEntryFunds
         switch await authorize(terms, funds: carried.funds) {
-        case .success(let value): authorization = value
+        case .success(let value): (authorization, read) = value
         case .failure(let refusal): return .failed(partial(refusal.route, after: carried.converted), refusal.error)
         }
 
@@ -578,8 +579,17 @@ final class WithdrawSubmissionCoordinator {
             currency: terms.currency.rawValue,
             destination: swipe.address.base58,
             authorization: authorization,
+            // What the balances held before any of these sells, so a later review over balances that
+            // still show exactly that isn't taken for a withdrawal none of them has paid.
             sells: authorization.sells.map { sell in
-                WithdrawSubmissionStore.KeptSell(source: sell.source, quarks: sell.quarks, netQuarks: sell.netQuarks, ids: .generate())
+                WithdrawSubmissionStore.KeptSell(
+                    source: sell.source,
+                    quarks: sell.quarks,
+                    netQuarks: sell.netQuarks,
+                    ids: .generate(),
+                    dollarsBefore: read.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
+                    heldBefore: read.holdings[sell.source] ?? 0
+                )
             },
             earlier: carried.converted
         )
@@ -612,12 +622,20 @@ final class WithdrawSubmissionCoordinator {
 
         // 5. Prove every sale paid in, and that it left enough Dollars.
         if !attempt.sells.isEmpty {
-            guard let funds = await provenFunds(
+            switch await provenFunds(
                 after: attempt.converted?.sells ?? [],
                 covering: Cover(authorization: authorization)
-            ),
-                  funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= authorization.amountQuarks else {
+            ) {
+            case .funds(let funds):
+                guard funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= authorization.amountQuarks else {
+                    return .failed(.partiallyConverted, nil)
+                }
+            case .unproven:
                 return .failed(.partiallyConverted, nil)
+            case .signedOut:
+                // The account is gone: nothing is drawn, failed or reported.
+                stop()
+                return .unknown
             }
         }
 
@@ -648,7 +666,7 @@ final class WithdrawSubmissionCoordinator {
     private func authorize(
         _ terms: WithdrawReviewedTerms,
         funds proven: WithdrawEntryFunds?
-    ) async -> Result<WithdrawAuthorization, Refusal> {
+    ) async -> Result<(WithdrawAuthorization, WithdrawEntryFunds), Refusal> {
         do {
             let sources = Set(terms.plan.legs.filter(\.conversion).map(\.source))
             let funds = if let proven {
@@ -686,7 +704,7 @@ final class WithdrawSubmissionCoordinator {
             let authorization = try await bounded { [transport] in try await transport.prepare(terms, funds: funds) }
             // Checked last, so a new fee is only named when nothing else stops the swipe.
             guard funds.fee.quarks == terms.feeQuarks else { throw WithdrawTransportError.feeChanged }
-            return .success(authorization)
+            return .success((authorization, funds))
         } catch {
             return .failure(Refusal(route: WithdrawCallFailure(error).route ?? .swipeAgain, error: error))
         }
@@ -772,7 +790,9 @@ final class WithdrawSubmissionCoordinator {
             switch settlement {
             case .finalized:
                 kept.sells[index].finalizedAt = now()
-                paidInSinceReview = paidInSinceReview || landing == .created
+                // Whether this device made the sell finalize or only learns now that it had, the review
+                // may predate its credit.
+                paidInSinceReview = true
                 guard persist(kept) else { return .stop(.failed(.partiallyConverted, nil)) }
             case .unknown:
                 return .stop(.unknown)
@@ -809,12 +829,30 @@ final class WithdrawSubmissionCoordinator {
             // send's amount once that sale is proven. Dollars the review held can only be short if
             // something spent them, which no wait undoes.
             let cover = sellsMore ? nil : Cover(quarks: amount, terms: swipe.terms)
-            guard let funds = await provenFunds(after: converted.sells, selling: sources, covering: cover),
-                  sellsMore || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= amount else {
+            let funds: WithdrawEntryFunds
+            switch await provenFunds(after: converted.sells, selling: sources, covering: cover) {
+            case .funds(let proven):
+                funds = proven
+            case .unproven:
+                return .stop(.failed(.partiallyConverted, nil))
+            case .signedOut:
+                stop()
+                return .stop(.unknown)
+            }
+            guard sellsMore || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= amount else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
             // The review predates a sale this swipe funded, so its sales still include that one.
             guard !sellsMore || !paidInSinceReview else {
+                return .stop(.failed(.partiallyConverted, nil))
+            }
+            // A sale can finalize before the balances show its credit. A review over balances that
+            // still show exactly what the sale left would sell the same token again.
+            guard !sellsMore || !converted.creditMayLag(
+                dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
+                held: { funds.holdings[$0] ?? 0 },
+                at: now()
+            ) else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
             carried.funds = funds
@@ -877,43 +915,65 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
-    /// The funds read after every one of `sells` read back finalized under its exact terms, or nil
-    /// when that couldn't be shown in time. `sources` are the mints about to be sold next.
+    /// What ``provenFunds(after:selling:covering:)`` came to.
+    private enum Proof {
+        /// Read after every sale was proven. With a `cover`, short only once the wait ran out.
+        case funds(WithdrawEntryFunds)
+        /// The sales couldn't be shown paid in time.
+        case unproven
+        /// The account signed out. Nothing is drawn, failed or reported.
+        case signedOut
+    }
+
+    /// The funds read after every one of `sells` read back finalized under its exact terms, or
+    /// ``Proof/unproven`` when that couldn't be shown in time. `sources` are the mints about to be
+    /// sold next.
     ///
     /// Each check repeats the whole proof. What the balances hold never stands in for it, since a
     /// deposit looks the same as a sale that paid in. A sale can finalize before the balances show
     /// what it paid, so with `cover` the proof and the read repeat while the Dollars are short and
-    /// nothing else changed, for ``Timing/balanceChecks`` more reads. Past those the short funds are
-    /// returned, and the caller ends as it would have.
+    /// nothing else changed. The wait starts at the first short read and spends at most
+    /// ``Timing/balanceChecks`` more reads, whether they came back short or failed. Past those the
+    /// short funds are returned, and the caller ends as it would have. Failed reads also count
+    /// against ``Timing/deliveryChecks`` over the whole proof.
     private func provenFunds(
         after sells: [WithdrawSubmissionStore.KeptSell],
         selling sources: Set<String> = [],
         covering cover: Cover? = nil
-    ) async -> WithdrawEntryFunds? {
+    ) async -> Proof {
         let sales = sells.compactMap(\.sale)
-        guard sales.count == sells.count else { return nil }
+        guard sales.count == sells.count else { return .unproven }
         let tracked = sources.union(sells.map(\.source))
         var unproven = 0
-        var awaited = 0
+        // The reads made since the first short one, which is when the wait for the credit starts.
+        var waited: Int?
         var interval = timing.deliveryInterval
         var isFirst = true
         while true {
             if !isFirst { try? await sleep(interval) }
             isFirst = false
-            guard !isStopped else { return nil }
+            guard !isStopped else { return .signedOut }
             do {
                 let funds = try await bounded { [transport] in try await transport.trackedFunds(of: tracked, after: sales) }
-                guard let cover, cover.awaitsCredit(in: funds), awaited < timing.balanceChecks else { return funds }
-                awaited += 1
+                guard let cover, cover.awaitsCredit(in: funds), (waited ?? 0) < timing.balanceChecks else { return .funds(funds) }
+                waited = (waited ?? 0) + 1
                 interval = timing.balanceInterval
             } catch WithdrawTransportError.signedOut {
                 // Nothing a later check reads could change that.
-                return nil
+                return .signedOut
             } catch {
+                // A sign-out that cancelled the read isn't a failed proof, and nothing more is read.
+                guard !isStopped else { return .signedOut }
                 logger.warning("Couldn't prove the withdrawal's sales paid in", metadata: ["error": "\(error)"])
                 unproven += 1
-                guard unproven < timing.deliveryChecks else { return nil }
-                interval = timing.deliveryInterval
+                guard unproven < timing.deliveryChecks else { return .unproven }
+                if let spent = waited {
+                    guard spent < timing.balanceChecks else { return .unproven }
+                    waited = spent + 1
+                    interval = timing.balanceInterval
+                } else {
+                    interval = timing.deliveryInterval
+                }
             }
         }
     }

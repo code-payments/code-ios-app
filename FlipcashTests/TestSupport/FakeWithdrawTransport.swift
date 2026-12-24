@@ -188,6 +188,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var proofs: [(sources: Set<String>, sales: [WithdrawSale])] = []
     /// How many proofs of a sale fail before one can pass.
     var unprovenChecks = 0
+    /// The `proofs` indexes (the first is 0) whose proof fails, whatever the server says.
+    var failProofsAt: Set<Int> = []
     /// Thrown by ``trackedFunds(of:after:)`` once its sales are proven.
     var accountsError: Error?
     var prepareError: Error?
@@ -277,6 +279,10 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// Passes only while the server reports every one of `sales` finalized, whatever `funds` hold.
     func trackedFunds(of sources: Set<String>, after sales: [WithdrawSale]) async throws -> WithdrawEntryFunds {
         proofs.append((sources, sales))
+        if failProofsAt.contains(proofs.count - 1) {
+            events.append("unproven")
+            throw WithdrawTransportError.saleUnproven
+        }
         if !sales.isEmpty {
             let isHeldBack = unprovenChecks > 0
             if isHeldBack { unprovenChecks -= 1 }
