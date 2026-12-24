@@ -1081,7 +1081,7 @@ struct WithdrawV2ScriptedEntryTests {
     func ordinaryLaunch_refused() {
         #expect(!ScriptedWithdraw.isAllowed())
         #expect(ScriptedWithdrawCalls(session: Session.mock) == nil)
-        #expect(Session.mock.withdrawConversions == .paused)
+        #expect(Session.mock.withdrawConversions == .available)
     }
 }
 #endif

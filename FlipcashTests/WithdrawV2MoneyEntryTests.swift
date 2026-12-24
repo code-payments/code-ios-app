@@ -60,9 +60,9 @@ struct WithdrawV2MoneyEntryTests {
     func tokens_countOnlyWhenConvertible(dollars: UInt64?, paused: MoneyWithdraw) async throws {
         let container = try await Self.account(dollars: dollars, tokenQuarks: 10_000 * 10_000_000_000)
 
-        #expect(container.session.withdrawConversions == .paused)
-        #expect(Self.money(container, container.session.withdrawConversions) == paused)
-        #expect(Self.money(container, .available) == .amount)
+        #expect(container.session.withdrawConversions == .available)
+        #expect(Self.money(container, container.session.withdrawConversions) == .amount)
+        #expect(Self.money(container, .paused) == paused)
     }
 
     @Test("Before the fee is known the flow opens to load it, unless nothing is spendable")

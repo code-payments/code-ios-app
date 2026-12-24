@@ -34,9 +34,10 @@ protocol WithdrawSessionCalls: AnyObject {
 }
 
 extension Session: WithdrawSessionCalls {
-    /// Always paused. The server's source credits Dollars before it finalizes a sale, but a client
-    /// can't tell which version, or which database, the live server runs.
-    var withdrawConversions: WithdrawConversions { .paused }
+    /// Conversions are available. A sale's Dollars can show up in the balances after the sale is
+    /// finalized, so a withdrawal reads them again until they cover the send, and sends nothing
+    /// until the sale is proven.
+    var withdrawConversions: WithdrawConversions { .available }
 
     /// Where a withdrawal's calls go: the session, or the scripted server in a strict UI test.
     var withdrawCalls: any WithdrawSessionCalls {

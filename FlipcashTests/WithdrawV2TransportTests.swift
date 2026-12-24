@@ -589,13 +589,13 @@ struct WithdrawV2TransportTests {
         #expect(rig.calls.log == ["accounts", "sell", "getSwap", "accounts", "send"])
     }
 
-    @Test("The live session's own answer is that conversions are paused")
-    func session_conversions_paused() async throws {
+    @Test("The live session's own answer is that conversions are available")
+    func session_conversions_available() async throws {
         let rig = try await Production(dollars: 20_000_000)
 
-        #expect(rig.container.session.withdrawConversions == .paused)
+        #expect(rig.container.session.withdrawConversions == .available)
         let live = SessionWithdrawTransport(session: rig.container.session, ratesController: rig.container.ratesController)
-        #expect(live.conversions == .paused)
+        #expect(live.conversions == .available)
     }
 
     @Test("While conversions are paused a mixed withdrawal calls nothing, on the first swipe or a retry")

@@ -47,7 +47,7 @@ final class ScriptedWithdrawCalls: WithdrawSessionCalls {
         self.session = session
     }
 
-    var withdrawConversions: WithdrawConversions { .available }
+    var withdrawConversions: WithdrawConversions { session.withdrawConversions }
 
     func fetchHoldings() async throws -> [PublicKey: UInt64] {
         try await session.fetchHoldings()
