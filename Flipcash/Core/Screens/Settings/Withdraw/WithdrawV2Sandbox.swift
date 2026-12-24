@@ -14,8 +14,9 @@ import FlipcashStore
 /// on a device. Every swipe is refused, so nothing is ever submitted. DEBUG-only.
 ///
 /// Every variant launches signed out on a throwaway in-memory keychain, with no Firebase and with
-/// clients that are offline, or on the scripted server when there is one. The app decides that from
-/// ``isRequested(in:)`` before it builds its container, so a sandbox never reaches a live service.
+/// clients that are offline, or on the scripted server when there is one. It skips the app's own
+/// sign-in launch, and it neither registers for push nor handles notifications. The app decides that
+/// from ``isRequested(in:)`` before it builds its container, so a sandbox never reaches a live service.
 ///
 /// - `--withdraw-v2-sandbox`: USD. $200.00 of Dollars plus $54.65 in another currency at the 1%
 ///   default sell fee, so the ceiling reads "Enter up to $254.10". The fee is $0.50.
@@ -106,8 +107,9 @@ struct WithdrawV2Sandbox: View {
         }
     }
 
-    /// A session with a throwaway key and an in-memory database, so it can move no funds.
-    private func makeSessionContainer() -> SessionContainer {
+    /// A session with a throwaway key and an in-memory database, so it can move no funds, and with no
+    /// connection to the device's notifications.
+    func makeSessionContainer() -> SessionContainer {
         let database = try! Database(inMemory: .current)
         if Self.showsActivity { try! database.insertActivities(activities: ActivityRoute.history) }
         let ratesController = RatesController(container: container, database: database, sharedDefaults: nil)
@@ -127,7 +129,7 @@ struct WithdrawV2Sandbox: View {
             walletConnection: .mock,
             ratesController: ratesController,
             historyController: historyController,
-            pushController: PushController(owner: .mock, client: container.flipClient),
+            pushController: PushController(owner: .mock, client: container.flipClient, connectsToSystem: false),
             contactSyncController: ContactSyncController(client: container.flipClient, database: database, owner: .mock),
             flipClient: container.flipClient
         )

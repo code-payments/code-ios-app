@@ -61,7 +61,9 @@ class PushController {
 
     // MARK: - Init -
 
-    init(owner: KeyPair, client: FlipClient) {
+    /// A controller that starts handling the app's notifications and push registration, or one that
+    /// leaves both alone when `connectsToSystem` is false.
+    init(owner: KeyPair, client: FlipClient, connectsToSystem: Bool = true) {
         self.owner    = owner
         self.client   = client
         self.center   = .current()
@@ -71,6 +73,8 @@ class PushController {
         delegate.didReceiveFCMToken = { [weak self] token in
             try await self?.didReceiveFirebaseToken(token: token)
         }
+
+        guard connectsToSystem else { return }
 
         center.delegate = delegate
         Messaging.messaging().delegate = delegate

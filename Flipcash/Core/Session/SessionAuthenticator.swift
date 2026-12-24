@@ -107,12 +107,20 @@ final class SessionAuthenticator {
     
     // MARK: - Init -
     
-    init(container: Container) {
+    /// Starts the app's sign-in launch, or stays logged out without starting any of it when
+    /// `isWithdrawSandbox` is true.
+    init(container: Container, isWithdrawSandbox: Bool = Container.isWithdrawSandbox()) {
         self.container      = container
         self.client         = container.client
         self.flipClient     = container.flipClient
         self.accountManager = container.accountManager
         self.remote         = .live(client: container.client, flipClient: container.flipClient)
+
+        // Ahead of everything below, which writes this device's defaults and keychain and starts polling.
+        guard !isWithdrawSandbox else {
+            state = .loggedOut
+            return
+        }
 
         // Update launch state.
         // This is a fresh install.
