@@ -123,9 +123,20 @@ final class WithdrawSubmissionStore {
             // can't hold it for hours.
             let age = date.timeIntervalSince(last.1)
             guard age >= -Self.creditLagWindow, age < Self.creditLagWindow else { return false }
-            // The sells of the swipe that made the last one. Sells of other attempts can start from the
-            // same Dollars, so only the attempt id tells them apart; a sell kept without one stands alone.
-            let made = last.0.attemptID.map { id in sells.filter { $0.completed && $0.attemptID == id } } ?? [last.0]
+            // Held while the sells of the swipe that made the last one still show the state they left,
+            // or while the sells of every attempt that started from the same Dollars do. The second
+            // only adds to the first: attempts that sold from one reading can't tell whose credit is
+            // the one showing, so Dollars that show only one sale's net may be the other's credit
+            // still to come. A sell stamped with other Dollars began after an earlier credit had
+            // landed and isn't counted. A sell kept without an attempt id stands alone.
+            let ownSwipe = last.0.attemptID.map { id in sells.filter { $0.completed && $0.attemptID == id } } ?? [last.0]
+            if Self.mayLag(ownSwipe, latestOnly: false, before: before, dollars: dollars, held: held) { return true }
+            guard last.0.attemptID != nil else { return false }
+            return Self.mayLag(sells.filter { $0.completed && $0.dollarsBefore == before }, latestOnly: true, before: before, dollars: dollars, held: held)
+        }
+
+        /// Whether `made`, all started from `before` Dollars, still owe Dollars that `dollars` doesn't show.
+        private static func mayLag(_ made: [KeptSell], latestOnly: Bool, before: UInt64, dollars: UInt64, held: (String) -> UInt64) -> Bool {
             // Net quarks that can't be summed can't be compared with the Dollars, so nothing is refused.
             var expected = before
             for sell in made {
@@ -134,7 +145,12 @@ final class WithdrawSubmissionStore {
                 expected = sum
             }
             guard dollars >= before, dollars < expected else { return false }
-            return made.allSatisfy { sell in
+            // Across attempts a token sold twice has been debited by both sells, so only its latest
+            // sell's reading says where its balance should stand.
+            let checked = latestOnly
+                ? Dictionary(grouping: made, by: \.source).compactMap { $0.value.max { ($0.finalizedAt ?? .distantPast) < ($1.finalizedAt ?? .distantPast) } }
+                : made
+            return checked.allSatisfy { sell in
                 guard let heldBefore = sell.heldBefore else { return false }
                 let now = held(sell.source)
                 return now == heldBefore || now == heldBefore - min(heldBefore, sell.quarks)

@@ -65,10 +65,10 @@ struct WithdrawV2CreditLagTests {
         #expect(Self.lags(Self.converted(sells), dollars: 4_000_000, held: [Self.jeffy: 8_000_000], after: 1))
     }
 
-    @Test("A credit that landed for the last attempt's sell isn't held back by an earlier attempt's from the same Dollars")
-    func credit_lag_earlier_attempts_net_is_not_added_once_the_last_credit_landed() {
-        // Attempt 1 sold Speck and attempt 2 sold Jeffy, both from 0 Dollars. Attempt 1's 3M landed and
-        // attempt 2's 2M is still to come, so the Dollars already show more than attempt 2 alone expects.
+    @Test("A credit for one attempt's sell doesn't release the refusal while another attempt's from the same Dollars may be late")
+    func credit_lag_earlier_attempts_net_is_added_while_the_window_is_open() {
+        // Attempt 1 sold Speck and attempt 2 sold Jeffy, both from 0 Dollars. Dollars showing 3M could be
+        // attempt 1's credit alone, with attempt 2's 2M still to come, or 2M plus something else.
         let first = UUID(), second = UUID()
         let sells = [
             Self.sell(Self.speck, quarks: 4_000_000, net: 3_000_000, dollarsBefore: 0, heldBefore: 10_000_000, finalizedAt: Self.finalized.addingTimeInterval(-30), attempt: first),
@@ -76,11 +76,40 @@ struct WithdrawV2CreditLagTests {
         ]
         let held = [Self.speck: UInt64(6_000_000), Self.jeffy: 6_000_000]
 
-        // 3M is attempt 1's credit and 2M is what attempt 2 pays on its own: nothing is late if the
-        // Dollars show 2M or more.
-        #expect(!Self.lags(Self.converted(sells), dollars: 3_000_000, held: held, after: 1))
-        // Attempt 2's own credit is still due while the Dollars show less than it pays.
+        #expect(Self.lags(Self.converted(sells), dollars: 3_000_000, held: held, after: 1))
         #expect(Self.lags(Self.converted(sells), dollars: 1_000_000, held: held, after: 1))
+        // Both credits are in.
+        #expect(!Self.lags(Self.converted(sells), dollars: 5_000_000, held: held, after: 1))
+    }
+
+    @Test("An earlier attempt's sell older than the window still counts while the last one's window is open")
+    func credit_lag_earlier_attempts_sell_past_the_window_still_counts() {
+        let first = UUID(), second = UUID()
+        let sells = [
+            Self.sell(Self.speck, quarks: 6_000_000, net: 5_000_000, dollarsBefore: 4_000_000, heldBefore: 20_000_000, finalizedAt: Self.finalized.addingTimeInterval(-90), attempt: first),
+            Self.sell(Self.jeffy, quarks: 3_000_000, net: 3_000_000, dollarsBefore: 4_000_000, heldBefore: 20_000_000, attempt: second),
+        ]
+        // Attempt 1's 5M shows and attempt 2's 3M doesn't, with both tokens as their sells left them.
+        let held = [Self.speck: UInt64(14_000_000), Self.jeffy: 20_000_000]
+
+        #expect(Self.lags(Self.converted(sells), dollars: 9_000_000, held: held, after: 1))
+        #expect(!Self.lags(Self.converted(sells), dollars: 12_000_000, held: held, after: 1))
+        // Attempt 1's token reading missing doesn't release what attempt 2's own readings hold.
+        #expect(Self.lags(Self.converted(sells), dollars: 5_000_000, held: [Self.jeffy: 20_000_000], after: 1))
+    }
+
+    @Test("A credit that landed before the last attempt began isn't counted again")
+    func credit_lag_earlier_attempts_credit_from_other_dollars_is_not_added() {
+        // Attempt 2 started once attempt 1's 3M had landed, so it began from 3M Dollars.
+        let first = UUID(), second = UUID()
+        let sells = [
+            Self.sell(Self.speck, quarks: 4_000_000, net: 3_000_000, dollarsBefore: 0, heldBefore: 10_000_000, finalizedAt: Self.finalized.addingTimeInterval(-30), attempt: first),
+            Self.sell(Self.jeffy, quarks: 4_000_000, net: 2_000_000, dollarsBefore: 3_000_000, heldBefore: 10_000_000, attempt: second),
+        ]
+        let held = [Self.speck: UInt64(6_000_000), Self.jeffy: 6_000_000]
+
+        #expect(Self.lags(Self.converted(sells), dollars: 3_000_000, held: held, after: 1))
+        #expect(!Self.lags(Self.converted(sells), dollars: 5_000_000, held: held, after: 1))
     }
 
     @Test("The sells of one swipe, which share its attempt, are all held to their readings")
