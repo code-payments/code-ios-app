@@ -1452,6 +1452,40 @@ class Session {
         )
     }
 
+    /// Sends Dollars out as USDC for Dollars → More → Withdraw, under new ids, unless the server lists
+    /// a withdrawal to `destinationOwner` as pending. Any amount and any swap id counts, one this
+    /// device started included: a listed swap is neither funded nor taken over here, and nothing is
+    /// sent once it clears until the user confirms again.
+    ///
+    /// The list isn't proof that nothing is on its way. It holds only swaps that wait on their client,
+    /// so one already funded has left it, and it is read before the swap is created, so another device
+    /// can start one in between.
+    ///
+    /// Throws before any swap is created when the list can't be read whole, or the account signed out.
+    /// Signing out later stops the swap from being funded.
+    func withdrawAsUSDCUnlessPending(
+        amount: ExchangedFiat,
+        verifiedState: VerifiedState,
+        destinationOwner: PublicKey,
+        fee: TokenAmount
+    ) async throws {
+        try checkSignedIn(evenAfterLogout: false)
+        let pending = try await everyPendingSwap().map(PendingWithdrawSwap.init)
+        try checkSignedIn(evenAfterLogout: false)
+        if let other = pending.first(where: { $0.destinationOwner == destinationOwner }) {
+            logger.warning("Another withdrawal to the same wallet is pending", metadata: ["swapId": "\(other.swapID)"])
+            throw WithdrawTransportError.otherWithdrawalPending
+        }
+        try await client.withdrawAsUSDC(
+            amount: amount,
+            verifiedState: verifiedState,
+            destinationOwner: destinationOwner,
+            fee: fee,
+            sourceCluster: owner,
+            mayFund: fundingGate(evenAfterLogout: false)
+        )
+    }
+
     func withdraw(exchangedFiat: ExchangedFiat, verifiedState: VerifiedState, fee: TokenAmount, to destinationMetadata: DestinationMetadata) async throws {
         try assertFresh(verifiedState, operation: "withdraw", currency: exchangedFiat.nativeAmount.currency, mint: exchangedFiat.mint)
 

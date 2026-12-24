@@ -23,6 +23,8 @@ final class HeldSwapServer: Sendable {
         case fundingTerms
         /// The account's flags, its token accounts, or the metadata of mints.
         case userFlags, accounts, mints
+        /// The swaps that wait on their funding.
+        case pendingSwaps
 
         fileprivate var method: String {
             switch self {
@@ -31,6 +33,7 @@ final class HeldSwapServer: Sendable {
             case .userFlags: "flipcash.account.v1.Account/GetUserFlags"
             case .accounts: "ocp.account.v1.Account/GetTokenAccountInfos"
             case .mints: "ocp.currency.v1.Currency/GetMints"
+            case .pendingSwaps: "ocp.transaction.v1.Transaction/GetPendingSwaps"
             }
         }
 
@@ -38,7 +41,7 @@ final class HeldSwapServer: Sendable {
         fileprivate var write: Int {
             switch self {
             case .creation: 1
-            case .fundingTerms, .userFlags, .accounts, .mints: 0
+            case .fundingTerms, .userFlags, .accounts, .mints, .pendingSwaps: 0
             }
         }
     }
@@ -58,6 +61,8 @@ final class HeldSwapServer: Sendable {
 
     /// Every withdrawal method called, in order.
     var calls: [String] { state.withLock { $0.calls } }
+    /// How many times a client asked for the swaps that wait on their funding.
+    var pendingReads: Int { calls.count { $0 == Answer.pendingSwaps.method } }
     /// How many swaps a client asked to create.
     var creations: Int { calls.count { $0 == Answer.creation.method } }
     /// How many times a client asked to fund a swap.
