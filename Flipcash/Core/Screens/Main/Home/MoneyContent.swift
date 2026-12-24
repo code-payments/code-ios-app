@@ -4,6 +4,8 @@
 //
 
 import Foundation
+import FlipcashCore
+import FlipcashStore
 
 /// The Money screen's fixed copy (node 13729:744).
 enum MoneyHeaderContent {
@@ -30,8 +32,6 @@ enum MoneyAction {
     /// Add Money: Deposit USDC directly when the Coinbase onramp isn't offered, otherwise
     /// the Add Money sheet the wallet's Add Money opens (Q5).
     case addMoney(onrampOffered: Bool)
-    /// Withdraw: today's Withdraw Dollars tile.
-    case withdraw
     /// "N currencies": the currencies held.
     case currencies
 
@@ -46,10 +46,37 @@ enum MoneyAction {
                 Analytics.addMoneyOpened(source: .balance)
                 router.push(.moneyDeposit)
             }
-        case .withdraw:
-            router.push(.withdrawCurrency(nil))
         case .currencies:
             router.push(.walletCurrencies)
+        }
+    }
+}
+
+/// What Money's Withdraw does with the balance a withdrawal may spend now.
+enum MoneyWithdraw: Equatable {
+    /// Nothing to spend, so the button is disabled (1.1a).
+    case disabled
+    /// The balance can't cover the flat fee, so a tap offers Add Money (1.1b).
+    case belowFee(feeText: String)
+    /// A tap opens amount entry (1.2).
+    case amount
+
+    /// - Parameter conversions: While paused, only Dollars count, as in the flow itself.
+    @MainActor
+    init(session: Session, ratesController: RatesController, conversions: WithdrawConversions) {
+        guard let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController)?
+            .spendable(under: conversions) else {
+            // The rate or the fee isn't known yet. The flow loads both, or says it can't.
+            let holdsFunds = session.balances.contains {
+                $0.quarks > 0 && ($0.mint == .usdf || conversions == .available)
+            }
+            self = holdsFunds ? .amount : .disabled
+            return
+        }
+        switch funds.moneyState {
+        case .zero: self = .disabled
+        case .atOrBelowFee: self = .belowFee(feeText: funds.feeText)
+        case .spendable: self = .amount
         }
     }
 }

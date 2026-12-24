@@ -101,11 +101,6 @@ final class DeepLinkController {
         if url == ScriptedMode.loginTriggerURL {
             return ScriptedMode.loginMnemonic(for: url).map { action(.accessKey($0)) }
         }
-        // The scripted UI test's way into Withdraw v2, which Money doesn't link to yet.
-        if url == ScriptedWithdraw.triggerURL {
-            ScriptedWithdraw.shared.present(isSignedIn: sessionAuthenticator.loggedInContainer != nil)
-            return nil
-        }
         #endif
 
         // Handle jump subdomains by forwarding the underlying

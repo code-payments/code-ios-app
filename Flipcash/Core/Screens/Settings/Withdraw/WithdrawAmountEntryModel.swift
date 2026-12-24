@@ -134,12 +134,14 @@ final class WithdrawAmountEntryModel {
         }
     }
 
-    /// The tray Money shows when the balances can't cover the fee (1.1b). Live with D4.
-    struct BelowFeeTrayCopy: Equatable {
+    /// The tray Money shows when the balances can't cover the fee (1.1b).
+    struct BelowFeeTrayCopy: Equatable, Identifiable {
         let title: String
         let message: String
         let primary: String
         let secondary: String
+
+        var id: String { message }
     }
 
     /// The 1.1b tray's copy for `feeText`.

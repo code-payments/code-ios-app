@@ -6,18 +6,10 @@
 #if DEBUG
 import FlipcashCore
 import FlipcashStore
-import SwiftUI
+import Foundation
 
-/// Opens the production Withdraw v2 flow for a scripted UI test. Only a strict withdrawal scenario
-/// served in this process can present it; every other launch leaves the URL doing nothing.
-@MainActor
-@Observable
-final class ScriptedWithdraw {
-
-    static let shared = ScriptedWithdraw()
-
-    /// The URL a scripted UI test opens once signed in.
-    nonisolated static let triggerURL = URL(string: "flipcash://e2e-scripted-withdraw")!
+/// Which launches may run Withdraw v2 against the scripted server.
+enum ScriptedWithdraw {
 
     /// The scenarios the harness serves from start to finish. The restart ones are left out: the
     /// throwaway key lives in process memory, so no relaunch can sign in to the same account.
@@ -32,26 +24,14 @@ final class ScriptedWithdraw {
         "withdraw-flat-fee-unavailable",
     ]
 
-    private(set) var isPresented = false
-
-    /// Whether this launch may open the flow, and may treat sales as settled by the server.
+    /// Whether this launch may treat sales as settled by the server.
+    @MainActor
     static func isAllowed(
         scenarioID: String? = ScriptedMode.strictScenarioID,
         isArmed: Bool = ScriptedMode.isArmed
     ) -> Bool {
         guard isArmed, let scenarioID else { return false }
         return scenarioIDs.contains(scenarioID)
-    }
-
-    /// Opens the flow when the launch allows it and an account is signed in.
-    func present(isSignedIn: Bool, isAllowed: Bool = ScriptedWithdraw.isAllowed()) {
-        guard isSignedIn, isAllowed else { return }
-        isPresented = true
-    }
-
-    /// Closes the flow.
-    func dismiss() {
-        isPresented = false
     }
 }
 
@@ -136,20 +116,6 @@ final class ScriptedWithdrawCalls: WithdrawSessionCalls {
 
     func updatePostTransaction() {
         session.updatePostTransaction()
-    }
-}
-
-/// Covers the signed-in app with Withdraw v2 while a scripted test has it open.
-struct ScriptedWithdrawCover: ViewModifier {
-
-    let session: Session
-
-    func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: .constant(ScriptedWithdraw.shared.isPresented)) {
-            if let calls = ScriptedWithdrawCalls(session: session) {
-                WithdrawV2Screen(onExit: ScriptedWithdraw.shared.dismiss, calls: calls)
-            }
-        }
     }
 }
 #endif

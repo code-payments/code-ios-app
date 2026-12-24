@@ -202,7 +202,7 @@ struct WithdrawV2AddressScreen: View {
 // MARK: - Flow -
 
 /// Withdraw v2 from amount entry to the receipt: amount, address, review with its Breakdown, then
-/// what the swipe led to. Not reachable from Money yet.
+/// what the swipe led to. Close on amount entry leaves for Money.
 struct WithdrawV2EntryFlow: View {
 
     @State private var model: WithdrawV2FlowModel
@@ -237,6 +237,11 @@ struct WithdrawV2EntryFlow: View {
     var body: some View {
         NavigationStack(path: $model.path) {
             WithdrawV2AmountScreen(model: model.amountModel)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        CloseButton(action: model.submission.done)
+                    }
+                }
                 .navigationDestination(for: WithdrawV2FlowModel.Step.self, destination: destination)
         }
         .withdrawSubmissionTray(model.submission, feeMessage: model.feeMessage)

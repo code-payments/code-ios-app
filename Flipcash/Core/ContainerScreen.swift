@@ -50,9 +50,6 @@ struct ContainerScreen: View {
                         coordinator: sessionContainer.accessKeyBackup,
                         mnemonic: sessionContainer.session.keyAccount.mnemonic
                     ))
-                    #if DEBUG
-                    .modifier(ScriptedWithdrawCover(session: sessionContainer.session))
-                    #endif
                     .injectingEnvironment(from: sessionContainer)
                     .transition(.opacity)
                 }

@@ -265,12 +265,12 @@ struct AmountEntry {
         #expect(model.hint == "Enter up to $0.30")
     }
 
-    @Test("A8: Withdraw is disabled only when nothing is spendable")
-    func withdrawEnabled() {
-        #expect(!Funds.usd(dollars: 0).isWithdrawEnabled)
-        #expect(!Funds.usd(dollars: 0, others: [(Funds.otherID, 4_999)]).isWithdrawEnabled)
-        #expect(Funds.usd(dollars: 10_000).isWithdrawEnabled)
-        #expect(Funds.usd(dollars: 0, others: [(Funds.otherID, 10_000_000)]).isWithdrawEnabled)
+    @Test("A8: the balance is zero only when nothing is spendable")
+    func moneyState() {
+        #expect(Funds.usd(dollars: 0).moneyState == .zero)
+        #expect(Funds.usd(dollars: 0, others: [(Funds.otherID, 4_999)]).moneyState == .zero)
+        #expect(Funds.usd(dollars: 10_000).moneyState == .atOrBelowFee)
+        #expect(Funds.usd(dollars: 0, others: [(Funds.otherID, 10_000_000)]).moneyState == .spendable)
         #expect(Funds.usd(dollars: 400_000).moneyState == .atOrBelowFee)
     }
 

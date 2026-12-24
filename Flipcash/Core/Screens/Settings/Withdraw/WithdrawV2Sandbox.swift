@@ -10,8 +10,7 @@ import FlipcashStore
 
 /// Withdraw v2 from amount entry to review with fixed funds, a stubbed address check and a
 /// scripted quote refresh, standing in for the whole app when launched with
-/// `--withdraw-v2-sandbox`. Money doesn't reach this flow yet, so this is the only way to see it
-/// on a device. Every swipe is refused, so nothing is ever submitted. DEBUG-only.
+/// `--withdraw-v2-sandbox`. Every swipe is refused, so nothing is ever submitted. DEBUG-only.
 ///
 /// Every variant launches signed out on a throwaway in-memory keychain, with no Firebase and with
 /// clients that are offline, or on the scripted server when there is one. It skips the app's own

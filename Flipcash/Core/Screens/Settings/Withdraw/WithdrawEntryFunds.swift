@@ -127,11 +127,6 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         plan(amountMicros: 0)?.moneyState ?? .zero
     }
 
-    /// Whether Money's Withdraw button takes taps: disabled only when nothing is spendable.
-    var isWithdrawEnabled: Bool {
-        moneyState != .zero
-    }
-
     /// `micros` as display text, rounded half-up to the smallest unit, as "$1.50", or "CA$1.50" for
     /// a dollar currency other than USD, so a CAD figure never reads as US dollars beside a USDC
     /// one (Q22).

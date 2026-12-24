@@ -50,8 +50,7 @@ struct WalletScreen {
     /// stable across label changes.
     var addMoneyButton: XCUIElement { app.buttons["money-add-money-button"] }
 
-    /// The "Withdraw" button in the Money header, which pushes the currency picker
-    /// onto the wallet's own stack.
+    /// The "Withdraw" button in the Money header, which covers Money with Withdraw v2's amount entry.
     var withdrawButton: XCUIElement { app.buttons["money-withdraw-button"] }
 
     /// "N currencies" under the balance, which pushes the currencies screen.

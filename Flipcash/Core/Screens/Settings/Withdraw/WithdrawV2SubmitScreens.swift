@@ -203,7 +203,7 @@ struct WithdrawV2ReceiptScreen: View {
 
 // MARK: - Live flow -
 
-/// Withdraw v2 on the signed-in account. Money doesn't link here yet.
+/// Withdraw v2 on the signed-in account, as Money's Withdraw opens it.
 struct WithdrawV2Screen: View {
 
     let onExit: @MainActor () -> Void
@@ -219,8 +219,15 @@ struct WithdrawV2Screen: View {
             if let flow = opening?.flow {
                 WithdrawV2EntryFlow(model: flow)
             } else {
-                Background(color: .backgroundMain) {
-                    LoadingView(color: .textMain)
+                NavigationStack {
+                    Background(color: .backgroundMain) {
+                        LoadingView(color: .textMain)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            CloseButton(action: onExit)
+                        }
+                    }
                 }
                 .tray(isPresented: .constant(opening?.isUnavailable == true), isDismissable: false) {
                     Tray(

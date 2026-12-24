@@ -11,26 +11,58 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
 
     override var additionalLaunchArguments: [String] { ["--e2e-scenario", scenario] }
 
-    private static let withdrawTriggerURL = URL(string: "flipcash://e2e-scripted-withdraw")!
     private static let address = "9Rue1JwJedqLRxVNnBa9xQMopvGMjBNJPwbfdnV3b36d"
 
     var receiptTitle: XCUIElement { app.staticTexts["withdraw-receipt-title"] }
     var swipe: XCUIElement { app.buttons["Swipe to Withdraw"] }
 
-    /// Signs in, opens the flow and enters `digits` and the scenario's address, ending on Review.
-    func openReview(digits: String) throws {
+    var money: WalletScreen { WalletScreen(app: app) }
+
+    /// Signs in and opens the Money tab, ending once Withdraw takes taps.
+    func openMoney() throws {
         try requireScriptedLaunch(scenario)
         app.open(Self.loginTriggerURL)
         allowPushNotificationsIfNeeded()
         assertMainScreenReached()
+        money.open(from: self)
+        assertOnMoney()
+    }
 
-        openWithdraw()
+    /// Asserts Money shows with nothing over it and its Withdraw takes taps.
+    func assertOnMoney() {
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "isHittable == true AND enabled == true"),
+            object: money.withdrawButton
+        )
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 30), .completed, visibleText())
+        XCTAssertFalse(AmountEntryScreen(app: app).keypadZero.exists)
+    }
+
+    /// Taps Money's Withdraw, which lands on amount entry with no picker, intro or question first.
+    func openAmount() {
+        waitUntilHittableAndTap(money.withdrawButton)
+        XCTAssertTrue(AmountEntryScreen(app: app).keypadZero.waitForExistence(timeout: 30), visibleText())
+        XCTAssertFalse(app.staticTexts["Select Currency"].exists)
+        XCTAssertFalse(app.staticTexts["Are You Sure?"].exists)
+    }
+
+    /// Signs in, opens the flow from Money and enters `digits` and the scenario's address, ending on
+    /// Review.
+    func openReview(digits: String) throws {
+        try openMoney()
+        capture("money")
+        reachReview(digits: digits)
+    }
+
+    /// Opens the flow from Money and enters `digits` and the scenario's address, ending on Review.
+    /// `visit` sets a later visit's captures apart.
+    func reachReview(digits: String, visit: String = "") {
+        openAmount()
         let amount = AmountEntryScreen(app: app)
-        XCTAssertTrue(amount.keypadZero.waitForExistence(timeout: 30), visibleText())
         for digit in digits {
             waitUntilHittableAndTap(amount.keypadButton(String(digit)))
         }
-        capture("amount")
+        capture("amount\(visit)")
         waitUntilHittableAndTap(amount.nextButton)
 
         let field = app.textFields["withdraw-address-field"]
@@ -38,20 +70,11 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
         // Return ends editing, which is when a typed address is checked.
         field.typeText(Self.address + "\n")
         XCTAssertTrue(app.staticTexts["Valid Solana address"].waitForExistence(timeout: 15), visibleText())
-        capture("address")
+        capture("address\(visit)")
         waitUntilHittableAndTap(app.buttons["withdraw-address-next"])
 
         XCTAssertTrue(app.staticTexts["withdraw-warning"].waitForExistence(timeout: 30), visibleText())
-        capture("review")
-    }
-
-    /// Sends the trigger to the running app. `app.open(_:)` would relaunch it, and the scripted
-    /// account lives only in that process.
-    private func openWithdraw() {
-        XCUIDevice.shared.system.open(Self.withdrawTriggerURL)
-        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
-        if prompt.waitForExistence(timeout: 3) { prompt.tap() }
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        capture("review\(visit)")
     }
 
     /// Drags the swipe control's thumb to the end.
@@ -91,7 +114,7 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
         XCTAssertEqual(notify_post("com.flipcash.scripted.release"), UInt32(NOTIFY_STATUS_OK))
     }
 
-    /// Asserts the receipt for `amount` to the scenario's address, then leaves the flow.
+    /// Asserts the receipt for `amount` to the scenario's address, then leaves for Money.
     func assertReceiptAndFinish(amount: String) {
         XCTAssertTrue(receiptTitle.waitForExistence(timeout: 30), visibleText())
         XCTAssertEqual(receiptTitle.label, "Withdrawal Sent")
@@ -100,8 +123,9 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
         XCTAssertFalse(swipe.exists)
         capture("receipt")
         waitUntilHittableAndTap(app.buttons["withdraw-receipt-done"])
-        assertMainScreenReached()
+        assertOnMoney()
         XCTAssertFalse(receiptTitle.exists)
+        capture("money-done")
     }
 
     /// Keeps a screenshot named after the scenario and `state` in the result bundle.
@@ -135,6 +159,35 @@ final class ScriptedWithdrawPendingSmokeTests: ScriptedWithdrawTestCase {
         XCTAssertFalse(receiptTitle.exists)
 
         postScriptedRelease()
+        assertReceiptAndFinish(amount: "$9.75 USDC")
+    }
+
+    /// Leaves the unsettled send for Money and withdraws the same amount again, before and after it
+    /// settles. The call log holds the one send of the first visit.
+    func testLeavingForMoneyNeverSendsTwice() throws {
+        try openReview(digits: "10")
+        swipeToWithdraw()
+        XCTAssertTrue(app.staticTexts["Still Processing"].waitForExistence(timeout: 45), visibleText())
+        waitUntilHittableAndTap(app.buttons["Done"])
+        assertOnMoney()
+        capture("money-pending")
+
+        // The first visit's run may still hold the account, which refuses this swipe, or may have
+        // stopped waiting, which leaves it pending. Neither sends.
+        reachReview(digits: "10", visit: "-again")
+        swipeToWithdraw()
+        let unsent = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["Insufficient Balance", "Still Processing"])).firstMatch
+        XCTAssertTrue(unsent.waitForExistence(timeout: 45), visibleText())
+        XCTAssertFalse(receiptTitle.exists)
+        capture("unsent-again")
+        let leave = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Done"])).firstMatch
+        waitUntilHittableAndTap(leave)
+        assertOnMoney()
+
+        // Once it settles, the same terms show the first send's receipt.
+        postScriptedRelease()
+        reachReview(digits: "10", visit: "-settled")
+        swipeToWithdraw()
         assertReceiptAndFinish(amount: "$9.75 USDC")
     }
 }

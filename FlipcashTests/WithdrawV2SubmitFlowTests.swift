@@ -44,13 +44,15 @@ private final class FlowRig {
     /// - Parameters:
     ///   - shown: The funds the flow opens on.
     ///   - submitted: The funds each of the submission's own refreshes answers, in order.
+    ///   - other: The rig of an earlier visit by the same account, whose kept attempt this one opens over.
     init(
         _ shown: WithdrawEntryFunds,
         submitted: [WithdrawEntryFunds]? = nil,
+        sharing other: WithdrawRig? = nil,
         callTimeout: Duration = .milliseconds(150),
         conversions: WithdrawConversions = .available
     ) {
-        rig = WithdrawRig(funds: submitted ?? [shown], callTimeout: callTimeout)
+        rig = WithdrawRig(funds: submitted ?? [shown], sharing: other, callTimeout: callTimeout)
         rig.transport.conversions = conversions
         submission = WithdrawSubmissionModel(coordinator: rig.coordinator)
         fresh = shown
@@ -293,6 +295,56 @@ struct Outcome {
         #expect(flow.exits == 1)
         #expect(flow.submission.tray == nil)
         #expect(flow.rig.store.attempt?.send != nil)
+    }
+
+    @Test("Withdrawing again from Money after leaving a send pending never sends it twice", arguments: [
+        (SwapState.submitting, WithdrawSubmissionModel.Tray?.some(.stillProcessing)),
+        (.finalized, nil),
+    ])
+    func reopenedAfterLeaving_sendsNothingNew(state: SwapState, tray: WithdrawSubmissionModel.Tray?) async throws {
+        let left = FlowRig(WithdrawFunds.dollarsOnly)
+        left.rig.transport.sendLands = false
+        left.rig.transport.unanswered = [.send]
+        try await left.reachReview()
+        #expect(try await left.swipe() == .quiet)
+        left.submission.done()
+        #expect(left.exits == 1)
+        let swap = try left.sentSwap
+
+        let reopened = FlowRig(WithdrawFunds.dollarsOnly, sharing: left.rig)
+        #expect(reopened.model.path.isEmpty)
+        reopened.rig.transport.serverStates[swap] = state
+        reopened.rig.transport.waitAnswer = state == .finalized ? nil : .unknown
+        try await reopened.reachReview()
+        // One that landed meanwhile is shown as this swipe's result.
+        #expect(try await reopened.swipe() == (state == .finalized ? .confirmed : .quiet))
+
+        #expect(reopened.submission.tray == tray)
+        #expect(reopened.rig.store.attempt?.send?.ids.swap == (state == .finalized ? nil : swap))
+        #expect(reopened.rig.transport.sends.isEmpty)
+        #expect(reopened.rig.transport.sells.isEmpty)
+        #expect(left.rig.transport.sends.count == 1)
+    }
+
+    @Test("Withdrawing again from Money after leaving a sale pending never sells or sends")
+    func reopenedAfterLeavingSale_sellsNothingNew() async throws {
+        let left = FlowRig(WithdrawFunds.mixed, submitted: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        left.rig.transport.waitAnswer = .unknown
+        try await left.reachReview()
+        #expect(try await left.swipe() == .quiet)
+        left.submission.done()
+        #expect(left.exits == 1)
+        #expect(left.rig.transport.sells.count == 1)
+
+        let reopened = FlowRig(WithdrawFunds.mixed, sharing: left.rig)
+        reopened.rig.transport.waitAnswer = .unknown
+        try await reopened.reachReview()
+        #expect(try await reopened.swipe() == .quiet)
+
+        #expect(reopened.submission.tray == .stillProcessing)
+        #expect(reopened.rig.transport.sells.isEmpty)
+        #expect(reopened.rig.transport.sends.isEmpty)
+        #expect(left.rig.transport.sends.isEmpty)
     }
 
     @Test("A confirmation that lands after leaving moves no screen")
@@ -896,18 +948,18 @@ struct OpeningReview {
 // MARK: - Scripted entry -
 
 #if DEBUG
-/// The scripted UI test's way into the flow, which nothing but a strict withdrawal scenario opens.
+/// The scripted server's say over settled sales, which only a strict withdrawal scenario has.
 @MainActor
 @Suite("Withdraw v2 scripted entry")
 struct WithdrawV2ScriptedEntryTests {
 
-    @Test("Every scenario the harness serves whole may open the flow", arguments: ScriptedWithdraw.scenarioIDs)
+    @Test("Every scenario the harness serves whole is allowed", arguments: ScriptedWithdraw.scenarioIDs)
     func strictScenario_allowed(id: String) {
         #expect(ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: true))
         #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: false))
     }
 
-    @Test("Recording, a manual launch, another feature and a restart scenario may not", arguments: [
+    @Test("Recording, a manual launch, another feature and a restart scenario are not", arguments: [
         nil, "", "request-pay", "withdraw-restart-success", "withdraw-restart-failed",
         "withdraw-restart-success-converted", "withdraw-restart-failed-converted",
     ] as [String?])
@@ -915,26 +967,11 @@ struct WithdrawV2ScriptedEntryTests {
         #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: true))
     }
 
-    @Test("This launch, which serves no scenario, neither presents the flow nor reports settled sales")
+    @Test("This launch, which serves no scenario, reports no settled sales")
     func ordinaryLaunch_refused() {
         #expect(!ScriptedWithdraw.isAllowed())
         #expect(ScriptedWithdrawCalls(session: Session.mock) == nil)
         #expect(Session.mock.withdrawConversions == .paused)
-
-        let entry = ScriptedWithdraw()
-        entry.present(isSignedIn: true)
-        #expect(!entry.isPresented)
-    }
-
-    @Test("An allowed launch waits for a signed-in account")
-    func signedOut_refused() {
-        let entry = ScriptedWithdraw()
-        entry.present(isSignedIn: false, isAllowed: true)
-        #expect(!entry.isPresented)
-        entry.present(isSignedIn: true, isAllowed: true)
-        #expect(entry.isPresented)
-        entry.dismiss()
-        #expect(!entry.isPresented)
     }
 }
 #endif
