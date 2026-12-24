@@ -468,8 +468,111 @@ struct ScriptedWithdrawTests {
             #expect(try WithdrawCallFailure(#require(error)) == .unknown)
         }
 
+        #expect(server.creations == 1)
+        #expect(server.fundings == (answer == .creation ? 0 : 1))
         #expect(server.fundingMessages == (answer == .creation ? 0 : 1))
         #expect(run.responder.withState { $0.balance } == run.seed.dollarsUsdfQuarks)
+    }
+
+    /// When a funding of an already created swap stops being allowed.
+    enum GateClosing: CaseIterable {
+        case beforeRequest, beforeSignatures, never
+    }
+
+    @Test("The client asks again before each message that funds a swap left created",
+          arguments: Swapping.allCases, GateClosing.allCases)
+    func client_mayFund_createdSwap(_ swapping: Swapping, _ closing: GateClosing) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run(swapping.rawValue)
+        let server = try await HeldSwapServer(run.responder, holding: .fundingTerms)
+        defer { server.stop() }
+        let swap = SwapId.generate(), funding = try #require(PublicKey.generate())
+        let isAllowed = OSAllocatedUnfairLock(initialState: closing != .beforeRequest)
+
+        try await run.withClient(port: server.port) { client in
+            let service = TransactionService(client: client)
+            await #expect(throws: ErrorSwap.self) {
+                switch swapping {
+                case .send: try await run.send(through: service, swap: swap, funding: funding, mayFund: { false })
+                case .sale: try await run.sell(run.seed.sales[0], through: service, swap: swap, funding: funding, mayFund: { false })
+                }
+            }
+            #expect(try run.state(of: swap) == .created)
+            #expect(server.fundings == 0)
+
+            let retry = Task {
+                try await run.fund(swapping, swap: swap, funding: funding, through: service, mayFund: { isAllowed.withLock { $0 } })
+            }
+            switch closing {
+            case .beforeRequest:
+                // Nothing reaches the server to hold.
+                break
+            case .beforeSignatures, .never:
+                try #require(try await Run.eventually { server.isHolding })
+                if closing == .beforeSignatures { isAllowed.withLock { $0 = false } }
+            }
+            server.release()
+
+            if closing == .never {
+                #expect(try await retry.value == swap)
+            } else {
+                let error = await #expect(throws: ErrorSwap.self) { try await retry.value }
+                guard case .fundingIntent = error else {
+                    Issue.record("The created swap was reported as \(String(describing: error))")
+                    return
+                }
+                #expect(try WithdrawCallFailure(#require(error)) == .unknown)
+            }
+        }
+
+        #expect(server.creations == 1)
+        switch closing {
+        case .beforeRequest:
+            #expect(server.fundings == 0)
+            #expect(server.fundingMessages == 0)
+        case .beforeSignatures:
+            #expect(server.fundings == 1)
+            #expect(server.fundingMessages == 1)
+        case .never:
+            #expect(server.fundings == 1)
+            #expect(server.fundingMessages == 2)
+        }
+        #expect(try (run.state(of: swap) == .created) == (closing != .never))
+    }
+
+    @Test("After logout a withdrawal's created swap can't be funded, and one from outside a withdrawal still is")
+    func createdSwap_afterSignOut_onlyWithdrawalIsFenced() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation)
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        app.signOut()
+        app.server.release()
+        await submitting.value
+        let ids = try #require(app.store.attempt?.send?.ids)
+        let swap = try #require(ids.swap), funding = try #require(ids.fundingIntent)
+        let state = try VerifiedState(rateProto: app.run.proofs().rate)
+        let amount = ExchangedFiat.compute(
+            onChainAmount: TokenAmount(quarks: 10_000_000, mint: .usdf), rate: state.rate, supplyQuarks: nil
+        )
+        let session = app.container.session
+
+        await #expect(throws: WithdrawTransportError.signedOut) {
+            try await session.fundCreatedWithdrawal(
+                swapId: swap, fundingIntentID: funding, amount: amount, to: .usdc, verifiedState: state
+            )
+        }
+        #expect(app.server.fundings == 0)
+        #expect(try app.run.state(of: swap) == .created)
+
+        try await session.fundCreatedSwap(
+            swapId: swap, fundingIntentID: funding, quarks: 10_000_000, from: .usdf, to: .usdc, verifiedState: state
+        )
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 1)
+        #expect(app.server.fundingMessages == 2)
+        #expect(app.run.responder.withState { $0.balance } == 15_000_000)
     }
 
     // MARK: - Fee fixtures -
@@ -1081,26 +1184,55 @@ private final class Run {
         try await body(client)
     }
 
+    @discardableResult
     func sell(_ sale: ScriptedWithdrawSeed.Sale, through service: TransactionService,
+              swap: SwapId = .generate(), funding: PublicKey = .generate()!,
               mayFund: @escaping @Sendable () -> Bool = { true }) async throws -> SwapId {
         let token = try token(sale.source), proofs = try proofs()
         let state = VerifiedState(rateProto: proofs.rate, reserveProto: proofs.reserves[token.address.data])
         let amount = try saleAmount(quarks: sale.tokenQuarks, token: token, state: state)
         return try await withCheckedThrowingContinuation { continuation in
-            service.sell(amount: amount, verifiedState: state, in: token, owner: cluster, mayFund: mayFund) {
+            service.sell(amount: amount, verifiedState: state, in: token, owner: cluster,
+                         swapId: swap, fundingIntentID: funding, mayFund: mayFund) {
                 continuation.resume(with: $0.mapError { $0 as any Error })
             }
         }
     }
 
-    func send(through service: TransactionService, mayFund: @escaping @Sendable () -> Bool = { true }) async throws -> SwapId {
+    @discardableResult
+    func send(through service: TransactionService, swap: SwapId = .generate(), funding: PublicKey = .generate()!,
+              mayFund: @escaping @Sendable () -> Bool = { true }) async throws -> SwapId {
         let send = try #require(seed.send), proofs = try proofs()
         return try await withCheckedThrowingContinuation { continuation in
             service.withdrawAsUSDC(
                 amount: sendAmount(rate: proofs.rate), verifiedState: VerifiedState(rateProto: proofs.rate),
                 destinationOwner: ledger.destination, fee: TokenAmount(quarks: send.feeUsdfQuarks, mint: .usdf),
-                sourceCluster: cluster, mayFund: mayFund
+                sourceCluster: cluster, swapId: swap, fundingIntentID: funding, mayFund: mayFund
             ) {
+                continuation.resume(with: $0.mapError { $0 as any Error })
+            }
+        }
+    }
+
+    /// Funds a swap the server holds in CREATED, as reading one back does.
+    func fund(_ swapping: ScriptedWithdrawTests.Swapping, swap: SwapId, funding: PublicKey, through service: TransactionService,
+              mayFund: @escaping @Sendable () -> Bool) async throws -> SwapId {
+        let proofs = try proofs()
+        let amount: ExchangedFiat, state: VerifiedState, from: MintMetadata, to: MintMetadata, source: AccountCluster
+        switch swapping {
+        case .send:
+            state = VerifiedState(rateProto: proofs.rate)
+            (amount, from, to, source) = (sendAmount(rate: proofs.rate), .usdf, .usdc, cluster)
+        case .sale:
+            let sale = seed.sales[0], token = try token(sale.source)
+            state = VerifiedState(rateProto: proofs.rate, reserveProto: proofs.reserves[token.address.data])
+            amount = try saleAmount(quarks: sale.tokenQuarks, token: token, state: state)
+            (from, to) = (token, .usdf)
+            source = try cluster.use(mint: token.address, timeAuthority: #require(token.vmMetadata).authority)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            service.fundSwap(swapId: swap, fundingIntentID: funding, amount: amount, verifiedState: state,
+                             fromMint: from, toMint: to, sourceCluster: source, mayFund: mayFund) {
                 continuation.resume(with: $0.mapError { $0 as any Error })
             }
         }

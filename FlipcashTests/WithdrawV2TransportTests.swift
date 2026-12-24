@@ -2332,6 +2332,27 @@ struct WithdrawV2TransportTests {
         #expect(recorder.fundings.isEmpty)
     }
 
+    @Test("A funding handed to the client asks whether the account is still signed in")
+    func sessionFunding_mayFund_endsAtLogout() async throws {
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        let session = rig.container.session
+        let recorder = FundingRecorder()
+        let state = VerifiedState(
+            rateProto: .freshRate(currencyCode: "USD", rate: 1),
+            reserveProto: .freshReserve(supplyFromBonding: supply)
+        )
+        let sale = ExchangedFiat.compute(onChainAmount: TokenAmount(quarks: token, mint: .jeffy), rate: state.rate, supplyQuarks: supply)
+
+        try await session.fundCreatedWithdrawal(
+            swapId: .generate(), fundingIntentID: .generate()!, amount: sale, to: .usdf, verifiedState: state, through: recorder
+        )
+
+        let mayFund = try #require(recorder.fundings.first).mayFund
+        #expect(mayFund())
+        session.prepareForLogout()
+        #expect(!mayFund())
+    }
+
     /// Forced logout, switching accounts and deleting the account all go through the same `logout()`.
     @Test("Logging out through the authenticator stops the session's withdrawal")
     func authenticatorLogout_stopsWithdrawal() async throws {
