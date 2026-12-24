@@ -92,6 +92,11 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     var changeTerms: ((inout SwapTerms) -> Void)?
     /// The calls that sell, send or prove a sale, in order.
     private(set) var log: [String] = []
+    /// Runs as each live metadata or flags read answers, before the money call those reads are for.
+    var onRead: (() -> Void)?
+    /// Runs once a send reached the server, before its call answers.
+    var onSend: (() -> Void)?
+    private(set) var postTransactionUpdates = 0
     private let session: Session
     private let funder = FundingRecorder()
     private var sellIDs: Set<SwapId> = []
@@ -156,6 +161,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     }
 
     func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata {
+        defer { onRead?() }
         if let metadataError { throw metadataError }
         if let changed = metadata[mint] { return changed }
         return try await session.fetchMintMetadata(mint: mint)
@@ -163,6 +169,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
 
     /// Stores what it answers, as the session does.
     func refreshUserFlags() async throws -> UserFlags {
+        defer { onRead?() }
         flagReads += 1
         if let flagsError { throw flagsError }
         guard let flags = serverFlags ?? session.userFlags else { throw URLError(.timedOut) }
@@ -190,6 +197,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         log.append("send")
         withdrawals.append((amount.onChainAmount.quarks, fee.quarks, destinationOwner, swapId))
         states[swapId] = .funding
+        onSend?()
         return swapId
     }
 
@@ -231,7 +239,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         return answer(swapId, .finalized)
     }
 
-    func updatePostTransaction() {}
+    func updatePostTransaction() { postTransactionUpdates += 1 }
 }
 
 /// The real transport over a real session and rates controller.
@@ -2237,6 +2245,111 @@ struct WithdrawV2TransportTests {
         await rig.submit(try rig.terms())
         #expect(!rig.calls.sells.isEmpty)
         #expect(rig.calls.saleProofLimits == rig.calls.sells.map { _ in 600 })
+    }
+
+    // MARK: Logout
+
+    enum LoggedOutCall: CaseIterable, Sendable {
+        case sell, send, fund
+    }
+
+    @Test("Logging out while a call reads what it signs with stops it before any money moves", arguments: LoggedOutCall.allCases)
+    func logoutDuringRead_callsNothing(call: LoggedOutCall) async throws {
+        let isMixed = call != .send
+        let rig = try await Production(dollars: isMixed ? 4_000_050 : 20_000_000, tokens: isMixed ? [(.jeffy, 2_000 * token)] : [])
+        let authorization = try await rig.prepared()
+        let id = SwapId.generate()
+        let fundingID = try #require(PublicKey.generate())
+        var reads = 0
+        rig.calls.onRead = {
+            reads += 1
+            rig.container.session.prepareForLogout()
+        }
+
+        let error = await #expect(throws: (any Error).self) {
+            switch call {
+            case .sell:
+                try await rig.transport.sell(
+                    try #require(authorization.sells.first), under: authorization, swapID: id, fundingIntentID: fundingID
+                )
+            case .send:
+                try await rig.transport.send(authorization, destination: WithdrawFunds.destination, swapID: id, fundingIntentID: fundingID)
+            case .fund:
+                let sale = try #require(authorization.sells.first)
+                let created = PendingWithdrawSwap(
+                    swapID: id, state: .created, fundingIntentID: fundingID, fromMint: .jeffy, toMint: .usdf,
+                    destinationOwner: nil, amountQuarks: sale.quarks, feeQuarks: 0
+                )
+                try await rig.transport.fund(created, sell: sale, under: authorization, fundingIntentID: fundingID)
+            }
+        }
+        // Logout clears a sale's proofs too, so a sale can fail on a missing rate first.
+        if call == .send { #expect(error as? WithdrawTransportError == .signedOut) }
+        #expect(reads > 0)
+        #expect(rig.calls.sells.isEmpty)
+        #expect(rig.calls.withdrawals.isEmpty)
+        #expect(rig.calls.funded.isEmpty)
+    }
+
+    @Test("A send that answers after logout leaves the balance and feed refresh alone", arguments: [false, true])
+    func sendAnswersAfterLogout_refreshesNothing(logsOut: Bool) async throws {
+        let rig = try await Production(dollars: 20_000_000)
+        let authorization = try await rig.prepared()
+        rig.calls.onSend = { if logsOut { rig.container.session.prepareForLogout() } }
+
+        try await rig.transport.send(
+            authorization, destination: WithdrawFunds.destination, swapID: .generate(), fundingIntentID: try #require(PublicKey.generate())
+        )
+
+        #expect(rig.calls.withdrawals.count == 1)
+        #expect(rig.calls.postTransactionUpdates == (logsOut ? 0 : 1))
+    }
+
+    @Test("The session signs no sale or funding for a withdrawal once logged out")
+    func sessionCalls_afterLogout_signNothing() async throws {
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        let session = rig.container.session
+        let recorder = FundingRecorder()
+        let state = VerifiedState(
+            rateProto: .freshRate(currencyCode: "USD", rate: 1),
+            reserveProto: .freshReserve(supplyFromBonding: supply)
+        )
+        let sale = ExchangedFiat.compute(onChainAmount: TokenAmount(quarks: token, mint: .jeffy), rate: state.rate, supplyQuarks: supply)
+        session.prepareForLogout()
+
+        await #expect(throws: WithdrawTransportError.signedOut) {
+            try await session.sell(
+                amount: sale, verifiedState: state, in: .jeffy, capsToBalance: false, maxProofAge: WithdrawAuthorization.maxProofAge
+            )
+        }
+        await #expect(throws: WithdrawTransportError.signedOut) {
+            try await session.fundCreatedWithdrawal(
+                swapId: .generate(), fundingIntentID: .generate()!, amount: sale, to: .usdf, verifiedState: state, through: recorder
+            )
+        }
+        #expect(recorder.fundings.isEmpty)
+    }
+
+    /// Forced logout, switching accounts and deleting the account all go through the same `logout()`.
+    @Test("Logging out through the authenticator stops the session's withdrawal")
+    func authenticatorLogout_stopsWithdrawal() async throws {
+        let rig = try await Production(dollars: 20_000_000)
+        let session = rig.container.session
+        let terms = try rig.terms()
+        let running = session.withdrawal
+        #expect(session.withdrawal === running)
+        let before = running.state
+
+        let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+        defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
+        SessionAuthenticator(container: .mock, loggedIn: rig.container).logout()
+
+        #expect(session.isLoggedOut)
+        for coordinator in [running, session.withdrawal] {
+            await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
+            #expect(coordinator.state == before)
+            #expect(coordinator.processing == nil)
+        }
     }
 
     // MARK: Client errors

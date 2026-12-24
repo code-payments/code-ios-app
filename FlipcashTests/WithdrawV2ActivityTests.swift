@@ -230,6 +230,39 @@ struct WithdrawV2ActivityTests {
         host.expectNoDroppedRows()
     }
 
+    @Test("Money drops its own Processing row once the feed lists this withdrawal, and for nothing else", arguments: [
+        (Feed.withdrawal(id: .testMint(index: 20), state: .pending, swap: .pending), 0, true),
+        // The server's clock can run behind the phone's.
+        (Feed.withdrawal(id: .testMint(index: 20), state: .pending, swap: .pending), 60, true),
+        (Feed.withdrawal(id: .testMint(index: 20), state: .pending, swap: nil), 0, true),
+        (Feed.settled, -1, true),
+        (Feed.settledAsFailed, -1, true),
+        // Settled before this swipe, so it is an earlier withdrawal of the same amount.
+        (Feed.settled, 1, false),
+        (Feed.failed, 1, false),
+        (Feed.sameMint, -1, false),
+        (Feed.conversion, -600, false),
+        (Feed.received, -600, false),
+    ] as [(Activity, TimeInterval, Bool)])
+    func processing_isListed(row: Activity, swipedAfterRow: TimeInterval, expected: Bool) {
+        let processing = WithdrawSubmissionCoordinator.Processing(
+            startedAt: Feed.date.addingTimeInterval(swipedAfterRow), amountQuarks: 10_000_000
+        )
+        #expect(processing.isListed(in: [row]) == expected)
+        #expect(!processing.isListed(in: []))
+    }
+
+    @Test("The row Money draws before the feed has one reads as a pending withdrawal of the amount")
+    func processing_activity_isPendingWithdrawal() {
+        let processing = WithdrawSubmissionCoordinator.Processing(startedAt: Feed.date, amountQuarks: 10_000_000)
+        let row = processing.activity(at: .oneToOne)
+        #expect(row.state == .pending)
+        #expect(row.kind == .withdrew)
+        #expect(row.date == Feed.date)
+        #expect(row.exchangedFiat.nativeAmount == .usd(10))
+        #expect(row.id == processing.activity(at: .oneToOne).id)
+    }
+
     @Test("Processing Details turn into completed ones in place when the feed settles the withdrawal", arguments: [
         (Feed.settled, "Completed", true),
         (Feed.settledAsFailed, "Failed", false),

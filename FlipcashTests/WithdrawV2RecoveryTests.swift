@@ -68,6 +68,35 @@ struct WithdrawV2RecoveryTests {
         #expect(second.transport.tracked.map(\.successful) == [])
     }
 
+    @Test("A swipe that waited on a running withdrawal asks for a new Review when that one fails, and never shows its failure")
+    func twoCoordinators_originalFails_secondIsSuperseded() async throws {
+        let first = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
+        let second = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: first, callTimeout: .seconds(5))
+        first.transport.holdRefresh = true
+        first.transport.sendError = URLError(.timedOut)
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+
+        let running = Task { await first.submit(reviewed) }
+        try await WithdrawRig.until { first.transport.heldRefresh != nil }
+        await second.submit(reviewed)
+        #expect(second.coordinator.state == .stillProcessing)
+        #expect(second.transport.events.isEmpty)
+        first.transport.heldRefresh?.resume()
+        await running.value
+        let original = try #require(first.store.attempt?.send?.ids.swap)
+
+        first.transport.serverStates[original] = .failed
+        second.transport.serverStates[original] = .failed
+        await second.coordinator.checkStatus()
+
+        #expect(second.coordinator.state == .superseded)
+        #expect(second.transport.events.allSatisfy { $0 == "state" })
+        await first.coordinator.checkStatus()
+        #expect(first.coordinator.state == .failed(.couldNotComplete))
+        #expect((first.transport.tracked + second.transport.tracked).map(\.successful) == [false])
+        #expect(first.transport.sends.count + second.transport.sends.count == 1)
+    }
+
     @Test("A status read that answers after a newer swipe began neither clears nor ends it")
     func lateStatusRead_newerSwipe_isIgnored() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
