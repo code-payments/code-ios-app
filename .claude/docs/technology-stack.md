@@ -84,6 +84,9 @@ These orphans accumulate silently and can reach tens of GB across a handful of w
   caches are never touched. DerivedData is a pure cache — anything pruned is rebuilt on next build.
   It also deletes `Scripts/test.sh`'s `Flipcash Tests <dir>` simulators when no worktree of this
   repo has that directory name, skipping any that are booted.
+- **Idle checkouts:** `Scripts/prune-orphan-deriveddata --idle-days 14` also deletes the folders of
+  checkouts that still exist but haven't been built or opened in Xcode for 14 days
+  (`LastAccessedDate` in the folder's `info.plist`). The next build in such a checkout is cold.
 - **Automatic:** wire it to a Claude Code hook (`PostToolUse` filtered to `git worktree remove`,
   plus `WorktreeRemove`) in your gitignored `.claude/settings.local.json` so it runs on every
   worktree removal. The exact hook block is in the script's header comment.

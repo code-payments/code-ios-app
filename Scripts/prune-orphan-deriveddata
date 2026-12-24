@@ -15,9 +15,14 @@
 # creates, when no worktree of this repo has that directory name any more. A booted
 # simulator is left alone. test.sh recreates a deleted one on its next run.
 #
+# With --idle-days N it also deletes the folders of checkouts that still exist but that
+# Xcode and xcodebuild haven't used for N days, going by LastAccessedDate in the folder's
+# info.plist. The next build in that checkout is a cold one.
+#
 # Usage:
-#   Scripts/prune-orphan-deriveddata            # prune orphans
-#   Scripts/prune-orphan-deriveddata --dry-run  # show what would be pruned, delete nothing
+#   Scripts/prune-orphan-deriveddata                 # prune orphans
+#   Scripts/prune-orphan-deriveddata --idle-days 14  # also prune live checkouts idle 14+ days
+#   Scripts/prune-orphan-deriveddata --dry-run       # show what would be pruned, delete nothing
 #
 # Run it automatically on worktree removal by adding this to your (gitignored)
 # .claude/settings.local.json — covers both manual `git worktree remove` and the
@@ -43,9 +48,28 @@ set -euo pipefail
 
 DD="${DERIVED_DATA_DIR:-$HOME/Library/Developer/Xcode/DerivedData}"
 DRY_RUN=0
-[ "${1:-}" = "--dry-run" ] && DRY_RUN=1
+IDLE_DAYS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --idle-days)
+      IDLE_DAYS="${2:-}"
+      [[ "$IDLE_DAYS" =~ ^[1-9][0-9]*$ ]] || { echo "error: --idle-days needs a whole number of days, 1 or more" >&2; exit 2; }
+      shift 2 ;;
+    *) echo "error: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
 
 [ -d "$DD" ] || { echo "No DerivedData dir at $DD — nothing to do."; exit 0; }
+
+# Whole days since Xcode or xcodebuild last used the folder with this info.plist.
+# Prints nothing when the plist has no readable date.
+idle_days() {
+  local iso last
+  iso="$(plutil -extract LastAccessedDate raw -o - "$1" 2>/dev/null)" || return 0
+  last="$(date -juf '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s 2>/dev/null)" || return 0
+  echo $(( ($(date +%s) - last) / 86400 ))
+}
 
 reclaimed_kb=0
 pruned=0
@@ -66,12 +90,18 @@ for d in "$DD"/*/; do
 
   # Conservative: only prune a folder that records a source path which is now gone.
   # No recorded WorkspacePath => shared cache (SDK precompiled modules, etc.) or
-  # ambiguous => leave it alone. Source still on disk => live => leave it alone.
+  # ambiguous => leave it alone. Source still on disk => live => leave it alone,
+  # unless --idle-days was given and the folder records a last use at least that old.
   if [ -z "$wp" ]; then kept=$((kept+1)); continue; fi
-  if [ -e "$wp" ]; then kept=$((kept+1)); continue; fi
+  reason="source gone: $wp"
+  if [ -e "$wp" ]; then
+    idle=""
+    [ -n "$IDLE_DAYS" ] && idle="$(idle_days "$info")"
+    if [ -z "$idle" ] || [ "$idle" -lt "$IDLE_DAYS" ]; then kept=$((kept+1)); continue; fi
+    reason="idle $idle days: $wp"
+  fi
 
   sz_kb="$(du -sk "$d" | cut -f1)"
-  reason="source gone: $wp"
   if [ "$DRY_RUN" -eq 1 ]; then
     printf 'WOULD PRUNE  %6sM  %s  (%s)\n' "$((sz_kb/1024))" "$base" "$reason"
   else
@@ -107,6 +137,6 @@ if [ -n "$live_dirs" ]; then
 fi
 
 verb="reclaimed"; [ "$DRY_RUN" -eq 1 ] && verb="would reclaim"
-printf '\n%s: %s orphan(s), %s live/cache kept, %s %sMB\n' \
+printf '\n%s: %s item(s), %s live/cache kept, %s %sMB\n' \
   "$([ "$DRY_RUN" -eq 1 ] && echo 'Dry run' || echo 'Done')" \
   "$pruned" "$kept" "$verb" "$((reclaimed_kb/1024))"
