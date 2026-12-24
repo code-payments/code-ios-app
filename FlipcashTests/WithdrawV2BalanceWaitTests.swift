@@ -1,0 +1,402 @@
+//
+//  WithdrawV2BalanceWaitTests.swift
+//  FlipcashTests
+//
+
+import Foundation
+import Testing
+import FlipcashCore
+@testable import Flipcash
+
+/// A sale read back finalized under its exact terms can still be ahead of the balances that show its
+/// Dollars. The test names are the cases of `test-vectors/withdraw-v2-balance-wait.json`.
+@MainActor
+@Suite("Withdraw v2 balance wait")
+struct WithdrawV2BalanceWaitTests {
+
+    private static let interval = Duration.milliseconds(7)
+
+    /// Where the sale the wait follows was made.
+    enum Path: CaseIterable, CustomTestStringConvertible {
+        /// By this swipe, then proven by step 5.
+        case fresh
+        /// By an earlier swipe the account kept, then proven by the next one.
+        case kept
+
+        var testDescription: String {
+            switch self {
+            case .fresh: "this swipe's sale"
+            case .kept: "a kept sale"
+            }
+        }
+    }
+
+    /// A rig one `submit(plan)` from reading the balances after a finalized sale of Jeffy.
+    @MainActor
+    struct Setup {
+        let rig: WithdrawRig
+        let plan: WithdrawPricedPlan
+        /// The same withdrawal reviewed again once the sale's Dollars show.
+        let laterPlan: WithdrawPricedPlan
+        /// The debit shows, the Dollars the sale pays do not.
+        let short: WithdrawEntryFunds
+        /// The Dollars show too: exactly what the withdrawal needs.
+        let covered: WithdrawEntryFunds
+        /// Reads the coordinator makes before the proven one.
+        let readsBefore: Int
+        /// Sells this rig's own transport sees.
+        let sells: Int
+        private let first: [WithdrawEntryFunds]
+
+        init(rig: WithdrawRig, plan: WithdrawPricedPlan, laterPlan: WithdrawPricedPlan, short: WithdrawEntryFunds, covered: WithdrawEntryFunds, first: [WithdrawEntryFunds], sells: Int) {
+            self.rig = rig
+            self.plan = plan
+            self.laterPlan = laterPlan
+            self.short = short
+            self.covered = covered
+            self.first = first
+            readsBefore = first.count
+            self.sells = sells
+        }
+
+        /// Answers the balance reads after the sale is proven with `reads`, the last one for good.
+        func answer(_ reads: [WithdrawEntryFunds]) {
+            rig.transport.funds = first + reads
+        }
+    }
+
+    static func setup(
+        _ path: Path,
+        balanceChecks: Int = 4,
+        balanceInterval: Duration = interval,
+        parks: Bool = false
+    ) async throws -> Setup {
+        switch path {
+        case .fresh:
+            let funds = WithdrawFunds.mixed
+            let rig = WithdrawRig(funds: [funds], balanceChecks: balanceChecks, balanceInterval: balanceInterval, parksBalanceSleeps: parks)
+            let debited = WithdrawFunds.usd(dollars: 4_000_000, tokens: [(WithdrawFunds.jeffy, 0)])
+            return Setup(
+                rig: rig,
+                plan: try WithdrawFunds.plan(funds),
+                laterPlan: try WithdrawFunds.plan(WithdrawFunds.mixedDelivered),
+                short: debited,
+                covered: WithdrawFunds.mixedDelivered,
+                first: [funds],
+                sells: 1
+            )
+        case .kept:
+            let funds = WithdrawFunds.usd(dollars: 1_000_000, others: [(WithdrawFunds.jeffy, 9_000_000)])
+            let sold = WithdrawFunds.settled(funds, 5_000_000)
+            // A first swipe sells Jeffy, and the sale is never proven in time.
+            let first = WithdrawRig(funds: [funds])
+            first.transport.unprovenChecks = .max
+            await first.submit(try WithdrawFunds.plan(funds, 5_000_000))
+            try #require(first.coordinator.state == .failed(.partiallyConverted))
+            try #require(first.transport.sells.count == 1)
+
+            let rig = WithdrawRig(
+                funds: [sold],
+                sharing: first,
+                balanceChecks: balanceChecks,
+                balanceInterval: balanceInterval,
+                parksBalanceSleeps: parks
+            )
+            rig.transport.serverStates = first.transport.serverStates
+            let jeffy = sold.holdings[WithdrawFunds.jeffy] ?? 0
+            return Setup(
+                rig: rig,
+                plan: try WithdrawFunds.plan(sold, 5_000_000),
+                laterPlan: try WithdrawFunds.plan(sold, 5_000_000),
+                short: WithdrawFunds.usd(dollars: 1_000_000, tokens: [(WithdrawFunds.jeffy, jeffy)]),
+                covered: sold,
+                first: [],
+                sells: 0
+            )
+        }
+    }
+
+    /// `funds` with only the quote different, which no wait can fix.
+    private static func requoted(_ funds: WithdrawEntryFunds, currency: CurrencyCode = .usd, fx: Decimal = 1, feeQuarks: UInt64 = 250_000) -> WithdrawEntryFunds {
+        WithdrawEntryFunds(
+            currency: currency,
+            rate: Rate(fx: fx, currency: currency),
+            dollarsQuarks: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
+            sources: [],
+            feeMicros: Int64(feeQuarks),
+            fee: TokenAmount(quarks: feeQuarks, mint: .usdf),
+            holdings: funds.holdings
+        )
+    }
+
+    private func sale(of rig: WithdrawRig) throws -> [WithdrawSale] {
+        let sold = try #require(rig.transport.sells.first)
+        return [WithdrawSale(
+            swapID: sold.swapID,
+            fundingIntentID: sold.fundingIntentID,
+            source: try PublicKey(base58: sold.source),
+            quarks: sold.quarks
+        )]
+    }
+
+    // MARK: Defaults
+
+    @Test("The delivery and balance reads default to 20 checks, a second apart")
+    func balance_wait_defaults() {
+        let timing = WithdrawSubmissionCoordinator.Timing()
+        #expect(timing.deliveryChecks == 20)
+        #expect(timing.deliveryInterval == .seconds(1))
+        #expect(timing.balanceChecks == 20)
+        #expect(timing.balanceInterval == .seconds(1))
+    }
+
+    // MARK: Waiting
+
+    @Test("Dollars that are short once the sale is proven are read again, and one send follows when they show", arguments: Path.allCases)
+    func balance_wait_short_then_covered_one_send(path: Path) async throws {
+        let s = try await Self.setup(path)
+        s.answer([s.short, s.short, s.covered])
+
+        await s.rig.submit(s.plan)
+
+        #expect(s.rig.succeeded)
+        #expect(s.rig.transport.sends.count == 1)
+        #expect(s.rig.transport.sells.count == s.sells)
+        #expect(s.rig.transport.moneyCalls == (s.sells == 1 ? ["sell jeffy", "send"] : ["send"]))
+        #expect(s.rig.balanceSleeps.all == [Self.interval, Self.interval])
+        // Every read repeats the proof of the sale, and none stands in for it.
+        let proofs = s.rig.transport.proofs
+        #expect(proofs.count == s.readsBefore + 3)
+        let proven = proofs.dropFirst(s.readsBefore).map(\.sales)
+        #expect(proven.allSatisfy { !$0.isEmpty && $0 == proven.first })
+        if path == .fresh { #expect(proven.first == (try sale(of: s.rig))) }
+        let sent = try #require(s.rig.transport.sends.first)
+        #expect(!s.rig.transport.sells.contains { $0.swapID == sent.swapID || $0.fundingIntentID == sent.fundingIntentID })
+        #expect(s.rig.transport.idsKeptBeforeCalls)
+    }
+
+    @Test("Dollars that stay short end as they do today after the checks, with nothing sent or sold again", arguments: Path.allCases)
+    func balance_wait_short_throughout_existing_outcome_no_send(path: Path) async throws {
+        let s = try await Self.setup(path, balanceChecks: 4)
+        s.answer([s.short])
+
+        await s.rig.submit(s.plan)
+
+        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(s.rig.transport.sends.isEmpty)
+        #expect(s.rig.transport.sells.count == s.sells)
+        #expect(s.rig.transport.proofs.count == s.readsBefore + 1 + 4)
+        #expect(s.rig.balanceSleeps.all == Array(repeating: Self.interval, count: 4))
+
+        // The account keeps the sale, so another swipe doesn't sell again.
+        s.rig.transport.funds = [s.covered]
+        await s.rig.submit(s.laterPlan)
+        #expect(s.rig.transport.sells.count == s.sells)
+        #expect(s.rig.transport.sends.count == 1)
+        #expect(s.rig.succeeded)
+    }
+
+    @Test("Two sales are proven together, and the wait ends once both show")
+    func balance_wait_two_sales() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.twoSells], balanceInterval: Self.interval)
+        rig.transport.funds = [WithdrawFunds.twoSells, WithdrawFunds.speckDelivered, WithdrawFunds.speckDelivered, WithdrawFunds.twoDelivered]
+
+        await rig.submit(terms: try #require(WithdrawFunds.twoSells.reviewedTerms(plan: try WithdrawFunds.plan(WithdrawFunds.twoSells))))
+
+        #expect(rig.succeeded)
+        #expect(rig.transport.moneyCalls == ["sell speck", "sell jeffy", "send"])
+        #expect(rig.transport.sends.count == 1)
+        #expect(rig.balanceSleeps.all == [Self.interval, Self.interval])
+        let proofs = rig.transport.proofs
+        #expect(proofs.count == 4)
+        #expect(proofs.dropFirst().allSatisfy { $0.sales.count == 2 })
+        #expect(rig.transport.idsKeptBeforeCalls)
+    }
+
+    // MARK: Stopping
+
+    @Test("Signing out during the wait ends it at once with nothing sent")
+    func balance_wait_logout_stops() async throws {
+        let s = try await Self.setup(.fresh, parks: true)
+        s.answer([s.short])
+        let running = Task { await s.rig.submit(s.plan) }
+        try await WithdrawRig.until { !s.rig.balanceSleeps.all.isEmpty }
+        let reads = s.rig.transport.proofs.count
+
+        // The session behind the transport is signed out, whatever the coordinator hears.
+        s.rig.transport.accountsError = WithdrawTransportError.signedOut
+        s.rig.balanceSleeps.release()
+        await running.value
+
+        #expect(s.rig.transport.proofs.count == reads + 1)
+        #expect(s.rig.transport.sends.isEmpty)
+        #expect(s.rig.balanceSleeps.all.count == 1)
+    }
+
+    @Test("Stopping the coordinator during the wait reads and sends nothing more, and the next session sends once")
+    func balance_wait_account_switch_stops() async throws {
+        let s = try await Self.setup(.fresh, parks: true)
+        s.answer([s.short, s.covered])
+        let running = Task { await s.rig.submit(s.plan) }
+        try await WithdrawRig.until { !s.rig.balanceSleeps.all.isEmpty }
+        let events = s.rig.transport.events
+        let reads = s.rig.transport.proofs.count
+        var drawn = 0
+        s.rig.coordinator.onStateChange = { _ in drawn += 1 }
+
+        s.rig.coordinator.stop()
+        await running.value
+        s.rig.balanceSleeps.release()
+        await s.rig.coordinator.checkStatus()
+        await s.rig.coordinator.resume()
+        await s.rig.coordinator.reconcile()
+
+        #expect(s.rig.transport.proofs.count == reads)
+        #expect(s.rig.transport.events == events)
+        #expect(s.rig.transport.sends.isEmpty)
+        #expect(drawn == 0)
+
+        // A same-account sign-in finds the kept sale, and sells nothing.
+        let next = WithdrawRig(funds: [s.covered], sharing: s.rig)
+        next.transport.serverStates = s.rig.transport.serverStates
+        await next.submit(s.laterPlan)
+        #expect(next.transport.moneyCalls == ["send"])
+        #expect(next.succeeded)
+    }
+
+    // MARK: Resuming
+
+    @Test("Reading the withdrawal back during the wait draws nothing, and the run sells nothing more and sends once")
+    func balance_wait_resume_no_resell_no_double_submit() async throws {
+        let s = try await Self.setup(.fresh, parks: true)
+        s.answer([s.short, s.covered])
+        let running = Task { await s.rig.submit(s.plan) }
+        try await WithdrawRig.until { !s.rig.balanceSleeps.all.isEmpty }
+        let state = s.rig.coordinator.state
+        let money = s.rig.transport.moneyCalls
+        #expect(s.rig.store.attempt?.send == nil, "No send ids are kept until the wait ends")
+        var drawn: [WithdrawSubmissionState] = []
+        s.rig.coordinator.onStateChange = { drawn.append($0) }
+
+        await s.rig.coordinator.checkStatus()
+        await s.rig.coordinator.resume()
+        await s.rig.coordinator.reconcile()
+
+        #expect(s.rig.coordinator.state == state)
+        #expect(drawn.isEmpty, "No failure screen is drawn while the run still waits")
+        #expect(s.rig.transport.moneyCalls == money)
+        #expect(s.rig.transport.sends.isEmpty)
+
+        s.rig.balanceSleeps.release()
+        await running.value
+
+        #expect(s.rig.succeeded)
+        #expect(s.rig.transport.moneyCalls == ["sell jeffy", "send"])
+        #expect(s.rig.transport.sells.count == 1)
+        #expect(s.rig.transport.sends.count == 1)
+        // Another swipe on the settled withdrawal sells nothing.
+        await s.rig.submit(s.laterPlan)
+        #expect(s.rig.transport.sells.count == 1)
+    }
+
+    // MARK: Proof
+
+    @Test("A balance that rises without the sale proven never funds a send", arguments: Path.allCases)
+    func balance_wait_rise_without_proof_never_funds(path: Path) async throws {
+        let s = try await Self.setup(path, parks: true)
+        s.answer([s.short, s.covered])
+        let running = Task { await s.rig.submit(s.plan) }
+        try await WithdrawRig.until { !s.rig.balanceSleeps.all.isEmpty }
+
+        // From here the server no longer shows the sale finalized, and the balance has risen.
+        s.rig.transport.unprovenChecks = .max
+        s.rig.balanceSleeps.release()
+        await running.value
+
+        #expect(s.rig.transport.sends.isEmpty)
+        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(s.rig.transport.sells.count == s.sells)
+    }
+
+    @Test("A balance that was never proven to follow the sale funds nothing, however high it reads")
+    func balance_wait_rise_without_proof_never_funds_unproven() async throws {
+        let s = try await Self.setup(.fresh)
+        s.rig.transport.unprovenChecks = .max
+        s.answer([s.covered])
+
+        await s.rig.submit(s.plan)
+
+        #expect(s.rig.transport.sends.isEmpty)
+        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(s.rig.balanceSleeps.all.isEmpty, "Nothing was proven, so no balance wait began")
+    }
+
+    // MARK: Shortages a wait can't fix
+
+    @Test("A shortage from a new fee, rate or currency ends at once, without the wait", arguments: [
+        Quote.fee, .fx, .currency,
+    ], Path.allCases)
+    func balance_wait_unfixable_shortage_no_wait(quote: Quote, path: Path) async throws {
+        let s = try await Self.setup(path)
+        let changed = switch quote {
+        case .fee: Self.requoted(s.short, feeQuarks: 300_000)
+        case .fx: Self.requoted(s.short, fx: 1.1)
+        case .currency: Self.requoted(s.short, currency: .cad)
+        }
+        s.answer([changed, s.covered])
+
+        await s.rig.submit(s.plan)
+
+        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(s.rig.transport.proofs.count == s.readsBefore + 1)
+        #expect(s.rig.balanceSleeps.all.isEmpty)
+        #expect(s.rig.transport.sends.isEmpty)
+    }
+
+    enum Quote: CaseIterable, CustomTestStringConvertible {
+        case fee, fx, currency
+
+        var testDescription: String {
+            switch self {
+            case .fee: "fee"
+            case .fx: "rate"
+            case .currency: "currency"
+            }
+        }
+    }
+
+    @Test("Dollars that already cover the send are never waited on", arguments: Path.allCases)
+    func balance_wait_covered_no_wait(path: Path) async throws {
+        let s = try await Self.setup(path)
+        s.answer([s.covered])
+
+        await s.rig.submit(s.plan)
+
+        #expect(s.rig.succeeded)
+        #expect(s.rig.balanceSleeps.all.isEmpty)
+        #expect(s.rig.transport.proofs.count == s.readsBefore + 1)
+    }
+
+    @Test("A swipe that sells more after a kept sale never waits on the Dollars, which it spends on the next sale")
+    func balance_wait_sells_more_no_wait() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.twoSells], balanceInterval: Self.interval)
+        let ids = WithdrawSubmissionStore.KeptIDs.generate()
+        let sale = try WithdrawFunds.sale(WithdrawFunds.speck, in: WithdrawFunds.twoSells)
+        var kept = try WithdrawFunds.kept(WithdrawFunds.twoSells, startedAt: rig.wall.date)
+        kept.earlier = .init(
+            approved: .init(currency: CurrencyCode.usd.rawValue, amountMicros: 10_000_000, amountQuarks: 10_000_000),
+            sells: [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
+        )
+        #expect(rig.store.begin(kept, replacing: nil))
+        rig.transport.serverStates[try #require(ids.swap)] = .finalized
+        // The Dollars the kept sale paid don't show when it is proven, and all of them do once the next sale is.
+        rig.transport.funds = [WithdrawFunds.twoSells, WithdrawFunds.twoDelivered]
+
+        await rig.submit(terms: try #require(WithdrawFunds.twoSells.reviewedTerms(plan: try WithdrawFunds.plan(WithdrawFunds.twoSells))))
+
+        #expect(rig.balanceSleeps.all.isEmpty)
+        #expect(rig.transport.proofs.count == 2)
+        #expect(rig.succeeded)
+        #expect(rig.transport.sends.count == 1)
+    }
+}

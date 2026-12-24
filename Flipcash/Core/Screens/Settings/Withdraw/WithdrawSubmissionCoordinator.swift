@@ -180,6 +180,11 @@ final class WithdrawSubmissionCoordinator {
         var deliveryChecks = 20
         /// The time between those reads.
         var deliveryInterval: Duration = .seconds(1)
+        /// How many more times the balances are read after the sales are proven, while the Dollars
+        /// they should hold haven't shown up yet.
+        var balanceChecks = 20
+        /// The time between those reads.
+        var balanceInterval: Duration = .seconds(1)
         /// When 4.2 opens, counted from the swipe (Q14).
         var stillProcessingAfter: TimeInterval = 30
     }
@@ -607,7 +612,10 @@ final class WithdrawSubmissionCoordinator {
 
         // 5. Prove every sale paid in, and that it left enough Dollars.
         if !attempt.sells.isEmpty {
-            guard let funds = await provenFunds(after: attempt.converted?.sells ?? []),
+            guard let funds = await provenFunds(
+                after: attempt.converted?.sells ?? [],
+                covering: Cover(authorization: authorization)
+            ),
                   funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= authorization.amountQuarks else {
                 return .failed(.partiallyConverted, nil)
             }
@@ -797,7 +805,11 @@ final class WithdrawSubmissionCoordinator {
             }
             carried.converted = converted
             let sources = Set(swipe.terms.plan.legs.filter(\.conversion).map(\.source))
-            guard let funds = await provenFunds(after: converted.sells, selling: sources),
+            // A swipe that sells more spends these Dollars on the next sale, and step 5 waits for the
+            // send's amount once that sale is proven. Dollars the review held can only be short if
+            // something spent them, which no wait undoes.
+            let cover = sellsMore ? nil : Cover(quarks: amount, terms: swipe.terms)
+            guard let funds = await provenFunds(after: converted.sells, selling: sources, covering: cover),
                   sellsMore || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= amount else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
@@ -832,28 +844,78 @@ final class WithdrawSubmissionCoordinator {
 
     // MARK: - Delivery -
 
+    /// What the Dollars read after the sales must cover, and the quote they were reviewed at.
+    private struct Cover {
+        /// The Dollars the next step needs, in USDF quarks.
+        let quarks: UInt64
+        let currency: String
+        /// Units of `currency` per US dollar, as `Decimal.description`.
+        let fx: String
+        let feeQuarks: UInt64
+
+        init(quarks: UInt64, terms: WithdrawReviewedTerms) {
+            self.quarks = quarks
+            currency = terms.currency.rawValue
+            fx = terms.fx.description
+            feeQuarks = terms.feeQuarks
+        }
+
+        init(authorization: WithdrawAuthorization) {
+            quarks = authorization.amountQuarks
+            currency = authorization.currency
+            fx = authorization.fx
+            feeQuarks = authorization.feeQuarks
+        }
+
+        /// Whether `funds` hold too few Dollars, and the quote is still the reviewed one. Only then can
+        /// waiting for a credit help: a new fee, rate or currency needs a new review.
+        func awaitsCredit(in funds: WithdrawEntryFunds) -> Bool {
+            funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 < quarks
+                && funds.currency.rawValue == currency
+                && funds.rate.fx.description == fx
+                && funds.fee.quarks == feeQuarks
+        }
+    }
+
     /// The funds read after every one of `sells` read back finalized under its exact terms, or nil
     /// when that couldn't be shown in time. `sources` are the mints about to be sold next.
     ///
     /// Each check repeats the whole proof. What the balances hold never stands in for it, since a
-    /// deposit looks the same as a sale that paid in.
+    /// deposit looks the same as a sale that paid in. A sale can finalize before the balances show
+    /// what it paid, so with `cover` the proof and the read repeat while the Dollars are short and
+    /// nothing else changed, for ``Timing/balanceChecks`` more reads. Past those the short funds are
+    /// returned, and the caller ends as it would have.
     private func provenFunds(
         after sells: [WithdrawSubmissionStore.KeptSell],
-        selling sources: Set<String> = []
+        selling sources: Set<String> = [],
+        covering cover: Cover? = nil
     ) async -> WithdrawEntryFunds? {
         let sales = sells.compactMap(\.sale)
         guard sales.count == sells.count else { return nil }
         let tracked = sources.union(sells.map(\.source))
-        for check in 0..<timing.deliveryChecks {
-            if check > 0 { try? await sleep(timing.deliveryInterval) }
+        var unproven = 0
+        var awaited = 0
+        var interval = timing.deliveryInterval
+        var isFirst = true
+        while true {
+            if !isFirst { try? await sleep(interval) }
+            isFirst = false
             guard !isStopped else { return nil }
             do {
-                return try await bounded { [transport] in try await transport.trackedFunds(of: tracked, after: sales) }
+                let funds = try await bounded { [transport] in try await transport.trackedFunds(of: tracked, after: sales) }
+                guard let cover, cover.awaitsCredit(in: funds), awaited < timing.balanceChecks else { return funds }
+                awaited += 1
+                interval = timing.balanceInterval
+            } catch WithdrawTransportError.signedOut {
+                // Nothing a later check reads could change that.
+                return nil
             } catch {
                 logger.warning("Couldn't prove the withdrawal's sales paid in", metadata: ["error": "\(error)"])
+                unproven += 1
+                guard unproven < timing.deliveryChecks else { return nil }
+                interval = timing.deliveryInterval
             }
         }
-        return nil
     }
 
     // MARK: - Swaps -

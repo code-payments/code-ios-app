@@ -410,10 +410,49 @@ final class FakeWithdrawTransport: WithdrawTransport {
     }
 }
 
+/// The balance-wait sleeps a rig's coordinator asked for, in order. A log made to park holds each
+/// one until ``release()``, or until the sleeping task is cancelled.
+final class WithdrawSleepLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sleeps: [Duration] = []
+    private var isParked: Bool
+
+    init(parks: Bool) {
+        isParked = parks
+    }
+
+    func record(_ duration: Duration) {
+        lock.lock()
+        defer { lock.unlock() }
+        sleeps.append(duration)
+    }
+
+    var all: [Duration] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sleeps
+    }
+
+    var parks: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isParked
+    }
+
+    /// Lets every parked and later sleep answer at once.
+    func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        isParked = false
+    }
+}
+
 /// A coordinator over a fake transport and a store in its own defaults suite.
 @MainActor
 struct WithdrawRig {
     let transport: FakeWithdrawTransport
+    /// The sleeps of exactly `balanceInterval`, which answer at once unless the rig parks them.
+    let balanceSleeps: WithdrawSleepLog
     let store: WithdrawSubmissionStore
     let wall: WithdrawWall
     let coordinator: WithdrawSubmissionCoordinator
@@ -424,6 +463,9 @@ struct WithdrawRig {
         funds: [WithdrawEntryFunds],
         sharing other: WithdrawRig? = nil,
         callTimeout: Duration = .milliseconds(150),
+        balanceChecks: Int = 4,
+        balanceInterval: Duration = .zero,
+        parksBalanceSleeps: Bool = false,
         wake: (@MainActor @Sendable (WithdrawWall) async throws -> Void)? = nil
     ) {
         let userID = other?.userID ?? UserID()
@@ -432,6 +474,8 @@ struct WithdrawRig {
         self.userID = userID
         self.defaults = defaults
         self.wall = wall
+        let log = WithdrawSleepLog(parks: parksBalanceSleeps)
+        balanceSleeps = log
         transport = FakeWithdrawTransport(funds: funds)
         store = WithdrawSubmissionStore(userID: userID, defaults: defaults)
         transport.store = store
@@ -443,10 +487,17 @@ struct WithdrawRig {
                 waitTimeout: callTimeout,
                 deliveryChecks: 3,
                 deliveryInterval: .zero,
+                balanceChecks: balanceChecks,
+                balanceInterval: balanceInterval,
                 stillProcessingAfter: 30
             ),
             now: { wall.date },
             sleep: { duration in
+                if balanceInterval > .zero, duration == balanceInterval {
+                    log.record(duration)
+                    while log.parks { try await Task.sleep(for: .milliseconds(1)) }
+                    return
+                }
                 guard duration > .zero else { return }
                 if let wake {
                     try await wake(wall)

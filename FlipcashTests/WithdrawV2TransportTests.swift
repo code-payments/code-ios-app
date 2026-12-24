@@ -296,6 +296,8 @@ private struct Production {
                 waitTimeout: .seconds(5),
                 deliveryChecks: 3,
                 deliveryInterval: .zero,
+                balanceChecks: 3,
+                balanceInterval: .zero,
                 stillProcessingAfter: 30
             ),
             now: { Date(timeIntervalSince1970: 1_800_000_000) },
