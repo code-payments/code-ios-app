@@ -67,8 +67,13 @@ final class HeldSwapServer: Sendable {
     /// Whether the answer is being kept back.
     var isHolding: Bool { state.withLock { $0.isHeld && !$0.isReleased } }
 
+    /// Changes the bytes of an answer to the method it is given, before they are sent.
+    typealias Rewrite = @Sendable (_ method: String, _ answer: [UInt8]) throws -> [UInt8]
+
     /// Serves `responder` and keeps back the first `answer` until ``release()``.
-    init(_ responder: ScriptedResponder, holding answer: Answer) async throws {
+    ///
+    /// - Parameter rewrite: Run on every message the server writes, once a held one is released.
+    init(_ responder: ScriptedResponder, holding answer: Answer, rewriting rewrite: Rewrite? = nil) async throws {
         // The app's clients stop the process unless a scripted server is current.
         scripted = try await ScriptedServer.start(responder: responder)
         let state = OSAllocatedUnfairLock(initialState: State())
@@ -89,7 +94,10 @@ final class HeldSwapServer: Sendable {
                     if method == Answer.fundingTerms.method { state.withLock { $0.fundingMessages += 1 } }
                     return message
                 }
-                return StreamingServerResponse(of: [UInt8].self) { writer in
+                return StreamingServerResponse(of: [UInt8].self) { base in
+                    let writer = rewrite.map { rewrite in
+                        RPCWriter(wrapping: RewritingWriter(base: base) { try rewrite(method, $0) })
+                    } ?? base
                     try await ScriptedServer.serve(
                         method: method,
                         requests: RPCAsyncSequence(wrapping: messages),
@@ -149,6 +157,26 @@ final class HeldSwapServer: Sendable {
             }
             if passes { continuation.resume() }
         }
+    }
+}
+
+/// Writes what `rewrite` makes of each message.
+private final class RewritingWriter: RPCWriterProtocol, Sendable {
+    typealias Element = [UInt8]
+    private let base: RPCWriter<[UInt8]>
+    private let rewrite: @Sendable ([UInt8]) throws -> [UInt8]
+
+    init(base: RPCWriter<[UInt8]>, rewrite: @escaping @Sendable ([UInt8]) throws -> [UInt8]) {
+        self.base = base
+        self.rewrite = rewrite
+    }
+
+    func write(_ element: [UInt8]) async throws {
+        try await base.write(rewrite(element))
+    }
+
+    func write(contentsOf elements: some Sequence<[UInt8]>) async throws {
+        for element in elements { try await write(element) }
     }
 }
 

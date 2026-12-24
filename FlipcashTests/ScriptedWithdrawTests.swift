@@ -344,6 +344,190 @@ struct ScriptedWithdrawTests {
         } throws: { ($0 as? ScriptedPaymentRefusal)?.reason.hasPrefix("rule 2:") == true }
     }
 
+    // MARK: - Pending withdrawals -
+
+    @Test("A pending withdrawal whose wallet can't be read holds a swipe back, though the swap beside it can be",
+          arguments: ChangedAnswers.Fault.allCases)
+    func unreadablePending_sendsNothing(_ fault: ChangedAnswers.Fault) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let answers = ChangedAnswers()
+        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation, rewriting: answers.rewrite)
+        defer { app.close() }
+        app.server.release()
+        let elsewhere = fault.applied(to: ChangedAnswers.withdrawal(to: app.run.ledger.destination))
+        answers.changePending { $0 = .with { $0.swaps = [ChangedAnswers.buy, elsewhere] } }
+
+        try await app.submit().value
+
+        #expect(app.server.calls.contains(Self.service + "GetPendingSwaps"))
+        #expect(app.coordinator.state == .failed(.swipeAgain))
+        #expect(app.server.creations == 0)
+        #expect(app.server.fundings == 0)
+        #expect(app.store.attempt == nil)
+
+        // The readable swap alone holds nothing back, once the user swipes again.
+        answers.changePending { $0 = .with { $0.swaps = [ChangedAnswers.buy] } }
+        #expect(app.server.creations == 0)
+        try await app.submit().value
+        guard case .succeeded = app.coordinator.state else {
+            Issue.record("Ended \(app.coordinator.state)")
+            return
+        }
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 1)
+    }
+
+    @Test("A kept withdrawal that was never funded stays locked while the list can't be read", arguments: ChangedAnswers.Fault.allCases)
+    func unreadablePending_unlocksNothing(_ fault: ChangedAnswers.Fault) async throws {
+        let answers = ChangedAnswers()
+        let app = try await SignedInApp.refusedAfterSignOut(answers)
+        defer { app.close() }
+        let kept = try #require(app.store.attempt)
+        answers.changePending { answer in
+            answer.swaps = [ChangedAnswers.buy] + answer.swaps.map(fault.applied(to:))
+        }
+
+        let returned = try await app.signInAgain()
+        defer { returned.session.withdrawal.stop() }
+        for _ in 0..<3 {
+            await returned.session.withdrawal.reconcile()
+            #expect(!Money.offersWithdraw(returned))
+        }
+        #expect(app.store.attempt == kept)
+
+        // A swipe that gets past Money anyway neither funds it nor starts another in its place.
+        let terms = try SignedInApp.terms(in: returned)
+        await returned.session.withdrawal.submit(terms: terms, address: app.run.ledger.destination)
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 1, "Only the one the server refused")
+        #expect(app.store.attempt == kept)
+
+        answers.changePending(nil)
+        await returned.session.withdrawal.reconcile()
+        #expect(Money.offersWithdraw(returned))
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 1)
+    }
+
+    @Test("A noted failure's swipe never replaces its swap while the list can't be read", arguments: ChangedAnswers.Fault.allCases)
+    func unreadablePending_replacesNothing(_ fault: ChangedAnswers.Fault) async throws {
+        let answers = ChangedAnswers()
+        let app = try await SignedInApp.refusedAfterSignOut(answers)
+        defer { app.close() }
+        let returned = try await app.signInAgain()
+        defer { returned.session.withdrawal.stop() }
+        await returned.session.withdrawal.reconcile()
+        #expect(Money.offersWithdraw(returned))
+
+        answers.changePending { answer in
+            answer.swaps = [ChangedAnswers.buy] + answer.swaps.map(fault.applied(to:))
+        }
+        try await Money.withdraw(returned, to: app.run.ledger.destination, client: app.client)
+
+        #expect(try await Run.eventually { returned.session.withdrawal.state == .stillProcessing })
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 1, "Only the one the server refused")
+    }
+
+    /// How this device lost track of a send the server holds as created and nothing funded.
+    enum Interruption: CaseIterable {
+        /// Logged out before the server said it had created it.
+        case logoutBeforeCreated
+        /// Logged out before the terms to sign arrived.
+        case logoutBeforeTerms
+        /// Closed before the server's refusal to fund it arrived.
+        case closedBeforeRefusal
+    }
+
+    @Test("Money never offers a withdrawal while this device's own send may still land", arguments: Interruption.allCases)
+    func ownCreatedSend_mayLand_keepsMoneyLocked(_ interruption: Interruption) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let answers = ChangedAnswers()
+        if interruption == .closedBeforeRefusal { answers.refuseNextFunding() }
+        let app = try await SignedInApp(
+            Run(Swapping.send.rawValue),
+            holding: interruption == .logoutBeforeCreated ? .creation : .fundingTerms,
+            rewriting: answers.rewrite
+        )
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        let kept = try #require(app.store.attempt)
+        let swap = try #require(kept.send?.ids.swap)
+        app.signOut()
+        app.server.release()
+        await submitting.value
+        // A closed app writes nothing more, so what it kept at that moment is what it opens on.
+        if interruption == .closedBeforeRefusal { #expect(app.store.save(kept)) }
+        #expect(app.store.attempt == kept)
+        #expect(app.mayLand)
+        let fundings = app.server.fundings
+
+        let returned = try await app.signInAgain()
+        defer { returned.session.withdrawal.stop() }
+        #expect(Money.kind(returned) == .amount, "Only the kept send disables the button")
+        for _ in 0..<3 {
+            #expect(!Money.offersWithdraw(returned))
+            await returned.session.withdrawal.reconcile()
+        }
+        #expect(!Money.offersWithdraw(returned))
+        #expect(try app.run.state(of: swap) == .created)
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == fundings)
+
+        // The coordinator would fund the same swap for the same terms, but no screen can ask it to.
+        let terms = try SignedInApp.terms(in: returned)
+        await returned.session.withdrawal.submit(terms: terms, address: app.run.ledger.destination)
+        #expect(try app.run.state(of: swap) == .finalized)
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == fundings + 1)
+    }
+
+    @Test("A send known never to be funded opens Money after one read, and the same terms fund that swap")
+    func ownCreatedSend_neverFunded_isFundedFromMoney() async throws {
+        let app = try await SignedInApp.refusedAfterSignOut(ChangedAnswers())
+        defer { app.close() }
+        let swap = try #require(app.store.attempt?.send?.ids.swap)
+
+        let returned = try await app.signInAgain()
+        defer { returned.session.withdrawal.stop() }
+        #expect(!Money.offersWithdraw(returned), "Nothing noted the failure, so it is read first")
+        await returned.session.withdrawal.reconcile()
+        #expect(Money.offersWithdraw(returned))
+        #expect(app.server.fundings == 1, "The read funds nothing")
+
+        try await Money.withdraw(returned, to: app.run.ledger.destination, client: app.client)
+
+        #expect(try await Run.eventually { try app.run.state(of: swap) == .finalized })
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 2)
+    }
+
+    @Test("A refusal the open app heard leaves Money available, there and after a relaunch")
+    func ownCreatedSend_refusalHeard_isFundedFromMoney() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let answers = ChangedAnswers()
+        answers.refuseNextFunding()
+        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation, rewriting: answers.rewrite)
+        defer { app.close() }
+        app.server.release()
+        try await app.submit().value
+        let swap = try #require(app.store.attempt?.send?.ids.swap)
+        #expect(!app.mayLand)
+        #expect(try app.run.state(of: swap) == .created)
+        #expect(Money.offersWithdraw(app.container))
+        app.signOut()
+
+        let returned = try await app.signInAgain()
+        defer { returned.session.withdrawal.stop() }
+        #expect(Money.offersWithdraw(returned))
+        try await Money.withdraw(returned, to: app.run.ledger.destination, client: app.client)
+
+        #expect(try await Run.eventually { try app.run.state(of: swap) == .finalized })
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 2)
+    }
+
     // MARK: - Sign-out -
 
     /// What ends the session a withdrawal was approved in.
@@ -1486,6 +1670,8 @@ private final class SignedInApp {
     let coordinator: WithdrawSubmissionCoordinator
     private let network: Container
 
+    /// The client every session of the account calls the server through.
+    var client: Client { network.client }
     /// What the account keeps on this device.
     var store: WithdrawSubmissionStore { WithdrawSubmissionStore(userID: userID) }
     /// Whether a kept step is marked as one that may have landed.
@@ -1495,9 +1681,9 @@ private final class SignedInApp {
     }
     private let userID: UserID
 
-    init(_ run: Run, holding answer: HeldSwapServer.Answer) async throws {
+    init(_ run: Run, holding answer: HeldSwapServer.Answer, rewriting rewrite: HeldSwapServer.Rewrite? = nil) async throws {
         self.run = run
-        server = try await HeldSwapServer(run.responder, holding: answer)
+        server = try await HeldSwapServer(run.responder, holding: answer, rewriting: rewrite)
         network = Container(network: .scripted(port: server.port))
         userID = try UserID(data: run.responder.withState { $0.account.userId.data })
         // A run that stopped halfway leaves its attempt behind.
@@ -1568,10 +1754,33 @@ private final class SignedInApp {
         )
     }
 
+    /// An app that logged out while its created send was being funded, then heard the server refuse to
+    /// fund it: the attempt is kept, can't land, and nothing noted that it failed.
+    static func refusedAfterSignOut(_ answers: ChangedAnswers) async throws -> SignedInApp {
+        try ScriptedCallLog.reset(recording: false)
+        answers.refuseNextFunding()
+        let app = try await SignedInApp(Run("withdraw-dollars"), holding: .fundingTerms, rewriting: answers.rewrite)
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        app.signOut()
+        app.server.release()
+        await submitting.value
+        let kept = try #require(app.store.attempt)
+        try #require(!app.mayLand && !kept.isKnownFailure)
+        try #require(app.server.creations == 1 && app.server.fundings == 1)
+        try #require(app.run.state(of: #require(kept.send?.ids.swap)) == .created)
+        return app
+    }
+
+    /// What a review of the scenario's amount in `container` approves.
+    static func terms(in container: SessionContainer) throws -> WithdrawReviewedTerms {
+        let funds = try #require(WithdrawEntryFunds.current(session: container.session, ratesController: container.ratesController))
+        return try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds)))
+    }
+
     /// Swipes the scenario's amount, as its review would.
     func submit() throws -> Task<Void, Never> {
-        let funds = try #require(WithdrawEntryFunds.current(session: container.session, ratesController: container.ratesController))
-        let terms = try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds)))
+        let terms = try Self.terms(in: container)
         let address = run.ledger.destination
         return Task { [coordinator] in await coordinator.submit(terms: terms, address: address) }
     }
@@ -1604,7 +1813,12 @@ private final class SignedInApp {
 
     /// Another session of the same account.
     func signIn() async throws -> Session {
-        try await Self.session(run, network: network, userID: userID, owner: run.cluster).session
+        try await signInAgain().session
+    }
+
+    /// Another session of the same account, with the rates Money and the withdraw screens read.
+    func signInAgain() async throws -> SessionContainer {
+        try await Self.session(run, network: network, userID: userID, owner: run.cluster)
     }
 
     /// Stops the server and drops what the account kept in the app's own defaults.
@@ -1616,6 +1830,148 @@ private final class SignedInApp {
     private static func forget(_ userID: UserID) {
         let store = WithdrawSubmissionStore(userID: userID)
         if let id = store.attempt?.id { store.remove(id: id) }
+    }
+}
+
+/// Money's Withdraw and the screens it opens, driven through the models they draw.
+@MainActor
+private enum Money {
+
+    static func kind(_ container: SessionContainer) -> MoneyWithdraw {
+        MoneyWithdraw(
+            session: container.session,
+            ratesController: container.ratesController,
+            conversions: container.session.withdrawCalls.withdrawConversions
+        )
+    }
+
+    /// Whether the button is enabled and opens the amount screen, as `WalletScreen` decides it.
+    static func offersWithdraw(_ container: SessionContainer) -> Bool {
+        kind(container) == .amount && !container.session.withdrawal.blocksRepeat
+    }
+
+    /// Opens the withdraw screens, enters the scenario's amount and `destination`, and swipes Review.
+    static func withdraw(_ container: SessionContainer, to destination: PublicKey, client: Client) async throws {
+        try #require(offersWithdraw(container))
+        let session = container.session
+        let opening = WithdrawV2OpeningModel(
+            session: session,
+            ratesController: container.ratesController,
+            checker: WithdrawAddressVerdict.liveChecker(client: client),
+            calls: session.withdrawCalls,
+            coordinator: session.withdrawal,
+            onExit: {}
+        )
+        await opening.open()
+        let flow = try #require(opening.flow)
+        flow.amountModel.enteredAmount = "10"
+        flow.amountModel.next()
+        let address = try #require(flow.addressModel)
+        address.paste(destination.base58)
+        try #require(try await Run.eventually { address.canProceed })
+        address.next()
+        try #require(try await Run.eventually { flow.path.last == .review })
+        let review = try #require(flow.reviewModel)
+        try #require(try await Run.eventually { review.canSwipe })
+        // The swipe ends in place, or on 4.2 when the server can't settle it. Callers check which.
+        try? await review.commitSwipe(arm: review.swipeArm)
+    }
+}
+
+/// Changes what the scripted server answers, on its way to the app.
+final class ChangedAnswers: Sendable {
+    typealias Pending = Ocp_Transaction_V1_GetPendingSwapsResponse
+    typealias Record = Ocp_Transaction_V1_SwapMetadata
+
+    /// What is wrong with the wallet a listed withdrawal pays.
+    enum Fault: CaseIterable, Sendable {
+        case missing, short
+
+        /// `record` with that fault.
+        @Sendable func applied(to record: Record) -> Record {
+            var record = record
+            switch self {
+            case .missing: record.verifiedMetadata.stablecoin.clientParameters.clearDestinationOwner()
+            case .short: record.verifiedMetadata.stablecoin.clientParameters.destinationOwner.value.removeLast()
+            }
+            return record
+        }
+    }
+
+    private struct State {
+        var changePending: (@Sendable (inout Pending) -> Void)?
+        var refusesFunding = false
+    }
+
+    private let state = OSAllocatedUnfairLock<State>(uncheckedState: State())
+
+    /// Changes every later list of pending swaps, or none when nil.
+    func changePending(_ change: (@Sendable (inout Pending) -> Void)?) {
+        state.withLockUnchecked { $0.changePending = change }
+    }
+
+    /// Answers the next request to fund a swap with a refusal.
+    func refuseNextFunding() {
+        state.withLockUnchecked { $0.refusesFunding = true }
+    }
+
+    var rewrite: HeldSwapServer.Rewrite {
+        { [self] method, answer in
+            switch method {
+            case "ocp.transaction.v1.Transaction/GetPendingSwaps":
+                guard let change = state.withLockUnchecked({ $0.changePending }) else { return answer }
+                var pending = try Pending(serializedBytes: answer)
+                change(&pending)
+                return try pending.serializedBytes()
+            case "ocp.transaction.v1.Transaction/SubmitIntent":
+                let refuses = state.withLockUnchecked { state in
+                    defer { state.refusesFunding = false }
+                    return state.refusesFunding
+                }
+                guard refuses else { return answer }
+                return try Ocp_Transaction_V1_SubmitIntentResponse.with { $0.error.code = .denied }.serializedBytes()
+            default:
+                return answer
+            }
+        }
+    }
+
+    /// A created withdrawal of 5 Dollars to `destination`.
+    static func withdrawal(to destination: PublicKey) -> Record {
+        record(signedWith: 1) {
+            $0.stablecoin.clientParameters = .with {
+                $0.id.value = Data(repeating: 1, count: 32)
+                $0.fromMint = PublicKey.usdf.solanaAccountID
+                $0.toMint = PublicKey.usdc.solanaAccountID
+                $0.swapAmount = 4_750_000
+                $0.feeAmount = 250_000
+                $0.fundingSource = .submitIntent
+                $0.fundingID = PublicKey.usdf.base58
+                $0.destinationOwner = destination.solanaAccountID
+            }
+        }
+    }
+
+    /// A created buy, which pays no outside wallet.
+    static var buy: Record {
+        record(signedWith: 2) {
+            $0.reserve.clientParameters = .with {
+                $0.id.value = Data(repeating: 2, count: 32)
+                $0.fromMint = PublicKey.usdf.solanaAccountID
+                $0.toMint = PublicKey.usdc.solanaAccountID
+                $0.swapAmount = 1_000_000
+                $0.fundingSource = .submitIntent
+                $0.fundingID = PublicKey.usdf.base58
+            }
+        }
+    }
+
+    private static func record(signedWith byte: UInt8, _ verified: (inout Ocp_Transaction_V1_VerifiedSwapMetadata) -> Void) -> Record {
+        .with {
+            verified(&$0.verifiedMetadata)
+            $0.state = .created
+            $0.signature.value = Data(repeating: byte, count: 64)
+        }
     }
 }
 

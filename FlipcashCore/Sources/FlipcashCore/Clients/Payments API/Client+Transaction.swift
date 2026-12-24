@@ -333,6 +333,14 @@ extension Client {
         }
     }
 
+    /// Fetches every swap of the owner's that waits on a client action, failing when any of them can't be
+    /// read, where ``fetchPendingSwaps(owner:)`` leaves those out. Empty when there are none.
+    public func fetchEveryPendingSwap(owner: KeyPair) async throws -> [SwapMetadata] {
+        try await withCheckedThrowingContinuation { c in
+            transactionService.swapService.getEveryPendingSwap(owner: owner) { c.resume(with: $0) }
+        }
+    }
+
     /// Fetches the current state of a swap
     public func fetchSwapMetadata(swapId: SwapId, owner: KeyPair) async throws -> SwapMetadata {
         try await withCheckedThrowingContinuation { c in

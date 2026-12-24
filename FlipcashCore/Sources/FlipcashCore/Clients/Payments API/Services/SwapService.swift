@@ -603,10 +603,27 @@ final class SwapService: Sendable {
 
     // MARK: - GetPendingSwaps -
 
-    /// Fetches the owner's swaps that wait on a client action, such as funding through SubmitIntent.
-    /// An owner with none gets an empty list.
+    /// Fetches the owner's swaps that wait on a client action, such as funding through SubmitIntent,
+    /// leaving out any whose metadata can't be read. An owner with none gets an empty list.
     func getPendingSwaps(
         owner: KeyPair,
+        completion: @Sendable @escaping (Result<[SwapMetadata], ErrorGetSwap>) -> Void
+    ) {
+        requestPendingSwaps(owner: owner, reading: Self.readablePendingSwaps(in:), completion: completion)
+    }
+
+    /// Fetches every swap of the owner's that waits on a client action, failing when any of them
+    /// can't be read, where ``getPendingSwaps(owner:completion:)`` leaves those out.
+    func getEveryPendingSwap(
+        owner: KeyPair,
+        completion: @Sendable @escaping (Result<[SwapMetadata], ErrorGetSwap>) -> Void
+    ) {
+        requestPendingSwaps(owner: owner, reading: Self.everyPendingSwap(in:), completion: completion)
+    }
+
+    private func requestPendingSwaps(
+        owner: KeyPair,
+        reading: @Sendable @escaping (Ocp_Transaction_V1_GetPendingSwapsResponse) -> Result<[SwapMetadata], ErrorGetSwap>,
         completion: @Sendable @escaping (Result<[SwapMetadata], ErrorGetSwap>) -> Void
     ) {
         logger.info("Fetching pending swaps")
@@ -618,29 +635,44 @@ final class SwapService: Sendable {
         Task {
             do {
                 let response = try await service.getPendingSwaps(request, options: .unaryDefault)
-                switch response.result {
-                case .ok:
-                    let swaps = response.swaps.compactMap { SwapMetadata($0) }
-                    if swaps.count != response.swaps.count {
-                        logger.error("Failed to parse pending swap metadata", metadata: [
-                            "dropped": "\(response.swaps.count - swaps.count)"
-                        ])
-                    }
-                    logger.info("Pending swaps fetched", metadata: ["count": "\(swaps.count)"])
-                    await MainActor.run { completion(.success(swaps)) }
-
-                case .notFound:
-                    await MainActor.run { completion(.success([])) }
-
-                case .UNRECOGNIZED:
-                    logger.error("Pending swaps fetch returned unknown result")
-                    await MainActor.run { completion(.failure(.unknown)) }
-                }
+                let result = reading(response)
+                await MainActor.run { completion(result) }
             } catch let error as RPCError {
                 await MainActor.run { completion(.failure(ErrorGetSwap.from(transportError: error))) }
             } catch {
                 await MainActor.run { completion(.failure(.unknown)) }
             }
+        }
+    }
+
+    /// The listed swaps whose metadata can be read.
+    static func readablePendingSwaps(
+        in response: Ocp_Transaction_V1_GetPendingSwapsResponse
+    ) -> Result<[SwapMetadata], ErrorGetSwap> {
+        switch response.result {
+        case .ok:
+            let swaps = response.swaps.compactMap { SwapMetadata($0) }
+            if swaps.count != response.swaps.count {
+                logger.error("Failed to parse pending swap metadata", metadata: [
+                    "dropped": "\(response.swaps.count - swaps.count)"
+                ])
+            }
+            logger.info("Pending swaps fetched", metadata: ["count": "\(swaps.count)"])
+            return .success(swaps)
+        case .notFound:
+            return .success([])
+        case .UNRECOGNIZED:
+            logger.error("Pending swaps fetch returned unknown result")
+            return .failure(.unknown)
+        }
+    }
+
+    /// Every listed swap, or ``ErrorGetSwap/failedToParse`` when the metadata of any can't be read.
+    static func everyPendingSwap(
+        in response: Ocp_Transaction_V1_GetPendingSwapsResponse
+    ) -> Result<[SwapMetadata], ErrorGetSwap> {
+        readablePendingSwaps(in: response).flatMap { swaps in
+            swaps.count == response.swaps.count ? .success(swaps) : .failure(.failedToParse)
         }
     }
 }

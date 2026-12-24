@@ -92,8 +92,8 @@ final class ScriptedWithdrawCalls: WithdrawSessionCalls {
         )
     }
 
-    func pendingSwaps() async throws -> [SwapMetadata] {
-        try await session.pendingSwaps()
+    func everyPendingSwap() async throws -> [SwapMetadata] {
+        try await session.everyPendingSwap()
     }
 
     func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws {

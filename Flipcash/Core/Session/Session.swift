@@ -949,9 +949,16 @@ class Session {
         }
     }
 
-    /// The swaps this session's owner started that wait on their funding (GetPendingSwaps).
+    /// The swaps this session's owner started that wait on their funding (GetPendingSwaps), without
+    /// any that can't be read.
     func pendingSwaps() async throws -> [SwapMetadata] {
         try await client.fetchPendingSwaps(owner: ownerKeyPair)
+    }
+
+    /// Every swap this session's owner started that waits on its funding. Throws when any can't be
+    /// read, so a caller never takes the list as clear of a swap it couldn't tell.
+    func everyPendingSwap() async throws -> [SwapMetadata] {
+        try await client.fetchEveryPendingSwap(owner: ownerKeyPair)
     }
 
     /// Funds a swap the server holds in CREATED, under the funding intent id the server recorded and

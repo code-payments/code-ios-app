@@ -26,7 +26,7 @@ protocol WithdrawSessionCalls: AnyObject {
     func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?) async throws -> SwapId
     @discardableResult
     func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
-    func pendingSwaps() async throws -> [SwapMetadata]
+    func everyPendingSwap() async throws -> [SwapMetadata]
     func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws
     func swapMetadata(swapId: SwapId) async throws -> SwapMetadata?
     func pollSwapState(swapId: SwapId, maxAttempts: Int, interval: Duration) async throws -> SwapMetadata
@@ -271,7 +271,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] {
-        try await calls.pendingSwaps().map(PendingWithdrawSwap.init)
+        try await calls.everyPendingSwap().map(PendingWithdrawSwap.init)
     }
 
     func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {

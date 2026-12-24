@@ -203,7 +203,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         return swapId
     }
 
-    func pendingSwaps() async throws -> [SwapMetadata] { pending }
+    func everyPendingSwap() async throws -> [SwapMetadata] { pending }
 
     func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws {
         try await session.fundCreatedWithdrawal(
