@@ -450,7 +450,26 @@ class Session {
 
     func prepareForLogout() {
         isLoggedOut = true
+        keptWithdrawal?.stop()
+        keptWithdrawal = nil
         ratesController.prepareForLogout()
+    }
+
+    // MARK: - Withdraw v2 -
+
+    @ObservationIgnored private var keptWithdrawal: WithdrawSubmissionCoordinator?
+
+    /// The account's one Withdraw v2 coordinator. Kept here, not by its screens, so a withdrawal
+    /// keeps running after they close, until ``prepareForLogout()``.
+    var withdrawal: WithdrawSubmissionCoordinator {
+        if let keptWithdrawal { return keptWithdrawal }
+        let coordinator = SessionWithdrawTransport.coordinator(session: self, ratesController: ratesController, calls: withdrawCalls)
+        if isLoggedOut {
+            coordinator.stop()
+        } else {
+            keptWithdrawal = coordinator
+        }
+        return coordinator
     }
     
     // MARK: - Token Selection -
@@ -1002,7 +1021,11 @@ class Session {
             }
             sourceCluster = owner.use(mint: fromMint, timeAuthority: vmAuthority)
         }
-        if let maxProofAge { try checkAge(of: verifiedState, within: maxProofAge) }
+        if let maxProofAge {
+            try checkAge(of: verifiedState, within: maxProofAge)
+            // The account can sign out while the mint is read.
+            guard !isLoggedOut else { throw WithdrawTransportError.signedOut }
+        }
 
         logger.info("funding created swap", metadata: [
             "swapId": "\(swapId.publicKey.base58)",
@@ -1308,7 +1331,11 @@ class Session {
         try assertFresh(verifiedState, operation: "sell", currency: amount.nativeAmount.currency, mint: mint)
 
         let token = try await fetchMintMetadata(mint: mint)
-        if let maxProofAge { try checkAge(of: verifiedState, within: maxProofAge) }
+        if let maxProofAge {
+            try checkAge(of: verifiedState, within: maxProofAge)
+            // The account can sign out while the mint is read.
+            guard !isLoggedOut else { throw WithdrawTransportError.signedOut }
+        }
 
         guard let supply = verifiedState.supplyFromBonding else {
             throw Error.missingSupply

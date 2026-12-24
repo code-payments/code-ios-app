@@ -69,12 +69,23 @@ private struct WalletScreenContent: View {
 
     /// The recent activity Money lists.
     private var listedActivities: [Activity] {
-        Array(recentActivities.prefix(Self.recentActivityLimit))
+        Array(recentActivities.prefix(recentActivityRoom))
+    }
+
+    /// How many of the feed's rows fit, less the one an unlisted withdrawal takes.
+    private var recentActivityRoom: Int {
+        Self.recentActivityLimit - (processingWithdrawal == nil ? 0 : 1)
+    }
+
+    /// The row for a withdrawal still processing that the feed doesn't list yet, or nil.
+    private var processingWithdrawal: Activity? {
+        guard let processing = session.withdrawal.processing, !processing.isListed(in: recentActivities) else { return nil }
+        return processing.activity(at: ratesController.rateForBalanceCurrency())
     }
 
     /// Whether history lies past the rows Money lists.
     private var hasMoreActivity: Bool {
-        recentActivities.count > Self.recentActivityLimit
+        recentActivities.count > recentActivityRoom
     }
 
     /// The scroll view's visible height, between the bar and the tab bar, which Money's content
@@ -221,7 +232,17 @@ private struct WalletScreenContent: View {
         // A cover, not a push: the flow owns its own navigation stack. A withdrawal left running
         // shows in Recent Activity once synced.
         .fullScreenCover(isPresented: $isWithdrawing, onDismiss: historyController.sync) {
-            WithdrawV2Screen(onExit: { isWithdrawing = false }, calls: withdrawCalls)
+            WithdrawV2Screen(onExit: { isWithdrawing = false })
+        }
+        .onChange(of: session.withdrawal.processing) { _, processing in
+            // It settled, so the feed has a new state for its row.
+            if processing == nil { historyController.sync() }
+        }
+        .task(id: followsWithdrawal) {
+            while followsWithdrawal, !Task.isCancelled {
+                await session.withdrawal.reconcile()
+                try? await Task.sleep(for: Self.withdrawalCheckInterval)
+            }
         }
     }
 
@@ -335,10 +356,10 @@ private struct WalletScreenContent: View {
     private var moneyRecentActivity: some View {
         let activities = listedActivities
         return VStack(spacing: 0) {
-            RecentActivitySection(activities: activities, title: MoneyHeaderContent.recentActivityTitle, rowStyle: .money, showMoreTitle: MoneyHeaderContent.seeMoreTitle, showMoreAccessibilityLabel: MoneyHeaderContent.seeMoreAccessibilityLabel, hasMore: hasMoreActivity, rowBleed: Self.contentMargin) {
+            RecentActivitySection(activities: activities, processing: processingWithdrawal, title: MoneyHeaderContent.recentActivityTitle, rowStyle: .money, showMoreTitle: MoneyHeaderContent.seeMoreTitle, showMoreAccessibilityLabel: MoneyHeaderContent.seeMoreAccessibilityLabel, hasMore: hasMoreActivity, rowBleed: Self.contentMargin) {
                 router.push(.activity)
             }
-            if activities.isEmpty && !addMoneyRowState.isAwaitingHistory {
+            if activities.isEmpty && processingWithdrawal == nil && !addMoneyRowState.isAwaitingHistory {
                 Text("No activity yet")
                     .font(.appTextMedium)
                     .foregroundStyle(Color.textSecondary)
@@ -428,7 +449,7 @@ private struct WalletScreenContent: View {
                 ButtonStateLabel(MoneyHeaderContent.withdrawTitle, state: .normal)
             }
             .buttonStyle(.subtle)
-            .disabled(moneyWithdraw == .disabled)
+            .disabled(moneyWithdraw == .disabled || session.withdrawal.blocksRepeat)
             .accessibilityIdentifier("money-withdraw-button")
         }
     }
@@ -447,23 +468,24 @@ private struct WalletScreenContent: View {
 
     // MARK: - Withdraw
 
-    /// Where a withdrawal's calls go: the session, or the scripted server in a strict UI test.
-    private var withdrawCalls: any WithdrawSessionCalls {
-        #if DEBUG
-        if let scripted = ScriptedWithdrawCalls(session: session) { return scripted }
-        #endif
-        return session
+    /// How often Money asks the server about a withdrawal nothing else is following.
+    private static let withdrawalCheckInterval: Duration = .seconds(10)
+
+    /// Whether Money follows a withdrawal itself. The withdraw screens do it while they are open.
+    private var followsWithdrawal: Bool {
+        session.withdrawal.blocksRepeat && !isWithdrawing
     }
 
     private var moneyWithdraw: MoneyWithdraw {
         MoneyWithdraw(
             session: session,
             ratesController: ratesController,
-            conversions: withdrawCalls.withdrawConversions
+            conversions: session.withdrawCalls.withdrawConversions
         )
     }
 
     private func withdraw() {
+        guard !session.withdrawal.blocksRepeat else { return }
         switch moneyWithdraw {
         case .disabled:
             break

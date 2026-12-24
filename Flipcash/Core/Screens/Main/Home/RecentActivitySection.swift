@@ -14,6 +14,8 @@ import FlipcashCore
 struct RecentActivitySection: View {
 
     let activities: [Activity]
+    /// A withdrawal the feed doesn't list yet, drawn above `activities`. It has no entry to open.
+    var processing: Activity? = nil
     /// The header's label: "Recent" on currency info.
     var title: String = "Recent"
     /// How each row reads: today's rows, or the Money screen's group-first rows.
@@ -59,6 +61,11 @@ struct RecentActivitySection: View {
             }
 
             VStack(alignment: .leading, spacing: 0) {
+                if let processing {
+                    ActivityRow(activity: processing, style: rowStyle, opensDetails: false)
+                        .accessibilityIdentifier("recent-activity-row")
+                        .transition(.identity)
+                }
                 ForEach(activities) { activity in
                     ActivityRow(activity: activity, style: rowStyle)
                         .accessibilityIdentifier("recent-activity-row")
@@ -68,6 +75,7 @@ struct RecentActivitySection: View {
             }
             // A new row lands at the top at once, even when the caller reloads inside an animation.
             .transaction(value: activities) { $0.animation = nil }
+            .transaction(value: processing) { $0.animation = nil }
 
             if let showMoreTitle, hasMore {
                 Button(showMoreTitle, action: onShowAll)

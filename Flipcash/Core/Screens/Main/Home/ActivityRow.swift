@@ -24,6 +24,8 @@ struct ActivityRow: View {
     /// How the row reads. `.standard` everywhere today; `.money` on the Money
     /// screen.
     var style: Style = .standard
+    /// Whether a tap opens the entry. False for a row the feed doesn't list yet, which has none.
+    var opensDetails = true
 
     /// The two ways a row reads.
     enum Style {
@@ -43,6 +45,14 @@ struct ActivityRow: View {
     @State private var resolution = ActivityResolution()
 
     var body: some View {
+        if opensDetails {
+            button
+        } else {
+            content.accessibilityElement(children: .combine)
+        }
+    }
+
+    private var button: some View {
         RowPressButton {
             guard activity.returnedPayment != nil else {
                 router.push(.transactionDetails(activity))

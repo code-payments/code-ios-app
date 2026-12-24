@@ -37,6 +37,14 @@ extension Session: WithdrawSessionCalls {
     /// Always paused. The server's source credits Dollars before it finalizes a sale, but a client
     /// can't tell which version, or which database, the live server runs.
     var withdrawConversions: WithdrawConversions { .paused }
+
+    /// Where a withdrawal's calls go: the session, or the scripted server in a strict UI test.
+    var withdrawCalls: any WithdrawSessionCalls {
+        #if DEBUG
+        if let scripted = ScriptedWithdrawCalls(session: self) { return scripted }
+        #endif
+        return self
+    }
 }
 
 /// Withdraw v2's calls on the live session: every sale priced before the first one starts, each
@@ -188,6 +196,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
     func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {
         try checkConversions()
         let signed = try await signedSale(sell, under: authorization)
+        try checkSignedIn()
         try willSign(signed.feeQuarks)
         try await calls.sell(
             amount: signed.amount,
@@ -203,6 +212,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
     func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
         if !authorization.sells.isEmpty { try checkConversions() }
         let (amount, pin) = try await signedSend(under: authorization)
+        try checkSignedIn()
         try await calls.withdrawAsUSDC(
             amount: amount,
             verifiedState: pin,
@@ -211,7 +221,14 @@ final class SessionWithdrawTransport: WithdrawTransport {
             swapId: swapID,
             fundingIntentID: fundingIntentID
         )
+        guard !session.isLoggedOut else { return }
         calls.updatePostTransaction()
+    }
+
+    /// Checked after the last read and right before each call that moves money, since the account can
+    /// sign out during any of the reads.
+    private func checkSignedIn() throws {
+        guard !session.isLoggedOut else { throw WithdrawTransportError.signedOut }
     }
 
     /// Prices `sell` and every sale after it against what the server charges and the newest proofs
@@ -270,6 +287,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
         guard amount.onChainAmount == TokenAmount(quarks: pending.fundingQuarks, mint: pending.fromMint) else {
             throw WithdrawTransportError.quoteChanged
         }
+        try checkSignedIn()
         if let signed { try willSign(signed.feeQuarks) }
         try await calls.fundCreatedWithdrawal(
             swapId: pending.swapID,
@@ -314,10 +332,12 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func reportFailure(_ error: Error, metadata: [String: String]) {
+        guard !session.isLoggedOut else { return }
         ErrorReporting.captureError(error, reason: "Failed to withdraw", metadata: metadata, userFacing: true)
     }
 
     func trackWithdrawal(amountMicros: Int64, currency: CurrencyCode, successful: Bool, error: Error?) {
+        guard !session.isLoggedOut else { return }
         let rate = ratesController.rate(for: currency) ?? ratesController.rateForBalanceCurrency()
         let exchanged = ExchangedFiat(
             nativeAmount: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: rate.currency),

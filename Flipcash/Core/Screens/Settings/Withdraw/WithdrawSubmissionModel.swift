@@ -91,12 +91,16 @@ final class WithdrawSubmissionModel {
     /// Whether the app left the foreground since the swipe, so its outcome plays nothing (Q35).
     @ObservationIgnored private var leftForeground = false
     @ObservationIgnored private var hasExited = false
+    /// Whether this flow submitted. Until then the coordinator only speaks of an earlier visit's
+    /// withdrawal.
+    @ObservationIgnored private var hasSubmitted = false
     /// Bumped whenever the tray changes, so a fetch started from an earlier one is dropped.
     @ObservationIgnored private var trayGeneration = 0
 
     /// - Parameter coordinator: Runs the withdrawals, or nil where nothing may be submitted.
     init(coordinator: WithdrawSubmissionCoordinator?) {
         self.coordinator = coordinator
+        coordinator?.startVisit()
         coordinator?.onStateChange = { [weak self] state in self?.apply(state) }
     }
 
@@ -120,8 +124,14 @@ final class WithdrawSubmissionModel {
     /// Submits `terms` to `address`, returning once the withdrawal confirmed in place. Throws
     /// `SwipeControlFailure` for 3.6 and ``EndedQuietly`` when a tray or 4.4 takes over.
     func submit(terms: WithdrawReviewedTerms, address: PublicKey) async throws {
-        guard let coordinator, !holdsQuote, !coordinator.isRunning else { throw EndedQuietly() }
+        guard let coordinator, !holdsQuote else { throw EndedQuietly() }
+        guard !coordinator.isRunning else {
+            // Only an earlier visit's withdrawal can still run here, and Money shows that one.
+            done()
+            throw EndedQuietly()
+        }
         phase = .submitting
+        hasSubmitted = true
         showsRetryNotice = false
         failure = nil
         needsFreshTerms = false
@@ -153,7 +163,7 @@ final class WithdrawSubmissionModel {
     }
 
     private func apply(_ state: WithdrawSubmissionState) {
-        guard !hasExited, receipt == nil, confirmed == nil else { return }
+        guard hasSubmitted, !hasExited, receipt == nil, confirmed == nil else { return }
         switch state {
         case .idle, .submitting:
             return
@@ -188,6 +198,10 @@ final class WithdrawSubmissionModel {
                 present(.failure(route))
                 failure = .failure(EndedQuietly())
             }
+        case .superseded:
+            phase = .idle
+            failure = .failure(EndedQuietly())
+            done()
         }
     }
 

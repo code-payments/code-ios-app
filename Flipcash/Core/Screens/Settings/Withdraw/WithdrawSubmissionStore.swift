@@ -117,6 +117,12 @@ final class WithdrawSubmissionStore {
         /// Set once the attempt's Withdrawal event fired, so a resume or status check never fires
         /// it a second time (Q32).
         var reported: Bool = false
+        /// Whether the attempt settled as a failure, or nil when nothing recorded it.
+        var failed: Bool?
+
+        /// Whether no swap of this attempt can still move money because it settled as a failure. An
+        /// attempt kept before ``failed`` was recorded fired its event only then.
+        var isKnownFailure: Bool { failed ?? reported }
 
         /// The sells that read back finalized.
         var completedSells: [KeptSell] { sells.filter(\.completed) }
@@ -200,6 +206,13 @@ final class WithdrawSubmissionStore {
         guard var attempt, attempt.id == id, !attempt.reported else { return false }
         attempt.reported = true
         return write(attempt)
+    }
+
+    /// Records that the attempt named `id` settled as a failure. Does nothing when another is kept.
+    func markFailed(id: UUID) {
+        guard var attempt, attempt.id == id, attempt.failed != true else { return }
+        attempt.failed = true
+        _ = write(attempt)
     }
 
     private func write(_ attempt: Attempt) -> Bool {

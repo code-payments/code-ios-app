@@ -316,8 +316,10 @@ struct Outcome {
         reopened.rig.transport.serverStates[swap] = state
         reopened.rig.transport.waitAnswer = state == .finalized ? nil : .unknown
         try await reopened.reachReview()
-        // One that landed meanwhile is shown as this swipe's result.
-        #expect(try await reopened.swipe() == (state == .finalized ? .confirmed : .quiet))
+        // One that landed meanwhile closes the flow. Its receipt is not this swipe's to show.
+        #expect(try await reopened.swipe() == .quiet)
+        #expect(reopened.submission.receipt == nil)
+        #expect(reopened.exits == (state == .finalized ? 1 : 0))
 
         #expect(reopened.submission.tray == tray)
         #expect(reopened.rig.store.attempt?.send?.ids.swap == (state == .finalized ? nil : swap))

@@ -207,8 +207,6 @@ struct WithdrawV2ReceiptScreen: View {
 struct WithdrawV2Screen: View {
 
     let onExit: @MainActor () -> Void
-    /// Where the withdrawal's network calls go, or nil for the session itself.
-    var calls: (any WithdrawSessionCalls)?
 
     @Environment(Container.self) private var container
     @Environment(SessionContainer.self) private var sessionContainer
@@ -244,11 +242,13 @@ struct WithdrawV2Screen: View {
         }
         .task {
             guard opening == nil else { return }
+            let session = sessionContainer.session
             let model = WithdrawV2OpeningModel(
-                session: sessionContainer.session,
+                session: session,
                 ratesController: sessionContainer.ratesController,
                 checker: WithdrawAddressVerdict.liveChecker(client: container.client),
-                calls: calls,
+                calls: session.withdrawCalls,
+                coordinator: session.withdrawal,
                 onExit: onExit
             )
             opening = model
@@ -276,7 +276,7 @@ final class WithdrawV2OpeningModel {
         ratesController: RatesController,
         checker: @escaping WithdrawAddressChecker,
         calls: (any WithdrawSessionCalls)? = nil,
-        defaults: UserDefaults = .standard,
+        coordinator: WithdrawSubmissionCoordinator,
         onExit: @escaping @MainActor () -> Void
     ) {
         let conversions = (calls ?? session).withdrawConversions
@@ -290,12 +290,7 @@ final class WithdrawV2OpeningModel {
                 funds: funds,
                 checker: checker,
                 refresh: refresh,
-                submission: WithdrawSubmissionModel(coordinator: SessionWithdrawTransport.coordinator(
-                    session: session,
-                    ratesController: ratesController,
-                    calls: calls,
-                    defaults: defaults
-                )),
+                submission: WithdrawSubmissionModel(coordinator: coordinator),
                 onExit: onExit
             )
         }

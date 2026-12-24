@@ -94,6 +94,8 @@ nonisolated enum WithdrawTransportError: Error, Equatable {
     case accountsUntracked
     /// A sale didn't read back finalized under its exact terms.
     case saleUnproven
+    /// The account signed out before the call, so nothing was sent.
+    case signedOut
 }
 
 // MARK: - State -
@@ -140,6 +142,9 @@ nonisolated enum WithdrawSubmissionState: Equatable {
     /// 4.4, "Withdrawal Sent".
     case succeeded(WithdrawReceipt)
     case failed(WithdrawFailureRoute)
+    /// Another withdrawal settled in this swipe's place. This one sent nothing, so there is no
+    /// receipt and no error to show, and a new one needs a fresh review.
+    case superseded
 }
 
 // MARK: - Coordinator -
@@ -150,7 +155,11 @@ nonisolated enum WithdrawSubmissionState: Equatable {
 ///
 /// Every swap's ids are kept in ``WithdrawSubmissionStore`` before its call, so a retry, a
 /// status check or a relaunch finds the same swaps. Only ``submit(terms:address:)`` starts or
-/// funds a swap; ``checkStatus()`` and ``resume()`` only read.
+/// funds a swap; ``checkStatus()``, ``resume()`` and ``reconcile()`` only read.
+///
+/// The session owns one of these, so a withdrawal keeps running after its screens close and
+/// ``processing`` blocks another one until it settles. ``stop()`` ends it when the account signs
+/// out.
 ///
 /// A failure is known only when the server or the client refused the call, or the swap itself
 /// read back failed. Anything else stays at 4.2 with its ids kept, for as long as it takes.
@@ -171,6 +180,18 @@ final class WithdrawSubmissionCoordinator {
         var stillProcessingAfter: TimeInterval = 30
     }
 
+    /// A withdrawal that may still move money.
+    struct Processing: Equatable {
+        /// When the swipe committed.
+        let startedAt: Date
+        /// What leaves the balance, fee included.
+        let amountQuarks: UInt64
+    }
+
+    /// The account's unsettled withdrawal, from the swipe on, before any id exists. Nil once the
+    /// server settled it. Money shows it and takes no other withdrawal meanwhile.
+    private(set) var processing: Processing?
+
     private(set) var state: WithdrawSubmissionState = .idle {
         didSet { onStateChange?(state) }
     }
@@ -187,7 +208,14 @@ final class WithdrawSubmissionCoordinator {
     /// The run a swipe started, while it runs.
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var clock: Task<Void, Never>?
+    /// The wait for a swap to finalize, while the run is in one.
+    @ObservationIgnored private var polling: Task<SwapState, Error>?
     @ObservationIgnored private var swipe: Swipe?
+    /// The attempts this visit made a call for. Only these can end in a receipt.
+    @ObservationIgnored private var visitAttempts: Set<UUID> = []
+    @ObservationIgnored private var isReconciling = false
+    /// Set when the account signs out. Nothing is sent, drawn or reported after it.
+    @ObservationIgnored private var isStopped = false
 
     /// The swipe the state on screen describes. Outcomes name the swipe they belong to, so a late
     /// read of an earlier one can't finish this one.
@@ -204,6 +232,10 @@ final class WithdrawSubmissionCoordinator {
         /// Set once the swipe reached an outcome, so a status check and the run it races never
         /// both conclude it.
         var concluded = false
+        /// Whether another withdrawal held the account at the swipe, so this one sent nothing.
+        var isContended = false
+        /// Whether the screens this swipe came from closed and others opened while it ran.
+        var isEarlierVisit = false
 
         /// The one attempt a status check may read for this swipe.
         var target: WithdrawSubmissionStore.Attempt? { attempt ?? awaited }
@@ -221,6 +253,7 @@ final class WithdrawSubmissionCoordinator {
         self.timing = timing
         self.now = now
         self.sleep = sleep
+        refreshProcessing()
     }
 
     /// Whether a withdrawal may sell other currencies into Dollars. A swipe that needs a sale is
@@ -228,35 +261,75 @@ final class WithdrawSubmissionCoordinator {
     var conversions: WithdrawConversions { transport.conversions }
 
     /// Whether a swipe's run is in progress.
-    var isRunning: Bool { running != nil }
+    var isRunning: Bool { running != nil && swipe?.concluded != true }
+
+    /// Whether Money must not start another withdrawal yet.
+    var blocksRepeat: Bool { processing != nil }
+
+    // MARK: - Lifetime -
+
+    /// Starts a new visit to the withdraw screens. A withdrawal still running keeps running, and no
+    /// earlier one can end in this visit's receipt.
+    func startVisit() {
+        guard !isStopped else { return }
+        visitAttempts = []
+        guard !isRunning else {
+            swipe?.isEarlierVisit = true
+            return
+        }
+        clock?.cancel()
+        if swipe?.concluded == false { swipe = nil }
+        state = .idle
+    }
+
+    /// Ends this coordinator when its account signs out. A call already sent can't be taken back,
+    /// so its ids stay kept for the account's next session. Nothing further is sent, and no late
+    /// answer draws or reports anything.
+    func stop() {
+        isStopped = true
+        onStateChange = nil
+        clock?.cancel()
+        polling?.cancel()
+        processing = nil
+    }
 
     // MARK: - Swipe -
 
     /// Runs `terms` to `address`, returning when the run reaches an outcome. Fits
     /// ``WithdrawReviewModel``'s `onSubmit`. A call while a run is in progress is ignored, so a
     /// second swipe never starts a second send. When another coordinator's withdrawal holds the
-    /// account, waits for it and then asks for a fresh review, since that one moved the balances.
+    /// account, sends nothing and opens 4.2, where a status check follows that one.
     func submit(terms: WithdrawReviewedTerms, address: PublicKey) async {
-        if let running {
+        guard !isStopped else { return }
+        let previous = running
+        if let previous, isRunning {
             logger.info("Ignored a submit while a withdrawal runs")
-            await running.value
+            await previous.value
             return
         }
         let swipe = Swipe(terms: terms, address: address, startedAt: now())
         self.swipe = swipe
+        processing = Processing(startedAt: swipe.startedAt, amountQuarks: terms.amountQuarks)
         state = .submitting(startedAt: swipe.startedAt)
         startClock()
         let run = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let contended = store.isBusy
+            // A status check can settle a swipe before its run returns.
+            await previous?.value
+            guard let self, !isStopped else { return }
+            guard !store.isBusy else {
+                self.swipe?.isContended = true
+                self.swipe?.awaited = store.attempt
+                conclude(.unknown, for: swipe.id, celebrate: true)
+                return
+            }
             await store.exclusively {
-                let outcome: Outcome = contended ? .failed(.balanceChanged, nil) : await self.execute(swipe)
+                let outcome = await self.execute(swipe)
                 self.conclude(outcome, for: swipe.id, celebrate: true)
             }
         }
         running = run
         await run.value
-        running = nil
+        if running == run { running = nil }
     }
 
     // MARK: - Status -
@@ -272,6 +345,46 @@ final class WithdrawSubmissionCoordinator {
     func resume() async {
         refreshClock()
         await readBack(celebrate: false)
+    }
+
+    /// Reads the kept swaps while Money shows the withdrawal, so another one is allowed only once the
+    /// server settled this one. Starts and funds nothing, and draws no receipt.
+    func reconcile() async {
+        guard canReconcile, !isReconciling else { return }
+        isReconciling = true
+        defer { isReconciling = false }
+
+        if let swipe, !swipe.concluded {
+            await readBack(celebrate: false)
+            return
+        }
+        guard let kept = store.attempt else {
+            refreshProcessing()
+            return
+        }
+        let outcome = await outcome(of: kept, isSame: true, isOwn: true)
+        // The reads describe the attempt as it was. A new swipe may have moved it on.
+        guard canReconcile, store.attempt == kept else { return }
+        switch outcome {
+        case nil, .unknown, .retired(nil): return
+        case .sent(let settled), .retired(let settled?): finish(settled)
+        case .failed(let route, let error): noteFailure(of: kept, route: route, error: error)
+        }
+        refreshProcessing()
+    }
+
+    private var canReconcile: Bool {
+        !isStopped && processing != nil && !isRunning && !store.isBusy && !store.isUnreadable
+    }
+
+    /// Takes ``processing`` from what the account keeps.
+    private func refreshProcessing() {
+        processing = keptProcessing
+    }
+
+    private var keptProcessing: Processing? {
+        guard let kept = store.attempt, !kept.isKnownFailure else { return nil }
+        return Processing(startedAt: kept.startedAt, amountQuarks: kept.authorization.amountQuarks)
     }
 
     /// Opens 4.2 once 30 seconds have passed since the swipe, in wall-clock time, time in the
@@ -314,30 +427,46 @@ final class WithdrawSubmissionCoordinator {
 
     private enum Outcome {
         case sent(WithdrawSubmissionStore.Attempt)
-        /// An earlier withdrawal with other terms turned out to have been sent. This swipe sent
-        /// nothing and needs a fresh review.
-        case retired(WithdrawSubmissionStore.Attempt)
+        /// Another withdrawal was sent, or nil when what this swipe waited on left nothing kept.
+        /// This swipe sent nothing and needs a fresh review.
+        case retired(WithdrawSubmissionStore.Attempt?)
         /// No read can settle it yet: 4.2.
         case unknown
         case failed(WithdrawFailureRoute, Error?)
     }
 
     private func conclude(_ outcome: Outcome, for id: UUID, celebrate: Bool) {
-        guard let swipe, swipe.id == id, !swipe.concluded else { return }
+        guard !isStopped, let swipe, swipe.id == id, !swipe.concluded else { return }
         clock?.cancel()
+        if case .unknown = outcome {
+            processing = keptProcessing ?? processing
+            state = .stillProcessing
+            return
+        }
+
+        self.swipe?.concluded = true
+        polling?.cancel()
+        let settled: WithdrawSubmissionState
         switch outcome {
         case .unknown:
-            state = .stillProcessing
+            return
         case .sent(let sent):
-            self.swipe?.concluded = true
             finish(sent)
-            state = .succeeded(receipt(for: sent, celebrate: celebrate))
+            // A send an earlier visit made is not this swipe's to show.
+            settled = visitAttempts.contains(sent.id) ? .succeeded(receipt(for: sent, celebrate: celebrate)) : .superseded
         case .retired(let earlier):
-            finish(earlier)
-            fail(swipe, route: .balanceChanged, error: nil)
+            if let earlier { finish(earlier) }
+            settled = .superseded
+        case .failed(let route, let error) where swipe.isContended:
+            if let target = swipe.target { noteFailure(of: target, route: route, error: error) }
+            settled = .superseded
         case .failed(let route, let error):
             fail(swipe, route: route, error: error)
+            settled = .failed(route)
         }
+        // Before the state, since the screens can close on it and Money shows this.
+        refreshProcessing()
+        state = settled
     }
 
     /// Forgets a sent attempt and fires its event, unless another reader already did either.
@@ -346,22 +475,34 @@ final class WithdrawSubmissionCoordinator {
         transport.trackWithdrawal(amountMicros: kept.amountMicros, currency: currency(of: kept), successful: true, error: nil)
     }
 
-    private func fail(_ swipe: Swipe, route: WithdrawFailureRoute, error: Error?) {
-        self.swipe?.concluded = true
+    /// Records that a kept attempt no swipe on screen describes failed, and reports it once.
+    private func noteFailure(of attempt: WithdrawSubmissionStore.Attempt, route: WithdrawFailureRoute, error: Error?) {
+        store.markFailed(id: attempt.id)
+        guard store.markReported(id: attempt.id) else { return }
         let failure = error ?? WithdrawSubmissionFailure(route: route)
-        let attempt = swipe.target.map { stored($0.id) ?? $0 }
+        report(failure, route: route, amountMicros: attempt.amountMicros, attempt: attempt)
+        transport.trackWithdrawal(amountMicros: attempt.amountMicros, currency: currency(of: attempt), successful: false, error: failure)
+    }
+
+    private func report(_ failure: Error, route: WithdrawFailureRoute, amountMicros: Int64, attempt: WithdrawSubmissionStore.Attempt?) {
         transport.reportFailure(failure, metadata: [
             "route": "\(route)",
-            "amountMicros": "\(swipe.terms.amountMicros)",
+            "amountMicros": "\(amountMicros)",
             "sells": "\(attempt?.sells.count ?? 0)",
             "completedSells": "\(attempt?.completedSells.count ?? 0)",
             "sendStarted": "\(attempt?.send != nil)",
         ])
+    }
+
+    private func fail(_ swipe: Swipe, route: WithdrawFailureRoute, error: Error?) {
+        let failure = error ?? WithdrawSubmissionFailure(route: route)
+        let attempt = swipe.target.map { stored($0.id) ?? $0 }
+        report(failure, route: route, amountMicros: swipe.terms.amountMicros, attempt: attempt)
+        if let attempt { store.markFailed(id: attempt.id) }
         let isKept = swipe.attempt != nil && store.attempt?.id == swipe.attempt?.id
         if !isKept || store.markReported(id: swipe.attempt!.id) {
             transport.trackWithdrawal(amountMicros: swipe.terms.amountMicros, currency: swipe.terms.currency, successful: false, error: failure)
         }
-        state = .failed(route)
     }
 
     private func receipt(for attempt: WithdrawSubmissionStore.Attempt, celebrate: Bool) -> WithdrawReceipt {
@@ -407,6 +548,8 @@ final class WithdrawSubmissionCoordinator {
         case .success(let value): authorization = value
         case .failure(let refusal): return .failed(partial(refusal.route, after: carried.converted), refusal.error)
         }
+
+        guard !isStopped else { return .unknown }
 
         // 3. Keep every id before the first call.
         var attempt = WithdrawSubmissionStore.Attempt(
@@ -697,6 +840,7 @@ final class WithdrawSubmissionCoordinator {
         let tracked = sources.union(sells.map(\.source))
         for check in 0..<timing.deliveryChecks {
             if check > 0 { try? await sleep(timing.deliveryInterval) }
+            guard !isStopped else { return nil }
             do {
                 return try await bounded { [transport] in try await transport.trackedFunds(of: tracked, after: sales) }
             } catch {
@@ -779,7 +923,8 @@ final class WithdrawSubmissionCoordinator {
     private func keepSignedFee(of sell: WithdrawAuthorization.Sell, in attempt: WithdrawSubmissionStore.Attempt) -> WillSignSale {
         { [weak self, id = attempt.id] feeQuarks in
             // Changes only the kept copy's fee. A call that outlived its budget can get here late.
-            guard let self, var kept = store.attempt, kept.id == id else { throw WithdrawTransportError.quoteChanged }
+            guard let self, !isStopped else { throw WithdrawTransportError.signedOut }
+            guard var kept = store.attempt, kept.id == id else { throw WithdrawTransportError.quoteChanged }
             kept.authorization.keepSignedFees([sell.source: feeQuarks])
             guard persist(kept) else { throw WithdrawTransportError.quoteChanged }
         }
@@ -819,9 +964,12 @@ final class WithdrawSubmissionCoordinator {
         swap: SwapId,
         _ body: @escaping @MainActor @Sendable () async throws -> Void
     ) async -> Settlement {
+        guard !isStopped else { return .unknown }
         let earlier = mayLand(leg, in: attempt)
         let sale = sale(of: leg, in: attempt)
         setMayLand(true, for: leg, in: &attempt)
+        attempt.failed = false
+        if swipe?.isEarlierVisit != true { visitAttempts.insert(attempt.id) }
         guard persist(attempt) else { return .failed(.balanceChanged, nil) }
 
         do {
@@ -836,6 +984,7 @@ final class WithdrawSubmissionCoordinator {
                 setMayLand(earlier, for: leg, in: &attempt)
                 _ = persist(attempt)
             }
+            guard !isStopped else { return .unknown }
 
             let mayLand = mayLand(leg, in: attempt)
             if !mayLand, let route = failure.route { return .failed(route, error) }
@@ -989,11 +1138,18 @@ final class WithdrawSubmissionCoordinator {
     }
 
     private func wait(for swap: SwapId, sale: WithdrawSale?) async -> Settlement {
-        let state: SwapState
-        do {
-            state = try await withDeadline(.now + timing.waitTimeout) { @MainActor [transport] in
+        guard !isStopped else { return .unknown }
+        // A task of its own, so settling the swipe or signing out ends the wait early.
+        let poll = Task { @MainActor [transport, timing] in
+            try await withDeadline(.now + timing.waitTimeout) { @MainActor in
                 try await transport.waitForTerminalState(of: swap, sale: sale)
             }
+        }
+        polling = poll
+        defer { if polling == poll { polling = nil } }
+        let state: SwapState
+        do {
+            state = try await poll.value
         } catch {
             return .unknown
         }
@@ -1015,15 +1171,21 @@ final class WithdrawSubmissionCoordinator {
     private func readBack(celebrate: Bool) async {
         switch state {
         case .submitting, .stillProcessing: break
-        case .idle, .succeeded, .failed: return
+        case .idle, .succeeded, .failed, .superseded: return
         }
-        guard let swipe, !swipe.concluded, let captured = swipe.target, !store.isUnreadable else { return }
+        guard !isStopped, !store.isUnreadable else { return }
+        if let swipe, !swipe.concluded, swipe.target == nil, !isRunning {
+            // The withdrawal this swipe waits on had no ids yet.
+            self.swipe?.awaited = store.attempt
+            if store.attempt == nil, !store.isBusy { conclude(.retired(nil), for: swipe.id, celebrate: celebrate) }
+        }
+        guard let swipe, !swipe.concluded, let captured = swipe.target else { return }
 
         // Another withdrawal may be kept by now. Only the captured one is read, never that one.
         let kept = stored(captured.id)
         let attempt = kept ?? captured
         let isOwn = swipe.attempt != nil
-        let outcome = await outcome(of: attempt, for: swipe, isOwn: isOwn)
+        let outcome = await outcome(of: attempt, isSame: isOwn || Self.sameTerms(attempt, swipe), isOwn: isOwn)
 
         // The reads describe the attempt as it was. A run may have moved it on, or replaced it.
         guard let current = self.swipe, current.id == swipe.id, !current.concluded else { return }
@@ -1055,8 +1217,7 @@ final class WithdrawSubmissionCoordinator {
     /// What the server says about `attempt`'s swaps, or nil while one may still move money. A send
     /// whose ids were kept but never used says nothing about the sales before it, so those are
     /// read too.
-    private func outcome(of attempt: WithdrawSubmissionStore.Attempt, for swipe: Swipe, isOwn: Bool) async -> Outcome? {
-        let isSame = isOwn || Self.sameTerms(attempt, swipe)
+    private func outcome(of attempt: WithdrawSubmissionStore.Attempt, isSame: Bool, isOwn: Bool) async -> Outcome? {
         var sendFailed = false
         if let send = attempt.send {
             switch await reading(of: send.ids, sale: nil, mayLand: send.mayLand) {

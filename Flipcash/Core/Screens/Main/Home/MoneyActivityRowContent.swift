@@ -86,10 +86,43 @@ enum WithdrawalRowContent {
 
     /// Whether the money arrives as USDC: by the swap when the feed carries it, else because Dollars
     /// always leave as USDC. Currency Info can send any other currency out as itself.
-    private static func leavesAsUSDC(_ activity: Activity) -> Bool {
+    static func leavesAsUSDC(_ activity: Activity) -> Bool {
         if let swap = activity.swapMetadata {
             return swap.toMint == .usdc
         }
         return activity.exchangedFiat.mint == .usdf || activity.exchangedFiat.mint == .usdc
+    }
+}
+
+extension WithdrawSubmissionCoordinator.Processing {
+
+    /// One id for the row, since only one withdrawal runs at a time.
+    private static let rowID = PublicKey.generate()!
+
+    /// How far the server's clock may run behind the phone's.
+    private static let clockSlack: TimeInterval = 5 * 60
+
+    /// Whether the feed already has this withdrawal's row. The feed names it by its own id, so it is
+    /// matched by what it is and when it was sent. A settled row counts only from the swipe on, so
+    /// an earlier withdrawal never stands in for this one.
+    func isListed(in activities: [Activity]) -> Bool {
+        activities.contains { activity in
+            guard activity.kind == .withdrew, WithdrawalRowContent.leavesAsUSDC(activity) else { return false }
+            let earliest = activity.state == .pending ? startedAt.addingTimeInterval(-Self.clockSlack) : startedAt
+            return activity.date >= earliest
+        }
+    }
+
+    /// The row Money draws until the feed has one.
+    func activity(at rate: Rate) -> Activity {
+        Activity(
+            id: Self.rowID,
+            state: .pending,
+            kind: .withdrew,
+            title: "Withdrawal",
+            exchangedFiat: .compute(onChainAmount: TokenAmount(quarks: amountQuarks, mint: .usdf), rate: rate, supplyQuarks: nil),
+            date: startedAt,
+            metadata: nil
+        )
     }
 }

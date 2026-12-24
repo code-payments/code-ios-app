@@ -162,33 +162,54 @@ final class ScriptedWithdrawPendingSmokeTests: ScriptedWithdrawTestCase {
         assertReceiptAndFinish(amount: "$9.75 USDC")
     }
 
-    /// Leaves the unsettled send for Money and withdraws the same amount again, before and after it
-    /// settles. The call log holds the one send of the first visit.
+    /// Leaves for Money while Check Status is still asking. Money shows the send Processing and takes
+    /// no second one until the server settles it. The same amount then needs its own Review and
+    /// swipe. The call log holds the one send.
     func testLeavingForMoneyNeverSendsTwice() throws {
         try openReview(digits: "10")
         swipeToWithdraw()
         XCTAssertTrue(app.staticTexts["Still Processing"].waitForExistence(timeout: 45), visibleText())
+        waitUntilHittableAndTap(app.buttons["Check Status"])
         waitUntilHittableAndTap(app.buttons["Done"])
-        assertOnMoney()
-        capture("money-pending")
 
-        // The first visit's run may still hold the account, which refuses this swipe, or may have
-        // stopped waiting, which leaves it pending. Neither sends.
-        reachReview(digits: "10", visit: "-again")
-        swipeToWithdraw()
-        let unsent = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["Insufficient Balance", "Still Processing"])).firstMatch
-        XCTAssertTrue(unsent.waitForExistence(timeout: 45), visibleText())
-        XCTAssertFalse(receiptTitle.exists)
-        capture("unsent-again")
-        let leave = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Done"])).firstMatch
-        waitUntilHittableAndTap(leave)
-        assertOnMoney()
+        // Nothing is tapped here, so Money shows only if Done landed on it.
+        assertMoneyProcessing()
+        capture("money-processing")
+        XCTAssertFalse(money.withdrawButton.isEnabled)
+        XCTAssertEqual(processingRows.count, 1, visibleText())
 
-        // Once it settles, the same terms show the first send's receipt.
         postScriptedRelease()
-        reachReview(digits: "10", visit: "-settled")
-        swipeToWithdraw()
-        assertReceiptAndFinish(amount: "$9.75 USDC")
+        assertOnMoney()
+        XCTAssertEqual(processingRows.count, 0, visibleText())
+        XCTAssertFalse(receiptTitle.exists)
+        capture("money-settled")
+
+        // The earlier send's success is not this visit's: Review waits for a swipe of its own.
+        reachReview(digits: "10", visit: "-again")
+        XCTAssertTrue(swipe.waitForExistence(timeout: 10), visibleText())
+        XCTAssertFalse(receiptTitle.exists)
+        XCTAssertFalse(app.staticTexts["Insufficient Balance"].exists)
+        XCTAssertFalse(app.staticTexts["Still Processing"].exists)
+    }
+
+    private var processingRows: XCUIElementQuery {
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "recent-activity-row", "Processing")
+        )
+    }
+
+    /// Asserts Money shows with nothing over it, a withdrawal Processing and Withdraw taking no taps.
+    private func assertMoneyProcessing() {
+        let blocked = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == false"),
+            object: money.withdrawButton
+        )
+        XCTAssertEqual(XCTWaiter().wait(for: [blocked], timeout: 15), .completed, "Money's Withdraw takes taps: \(visibleText())")
+        XCTAssertTrue(processingRows.firstMatch.waitForExistence(timeout: 5), "No Processing row: \(visibleText())")
+        XCTAssertTrue(processingRows.firstMatch.isHittable)
+        XCTAssertFalse(app.staticTexts["Still Processing"].exists)
+        XCTAssertFalse(app.staticTexts["Insufficient Balance"].exists)
+        XCTAssertFalse(receiptTitle.exists)
     }
 }
 

@@ -59,11 +59,13 @@ struct WithdrawV2RecoveryTests {
         await contending.value
 
         #expect(first.succeeded)
-        #expect(second.coordinator.state == .failed(.balanceChanged))
+        #expect(second.coordinator.state == .stillProcessing)
+        await second.coordinator.checkStatus()
+        #expect(second.coordinator.state == .superseded)
         #expect(second.transport.events.isEmpty)
         #expect(first.transport.sends.count == 1)
         #expect(first.transport.tracked.map(\.successful) == [true])
-        #expect(second.transport.tracked.map(\.successful) == [false])
+        #expect(second.transport.tracked.map(\.successful) == [])
     }
 
     @Test("A status read that answers after a newer swipe began neither clears nor ends it")
@@ -206,7 +208,7 @@ struct WithdrawV2RecoveryTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
         #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.succeeded)
+        #expect(rig.coordinator.state == .superseded)
         #expect(rig.transport.tracked.map(\.successful) == [true])
     }
 
@@ -338,7 +340,7 @@ struct WithdrawV2RecoveryTests {
         await rig.submit(reviewed)
 
         #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.succeeded)
+        #expect(rig.coordinator.state == .superseded)
         #expect(rig.transport.tracked.map(\.successful) == [true])
     }
 
@@ -367,7 +369,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.serverStates[swapID] = .finalized
         await next.coordinator.checkStatus()
 
-        #expect(next.succeeded)
+        #expect(next.coordinator.state == .superseded)
         #expect(next.transport.moneyCalls.isEmpty)
         #expect((rig.transport.tracked + next.transport.tracked).map(\.successful) == [true])
     }
@@ -441,7 +443,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.serverStates[ids.swapID] = .finalized
         await next.coordinator.checkStatus()
 
-        #expect(next.succeeded)
+        #expect(next.coordinator.state == .superseded)
         #expect(next.transport.moneyCalls.isEmpty)
     }
 
@@ -474,7 +476,7 @@ struct WithdrawV2RecoveryTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 
         #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.succeeded)
+        #expect(rig.coordinator.state == .superseded)
         #expect(rig.transport.tracked.map(\.successful) == [true])
     }
 
@@ -493,7 +495,7 @@ struct WithdrawV2RecoveryTests {
         await rig.coordinator.checkStatus()
 
         #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.succeeded)
+        #expect(rig.coordinator.state == .superseded)
         #expect(rig.transport.tracked.map(\.successful) == [true])
     }
 
@@ -561,7 +563,7 @@ struct WithdrawV2RecoveryTests {
         let other = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: first, callTimeout: .seconds(5))
         other.transport.serverStates[older] = .finalized
         await other.submit(reviewed)
-        #expect(other.succeeded)
+        #expect(other.coordinator.state == .superseded)
         let run: Task<Void, Never>
         switch newer {
         case .unknown:
@@ -580,10 +582,10 @@ struct WithdrawV2RecoveryTests {
 
         reader.transport.heldState?.resume()
         await overlapping.value
-        #expect(reader.succeeded)
+        #expect(isAwaited ? reader.coordinator.state == .superseded : reader.succeeded)
         await reader.coordinator.checkStatus()
 
-        #expect(reader.succeeded)
+        #expect(isAwaited ? reader.coordinator.state == .superseded : reader.succeeded)
         #expect(Set(reader.transport.stateReads) == [older])
         #expect(reader.transport.events.allSatisfy { $0 == "state" })
         #expect(reader.transport.tracked.isEmpty)
@@ -910,7 +912,7 @@ struct WithdrawV2RecoveryTests {
 
         #expect(rig.transport.moneyCalls.isEmpty)
         if send == .finalized {
-            #expect(rig.succeeded)
+            #expect(rig.coordinator.state == .superseded)
         } else {
             #expect(rig.coordinator.state == .failed(.partiallyConverted))
             #expect(rig.store.attempt?.id == kept.id)
@@ -1026,7 +1028,7 @@ struct WithdrawV2RecoveryTests {
     // MARK: An older withdrawal
 
     @Test("An older send that finalized never finishes a new, different swipe", arguments: [SwapState.finalized, .funding])
-    func olderSend_finalized_failsNewSwipe(state: SwapState) async throws {
+    func olderSend_finalized_supersedesNewSwipe(state: SwapState) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, 5_000_000, startedAt: rig.wall.date)
@@ -1037,10 +1039,10 @@ struct WithdrawV2RecoveryTests {
 
         await rig.submit(reviewed)
 
-        #expect(rig.coordinator.state == .failed(.balanceChanged))
+        #expect(rig.coordinator.state == .superseded)
         #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.transport.tracked.map(\.amountMicros) == [5_000_000, 10_000_000])
-        #expect(rig.transport.tracked.map(\.successful) == [true, false])
+        #expect(rig.transport.tracked.map(\.amountMicros) == [5_000_000])
+        #expect(rig.transport.tracked.map(\.successful) == [true])
 
         await rig.submit(reviewed)
 
@@ -1049,7 +1051,7 @@ struct WithdrawV2RecoveryTests {
     }
 
     @Test("Check Status that finds the older send finalized does not show the new swipe's receipt")
-    func checkStatus_olderSendFinalized_failsNewSwipe() async throws {
+    func checkStatus_olderSendFinalized_supersedesNewSwipe() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, 5_000_000, startedAt: rig.wall.date)
@@ -1063,10 +1065,10 @@ struct WithdrawV2RecoveryTests {
         await rig.coordinator.checkStatus()
         await rig.coordinator.checkStatus()
 
-        #expect(rig.coordinator.state == .failed(.balanceChanged))
+        #expect(rig.coordinator.state == .superseded)
         #expect(rig.transport.events.allSatisfy { $0 == "state" })
-        #expect(rig.transport.tracked.map(\.amountMicros) == [5_000_000, 10_000_000])
-        #expect(rig.transport.tracked.map(\.successful) == [true, false])
+        #expect(rig.transport.tracked.map(\.amountMicros) == [5_000_000])
+        #expect(rig.transport.tracked.map(\.successful) == [true])
     }
 
     // MARK: Client errors

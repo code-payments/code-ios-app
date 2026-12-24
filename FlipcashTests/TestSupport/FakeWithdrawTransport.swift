@@ -457,14 +457,14 @@ struct WithdrawRig {
     var succeeded: Bool {
         switch coordinator.state {
         case .succeeded: true
-        case .idle, .submitting, .stillProcessing, .failed: false
+        case .idle, .submitting, .stillProcessing, .failed, .superseded: false
         }
     }
 
     var submitting: Bool {
         switch coordinator.state {
         case .submitting: true
-        case .idle, .succeeded, .stillProcessing, .failed: false
+        case .idle, .succeeded, .stillProcessing, .failed, .superseded: false
         }
     }
 
