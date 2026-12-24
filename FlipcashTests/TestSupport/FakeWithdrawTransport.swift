@@ -204,6 +204,9 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var pending: [PendingWithdrawSwap] = []
     /// Lists `pendingSwaps()` answers, in order, before it falls back to `pending`.
     var pendingSequence: [[PendingWithdrawSwap]] = []
+    /// Keeps the next `pendingSwaps()` from answering until ``heldPending`` resumes.
+    var holdPending = false
+    private(set) var heldPending: CheckedContinuation<Void, Never>?
     /// What every wait answers when set; a missing one leaves each swap to finalize.
     var waitAnswer: SwapState?
     /// Makes waits answer `.failed`: for every swap, or only for sends.
@@ -221,7 +224,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var sellLands = true
     /// Calls that never answer and ignore cancellation, as a stalled stream does.
     var unanswered: Set<Call> = []
-    /// Holds the send until the test resumes it.
+    /// Holds the send until the test resumes it, then throws a `sendError` set meanwhile.
     var holdSend = false
     var heldSend: CheckedContinuation<Void, Never>?
     /// Holds the next refresh until the test resumes it.
@@ -324,12 +327,17 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if sendLands { serverStates[swapID] = .funding }
         if holdSend {
             await withCheckedContinuation { heldSend = $0 }
+            if let sendError { throw sendError }
         }
         await hangIfUnanswered(.send)
     }
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] {
         events.append("pending")
+        if holdPending {
+            holdPending = false
+            await withCheckedContinuation { heldPending = $0 }
+        }
         return pendingSequence.isEmpty ? pending : pendingSequence.removeFirst()
     }
 

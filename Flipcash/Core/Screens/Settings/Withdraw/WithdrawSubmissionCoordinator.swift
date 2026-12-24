@@ -286,10 +286,12 @@ final class WithdrawSubmissionCoordinator {
 
     /// Ends this coordinator when its account signs out. A call already sent can't be taken back,
     /// so its ids stay kept for the account's next session. Nothing further is sent, and no late
-    /// answer draws or reports anything.
+    /// answer draws or reports anything. A run that is only reading ends now and lets go of the
+    /// account. One in a call that moves money holds it until that call answers or times out.
     func stop() {
         isStopped = true
         onStateChange = nil
+        running?.cancel()
         clock?.cancel()
         polling?.cancel()
         processing = nil
@@ -975,7 +977,10 @@ final class WithdrawSubmissionCoordinator {
         guard persist(attempt) else { return .failed(.balanceChanged, nil) }
 
         do {
-            try await bounded(body)
+            // A task of its own, so signing out doesn't cancel it. Its answer tells a call that never
+            // went out from one that may still land, and the account stays held until then.
+            let sent = Task { @MainActor in try await self.bounded(body) }
+            try await sent.value
             takeSignedFees(into: &attempt)
             return await wait(for: swap, sale: sale)
         } catch {
@@ -983,6 +988,8 @@ final class WithdrawSubmissionCoordinator {
             let failure = WithdrawCallFailure(error)
             if case .refused = failure {
                 // This call can't land, but one made before it still might.
+                // Written after signing out too, or the account would wait forever on a swap that was
+                // never started. The account is still held here, so no newer session's write is lost.
                 setMayLand(earlier, for: leg, in: &attempt)
                 _ = persist(attempt)
             }
@@ -1155,6 +1162,7 @@ final class WithdrawSubmissionCoordinator {
         } catch {
             return .unknown
         }
+        guard !isStopped else { return .unknown }
         switch state {
         case .finalized: return .finalized
         case .failed, .cancelled: return .failed(.couldNotComplete, nil)
@@ -1162,8 +1170,13 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
+    /// Runs `call` within the call budget. Once stopped, an answer throws `CancellationError`, so
+    /// nothing goes on from it, and a call not made yet throws ``WithdrawTransportError/signedOut``.
     private func bounded<T: Sendable>(_ call: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
-        try await withDeadline(.now + timing.callTimeout) { @MainActor in try await call() }
+        guard !isStopped else { throw WithdrawTransportError.signedOut }
+        let answer = try await withDeadline(.now + timing.callTimeout) { @MainActor in try await call() }
+        guard !isStopped else { throw CancellationError() }
+        return answer
     }
 
     // MARK: - Read back -

@@ -460,6 +460,12 @@ class Session {
         { [signedOut] in evenAfterLogout || !signedOut.withLock { $0 } }
     }
 
+    /// Throws once the account signed out, so a Withdraw v2 read neither goes on nor stores what it
+    /// read. `evenAfterLogout` keeps a refresh every screen shares as it was.
+    nonisolated private func checkSignedIn(evenAfterLogout: Bool) throws {
+        guard evenAfterLogout || !isLoggedOut else { throw WithdrawTransportError.signedOut }
+    }
+
     func prepareForLogout() {
         signedOut.withLock { $0 = true }
         keptWithdrawal?.stop()
@@ -588,7 +594,7 @@ class Session {
     }
     
     func updateUserFlags() async throws {
-        try await refreshUserFlags()
+        try await refreshUserFlags(evenAfterLogout: true)
         hasFetchedUserFlags = true
         Task { await linkPhoneForPaymentIfNeeded() }
     }
@@ -597,13 +603,20 @@ class Session {
     /// phone, so a payment can read the current fees without side effects.
     @discardableResult
     func refreshUserFlags() async throws -> UserFlags {
+        try await refreshUserFlags(evenAfterLogout: false)
+    }
+
+    @discardableResult
+    private func refreshUserFlags(evenAfterLogout: Bool) async throws -> UserFlags {
         let fetched = try await Task.retry(
             maxAttempts: 3,
             delay: .milliseconds(500),
             shouldRetry: { (error: any Swift.Error) in (error as? ErrorFetchUserFlags)?.isRetryable == true }
         ) {
-            try await flipClient.fetchUserFlags(userID: userID, owner: ownerKeyPair)
+            try checkSignedIn(evenAfterLogout: evenAfterLogout)
+            return try await flipClient.fetchUserFlags(userID: userID, owner: ownerKeyPair)
         }
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
 
         userFlags = fetched
         try? database.insertUserFlags(fetched)
@@ -829,16 +842,21 @@ class Session {
     
     /// Reads the primary accounts and their mints from the server and stores the balances.
     func fetchBalance() async throws {
-        _ = try await fetchHoldings()
+        _ = try await fetchHoldings(evenAfterLogout: true)
     }
 
     /// Fetches and stores the balances as ``fetchBalance()`` does, and returns the quarks the server
     /// answered for each mint, so a caller can tell whether `balances` shows that same answer.
+    /// Throws without storing them once the account signed out.
     func fetchHoldings() async throws -> [PublicKey: UInt64] {
+        try await fetchHoldings(evenAfterLogout: false)
+    }
+
+    private func fetchHoldings(evenAfterLogout: Bool) async throws -> [PublicKey: UInt64] {
         let now = Date.now
         
         let accounts = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
-        return try await storeHoldings(accounts, at: now)
+        return try await storeHoldings(accounts, at: now, evenAfterLogout: evenAfterLogout)
     }
 
     /// Reads every primary account from the server without storing it, and throws when the server
@@ -848,10 +866,17 @@ class Session {
     }
 
     /// Stores the mints and balances of `accounts`, which a read started at `now` answered, and
-    /// returns the quarks answered for each mint.
+    /// returns the quarks answered for each mint. Throws without storing them once the account
+    /// signed out.
     func storeHoldings(_ accounts: [AccountInfo], at now: Date) async throws -> [PublicKey: UInt64] {
+        try await storeHoldings(accounts, at: now, evenAfterLogout: false)
+    }
+
+    private func storeHoldings(_ accounts: [AccountInfo], at now: Date, evenAfterLogout: Bool) async throws -> [PublicKey: UInt64] {
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
         let mints        = Set(accounts.map { $0.mint })
         let mintMetadata = try await client.fetchMints(mints: Array(mints))
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
         
         // Insert mints before balances, while the
         // insertion itself isn't order dependant,
@@ -1061,14 +1086,19 @@ class Session {
         if let metadata = try database.getMintMetadata(mint: mint) {
             return metadata
         } else {
-            return try await refreshMintMetadata(mint: mint)
+            return try await refreshMintMetadata(mint: mint, evenAfterLogout: true)
         }
     }
 
     /// Fetches and stores `mint`'s metadata even when it is already stored, for terms a payment must
-    /// not take from the cache.
+    /// not take from the cache. Throws without storing it once the account signed out.
     func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata {
+        try await refreshMintMetadata(mint: mint, evenAfterLogout: false)
+    }
+
+    private func refreshMintMetadata(mint: PublicKey, evenAfterLogout: Bool) async throws -> StoredMintMetadata {
         let mints = try await client.fetchMints(mints: [mint])
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
         guard let mintMetadata = mints[mint] else {
             throw Error.mintNotFound
         }

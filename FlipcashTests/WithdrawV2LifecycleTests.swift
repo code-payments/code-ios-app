@@ -95,19 +95,24 @@ struct WithdrawV2LifecycleTests {
     // MARK: Signing out
 
     enum Moment: CaseIterable {
-        case refresh, send, sendWait, saleWait, statusRead
+        case refresh, pending, send, sendWait, saleWait, statusRead
     }
 
     @Test("Signing out sends, draws and reports nothing more, whichever answer was awaited", arguments: Moment.allCases, [false, true])
     func stop_whileAwaiting_endsQuietly(at moment: Moment, answersFailed: Bool) async throws {
-        let funds = moment == .saleWait ? WithdrawFunds.mixed : WithdrawFunds.dollarsOnly
-        let settled = moment == .saleWait ? WithdrawFunds.mixedDelivered : funds
+        // A read of mixed funds has a sale to go on to.
+        let isMixed = moment == .saleWait || moment == .refresh
+        let funds = isMixed ? WithdrawFunds.mixed : WithdrawFunds.dollarsOnly
+        let settled = isMixed ? WithdrawFunds.mixedDelivered : funds
         let rig = WithdrawRig(funds: [funds, settled], callTimeout: .seconds(5))
         let plan = try WithdrawFunds.plan(funds)
         let transport = rig.transport
 
         switch moment {
         case .refresh: transport.holdRefresh = true
+        case .pending:
+            _ = try keep(.init(ids: .generate(), mayLand: true), in: rig)
+            transport.holdPending = true
         case .send: transport.holdSend = true
         case .sendWait, .saleWait: transport.holdNextWait = true
         case .statusRead:
@@ -124,6 +129,7 @@ struct WithdrawV2LifecycleTests {
         try await WithdrawRig.until {
             switch moment {
             case .refresh: transport.heldRefresh != nil
+            case .pending: transport.heldPending != nil
             case .send: transport.heldSend != nil
             case .sendWait, .saleWait: transport.heldWait != nil
             case .statusRead: transport.heldState != nil
@@ -131,15 +137,24 @@ struct WithdrawV2LifecycleTests {
         }
         var drawn = 0
         rig.coordinator.onStateChange = { _ in drawn += 1 }
-        let moneyCalls = transport.moneyCalls
+        let events = transport.events
+        let proofs = transport.proofs.count
         let state = rig.coordinator.state
         let kept = rig.store.attempt
         #expect((kept == nil) == (moment == .refresh))
 
         rig.coordinator.stop()
+        // Only a call that moves money keeps the account held, until it answers.
+        if moment == .send {
+            for _ in 0..<20 { await Task.yield() }
+            #expect(rig.store.isBusy)
+        } else {
+            try await WithdrawRig.until { !rig.store.isBusy }
+        }
         if answersFailed { transport.failWaits = .all }
         switch moment {
         case .refresh: transport.heldRefresh?.resume()
+        case .pending: transport.heldPending?.resume()
         case .send: transport.heldSend?.resume()
         case .sendWait, .saleWait: transport.heldWait?.resume()
         case .statusRead: transport.heldState?.resume()
@@ -151,7 +166,9 @@ struct WithdrawV2LifecycleTests {
         await rig.coordinator.resume()
         await rig.coordinator.reconcile()
 
-        #expect(transport.moneyCalls == moneyCalls)
+        #expect(transport.events == events, "Nothing is read or sent")
+        #expect(transport.proofs.count == proofs)
+        #expect(!rig.store.isBusy)
         #expect(drawn == 0)
         #expect(rig.coordinator.state == state)
         #expect(!rig.coordinator.blocksRepeat)
@@ -161,6 +178,103 @@ struct WithdrawV2LifecycleTests {
         #expect(rig.store.attempt?.id == kept?.id)
         #expect(rig.store.attempt?.send?.ids == kept?.send?.ids)
         #expect(rig.store.attempt?.sells.map(\.ids) == kept?.sells.map(\.ids))
+        #expect(rig.store.attempt?.send?.mayLand == kept?.send?.mayLand)
+        #expect(rig.store.attempt?.sells.map(\.mayLand) == kept?.sells.map(\.mayLand))
+    }
+
+    @Test("The account's next session withdraws while a read of the last one is unanswered, and its late answer changes nothing",
+          arguments: [Moment.refresh, .pending])
+    func stop_whileReading_releasesAccount(at moment: Moment) async throws {
+        let stale = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
+        let plan = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+        if moment == .pending {
+            let swapID = try keep(.init(ids: .generate(), mayLand: true), in: stale)
+            stale.transport.serverStates[swapID] = .failed
+            stale.transport.holdPending = true
+        } else {
+            stale.transport.holdRefresh = true
+        }
+        let running = Task { await stale.submit(plan) }
+        try await WithdrawRig.until { (moment == .pending ? stale.transport.heldPending : stale.transport.heldRefresh) != nil }
+        let events = stale.transport.events
+
+        stale.coordinator.stop()
+        try await WithdrawRig.until { !stale.store.isBusy }
+        let next = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: stale, callTimeout: .seconds(5))
+        next.transport.serverStates = stale.transport.serverStates
+        next.transport.waitAnswer = .unknown
+        await next.coordinator.reconcile()
+        #expect(!next.coordinator.blocksRepeat, "The failed swap an earlier run kept is settled")
+        await next.submit(plan)
+        let kept = try #require(next.store.attempt)
+        #expect(next.transport.moneyCalls == ["send"])
+        #expect(kept.send?.mayLand == true)
+
+        (moment == .pending ? stale.transport.heldPending : stale.transport.heldRefresh)?.resume()
+        await running.value
+
+        #expect(next.store.attempt == kept)
+        #expect(next.coordinator.blocksRepeat)
+        #expect(stale.transport.events == events)
+        #expect(stale.transport.tracked.isEmpty)
+    }
+
+    @Test("A send held at sign-out keeps the account until it answers, and stays unresolved unless it never went out",
+          arguments: [false, true])
+    func stop_duringSend_keepsItsAnswer(neverWentOut: Bool) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
+        let plan = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+        rig.transport.holdSend = true
+        let running = Task { await rig.submit(plan) }
+        try await WithdrawRig.until { rig.transport.heldSend != nil }
+        let ids = try #require(rig.store.attempt?.send?.ids)
+        #expect(rig.store.attempt?.send?.mayLand == true)
+
+        rig.coordinator.stop()
+        let next = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: rig, callTimeout: .seconds(5))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(rig.store.isBusy)
+        #expect(next.coordinator.blocksRepeat)
+        #expect(rig.store.attempt?.send?.mayLand == true)
+
+        if neverWentOut { rig.transport.sendError = WithdrawTransportError.signedOut }
+        rig.transport.heldSend?.resume()
+        await running.value
+
+        #expect(!rig.store.isBusy)
+        #expect(rig.store.attempt?.send?.ids == ids)
+        #expect(rig.store.attempt?.send?.mayLand == !neverWentOut)
+        #expect(rig.transport.moneyCalls == ["send"])
+        #expect(next.transport.moneyCalls.isEmpty)
+        #expect(rig.transport.tracked.isEmpty)
+    }
+
+    @Test("A send refused after sign-out never brings back or changes an attempt it no longer owns", arguments: [false, true])
+    func stop_duringSend_refusalLeavesOthersAttempt(isReplaced: Bool) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
+        let plan = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
+        rig.transport.holdSend = true
+        let running = Task { await rig.submit(plan) }
+        try await WithdrawRig.until { rig.transport.heldSend != nil }
+        let id = try #require(rig.store.attempt?.id)
+
+        rig.coordinator.stop()
+        if isReplaced {
+            var other = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, startedAt: rig.wall.date)
+            other.send = .init(ids: .generate(), mayLand: true)
+            #expect(rig.store.begin(other, replacing: id))
+        } else {
+            rig.store.remove(id: id)
+        }
+        let kept = rig.store.attempt
+        #expect((kept != nil) == isReplaced)
+        #expect(kept?.id != id)
+        rig.transport.sendError = WithdrawTransportError.signedOut
+        rig.transport.heldSend?.resume()
+        await running.value
+
+        #expect(rig.store.attempt == kept)
+        #expect(!rig.store.isBusy)
     }
 
     @Test("Another account neither sees nor waits for a withdrawal the first one left unsettled")

@@ -4,6 +4,7 @@ import notify
 import os
 import Testing
 import FlipcashAPI
+import FlipcashStore
 import GRPCCore
 import GRPCNIOTransportHTTP2
 @testable import FlipcashCore
@@ -573,6 +574,80 @@ struct ScriptedWithdrawTests {
         #expect(app.server.fundings == 1)
         #expect(app.server.fundingMessages == 2)
         #expect(app.run.responder.withState { $0.balance } == 15_000_000)
+    }
+
+    /// A Withdraw v2 read, by the answer it is still waiting for when the session ends.
+    enum StoringRead: CaseIterable {
+        case fee, accounts, mints, soldAccounts, poolFee
+
+        var answer: HeldSwapServer.Answer {
+            switch self {
+            case .fee: .userFlags
+            case .accounts, .soldAccounts: .accounts
+            case .mints, .poolFee: .mints
+            }
+        }
+    }
+
+    @Test("A withdrawal's read answered after its session ended stores nothing and asks for nothing more",
+          arguments: StoringRead.allCases, [true, false])
+    func readAfterSignOut_storesNothing(_ read: StoringRead, signsOut: Bool) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run("withdraw-pool-fee-changed"), holding: read.answer)
+        defer { app.close() }
+        try await app.goStale()
+        let session = app.container.session
+        let transport = SessionWithdrawTransport(session: session, ratesController: app.container.ratesController)
+        let jeffy = try app.run.token("jeffy").address
+        let reading = Task {
+            switch read {
+            case .fee, .accounts, .mints: _ = try await transport.refreshedFunds()
+            case .soldAccounts: _ = try await transport.trackedFunds(of: [], after: [])
+            case .poolFee: _ = try await session.refreshMintMetadata(mint: jeffy)
+            }
+        }
+        try #require(try await Run.eventually { app.server.isHolding })
+
+        if signsOut { app.signOut() }
+        let before = try app.stored()
+        let calls = app.server.calls
+        app.server.release()
+
+        if signsOut {
+            await #expect(throws: WithdrawTransportError.signedOut) { try await reading.value }
+            #expect(try app.stored() == before)
+            #expect(app.server.calls == calls)
+        } else {
+            try await reading.value
+            let after = try app.stored()
+            #expect(after.sellFeeBps == 101)
+            #expect(after.fee == (read == .poolFee ? SignedInApp.stale : 250_000))
+            #expect(after.shownFee == after.fee)
+            #expect(after.dollars == (read == .poolFee ? SignedInApp.stale : 4_000_000))
+            #expect(after.shownDollars == after.dollars)
+        }
+    }
+
+    @Test("A refresh every screen shares still stores what it read as the session ends",
+          arguments: [HeldSwapServer.Answer.userFlags, .accounts, .mints])
+    func sharedRefreshAfterSignOut_isUnchanged(_ answer: HeldSwapServer.Answer) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run("withdraw-pool-fee-changed"), holding: answer)
+        defer { app.close() }
+        try await app.goStale()
+        let session = app.container.session
+        let refreshing = Task {
+            if answer == .userFlags { try await session.updateUserFlags() } else { try await session.fetchBalance() }
+        }
+        try #require(try await Run.eventually { app.server.isHolding })
+
+        app.signOut()
+        app.server.release()
+        try await refreshing.value
+
+        let after = try app.stored()
+        #expect(after.fee == (answer == .userFlags ? 250_000 : SignedInApp.stale))
+        #expect(after.dollars == (answer == .userFlags ? SignedInApp.stale : 4_000_000))
     }
 
     // MARK: - Fee fixtures -
@@ -1454,6 +1529,43 @@ private final class SignedInApp {
             withdrawalFeeAmount: TokenAmount(quarks: run.seed.withdrawalFeeUsdfQuarks, mint: .usdf)
         )
         return container
+    }
+
+    /// What the device keeps and shows of the fee, the Dollars and the token's pool fee.
+    struct Stored: Equatable {
+        var fee: UInt64?
+        var shownFee: UInt64?
+        var dollars: UInt64?
+        var shownDollars: UInt64?
+        var sellFeeBps: Int?
+    }
+
+    /// The fee and Dollars ``goStale()`` leaves, in quarks. The server answers neither.
+    static let stale: UInt64 = 1
+
+    /// Makes the device's fee and Dollars differ from what the server answers, and the server's pool
+    /// fee from what the device keeps.
+    func goStale() async throws {
+        try run.release()
+        let flags = UserFlags.fixture(withdrawalFeeAmount: TokenAmount(quarks: Self.stale, mint: .usdf))
+        try container.database.insertUserFlags(flags)
+        container.session.userFlags = flags
+        try container.database.transaction { try $0.insertBalance(quarks: Self.stale, mint: .usdf, costBasis: 0, date: .now) }
+        try #require(try await Run.eventually { try stored().shownDollars == Self.stale })
+        #expect(try stored() == Stored(
+            fee: Self.stale, shownFee: Self.stale, dollars: Self.stale, shownDollars: Self.stale, sellFeeBps: 100
+        ))
+    }
+
+    func stored() throws -> Stored {
+        let (database, session) = (container.database, container.session)
+        return try Stored(
+            fee: database.getUserFlags()?.withdrawalFeeAmount.quarks,
+            shownFee: session.userFlags?.withdrawalFeeAmount.quarks,
+            dollars: database.getBalances().first { $0.mint == .usdf }?.quarks,
+            shownDollars: session.balances.first { $0.mint == .usdf }?.quarks,
+            sellFeeBps: database.getMintMetadata(mint: run.token("jeffy").address)?.sellFeeBps
+        )
     }
 
     /// Swipes the scenario's amount, as its review would.

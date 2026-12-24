@@ -10,8 +10,8 @@ import GRPCCore
 import GRPCNIOTransportHTTP2
 @testable import FlipcashCore
 
-/// A ``ScriptedServer`` that can keep back one answer of a swap, so a test can act between the
-/// phases of the shipping client's own call. It counts what reaches it, and answers only what a
+/// A ``ScriptedServer`` that can keep back one answer, so a test can act between the phases of the
+/// shipping client's own swap, or before a read is stored. It counts what reaches it, and answers only what a
 /// withdrawal calls, so an app session's feeds and streams stay out of the counts and the call log.
 final class HeldSwapServer: Sendable {
 
@@ -21,11 +21,16 @@ final class HeldSwapServer: Sendable {
         case creation
         /// The terms a funding intent signs. The client has asked to fund by then.
         case fundingTerms
+        /// The account's flags, its token accounts, or the metadata of mints.
+        case userFlags, accounts, mints
 
         fileprivate var method: String {
             switch self {
             case .creation: ScriptedWithdrawConversation.swapMethod
             case .fundingTerms: "ocp.transaction.v1.Transaction/SubmitIntent"
+            case .userFlags: "flipcash.account.v1.Account/GetUserFlags"
+            case .accounts: "ocp.account.v1.Account/GetTokenAccountInfos"
+            case .mints: "ocp.currency.v1.Currency/GetMints"
             }
         }
 
@@ -33,7 +38,7 @@ final class HeldSwapServer: Sendable {
         fileprivate var write: Int {
             switch self {
             case .creation: 1
-            case .fundingTerms: 0
+            case .fundingTerms, .userFlags, .accounts, .mints: 0
             }
         }
     }
@@ -130,7 +135,7 @@ final class HeldSwapServer: Sendable {
     }
 
     private static func serves(_ method: String) -> Bool {
-        method == "flipcash.account.v1.Account/GetUserFlags"
+        method == Answer.userFlags.method
             || method.hasPrefix("ocp.") && method != "ocp.currency.v1.Currency/StreamLiveMintData"
     }
 

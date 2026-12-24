@@ -93,6 +93,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
 
     func trackedFunds(of sources: Set<String>, after sales: [WithdrawSale]) async throws -> WithdrawEntryFunds {
         for sale in sales {
+            try checkSignedIn()
             guard let swap = try await calls.swapMetadata(swapId: sale.swapID),
                   swap.state == .finalized,
                   sale.matches(PendingWithdrawSwap(swap)) else {
@@ -180,6 +181,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
         for source in sources {
             let mint = try PublicKey(base58: source)
             let stored: StoredMintMetadata
+            try checkSignedIn()
             do {
                 stored = try await calls.refreshMintMetadata(mint: mint)
             } catch Session.Error.mintNotFound {
@@ -225,8 +227,8 @@ final class SessionWithdrawTransport: WithdrawTransport {
         calls.updatePostTransaction()
     }
 
-    /// Checked after the last read and right before each call that moves money, since the account can
-    /// sign out during any of the reads.
+    /// Checked between reads and right before each call that moves money, since the account can sign
+    /// out during any of the reads.
     private func checkSignedIn() throws {
         guard !session.isLoggedOut else { throw WithdrawTransportError.signedOut }
     }
