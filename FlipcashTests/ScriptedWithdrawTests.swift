@@ -343,6 +343,135 @@ struct ScriptedWithdrawTests {
         } throws: { ($0 as? ScriptedPaymentRefusal)?.reason.hasPrefix("rule 2:") == true }
     }
 
+    // MARK: - Sign-out -
+
+    /// What ends the session a withdrawal was approved in.
+    enum Departure: CaseIterable { case logout, switchAccount, signInAgain }
+
+    /// Which swap the app is creating when its session ends.
+    enum Swapping: String, CaseIterable {
+        case send = "withdraw-dollars", sale = "withdraw-mixed"
+    }
+
+    @Test("A swap answered as created after its session ended is never funded, and keeps its ids",
+          arguments: Swapping.allCases, Departure.allCases)
+    func createdAfterSignOut_isNotFunded(_ swapping: Swapping, _ departure: Departure) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(swapping.rawValue), holding: .creation)
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        let kept = try #require(app.store.attempt)
+        let shown = app.coordinator.state
+
+        app.signOut()
+        let next = try await app.arrive(by: departure)
+        await next?.withdrawal.reconcile()
+        // Only the account's own next session may still be reading the swap.
+        let own = departure == .signInAgain ? [Self.service + "GetSwap"] : []
+        let callsAtRelease = app.server.calls.filter { !own.contains($0) }
+        app.server.release()
+        await submitting.value
+
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 0)
+        #expect(app.server.calls.filter { !own.contains($0) } == callsAtRelease, "Nothing reads or refreshes for the session that ended")
+        #expect(app.run.responder.withState { $0.balance } == app.run.seed.dollarsUsdfQuarks)
+        #expect(app.coordinator.state == shown)
+        #expect(app.coordinator.processing == nil)
+        #expect(app.store.attempt == kept, "The server has the swap, so its ids stay")
+        #expect(app.mayLand)
+        #expect(!app.store.isBusy)
+
+        // Reading it back, on the account's next session or after a restart, starts and funds nothing.
+        let returned = try await app.signIn()
+        await returned.withdrawal.reconcile()
+        await returned.withdrawal.resume()
+        #expect(returned.withdrawal.blocksRepeat)
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 0)
+        #expect(app.store.attempt == kept)
+        returned.withdrawal.stop()
+    }
+
+    @Test("A swap answered as created while its session is active is funded exactly once", arguments: Swapping.allCases)
+    func createdWhileActive_isFundedOnce(_ swapping: Swapping) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(swapping.rawValue), holding: .creation)
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        #expect(app.server.fundings == 0)
+
+        app.server.release()
+        await submitting.value
+
+        let swaps = app.run.seed.sales.count + 1
+        #expect(app.server.creations == swaps)
+        #expect(app.server.fundings == swaps)
+        #expect(app.server.fundingMessages == swaps * 2)
+        #expect(app.run.responder.withState { $0.balance } == 15_000_000 - (swapping == .sale ? 15_000_000 : 0))
+        guard case .succeeded = app.coordinator.state else {
+            Issue.record("Expected success, got \(app.coordinator.state)")
+            return
+        }
+        app.coordinator.stop()
+    }
+
+    @Test("A funding already asked for when the session ends is never signed, and stays unresolved", arguments: Swapping.allCases)
+    func fundingTermsAfterSignOut_areNotSigned(_ swapping: Swapping) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(swapping.rawValue), holding: .fundingTerms)
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        let kept = try #require(app.store.attempt)
+
+        app.signOut()
+        app.server.release()
+        await submitting.value
+
+        #expect(app.server.fundings == 1)
+        #expect(app.server.fundingMessages == 1)
+        #expect(app.run.responder.withState { $0.balance } == app.run.seed.dollarsUsdfQuarks)
+        #expect(app.store.attempt == kept)
+        #expect(app.mayLand)
+    }
+
+    @Test("The client asks again before each funding message, and answers its caller once", arguments: Swapping.allCases,
+          [HeldSwapServer.Answer.creation, .fundingTerms])
+    func client_mayFund(_ swapping: Swapping, _ answer: HeldSwapServer.Answer) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let run = try Run(swapping.rawValue)
+        let server = try await HeldSwapServer(run.responder, holding: answer)
+        defer { server.stop() }
+        let isAllowed = OSAllocatedUnfairLock(initialState: true)
+        let mayFund: @Sendable () -> Bool = { isAllowed.withLock { $0 } }
+
+        try await run.withClient(port: server.port) { client in
+            let service = TransactionService(client: client)
+            let swap = Task {
+                switch swapping {
+                case .send: try await run.send(through: service, mayFund: mayFund)
+                case .sale: try await run.sell(run.seed.sales[0], through: service, mayFund: mayFund)
+                }
+            }
+            try #require(try await Run.eventually { server.isHolding })
+            isAllowed.withLock { $0 = false }
+            server.release()
+            // A second answer would resume the continuation twice, which stops the test.
+            let error = await #expect(throws: ErrorSwap.self) { try await swap.value }
+            guard case .fundingIntent = error else {
+                Issue.record("The created swap was reported as \(String(describing: error))")
+                return
+            }
+            #expect(try WithdrawCallFailure(#require(error)) == .unknown)
+        }
+
+        #expect(server.fundingMessages == (answer == .creation ? 0 : 1))
+        #expect(run.responder.withState { $0.balance } == run.seed.dollarsUsdfQuarks)
+    }
+
     // MARK: - Fee fixtures -
 
     @Test("A fee scenario serves the old fee, logs Release once, then serves the new answer",
@@ -938,7 +1067,12 @@ private final class Run {
     func withClient(_ body: (GRPCClient<AppTransport>) async throws -> Void) async throws {
         let server = try await ScriptedServer.start(responder: responder)
         defer { server.stop() }
-        let client = try GRPCTransport.makeClient(for: .init(host: "127.0.0.1", port: server.port, isPlaintext: true))
+        try await withClient(port: server.port, body)
+    }
+
+    /// Runs `body` with the app's gRPC client connected to a server already listening on `port`.
+    func withClient(port: Int, _ body: (GRPCClient<AppTransport>) async throws -> Void) async throws {
+        let client = try GRPCTransport.makeClient(for: .init(host: "127.0.0.1", port: port, isPlaintext: true))
         let connection = Task { try await client.runConnections() }
         defer {
             client.beginGracefulShutdown()
@@ -947,24 +1081,25 @@ private final class Run {
         try await body(client)
     }
 
-    func sell(_ sale: ScriptedWithdrawSeed.Sale, through service: TransactionService) async throws -> SwapId {
+    func sell(_ sale: ScriptedWithdrawSeed.Sale, through service: TransactionService,
+              mayFund: @escaping @Sendable () -> Bool = { true }) async throws -> SwapId {
         let token = try token(sale.source), proofs = try proofs()
         let state = VerifiedState(rateProto: proofs.rate, reserveProto: proofs.reserves[token.address.data])
         let amount = try saleAmount(quarks: sale.tokenQuarks, token: token, state: state)
         return try await withCheckedThrowingContinuation { continuation in
-            service.sell(amount: amount, verifiedState: state, in: token, owner: cluster) {
+            service.sell(amount: amount, verifiedState: state, in: token, owner: cluster, mayFund: mayFund) {
                 continuation.resume(with: $0.mapError { $0 as any Error })
             }
         }
     }
 
-    func send(through service: TransactionService) async throws -> SwapId {
+    func send(through service: TransactionService, mayFund: @escaping @Sendable () -> Bool = { true }) async throws -> SwapId {
         let send = try #require(seed.send), proofs = try proofs()
         return try await withCheckedThrowingContinuation { continuation in
             service.withdrawAsUSDC(
                 amount: sendAmount(rate: proofs.rate), verifiedState: VerifiedState(rateProto: proofs.rate),
                 destinationOwner: ledger.destination, fee: TokenAmount(quarks: send.feeUsdfQuarks, mint: .usdf),
-                sourceCluster: cluster
+                sourceCluster: cluster, mayFund: mayFund
             ) {
                 continuation.resume(with: $0.mapError { $0 as any Error })
             }
@@ -1129,6 +1264,114 @@ private final class Run {
     func commitFunding(_ request: IntentRequest) throws {
         let admission = try admitFunding(request)
         try responder.withState { try ledger.commit(admission, state: $0) }
+    }
+}
+
+// MARK: - Signed-in app -
+
+/// The app's own session, client, transport and coordinator for one scripted account, over a server
+/// that can keep an answer back.
+@MainActor
+private final class SignedInApp {
+    let run: Run
+    let server: HeldSwapServer
+    let container: SessionContainer
+    let coordinator: WithdrawSubmissionCoordinator
+    private let network: Container
+
+    /// What the account keeps on this device.
+    var store: WithdrawSubmissionStore { WithdrawSubmissionStore(userID: userID) }
+    /// Whether a kept step is marked as one that may have landed.
+    var mayLand: Bool {
+        guard let attempt = store.attempt else { return false }
+        return attempt.send?.mayLand == true || attempt.sells.contains(where: \.mayLand)
+    }
+    private let userID: UserID
+
+    init(_ run: Run, holding answer: HeldSwapServer.Answer) async throws {
+        self.run = run
+        server = try await HeldSwapServer(run.responder, holding: answer)
+        network = Container(network: .scripted(port: server.port))
+        userID = try UserID(data: run.responder.withState { $0.account.userId.data })
+        // A run that stopped halfway leaves its attempt behind.
+        Self.forget(userID)
+        container = try await Self.session(run, network: network, userID: userID, owner: run.cluster)
+        let session = container.session
+        // The app pauses sales, so only a withdrawal that needs none runs through its own coordinator.
+        coordinator = run.seed.sales.isEmpty ? session.withdrawal : SessionWithdrawTransport.coordinator(
+            session: session,
+            ratesController: container.ratesController,
+            calls: ScriptedWithdrawCalls(session: session, isAllowed: true)
+        )
+    }
+
+    private static func session(_ run: Run, network: Container, userID: UserID, owner: AccountCluster) async throws -> SessionContainer {
+        let tokens = try (run.seed.tokens ?? []).map { SessionContainer.Holding(mint: try run.token($0.id), quarks: $0.tokenQuarks) }
+        let container = try SessionContainer.makeTest(
+            holdings: [.init(mint: .usdf, quarks: run.seed.dollarsUsdfQuarks)] + tokens,
+            userID: userID,
+            container: network,
+            owner: owner
+        )
+        let proofs = try run.proofs()
+        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [.oneToOne])
+        await container.ratesController.awaitPendingRateWrites()
+        await container.ratesController.verifiedProtoService.saveRates([proofs.rate])
+        await container.ratesController.verifiedProtoService.saveReserveStates(Array(proofs.reserves.values))
+        container.session.userFlags = .fixture(
+            withdrawalFeeAmount: TokenAmount(quarks: run.seed.withdrawalFeeUsdfQuarks, mint: .usdf)
+        )
+        return container
+    }
+
+    /// Swipes the scenario's amount, as its review would.
+    func submit() throws -> Task<Void, Never> {
+        let funds = try #require(WithdrawEntryFunds.current(session: container.session, ratesController: container.ratesController))
+        let terms = try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds)))
+        let address = run.ledger.destination
+        return Task { [coordinator] in await coordinator.submit(terms: terms, address: address) }
+    }
+
+    /// Logs out through the authenticator, as the menu, a denied login and an account switch do.
+    func signOut() {
+        let priorEmail = CoinbaseOrderEmail.unverifiedEmail
+        defer { CoinbaseOrderEmail.unverifiedEmail = priorEmail }
+        SessionAuthenticator(container: .mock, loggedIn: container).logout()
+        coordinator.stop()
+    }
+
+    /// The session signed in to after ``signOut()``, if any.
+    func arrive(by departure: ScriptedWithdrawTests.Departure) async throws -> Session? {
+        switch departure {
+        case .logout:
+            return nil
+        case .switchAccount:
+            let key = try #require(KeyPair.generate())
+            let other = AccountCluster(authority: DerivedKey(path: .primary(), keyPair: key), mint: .usdf, timeAuthority: .usdcAuthority)
+            let session = try await Self.session(run, network: network, userID: UUID(), owner: other).session
+            #expect(session.withdrawal.processing == nil, "Another account has no part in it")
+            return session
+        case .signInAgain:
+            let session = try await signIn()
+            #expect(session.withdrawal.blocksRepeat, "The account still shows what it kept")
+            return session
+        }
+    }
+
+    /// Another session of the same account.
+    func signIn() async throws -> Session {
+        try await Self.session(run, network: network, userID: userID, owner: run.cluster).session
+    }
+
+    /// Stops the server and drops what the account kept in the app's own defaults.
+    func close() {
+        server.stop()
+        Self.forget(userID)
+    }
+
+    private static func forget(_ userID: UserID) {
+        let store = WithdrawSubmissionStore(userID: userID)
+        if let id = store.attempt?.id { store.remove(id: id) }
     }
 }
 

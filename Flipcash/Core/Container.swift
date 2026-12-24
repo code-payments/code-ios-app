@@ -33,13 +33,13 @@ class Container {
     
     // MARK: - Init -
     
-    init() {
+    init(network: Network = Container.network) {
         Self.configureFirebase()
         
         // v2 transport construction is throwing, but it cannot fail for our fixed
         // DNS + TLS config (mirrors the v1 ClientConnection which never threw).
-        self.client                 = try! Client(network: Self.network)
-        self.flipClient             = try! FlipClient(network: Self.network)
+        self.client                 = try! Client(network: network)
+        self.flipClient             = try! FlipClient(network: network)
         self.accountManager         = AccountManager()
         self.betaFlags              = BetaFlags.shared
         self.preferences            = Preferences()

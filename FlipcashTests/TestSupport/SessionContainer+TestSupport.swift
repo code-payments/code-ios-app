@@ -49,6 +49,10 @@ extension SessionContainer {
     ///   proof service warm-loads them without publishing, so the rate cache doesn't see them.
     /// - Parameter userID: the signed-in user, for a seed that stores rows the viewer sent or owns.
     /// - Parameter historyFeed: what a history sync reads, in place of the offline client that fails every request.
+    /// - Parameter container: the app container whose clients the session calls; offline unless the
+    ///   test runs a scripted server.
+    /// - Parameter owner: the account the session signs for; the mock one unless the test's server
+    ///   knows another.
     /// - Parameter seed: writes more rows before any controller reads the database, as a relaunch
     ///   would find them.
     static func makeTest(
@@ -59,6 +63,8 @@ extension SessionContainer {
         storedProofs: [Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate] = [],
         userID: UserID = UUID(),
         historyFeed: HistoryController.Feed? = nil,
+        container: Container = .mock,
+        owner: AccountCluster? = nil,
         seed: (Database) throws -> Void = { _ in }
     ) throws -> SessionContainer {
         let database = try Database(
@@ -93,16 +99,16 @@ extension SessionContainer {
 
         // One history controller on this database, as production wires it. Each `HistoryController.mock`
         // opens another SQLite file, and suites running in parallel exhaust the host's file descriptors.
-        let ratesController = RatesController(container: .mock, database: database)
+        let ratesController = RatesController(container: container, database: database)
         let historyController = historyFeed.map { HistoryController(database: database, feed: $0) }
-            ?? HistoryController(container: .mock, database: database, owner: .mock)
+            ?? HistoryController(container: container, database: database, owner: .mock)
         let session = Session(
-            container: .mock,
+            container: container,
             historyController: historyController,
             ratesController: ratesController,
             database: database,
             keyAccount: .mock,
-            owner: .init(
+            owner: owner ?? .init(
                 authority: .derive(using: .primary(), mnemonic: .mock),
                 mint: .mock,
                 timeAuthority: .usdcAuthority
@@ -113,13 +119,13 @@ extension SessionContainer {
         return SessionContainer(
             session: session,
             database: database,
-            client: Container.mock.client,
+            client: container.client,
             walletConnection: .mock,
             ratesController: ratesController,
             historyController: historyController,
             pushController: .mock,
-            contactSyncController: ContactSyncController(client: Container.mock.flipClient, database: database, owner: .mock),
-            flipClient: Container.mock.flipClient,
+            contactSyncController: ContactSyncController(client: container.flipClient, database: database, owner: .mock),
+            flipClient: container.flipClient,
             fundingDefaults: fundingDefaults ?? UserDefaults(suiteName: "SessionContainer.makeTest.\(UUID().uuidString)")!
         )
     }

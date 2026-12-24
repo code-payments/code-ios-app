@@ -33,16 +33,18 @@ private final class FundingRecorder: CreatedSwapFunder {
         let from: PublicKey
         let to: PublicKey
         let sourceVault: PublicKey
+        /// Read by the client right before each message that funds the swap.
+        let mayFund: @Sendable () -> Bool
 
         var quarks: UInt64 { amount.onChainAmount.quarks }
     }
 
     private(set) var fundings: [Funding] = []
 
-    func fundSwap(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, verifiedState: VerifiedState, fromMint: MintMetadata, toMint: MintMetadata, sourceCluster: AccountCluster) async throws -> SwapId {
+    func fundSwap(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, verifiedState: VerifiedState, fromMint: MintMetadata, toMint: MintMetadata, sourceCluster: AccountCluster, mayFund: @Sendable @escaping () -> Bool) async throws -> SwapId {
         fundings.append(.init(
             swapID: swapId, fundingIntentID: fundingIntentID, amount: amount, verifiedState: verifiedState,
-            from: fromMint.address, to: toMint.address, sourceVault: sourceCluster.vaultPublicKey
+            from: fromMint.address, to: toMint.address, sourceVault: sourceCluster.vaultPublicKey, mayFund: mayFund
         ))
         return swapId
     }
