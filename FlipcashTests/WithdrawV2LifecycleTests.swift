@@ -104,7 +104,8 @@ struct WithdrawV2LifecycleTests {
         let isMixed = moment == .saleWait || moment == .refresh
         let funds = isMixed ? WithdrawFunds.mixed : WithdrawFunds.dollarsOnly
         let settled = isMixed ? WithdrawFunds.mixedDelivered : funds
-        let rig = WithdrawRig(funds: [funds, settled], callTimeout: .seconds(5))
+        // A budget `until` never waits out, so only signing out can end the read.
+        let rig = WithdrawRig(funds: [funds, settled], callTimeout: .seconds(60))
         let plan = try WithdrawFunds.plan(funds)
         let transport = rig.transport
 
@@ -185,7 +186,8 @@ struct WithdrawV2LifecycleTests {
     @Test("The account's next session withdraws while a read of the last one is unanswered, and its late answer changes nothing",
           arguments: [Moment.refresh, .pending])
     func stop_whileReading_releasesAccount(at moment: Moment) async throws {
-        let stale = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
+        // A budget `until` never waits out, so only signing out can release the account.
+        let stale = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(60))
         let plan = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
         if moment == .pending {
             let swapID = try keep(.init(ids: .generate(), mayLand: true), in: stale)
@@ -217,6 +219,68 @@ struct WithdrawV2LifecycleTests {
         #expect(next.coordinator.blocksRepeat)
         #expect(stale.transport.events == events)
         #expect(stale.transport.tracked.isEmpty)
+    }
+
+    @Test("An answer that lands just before sign-out writes and starts nothing after it", arguments: [Moment.send, .saleWait, .statusRead])
+    func stop_asAnswerLands_goesNoFurther(at moment: Moment) async throws {
+        // Signs out one step later each time, until the run acts on the answer before it is stopped.
+        // One pass can miss the step that matters, since part of the run is off the main actor.
+        for _ in 0..<50 {
+            var yields = 0
+            while try await !actsOnAnswer(at: moment, stoppingAfter: yields) {
+                yields += 1
+                try #require(yields < 1_000, "The answer was never acted on")
+            }
+        }
+    }
+
+    /// Stops a run `yields` steps after its answer lands, and returns whether it had recorded the
+    /// sale, or begun waiting for the send, by then.
+    private func actsOnAnswer(at moment: Moment, stoppingAfter yields: Int) async throws -> Bool {
+        let funds = moment == .send ? [WithdrawFunds.dollarsOnly] : [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered]
+        let rig = WithdrawRig(funds: funds, callTimeout: .seconds(60))
+        let transport = rig.transport
+        var held: CheckedContinuation<Void, Never>? {
+            switch moment {
+            case .send: transport.heldSend
+            case .statusRead: transport.heldState
+            case .saleWait, .sendWait: transport.heldWait
+            case .refresh: transport.heldRefresh
+            case .pending: transport.heldPending
+            }
+        }
+        if moment == .send {
+            transport.holdSend = true
+        } else if moment == .statusRead {
+            let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
+            let ids = WithdrawSubmissionStore.KeptIDs.generate()
+            var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
+            kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
+            kept.keepReviewedFees()
+            try #require(rig.store.begin(kept, replacing: nil))
+            transport.serverStates[try #require(ids.swap)] = .finalized
+            transport.holdNextState = true
+        } else {
+            transport.holdNextWait = true
+        }
+        let plan = try WithdrawFunds.plan(moment == .send ? WithdrawFunds.dollarsOnly : WithdrawFunds.mixed)
+        let running = Task { await rig.submit(plan) }
+        try await WithdrawRig.until { held != nil }
+
+        // The step after the answer stays unanswered, so the run can't finish before it is stopped.
+        if moment == .send { transport.holdNextWait = true } else { transport.holdRefresh = true }
+        held?.resume()
+        for _ in 0..<yields { await Task.yield() }
+        rig.coordinator.stop()
+        let kept = try #require(rig.store.attempt)
+        let events = transport.events
+        await running.value
+        (moment == .send ? transport.heldWait : transport.heldRefresh)?.resume()
+
+        #expect(rig.store.attempt == kept, "Stopped \(yields) steps after the answer")
+        #expect(transport.events == events)
+        #expect(!rig.store.isBusy)
+        return moment == .send ? events.contains("wait") : kept.sells.contains(where: \.completed)
     }
 
     @Test("A send held at sign-out keeps the account until it answers, and stays unresolved unless it never went out",

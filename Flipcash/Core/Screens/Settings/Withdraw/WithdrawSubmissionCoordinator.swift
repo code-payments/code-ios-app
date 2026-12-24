@@ -1151,7 +1151,9 @@ final class WithdrawSubmissionCoordinator {
         // A task of its own, so settling the swipe or signing out ends the wait early.
         let poll = Task { @MainActor [transport, timing] in
             try await withDeadline(.now + timing.waitTimeout) { @MainActor in
-                try await transport.waitForTerminalState(of: swap, sale: sale)
+                // This starts a step later, and may have been cancelled by then.
+                try Task.checkCancellation()
+                return try await transport.waitForTerminalState(of: swap, sale: sale)
             }
         }
         polling = poll
@@ -1173,8 +1175,11 @@ final class WithdrawSubmissionCoordinator {
     /// Runs `call` within the call budget. Once stopped, an answer throws `CancellationError`, so
     /// nothing goes on from it, and a call not made yet throws ``WithdrawTransportError/signedOut``.
     private func bounded<T: Sendable>(_ call: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
-        guard !isStopped else { throw WithdrawTransportError.signedOut }
-        let answer = try await withDeadline(.now + timing.callTimeout) { @MainActor in try await call() }
+        let answer = try await withDeadline(.now + timing.callTimeout) { @MainActor in
+            // Checked here and not before, since this starts a step later.
+            guard !self.isStopped else { throw WithdrawTransportError.signedOut }
+            return try await call()
+        }
         guard !isStopped else { throw CancellationError() }
         return answer
     }
