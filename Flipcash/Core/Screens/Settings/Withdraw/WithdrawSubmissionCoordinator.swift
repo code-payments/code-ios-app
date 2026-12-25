@@ -620,6 +620,7 @@ final class WithdrawSubmissionCoordinator {
         // What the first approval covered, which a swipe on this record may sell no more than.
         attempt.approvedConversionQuarks = carried.approvalAfter
             ?? terms.plan.legs.filter(\.conversion).reduce(0) { $0 + $1.takenQuarks }
+        attempt.priorApprovalSells = carried.priorApprovalSells
         guard store.begin(attempt, replacing: carried.keptID) else {
             return .failed(partial(.balanceChanged, after: carried.converted), nil)
         }
@@ -771,6 +772,8 @@ final class WithdrawSubmissionCoordinator {
         var terms: WithdrawReviewedTerms?
         /// The conversion the approval stands for once this swipe's sales are made, when it moved.
         var approvalAfter: UInt64?
+        /// How many of ``converted``'s sells earlier approvals made, which this swipe's approval has no sales against.
+        var priorApprovalSells: Int?
         /// The send the Dollars held once every sale finished allow, in USDF quarks, when that is under
         /// the send the review approved. Nil signs the approved send.
         var signedSend: UInt64?
@@ -969,7 +972,14 @@ final class WithdrawSubmissionCoordinator {
             carried.signedSend = isHeldShort ? heldSend : nil
             carried.funds = funds
             carried.terms = freshTerms
-            carried.approvalAfter = outcome.approvalAfterQuarks ?? kept.approvedConversionQuarks
+            if outcome.isNewReview == true {
+                // A new review's swipe starts a new approval: every sale so far belongs to an earlier one.
+                carried.approvalAfter = outcome.approvalAfterQuarks ?? 0
+                carried.priorApprovalSells = converted.sells.count
+            } else {
+                carried.approvalAfter = outcome.approvalAfterQuarks ?? kept.approvedConversionQuarks
+                carried.priorApprovalSells = kept.priorApprovalSells
+            }
         }
         return .proceed(carried)
     }

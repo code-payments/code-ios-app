@@ -12,11 +12,17 @@ extension WithdrawSubmissionStore.Attempt {
     /// A sale a swipe sees: every finished sell, earlier attempts' included, and every sell that may
     /// still land. A sell that never reached the server is not a sale.
     private var interruptedSales: [(sell: WithdrawSubmissionStore.KeptSell, state: WithdrawInterruptedSwipe.Sale.State)] {
-        (earlier?.sells ?? []).map { ($0, .finished) }
+        approvalEarlierSells.map { ($0, .finished) }
             + sells.compactMap { sell in
                 if sell.completed { return (sell, .finished) }
                 return sell.mayLand ? (sell, .uncertain) : nil
             }
+    }
+
+    /// The finished sells of this attempt's own approval that earlier attempts made. The sells of the
+    /// approvals before it are not sales against this one.
+    private var approvalEarlierSells: ArraySlice<WithdrawSubmissionStore.KeptSell> {
+        (earlier?.sells ?? []).dropFirst(priorApprovalSells ?? 0)
     }
 
     /// The record the swipe decides on.
@@ -51,8 +57,8 @@ extension WithdrawSubmissionStore.Attempt {
                 feeQuarks: authorization.feeQuarks,
                 signedNetQuarks: underflow ? nil : net,
                 approvedConversionQuarks: approvedConversionQuarks,
-                // Only an attempt that made the withdrawal's first sale read the Dollars before it.
-                dollarsBeforeQuarks: earlier == nil ? sells.first?.dollarsBefore : nil,
+                // The Dollars held before this approval's first sale.
+                dollarsBeforeQuarks: (approvalEarlierSells.first ?? sells.first)?.dollarsBefore,
                 sales: sales,
                 destination: destination
             )

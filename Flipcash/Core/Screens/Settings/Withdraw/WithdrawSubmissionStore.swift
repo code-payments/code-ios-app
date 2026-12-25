@@ -129,6 +129,10 @@ final class WithdrawSubmissionStore {
         /// What the review approved the withdrawal to take from other currencies, in Dollars quarks, or
         /// nil for an attempt kept before it was recorded. A later attempt of the same approval keeps it.
         var approvedConversionQuarks: UInt64?
+        /// How many of ``earlier``'s sells earlier approvals made: a new review's swipe starts a new
+        /// approval with no sales against it, and a retry of that swipe is held to what is left of
+        /// that approval alone (B10). Nil is none, which is every attempt kept before this was recorded.
+        var priorApprovalSells: Int?
 
         /// Whether no swap of this attempt can still move money because it settled as a failure. An
         /// attempt kept before ``failed`` was recorded fired its event only then.
