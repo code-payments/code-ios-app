@@ -431,6 +431,11 @@ class WithdrawViewModel {
             } catch IntentWithdrawError.feeExceedsAmount {
                 withdrawButtonState = .normal
                 showBalanceBelowFeeError()
+            } catch let error where Self.pendingDialog(for: error) != nil {
+                // Expected and user-facing, so not reported as a failure of the withdrawal.
+                Analytics.withdrawal(exchangedFiat: amountToWithdraw, successful: false, error: error)
+                withdrawButtonState = .normal
+                dialogItem = Self.pendingDialog(for: error)
             } catch {
                 // .usdfToUsdc reports and emits analytics here;
                 // .sameMint flows through Session.withdraw, which owns both.
@@ -519,6 +524,18 @@ class WithdrawViewModel {
 
     /// Shown when the submission-time amount is below the fee — typically when
     /// balance < fee, so no entered amount can succeed. Unwinds the flow on OK.
+    /// The dialog for a pending transaction that blocks the withdrawal: another to the same wallet
+    /// is listed, or an entry of the list can't be read. Nil for any other error, including a list
+    /// that couldn't be fetched, which keeps the generic dialog.
+    static func pendingDialog(for error: Error) -> DialogItem? {
+        switch error {
+        case WithdrawTransportError.otherWithdrawalPending, WithdrawTransportError.pendingUnreadable:
+            .anotherTransactionIsPending
+        default:
+            nil
+        }
+    }
+
     private func showBalanceBelowFeeError() {
         dialogItem = .error(
             title: "Withdrawal Amount Too Small",

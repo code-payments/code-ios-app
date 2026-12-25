@@ -525,6 +525,112 @@ struct Failures {
         #expect(flow.rig.transport.sends.count == 1)
     }
 
+    /// Why the pending-withdrawal check refuses the swipe.
+    enum PendingBlock: CaseIterable {
+        /// Another withdrawal to the same wallet is listed.
+        case listed
+        /// An entry of the list can't be read.
+        case unreadable
+
+        @MainActor
+        func apply(to transport: FakeWithdrawTransport) {
+            switch self {
+            case .listed:
+                transport.pending = [PendingWithdrawSwap(
+                    swapID: .generate(),
+                    state: .created,
+                    fundingIntentID: .generate()!,
+                    fromMint: .usdf,
+                    toMint: .usdc,
+                    destinationOwner: WithdrawFunds.destination,
+                    amountQuarks: 4_750_000,
+                    feeQuarks: 250_000
+                )]
+            case .unreadable:
+                transport.pendingUnreadable = true
+            }
+        }
+    }
+
+    @Test("A pending withdrawal, listed or unreadable, shows the Another Transaction Is Pending dialog and moves nothing", arguments: PendingBlock.allCases)
+    func pendingBlock_showsDialog(block: PendingBlock) async throws {
+        let flow = FlowRig(WithdrawFunds.dollarsOnly)
+        try await flow.reachReview()
+        block.apply(to: flow.rig.transport)
+
+        #expect(try await flow.swipe() == .quiet)
+
+        let dialog = try #require(flow.submission.dialogItem)
+        #expect(dialog.title == "Another Transaction Is Pending")
+        #expect(dialog.subtitle == "A pending transaction has to finish before you can make this withdrawal. Try again later.")
+        #expect(dialog.actions.map(\.title) == ["OK"])
+        #expect(!flow.submission.showsRetryNotice)
+        #expect(flow.submission.tray == nil)
+        #expect(!flow.submission.isBusy)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+        #expect(flow.rig.store.attempt == nil)
+    }
+
+    @Test("OK closes the dialog and submits nothing; a new swipe is what sends", arguments: PendingBlock.allCases)
+    func pendingBlock_okDoesNotResubmit(block: PendingBlock) async throws {
+        let flow = FlowRig(WithdrawFunds.dollarsOnly)
+        try await flow.reachReview()
+        block.apply(to: flow.rig.transport)
+        #expect(try await flow.swipe() == .quiet)
+        let eventsBefore = flow.rig.transport.events
+        let item = try #require(flow.submission.dialogItem)
+
+        item.actions[0].action()
+        flow.submission.dialogItem = nil
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(flow.rig.transport.events == eventsBefore)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+        #expect(flow.submission.dialogItem == nil)
+        #expect(!flow.submission.isBusy)
+
+        flow.rig.transport.pending = []
+        flow.rig.transport.pendingUnreadable = false
+        #expect(try await flow.swipe() == .confirmed)
+        #expect(flow.rig.transport.sends.count == 1)
+        #expect(flow.submission.dialogItem == nil)
+    }
+
+    @Test("A pending list that fails or times out keeps the swipe-again notice, with no dialog")
+    func pendingListFailure_keepsRetryNotice() async throws {
+        let flow = FlowRig(WithdrawFunds.dollarsOnly)
+        try await flow.reachReview()
+        flow.rig.transport.pendingError = URLError(.notConnectedToInternet)
+
+        #expect(try await flow.swipe() == .shook)
+        #expect(flow.submission.showsRetryNotice)
+        #expect(flow.submission.dialogItem == nil)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+
+        flow.rig.transport.pendingError = nil
+        flow.rig.transport.holdPending = true
+        #expect(try await flow.swipe() == .shook)
+        #expect(flow.submission.showsRetryNotice)
+        #expect(flow.submission.dialogItem == nil)
+        flow.rig.transport.heldPending?.resume()
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
+    @Test("After a sale finished, a pending withdrawal still ends in 4.3d and not in the dialog", arguments: PendingBlock.allCases)
+    func pendingBlock_afterSale_isPartiallyConverted(block: PendingBlock) async throws {
+        let flow = FlowRig(WithdrawFunds.mixed, submitted: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        try await flow.reachReview()
+        flow.rig.transport.pendingSequence = [[], []]
+        block.apply(to: flow.rig.transport)
+
+        #expect(try await flow.swipe() == .quiet)
+
+        #expect(flow.submission.tray == .failure(.partiallyConverted))
+        #expect(flow.submission.dialogItem == nil)
+        #expect(flow.rig.transport.moneyCalls == ["sell jeffy"])
+        #expect(flow.rig.transport.sends.isEmpty)
+    }
+
     @Test("Without a fresh rate the Rate Unavailable tray opens; Try Again only plans Review again")
     func rateUnavailable() async throws {
         let flow = FlowRig(WithdrawFunds.dollarsOnly)

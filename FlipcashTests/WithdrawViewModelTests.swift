@@ -498,6 +498,24 @@ struct WithdrawViewModelTests {
         #expect(submission.pinnedState.exchangeRate == 1.35)
         #expect(submission.pinnedState.supplyFromBonding == pinnedSupply)
     }
+
+    // MARK: Pending transaction
+
+    @Test("A listed or unreadable pending withdrawal shows the Another Transaction Is Pending dialog",
+          arguments: [WithdrawTransportError.otherWithdrawalPending, .pendingUnreadable])
+    func pendingBlock_showsDialog(error: WithdrawTransportError) throws {
+        let dialog = try #require(WithdrawViewModel.pendingDialog(for: error))
+
+        #expect(dialog.title == "Another Transaction Is Pending")
+        #expect(dialog.subtitle == "A pending transaction has to finish before you can make this withdrawal. Try again later.")
+        #expect(dialog.actions.map(\.title) == ["OK"])
+    }
+
+    @Test("A pending list that failed to load keeps the generic dialog",
+          arguments: [URLError(.timedOut) as Error, ErrorGetSwap.denied, WithdrawTransportError.signedOut])
+    func pendingFetchFailure_keepsGenericDialog(error: Error) {
+        #expect(WithdrawViewModel.pendingDialog(for: error) == nil)
+    }
 }
 
 @MainActor

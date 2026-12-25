@@ -238,6 +238,9 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var pendingSequence: [[PendingWithdrawSwap]] = []
     /// Thrown by `pendingSwaps()` once `pendingSequence` is spent.
     var pendingError: Error?
+    /// Makes `pendingSwaps()` throw what the real transport throws for an entry it can't read, once
+    /// `pendingSequence` is spent.
+    var pendingUnreadable = false
     /// Keeps the next `pendingSwaps()` from answering until ``heldPending`` resumes.
     var holdPending = false
     private(set) var heldPending: CheckedContinuation<Void, Never>?
@@ -399,6 +402,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
             await withCheckedContinuation { heldPending = $0 }
         }
         if !pendingSequence.isEmpty { return pendingSequence.removeFirst() }
+        if pendingUnreadable { throw WithdrawTransportError.pendingUnreadable }
         if let pendingError { throw pendingError }
         return pending
     }

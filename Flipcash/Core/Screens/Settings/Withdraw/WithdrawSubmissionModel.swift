@@ -30,8 +30,8 @@ final class WithdrawSubmissionModel {
     enum Tray: Equatable, Identifiable {
         /// 4.2.
         case stillProcessing
-        /// One of the 4.3 trays, or 2.10. Never ``WithdrawFailureRoute/swipeAgain`` or
-        /// ``WithdrawFailureRoute/feeChanged``.
+        /// One of the 4.3 trays, or 2.10. Never ``WithdrawFailureRoute/swipeAgain``,
+        /// ``WithdrawFailureRoute/feeChanged`` or ``WithdrawFailureRoute/pendingElsewhere``.
         case failure(WithdrawFailureRoute)
 
         var id: String { "\(self)" }
@@ -56,6 +56,9 @@ final class WithdrawSubmissionModel {
 
     /// Whether 3.6's "Swipe didn't go through. Swipe again to retry." shows.
     private(set) var showsRetryNotice = false
+
+    /// The dialog over Review, or nil.
+    var dialogItem: DialogItem?
 
     /// Bumped once per withdrawal seen to confirm, to play the success haptic.
     private(set) var confirmations = 0
@@ -136,6 +139,7 @@ final class WithdrawSubmissionModel {
         phase = .submitting
         hasSubmitted = true
         showsRetryNotice = false
+        dialogItem = nil
         failure = nil
         needsFreshTerms = false
         leftForeground = isInBackground
@@ -189,6 +193,11 @@ final class WithdrawSubmissionModel {
             let plays = phase == .submitting && !leftForeground
             phase = .idle
             switch route {
+            case .pendingElsewhere:
+                // A dialog, not a tray or 3.6's notice. "OK" only dismisses it.
+                present(nil)
+                dialogItem = .anotherTransactionIsPending
+                failure = .failure(EndedQuietly())
             case .swipeAgain, .feeChanged:
                 present(nil)
                 showsRetryNotice = true

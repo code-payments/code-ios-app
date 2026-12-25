@@ -269,7 +269,11 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] {
-        try await calls.everyPendingSwap().map(PendingWithdrawSwap.init)
+        do {
+            return try await calls.everyPendingSwap().map(PendingWithdrawSwap.init)
+        } catch ErrorGetSwap.failedToParse {
+            throw WithdrawTransportError.pendingUnreadable
+        }
     }
 
     func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {

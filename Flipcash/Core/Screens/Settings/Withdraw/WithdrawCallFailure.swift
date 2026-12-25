@@ -5,6 +5,7 @@
 
 import Foundation
 import FlipcashCore
+import FlipcashUI
 
 /// What a failed swap call says about the swap: whether it may still move money, and if not,
 /// which failure screen fits.
@@ -27,7 +28,7 @@ nonisolated enum WithdrawCallFailure: Equatable {
             case .quoteChanged: self = .refused(.balanceChanged)
             case .feeChanged: self = .refused(.feeChanged)
             case .conversionsPaused, .accountsUntracked, .saleUnproven: self = .refused(.couldNotComplete)
-            case .otherWithdrawalPending, .signedOut: self = .refused(nil)
+            case .otherWithdrawalPending, .pendingUnreadable, .signedOut: self = .refused(nil)
             }
         case let error as Session.Error:
             switch error {
@@ -78,5 +79,17 @@ nonisolated enum WithdrawCallFailure: Equatable {
         case .unknown: nil
         case .refused(let route): route
         }
+    }
+}
+
+extension DialogItem {
+
+    /// The error dialog for a pending transaction that blocks a withdrawal, on the v2 and the
+    /// legacy route.
+    static var anotherTransactionIsPending: DialogItem {
+        .error(
+            title: "Another Transaction Is Pending",
+            subtitle: "A pending transaction has to finish before you can make this withdrawal. Try again later."
+        )
     }
 }

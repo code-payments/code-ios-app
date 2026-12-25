@@ -77,6 +77,7 @@ struct WithdrawV2ReviewScreen: View {
         // Hiding the button also stops the swipe back.
         .navigationBarBackButtonHidden(submission.isBusy)
         .sensoryFeedback(.success, trigger: submission.confirmations)
+        .dialog(item: Bindable(submission).dialogItem)
         .tray(isPresented: $isShowingFeesTray) {
             Tray(
                 title: "Conversion Fees",

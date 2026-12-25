@@ -60,6 +60,8 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     /// What the session handed the client for each created swap it funded.
     var funded: [FundingRecorder.Funding] { funder.fundings }
     var pending: [SwapMetadata] = []
+    /// What `everyPendingSwap()` throws instead of answering `pending`.
+    var pendingError: Error?
     var states: [SwapId: SwapState] = [:]
     var pollError: Error?
     /// Runs as a sell's wait answers, to store the balances it delivered.
@@ -203,7 +205,10 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         return swapId
     }
 
-    func everyPendingSwap() async throws -> [SwapMetadata] { pending }
+    func everyPendingSwap() async throws -> [SwapMetadata] {
+        if let pendingError { throw pendingError }
+        return pending
+    }
 
     func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws {
         try await session.fundCreatedWithdrawal(
@@ -2001,6 +2006,21 @@ struct WithdrawV2TransportTests {
 
         #expect(rig.calls.funded.map(\.quarks) == [10_000_000])
         #expect(rig.calls.funded.map(\.fundingIntentID) == [fundingIntentID])
+    }
+
+    @Test("A pending list with an entry the app can't read throws pendingUnreadable, and any other failure passes through")
+    func pendingSwaps_unreadableEntry_throwsPendingUnreadable() async throws {
+        let rig = try await Production(dollars: 10_000_000)
+
+        rig.calls.pendingError = ErrorGetSwap.failedToParse
+        await #expect(throws: WithdrawTransportError.pendingUnreadable) {
+            try await rig.transport.pendingSwaps()
+        }
+
+        rig.calls.pendingError = ErrorGetSwap.denied
+        await #expect(throws: ErrorGetSwap.denied) {
+            try await rig.transport.pendingSwaps()
+        }
     }
 
     @Test("A created swap is not funded from a short balance or on a stale rate")

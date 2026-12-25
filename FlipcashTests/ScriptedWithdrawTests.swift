@@ -361,7 +361,7 @@ struct ScriptedWithdrawTests {
         try await app.submit().value
 
         #expect(app.server.calls.contains(Self.service + "GetPendingSwaps"))
-        #expect(app.coordinator.state == .failed(.swipeAgain))
+        #expect(app.coordinator.state == .failed(.pendingElsewhere))
         #expect(app.server.creations == 0)
         #expect(app.server.fundings == 0)
         #expect(app.store.attempt == nil)
@@ -546,7 +546,7 @@ struct ScriptedWithdrawTests {
         try more.confirm()
         try await more.settle()
 
-        #expect(more.showsError)
+        #expect(more.showsPendingBlock)
         #expect(app.server.pendingReads == 1)
         #expect(app.server.creations == 0)
         #expect(app.server.fundings == 0)
@@ -565,7 +565,7 @@ struct ScriptedWithdrawTests {
         let more = try await MoreWithdraw.summary(app)
         try more.confirm()
         try await more.settle()
-        #expect(more.showsError)
+        #expect(more.showsPendingBlock)
 
         answers.changePending(nil)
         let calls = app.server.calls
@@ -638,7 +638,7 @@ struct ScriptedWithdrawTests {
         try more.confirm()
         try await more.settle()
 
-        #expect(more.showsError)
+        #expect(more.showsPendingBlock)
         #expect(app.server.pendingReads == 1)
         #expect(app.server.creations == 0)
         #expect(app.server.fundings == 0)
@@ -679,13 +679,13 @@ struct ScriptedWithdrawTests {
 
         #expect(Money.offersWithdraw(app.container), "This device keeps nothing of a send from More")
         try await Money.withdraw(app.container, amount: amount, to: app.run.ledger.destination, client: app.client)
-        #expect(try await Run.eventually { app.container.session.withdrawal.state == .failed(.swipeAgain) })
+        #expect(try await Run.eventually { app.container.session.withdrawal.state == .failed(.pendingElsewhere) })
         #expect(app.store.attempt == nil)
 
         let second = try await MoreWithdraw.summary(app, amount: amount)
         try second.confirm()
         try await second.settle()
-        #expect(second.showsError)
+        #expect(second.showsPendingBlock)
 
         #expect(app.server.creations == 1, "Only More's first")
         #expect(app.server.fundings == 1, "Only the one the server refused")
@@ -705,7 +705,7 @@ struct ScriptedWithdrawTests {
         try more.confirm()
         try await more.settle()
 
-        #expect(more.showsError)
+        #expect(more.showsPendingBlock)
         #expect(app.server.creations == 1)
         #expect(app.server.fundings == 1, "Only the one the server refused")
         #expect(try app.run.state(of: swap) == .created)
@@ -786,7 +786,7 @@ struct ScriptedWithdrawTests {
         let again = try await MoreWithdraw.summary(app, in: returned)
         try again.confirm()
         try await again.settle()
-        #expect(again.showsError)
+        #expect(again.showsPendingBlock)
         #expect(app.server.creations == 1)
         #expect(app.server.fundings == 0)
         #expect(app.run.responder.withState { $0.balance } == app.run.seed.dollarsUsdfQuarks)
@@ -2262,6 +2262,14 @@ private struct MoreWithdraw {
     /// Waits for a confirmation to end.
     func settle() async throws {
         try #require(try await Run.eventually { model.withdrawButtonState != .loading })
+    }
+
+    /// Whether the last confirmation ended in the pending-transaction dialog, ready for another.
+    var showsPendingBlock: Bool {
+        model.withdrawButtonState == .normal
+            && model.dialogItem?.title == "Another Transaction Is Pending"
+            && model.dialogItem?.subtitle == "A pending transaction has to finish before you can make this withdrawal. Try again later."
+            && model.dialogItem?.actions.map(\.title) == ["OK"]
     }
 
     /// Whether the last confirmation ended in the screen's own error, ready for another.

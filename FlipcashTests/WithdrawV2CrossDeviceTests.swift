@@ -80,6 +80,7 @@ struct WithdrawV2CrossDeviceTests {
         next.transport.serverStates = rig.transport.serverStates
         next.transport.pending = rig.transport.pending
         next.transport.pendingError = rig.transport.pendingError
+        next.transport.pendingUnreadable = rig.transport.pendingUnreadable
         return next
     }
 
@@ -108,7 +109,7 @@ struct WithdrawV2CrossDeviceTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
         #expect(rig.transport.events == ["pending"])
-        #expect(rig.coordinator.state == .failed(.swipeAgain))
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere))
         #expect(rig.store.attempt == nil)
         #expect(!rig.coordinator.blocksRepeat)
         #expect(reportedErrors(rig) == [.otherWithdrawalPending])
@@ -123,7 +124,7 @@ struct WithdrawV2CrossDeviceTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 
         #expect(rig.transport.events == ["pending"])
-        #expect(rig.coordinator.state == .failed(.swipeAgain))
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere))
     }
 
     @Test("Pending swaps that pay another wallet, or none, stop nothing")
@@ -195,6 +196,53 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.store.attempt?.send == nil)
     }
 
+    // MARK: Unreadable entry
+
+    @Test("A pending entry the app can't read stops a swipe before any money call, as a listed one does", arguments: [0, 1])
+    func newRun_entryUnreadable_isBlocked(readsBefore: Int) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        rig.transport.pendingSequence = Array(repeating: [], count: readsBefore)
+        rig.transport.pendingUnreadable = true
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
+
+        #expect(rig.transport.events == (readsBefore == 0 ? ["pending"] : ["pending", "refresh", "pending"]))
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere))
+        // The second read comes after the attempt's ids are kept, and before any call that moves money.
+        #expect(readsBefore == 0 ? rig.store.attempt == nil : rig.store.attempt?.completedSells.isEmpty == true)
+        #expect(rig.store.attempt?.send == nil)
+        #expect(!rig.coordinator.blocksRepeat)
+        #expect(reportedErrors(rig) == [.pendingUnreadable])
+        #expect(rig.transport.reports.allSatisfy { $0.metadata["amountMicros"] == nil }, "Counts only for an unreadable entry")
+    }
+
+    @Test("An entry that can't be read after a sale keeps the sale and sends nothing")
+    func mixed_entryUnreadableBeforeSend_isPartial() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        rig.transport.pendingSequence = [[], []]
+        rig.transport.pendingUnreadable = true
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        #expect(rig.transport.moneyCalls == ["sell jeffy"])
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(rig.store.attempt?.send == nil)
+    }
+
+    @Test("A listed withdrawal after a sale keeps the sale and sends nothing")
+    func mixed_listedBeforeSend_isPartial() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        rig.transport.pendingSequence = [[], []]
+        rig.transport.pending = [foreign()]
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        #expect(rig.transport.moneyCalls == ["sell jeffy"])
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(rig.store.attempt?.send == nil)
+    }
+
     // MARK: Appearing during a run
 
     @Test("A withdrawal that appears elsewhere before a Dollars send stops it")
@@ -206,7 +254,7 @@ struct WithdrawV2CrossDeviceTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
         #expect(rig.transport.events == ["pending", "refresh", "pending"])
-        #expect(rig.coordinator.state == .failed(.swipeAgain))
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere))
         #expect(rig.store.attempt?.send == nil)
         #expect(!rig.coordinator.blocksRepeat)
         #expect(reportedErrors(rig) == [.otherWithdrawalPending])
@@ -225,7 +273,7 @@ struct WithdrawV2CrossDeviceTests {
 
         #expect(rig.transport.moneyCalls == moneyCalls)
         #expect(rig.transport.events.last == "pending")
-        #expect(rig.coordinator.state == .failed(moneyCalls.isEmpty ? .swipeAgain : .partiallyConverted))
+        #expect(rig.coordinator.state == .failed(moneyCalls.isEmpty ? .pendingElsewhere : .partiallyConverted))
         #expect(rig.store.attempt?.completedSells.count == moneyCalls.count)
         #expect(rig.store.attempt?.sells.filter(\.mayLand).count == moneyCalls.count)
         #expect(rig.store.attempt?.send == nil)
@@ -261,7 +309,7 @@ struct WithdrawV2CrossDeviceTests {
         await rig.submit(plan)
 
         #expect(rig.transport.events == ["pending", "state", "refresh", "state", "pending"])
-        #expect(rig.coordinator.state == (mayLand ? .stillProcessing : .failed(.swipeAgain)))
+        #expect(rig.coordinator.state == (mayLand ? .stillProcessing : .failed(.pendingElsewhere)))
         #expect(rig.store.attempt?.send == kept.send, "Its ids and what may land are kept as they were")
         #expect(rig.store.attempt?.authorization == kept.authorization)
 
@@ -305,7 +353,7 @@ struct WithdrawV2CrossDeviceTests {
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 
         #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.coordinator.state == (mayLand ? .stillProcessing : .failed(.swipeAgain)))
+        #expect(rig.coordinator.state == (mayLand ? .stillProcessing : .failed(.pendingElsewhere)))
         #expect(rig.store.attempt?.sells == kept.sells)
         #expect(rig.store.attempt?.authorization == kept.authorization)
     }
@@ -320,7 +368,7 @@ struct WithdrawV2CrossDeviceTests {
 
         await rig.submit(smaller)
         #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.coordinator.state == .failed(.swipeAgain))
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere))
         #expect(rig.store.attempt?.send?.ids.swap == own.swapID)
 
         rig.transport.serverStates[own.swapID] = .cancelled

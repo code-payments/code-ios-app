@@ -20,7 +20,7 @@ extension WithdrawSubmissionModel.Tray {
             case .rateUnavailable: "Rate Unavailable"
             case .balanceChanged: "Insufficient Balance"
             case .feeExceedsAmount: "Enter a Larger Amount"
-            case .couldNotComplete, .swipeAgain, .feeChanged: "Couldn’t Complete Withdrawal"
+            case .couldNotComplete, .swipeAgain, .feeChanged, .pendingElsewhere: "Couldn’t Complete Withdrawal"
             case .partiallyConverted: "Withdrawal Couldn't Be Sent"
             }
         }
@@ -36,7 +36,7 @@ extension WithdrawSubmissionModel.Tray {
             case .rateUnavailable: "Couldn't get a fresh rate. Please try again."
             case .balanceChanged: "Your balance changed before this withdrawal could be sent."
             case .feeExceedsAmount(_, let feeText): feeMessage(feeText)
-            case .couldNotComplete, .swipeAgain, .feeChanged: "Please try again."
+            case .couldNotComplete, .swipeAgain, .feeChanged, .pendingElsewhere: "Please try again."
             case .partiallyConverted:
                 "Some currencies were converted to Dollars, and your money is safe in Flipcash. Review your updated balance to try again."
             }
@@ -51,7 +51,7 @@ extension WithdrawSubmissionModel.Tray {
         case .failure(let route):
             switch route {
             case .feeExceedsAmount: .standard
-            case .rateUnavailable, .balanceChanged, .couldNotComplete, .partiallyConverted, .swipeAgain, .feeChanged: .error
+            case .rateUnavailable, .balanceChanged, .couldNotComplete, .partiallyConverted, .swipeAgain, .feeChanged, .pendingElsewhere: .error
             }
         }
     }
@@ -113,7 +113,7 @@ private struct WithdrawSubmissionTray: ViewModifier {
                     TrayAction("Cancel", role: .secondary) { submission.cancel() },
                     pending("Change Amount", .changeAmount) { await submission.changeAmount() },
                 ]
-            case .couldNotComplete, .swipeAgain, .feeChanged:
+            case .couldNotComplete, .swipeAgain, .feeChanged, .pendingElsewhere:
                 [
                     done(role: .secondary),
                     pending("Try Again", .retry) { await submission.retry() },

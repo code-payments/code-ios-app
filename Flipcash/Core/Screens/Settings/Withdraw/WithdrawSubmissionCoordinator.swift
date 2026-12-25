@@ -97,6 +97,9 @@ nonisolated enum WithdrawTransportError: Error, Equatable {
     case saleUnproven
     /// Another withdrawal to the same wallet is waiting on its funding, so nothing was sent.
     case otherWithdrawalPending
+    /// The server lists a pending withdrawal the app can't read, so it can't tell whether one pays
+    /// the same wallet, and nothing was sent.
+    case pendingUnreadable
     /// The account signed out before the call, so nothing was sent.
     case signedOut
 }
@@ -110,6 +113,10 @@ nonisolated enum WithdrawFailureRoute: Equatable, Sendable {
     case swipeAgain
     /// 3.6 as well, but the review needs fresh terms (B7), so the swipe waits for a fresh one.
     case feeChanged
+    /// "Another Transaction Is Pending": a withdrawal to the same wallet is listed as pending, or the
+    /// pending list has an entry the app can't read. Nothing moved, and it keeps blocking while it
+    /// lasts, so the swipe ends in a dialog and not in 3.6's notice.
+    case pendingElsewhere
     /// 4.3a, "Rate Unavailable".
     case rateUnavailable
     /// 4.3b, "Insufficient Balance": the balances or the plan changed before the send.
@@ -502,13 +509,17 @@ final class WithdrawSubmissionCoordinator {
     }
 
     private func report(_ failure: Error, route: WithdrawFailureRoute, amountMicros: Int64, attempt: WithdrawSubmissionStore.Attempt?) {
-        transport.reportFailure(failure, metadata: [
+        var metadata = [
             "route": "\(route)",
             "amountMicros": "\(amountMicros)",
             "sells": "\(attempt?.sells.count ?? 0)",
             "completedSells": "\(attempt?.completedSells.count ?? 0)",
             "sendStarted": "\(attempt?.send != nil)",
-        ])
+        ]
+        // An entry the app can't read is reported by count alone: nothing of it, or of the amount
+        // beside it, belongs in a report.
+        if case WithdrawTransportError.pendingUnreadable = failure { metadata["amountMicros"] = nil }
+        transport.reportFailure(failure, metadata: metadata)
     }
 
     private func fail(_ swipe: Swipe, route: WithdrawFailureRoute, error: Error?) {
@@ -565,7 +576,7 @@ final class WithdrawSubmissionCoordinator {
         // whatever its amount.
         if let blocker = await pendingElsewhere(to: swipe.address, owned: nil) {
             guard !isStopped else { return .unknown }
-            return .failed(partial(.swipeAgain, after: carried.converted), blocker)
+            return .failed(partial(route(blocking: blocker), after: carried.converted), blocker)
         }
 
         // 2. Check the rate, balances, fee and allocation, and price every leg, before any money
@@ -1355,7 +1366,21 @@ final class WithdrawSubmissionCoordinator {
             logger.warning("Another withdrawal to the same wallet is pending", metadata: ["swapId": "\(other.swapID)"])
             return WithdrawTransportError.otherWithdrawalPending
         } catch {
+            if case WithdrawTransportError.pendingUnreadable = error {
+                // Counts only: the entry can't be read, and nothing of it belongs in a log.
+                logger.warning("A pending withdrawal entry can't be read")
+            }
             return error
+        }
+    }
+
+    /// The route a failed pending check ends the swipe on: the pending-transaction dialog when
+    /// another withdrawal is listed or an entry can't be read, and a retry when the list itself
+    /// couldn't be fetched.
+    private func route(blocking blocker: Error) -> WithdrawFailureRoute {
+        switch blocker {
+        case WithdrawTransportError.otherWithdrawalPending, WithdrawTransportError.pendingUnreadable: .pendingElsewhere
+        default: .swipeAgain
         }
     }
 
@@ -1390,7 +1415,7 @@ final class WithdrawSubmissionCoordinator {
         case .send: swap
         }
         if let blocker = await pendingElsewhere(to: destination, owned: owned) {
-            return earlier ? .unknown : .failed(.swipeAgain, blocker)
+            return earlier ? .unknown : .failed(route(blocking: blocker), blocker)
         }
         guard !isStopped else { return .unknown }
         let sale = sale(of: leg, in: attempt)

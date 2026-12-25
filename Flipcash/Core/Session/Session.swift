@@ -1470,7 +1470,14 @@ class Session {
         fee: TokenAmount
     ) async throws {
         try checkSignedIn(evenAfterLogout: false)
-        let pending = try await everyPendingSwap().map(PendingWithdrawSwap.init)
+        let pending: [PendingWithdrawSwap]
+        do {
+            pending = try await everyPendingSwap().map(PendingWithdrawSwap.init)
+        } catch ErrorGetSwap.failedToParse {
+            // Counts only: the entry can't be read, and nothing of it belongs in a log.
+            logger.warning("A pending withdrawal entry can't be read")
+            throw WithdrawTransportError.pendingUnreadable
+        }
         try checkSignedIn(evenAfterLogout: false)
         if let other = pending.first(where: { $0.destinationOwner == destinationOwner }) {
             logger.warning("Another withdrawal to the same wallet is pending", metadata: ["swapId": "\(other.swapID)"])
