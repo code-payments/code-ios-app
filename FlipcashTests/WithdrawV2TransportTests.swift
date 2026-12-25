@@ -1711,7 +1711,7 @@ struct WithdrawV2TransportTests {
             )
             func figure(_ text: String) -> Substring? { text.split { !$0.isNumber && $0 != "." }.last }
             let row = try #require(review.breakdownRows.last).amount
-            #expect(figure(try #require(row.components(separatedBy: " of ").first)) == shown.sold[...])
+            #expect(figure(row) == shown.sold[...])
             #expect(figure(review.conversionFeesText) == shown.fee[...])
 
             let terms = try rig.terms(shown.amountMicros)
@@ -2172,7 +2172,8 @@ struct WithdrawV2TransportTests {
 
         let part = try review(try await HalfCent.rig(at: supplyQuarks, extraDollars: 2))
         #expect(part.displayPlan?.legs.last?.partial == true)
-        #expect(part.breakdownRows.last?.amount == "CA$5.21 of CA$5.21")
+        #expect(part.breakdownRows.last?.amount == "CA$5.21")
+        #expect(part.breakdownRows.last?.partialDetail == "CA$5.21 of CA$5.21")
     }
 
     /// 20,833 USDF quarks are CA$0.0249996. The sale sells 2,083,300 (`smallest_quantity` gives

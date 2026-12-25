@@ -242,8 +242,116 @@ struct Breakdown {
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
         #expect(model.breakdownRows == [
             .init(id: WithdrawEntryFunds.dollarsID, name: "Dollars", amount: "$4.00"),
-            .init(id: ReviewFunds.jeffy, name: "Jeffy", amount: "$6.00 of $20.00"),
+            .init(id: ReviewFunds.jeffy, name: "Jeffy", amount: "$6.00", partialDetail: "$6.00 of $20.00"),
         ])
+    }
+
+    // MARK: 3.7 layout (node 16596:2399)
+
+    private func identifier(of element: NSObject) -> String? {
+        guard element.responds(to: NSSelectorFromString("accessibilityIdentifier")) else { return nil }
+        return element.value(forKey: "accessibilityIdentifier") as? String
+    }
+
+    private func screen(_ model: WithdrawReviewModel, size: DynamicTypeSize? = nil) -> HostedWindow {
+        let view = NavigationStack { WithdrawV2BreakdownScreen(model: model) }
+        return size.map { HostedWindow(view.environment(\.dynamicTypeSize, $0)) } ?? HostedWindow(view)
+    }
+
+    @Test("3.7: the amount entered shows as the total above the rows")
+    func totalShown() async throws {
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
+        let host = screen(model)
+        defer { host.close() }
+        try await waitUntil { host.elements.contains { identifier(of: $0) == "withdraw-breakdown-total" } }
+
+        let total = try #require(host.elements.first { identifier(of: $0) == "withdraw-breakdown-total" })
+        #expect(total.accessibilityLabel == model.amountText)
+        #expect(total.accessibilityLabel == "$10.00")
+        let firstRow = try #require(host.elements.first { identifier(of: $0) == "withdraw-breakdown-row-0" })
+        #expect(total.accessibilityFrame.maxY <= firstRow.accessibilityFrame.minY)
+    }
+
+    @Test("3.7: one row per currency, the partly used row reading \"$6.00 of $20.00\" with \"$6.00\" beside it")
+    func rowsRendered() async throws {
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
+        let host = screen(model)
+        defer { host.close() }
+        try await waitUntil { host.elements.contains { identifier(of: $0) == "withdraw-breakdown-row-1" } }
+
+        let rows = host.elements
+            .filter { identifier(of: $0)?.hasPrefix("withdraw-breakdown-row-") == true }
+            .sorted { $0.accessibilityFrame.minY < $1.accessibilityFrame.minY }
+        #expect(rows.count == model.breakdownRows.count)
+
+        let dollars = try #require(rows.first?.accessibilityLabel)
+        #expect(dollars.contains("Dollars"))
+        #expect(dollars.contains("$4.00"))
+        #expect(!dollars.contains(" of "))
+
+        let partial = try #require(rows.last?.accessibilityLabel)
+        #expect(partial.contains("Jeffy"))
+        #expect(partial.contains("$6.00 of $20.00"))
+        #expect(partial.hasSuffix("$6.00") || partial.contains(", $6.00"))
+    }
+
+    @Test("3.7: a one-line row is 62 pt high and a partly used row within 4 pt of the frame's 81")
+    func rowHeights() {
+        func height(_ row: WithdrawReviewModel.BreakdownRow) -> CGFloat {
+            UIHostingController(rootView: WithdrawV2BreakdownRow(row: row))
+                .sizeThatFits(in: CGSize(width: 402, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        let single = height(.init(id: "a", name: "Dollars", amount: "$4.00"))
+        let partial = height(.init(id: "b", name: "Jeffy", amount: "$1.10", partialDetail: "$1.10 of $4.50"))
+        #expect(single == 62)
+        // Text-driven, so it follows the system line heights: 83.7 pt against the frame's 81.
+        #expect(abs(partial - 81) <= 4)
+    }
+
+    @Test("3.7: row content sits on the 20 pt margins, the partly used row taller for its subtitle")
+    func rowGeometry() async throws {
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
+        let host = screen(model)
+        defer { host.close() }
+        try await waitUntil { host.elements.contains { identifier(of: $0) == "withdraw-breakdown-row-1" } }
+
+        // A combined element reports the union of its children, so the frame is the content box
+        // inside each row's padding, which is the 20 pt margin on both sides.
+        let row = { (index: Int) in host.elements.first { identifier(of: $0) == "withdraw-breakdown-row-\(index)" } }
+        let single = try #require(row(0)).accessibilityFrame
+        let partial = try #require(row(1)).accessibilityFrame
+        #expect(single.minX == 20)
+        #expect(single.maxX == 382)
+        #expect(partial.minX == 20)
+        #expect(partial.maxX == 382)
+        #expect(partial.height > single.height)
+        #expect(partial.minY > single.maxY)
+    }
+
+    @Test("3.7: the largest text size and a long currency name stay inside the screen, the name clear of the amount")
+    func largestTextLongName() async throws {
+        let longName = "An Extraordinarily Long Currency Name Token"
+        let funds = ReviewFunds.usd(
+            dollars: 4_000_000,
+            others: [(ReviewFunds.jeffy, 20_000_000)],
+            names: [ReviewFunds.jeffy: longName]
+        )
+        let model = reviewModel(amount: 10_000_000, funds: funds)
+        let host = screen(model, size: .accessibility5)
+        defer { host.close() }
+        try await waitUntil { host.elements.contains { identifier(of: $0) == "withdraw-breakdown-row-1" } }
+
+        let total = try #require(host.elements.first { identifier(of: $0) == "withdraw-breakdown-total" })
+        #expect(total.accessibilityFrame.minX >= 0)
+        #expect(total.accessibilityFrame.maxX <= 402)
+        for index in 0..<2 {
+            let row = try #require(host.elements.first { identifier(of: $0) == "withdraw-breakdown-row-\(index)" })
+            #expect(row.accessibilityFrame.minX >= 0)
+            #expect(row.accessibilityFrame.maxX <= 402)
+        }
+        let long = try #require(host.elements.first { identifier(of: $0) == "withdraw-breakdown-row-1" })
+        #expect(long.accessibilityLabel?.contains(longName) == true)
+        #expect(long.accessibilityLabel?.contains("$6.00") == true)
     }
 
     @Test("3.7: every row carries its currency's icon, Dollars included, and a currency with none carries nil")
@@ -275,7 +383,8 @@ struct Breakdown {
         let funds = ReviewFunds.usd(dollars: 1_000_000, others: [(ReviewFunds.speck, 9_999), (ReviewFunds.jeffy, 5_000_000)])
         let model = reviewModel(amount: 2_000_000, funds: funds)
         #expect(model.breakdownRows.map(\.id) == [WithdrawEntryFunds.dollarsID, ReviewFunds.jeffy])
-        #expect(model.breakdownRows.last?.amount == "$1.00 of $5.00")
+        #expect(model.breakdownRows.last?.amount == "$1.00")
+        #expect(model.breakdownRows.last?.partialDetail == "$1.00 of $5.00")
     }
 
     @Test("C5: 54 currencies give 54 rows, smallest balance first, only the last partial")
@@ -294,8 +403,8 @@ struct Breakdown {
         #expect(rows.count == 54)
         #expect(rows.first?.name == "Dollars")
         #expect(rows.dropFirst().map(\.name) == (1...53).map { String(format: "Currency %02d", $0) })
-        #expect(rows.dropLast().allSatisfy { !$0.amount.contains(" of ") })
-        #expect(rows.last?.amount.hasSuffix(" of $1.53") == true)
+        #expect(rows.dropLast().allSatisfy { $0.partialDetail == nil })
+        #expect(rows.last?.partialDetail?.hasSuffix(" of $1.53") == true)
         let plan = try #require(model.displayPlan)
         #expect(plan.legs.reduce(Int64(0)) { $0 + $1.takenMicros } == 67_000_000)
     }
@@ -433,7 +542,8 @@ struct QuoteRefresh {
         #expect(model.conversionFeesText == "CA$0.20")
         // CA$300.00 less CA$0.20 and CA$0.70 at 1.40 CAD per USD.
         #expect(model.receiveText == "$213.64 USDC")
-        #expect(model.breakdownRows.map(\.amount) == ["CA$280.00", "CA$20.00 of CA$76.51"])
+        #expect(model.breakdownRows.map(\.amount) == ["CA$280.00", "CA$20.00"])
+        #expect(model.breakdownRows.map(\.partialDetail) == [nil, "CA$20.00 of CA$76.51"])
 
         // At 1.43 the same balances restate higher and the fee rounds to CA$0.72.
         await model.refresh {
@@ -445,9 +555,10 @@ struct QuoteRefresh {
         #expect(model.feeText == "CA$0.72")
         #expect(model.conversionFeesText == "CA$0.14")
         #expect(model.receiveText == "$209.19 USDC")
-        #expect(model.breakdownRows.map(\.amount) == ["CA$286.00", "CA$14.00 of CA$78.15"])
+        #expect(model.breakdownRows.map(\.amount) == ["CA$286.00", "CA$14.00"])
+        #expect(model.breakdownRows.map(\.partialDetail) == [nil, "CA$14.00 of CA$78.15"])
         let card = [model.amountText, model.feeText, model.conversionFeesText, model.receiveText]
-            + model.breakdownRows.map(\.amount)
+            + model.breakdownRows.flatMap { [$0.amount, $0.partialDetail ?? ""] }
         #expect(!card.contains { $0.contains("213.64") })
 
         // Nothing submits until Accept, and Accept needs a fresh drag.

@@ -41,7 +41,10 @@ final class WithdrawReviewModel {
     struct BreakdownRow: Equatable, Identifiable {
         let id: String
         let name: String
+        /// What is taken from this currency, such as "$1.10".
         let amount: String
+        /// The partly used balance as "$1.10 of $4.50", or nil for a row that takes all of it.
+        var partialDetail: String? = nil
         /// The currency's icon, or nil for the monogram.
         var imageURL: URL? = nil
     }
@@ -192,7 +195,8 @@ final class WithdrawReviewModel {
             return BreakdownRow(
                 id: leg.source,
                 name: funds.name(of: leg.source),
-                amount: leg.partial ? "\(used) of \(funds.text(usdfQuarks: leg.balanceQuarks))" : used,
+                amount: used,
+                partialDetail: leg.partial ? "\(used) of \(funds.text(usdfQuarks: leg.balanceQuarks))" : nil,
                 imageURL: funds.imageURL(of: leg.source)
             )
         }

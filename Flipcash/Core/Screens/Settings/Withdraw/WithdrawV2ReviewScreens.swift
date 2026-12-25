@@ -358,8 +358,8 @@ struct WithdrawV2ReviewScreen: View {
 
 // MARK: - Breakdown -
 
-/// Withdraw v2 Breakdown (3.7): what each currency gives, Dollars first, then the smallest balance
-/// up. Only the last row can be partial.
+/// Withdraw v2 Breakdown (3.7): the withdrawal amount over what each currency gives, Dollars first,
+/// then the smallest balance up. Only the last row can be partial.
 struct WithdrawV2BreakdownScreen: View {
 
     let model: WithdrawReviewModel
@@ -367,44 +367,77 @@ struct WithdrawV2BreakdownScreen: View {
     var body: some View {
         Background(color: .backgroundMain) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // The amount entered: the rows below add up to it (Q50, B5).
+                    Text(model.amountText)
+                        .font(.appDisplayExtraLarge)
+                        .foregroundStyle(Color.textMain)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .padding(.horizontal, ListRowMetrics.margin)
+                        .accessibilityIdentifier("withdraw-breakdown-total")
                     Text("Your Dollars are used first, then your other currencies from smallest balance to largest")
                         .font(.appTextBody)
                         .foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    BorderedContainer {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(model.breakdownRows.enumerated()), id: \.element.id) { index, row in
-                                if index > 0 {
-                                    Rectangle()
-                                        .fill(Color.rowSeparator)
-                                        .frame(height: 1)
-                                }
-                                HStack(spacing: 12) {
-                                    // Decorative: the row reads as the name, then the amount.
-                                    TokenIcon(url: row.imageURL, monogramID: row.id, size: 30)
-                                        .accessibilityHidden(true)
-                                    Text(row.name)
-                                        .font(.appTextMedium)
-                                        .foregroundStyle(Color.textMain)
-                                    Spacer()
-                                    Text(row.amount)
-                                        .font(.appTextMedium)
-                                        .foregroundStyle(Color.textMain)
-                                        .monospacedDigit()
-                                }
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 14)
-                                .accessibilityElement(children: .combine)
+                        .padding(.horizontal, ListRowMetrics.margin)
+                        .padding(.top, 16)
+                        .padding(.bottom, 28)
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(model.breakdownRows.enumerated()), id: \.element.id) { index, row in
+                            WithdrawV2BreakdownRow(row: row)
                                 .accessibilityIdentifier("withdraw-breakdown-row-\(index)")
-                            }
                         }
                     }
                 }
-                .padding(20)
+                .padding(.top, 10)
             }
         }
         .navigationTitle("Withdrawal Amount")
         .toolbarTitleDisplayMode(.inline)
     }
+}
+
+/// One Breakdown row at the list-row metrics: the currency's icon, its name over the part used of a
+/// partly used balance, and what is taken on the right. The row draws no divider and takes no taps.
+struct WithdrawV2BreakdownRow: View {
+
+    let row: WithdrawReviewModel.BreakdownRow
+
+    var body: some View {
+        HStack(spacing: ListRowMetrics.gap) {
+            // Decorative: the row reads as the name, then the amounts.
+            TokenIcon(url: row.imageURL, monogramID: row.id, size: ListRowMetrics.leadingSlot)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: ListRowMetrics.subtitleGap) {
+                Text(row.name)
+                    .font(.default(size: 16, weight: .medium))
+                    .foregroundStyle(Color.textMain)
+                    .lineLimit(2)
+                if let detail = row.partialDetail {
+                    // Wraps at the largest text sizes instead of cutting "of $20.88" off.
+                    Text(detail)
+                        .font(.appTextSmall)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            // The padding sits on the text, not the row: the 30pt icon is taller than a
+            // line of text, so padding the row would make a one-line row 70pt, not 62.
+            .padding(.vertical, ListRowMetrics.verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(row.amount)
+                .font(.appTextBody)
+                .foregroundStyle(Color.textMain)
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, ListRowMetrics.margin)
+        .frame(minHeight: Self.minHeight)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A one-line row's height in the frame.
+    private static let minHeight: CGFloat = 62
 }
