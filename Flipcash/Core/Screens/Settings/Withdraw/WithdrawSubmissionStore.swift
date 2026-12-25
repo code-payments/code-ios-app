@@ -106,62 +106,6 @@ final class WithdrawSubmissionStore {
             amountQuarks <= approved.amountQuarks
                 || (currency == approved.currency && amountMicros <= approved.amountMicros)
         }
-
-        /// How long after the last sell finalized a balance that still shows none of its credit is
-        /// taken for a credit that is late rather than one that never comes. Past it a new review is
-        /// believed. There is no other bound: a credit that never shows is not detectable from here.
-        static let creditLagWindow: TimeInterval = 60
-
-        /// Whether the last sells to finalize may have paid in Dollars that `dollars` doesn't show yet,
-        /// so a balance read now can't tell a sold currency from one still held.
-        ///
-        /// True while the last sell finalized less than ``creditLagWindow`` ago and the balances still
-        /// match what it left: the Dollars at least what they were and short of that plus the sells'
-        /// net, and each sold token either untouched or debited by exactly what was sold. Any other
-        /// holdings (the credit shown, Dollars spent, a token moved) end it. A sell kept without its
-        /// readings can't show it, so it never holds.
-        ///
-        /// - Parameter held: The token quarks held for a mint's base58.
-        func creditMayLag(dollars: UInt64, held: (String) -> UInt64, at date: Date) -> Bool {
-            guard let last = sells.compactMap({ sell in sell.finalizedAt.map { (sell, $0) } }).max(by: { $0.1 < $1.1 }),
-                  let before = last.0.dollarsBefore else { return false }
-            // A clock that moved back keeps the refusal only as far as the window, so a wrong clock
-            // can't hold it for hours.
-            let age = date.timeIntervalSince(last.1)
-            guard age >= -Self.creditLagWindow, age < Self.creditLagWindow else { return false }
-            // Held while the sells of the swipe that made the last one still show the state they left,
-            // or while the sells of every attempt that started from the same Dollars do. The second
-            // only adds to the first: attempts that sold from one reading can't tell whose credit is
-            // the one showing, so Dollars that show only one sale's net may be the other's credit
-            // still to come. A sell stamped with other Dollars began after an earlier credit had
-            // landed and isn't counted. A sell kept without an attempt id stands alone.
-            let ownSwipe = last.0.attemptID.map { id in sells.filter { $0.completed && $0.attemptID == id } } ?? [last.0]
-            if Self.mayLag(ownSwipe, latestOnly: false, before: before, dollars: dollars, held: held) { return true }
-            guard last.0.attemptID != nil else { return false }
-            return Self.mayLag(sells.filter { $0.completed && $0.dollarsBefore == before }, latestOnly: true, before: before, dollars: dollars, held: held)
-        }
-
-        /// Whether `made`, all started from `before` Dollars, still owe Dollars that `dollars` doesn't show.
-        private static func mayLag(_ made: [KeptSell], latestOnly: Bool, before: UInt64, dollars: UInt64, held: (String) -> UInt64) -> Bool {
-            // Net quarks that can't be summed can't be compared with the Dollars, so nothing is refused.
-            var expected = before
-            for sell in made {
-                let (sum, overflow) = expected.addingReportingOverflow(sell.netQuarks)
-                if overflow { return false }
-                expected = sum
-            }
-            guard dollars >= before, dollars < expected else { return false }
-            // Across attempts a token sold twice has been debited by both sells, so only its latest
-            // sell's reading says where its balance should stand.
-            let checked = latestOnly
-                ? Dictionary(grouping: made, by: \.source).compactMap { $0.value.max { ($0.finalizedAt ?? .distantPast) < ($1.finalizedAt ?? .distantPast) } }
-                : made
-            return checked.allSatisfy { sell in
-                guard let heldBefore = sell.heldBefore else { return false }
-                let now = held(sell.source)
-                return now == heldBefore || now == heldBefore - min(heldBefore, sell.quarks)
-            }
-        }
     }
 
     /// One swipe's attempt.
@@ -225,10 +169,12 @@ final class WithdrawSubmissionStore {
 
     private let defaults: UserDefaults
     private let key: String
+    private let salesKey: String
 
     init(userID: UserID, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.key = "withdrawV2.attempt.\(userID.uuidString)"
+        self.salesKey = "withdrawV2.sales.\(userID.uuidString)"
     }
 
     // MARK: - Attempt -
@@ -255,6 +201,7 @@ final class WithdrawSubmissionStore {
     /// returns false without writing when a different one is or the kept one can't be read.
     func begin(_ attempt: Attempt, replacing replaced: UUID?) -> Bool {
         guard !isUnreadable, self.attempt?.id == replaced else { return false }
+        materializeSales()
         return write(attempt)
     }
 
@@ -270,6 +217,7 @@ final class WithdrawSubmissionStore {
     @discardableResult
     func remove(id: UUID) -> Attempt? {
         guard let attempt, attempt.id == id else { return nil }
+        materializeSales()
         defaults.removeObject(forKey: key)
         return attempt
     }
@@ -294,6 +242,87 @@ final class WithdrawSubmissionStore {
             return true
         } catch {
             logger.error("Failed to encode the withdrawal to keep", metadata: ["error": "\(error)"])
+            return false
+        }
+    }
+
+    // MARK: - Sales -
+
+    /// A sale as the credit-lag hold reads it.
+    typealias Sale = WithdrawCreditLagHold.Sale
+
+    private var hasSales: Bool { defaults.object(forKey: salesKey) != nil }
+
+    /// Whether the sales are kept and can't be read. A hold can't be decided without them, so nothing
+    /// is signed, sold or sent (B9).
+    var isSalesUnreadable: Bool { hasSales && keptSales == nil }
+
+    private var keptSales: [Sale]? {
+        guard let data = defaults.data(forKey: salesKey) else { return nil }
+        do {
+            return try JSONDecoder().decode([Sale].self, from: data)
+        } catch {
+            logger.error("Failed to decode the kept sales", metadata: ["bytes": "\(data.count)", "error": "\(error)"])
+            return nil
+        }
+    }
+
+    /// Every sale this account finalized that the credit-lag hold may still count, oldest first.
+    ///
+    /// They are kept apart from the attempt, which a send or a new swipe replaces. An account whose
+    /// sales were never kept this way, one that last ran the build before them, reads them from the
+    /// sells its attempt finished: the finalized time floored to whole milliseconds, the Dollars it held
+    /// before the swipe (missing for a sell kept without them, which then holds by time), and the net
+    /// the sell was priced to deliver. The sells' token balances aren't read.
+    func sales() -> [Sale] {
+        if let kept = keptSales { return kept }
+        guard !hasSales else { return [] }
+        return (attempt?.converted?.sells ?? []).compactMap { sell in
+            guard let finalizedAt = sell.finalizedAt else { return nil }
+            return Sale(
+                id: Self.saleID(of: sell),
+                finalizedAtMs: Self.milliseconds(finalizedAt),
+                dollarsBefore: sell.dollarsBefore,
+                expectedDelivered: sell.netQuarks
+            )
+        }
+    }
+
+    /// Keeps the sales an account that never kept them reads from its attempt, before that attempt is
+    /// replaced or removed, so they outlive it.
+    private func materializeSales() {
+        if !hasSales, attempt != nil { _ = write(sales()) }
+    }
+
+    /// Replaces the kept sales, and returns false without writing when they can't be read.
+    func saveSales(_ sales: [Sale]) -> Bool {
+        guard !isSalesUnreadable else { return false }
+        return write(sales)
+    }
+
+    /// Keeps `sale` once, the first time its sell is read back finalized, and returns false when
+    /// the sales can't be kept.
+    func record(_ sale: Sale) -> Bool {
+        guard !isSalesUnreadable else { return false }
+        var all = sales()
+        if !all.contains(where: { $0.id == sale.id }) { all.append(sale) }
+        return write(all)
+    }
+
+    /// The name a sell's sale is kept under.
+    static func saleID(of sell: KeptSell) -> String { sell.ids.swapID.base64EncodedString() }
+
+    /// `date` in whole milliseconds since 1970, floored, or nil when it has none.
+    static func milliseconds(_ date: Date) -> Int64? {
+        Int64(exactly: (date.timeIntervalSince1970 * 1000).rounded(.down))
+    }
+
+    private func write(_ sales: [Sale]) -> Bool {
+        do {
+            defaults.set(try JSONEncoder().encode(sales), forKey: salesKey)
+            return true
+        } catch {
+            logger.error("Failed to encode the sales to keep", metadata: ["error": "\(error)"])
             return false
         }
     }

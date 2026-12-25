@@ -543,7 +543,8 @@ final class WithdrawSubmissionCoordinator {
             return .failed(.balanceChanged, nil)
         }
 
-        guard !store.isUnreadable else { return .unknown }
+        // Without the attempt or the sales it kept, nothing can be told apart from money already moving.
+        guard !store.isUnreadable, !store.isSalesUnreadable else { return .unknown }
 
         // 1. Settle what an earlier attempt left before planning anything new (Q2, Q3).
         let carried: Carried
@@ -577,6 +578,17 @@ final class WithdrawSubmissionCoordinator {
         }
 
         guard !isStopped else { return .unknown }
+
+        // The credit-lag hold, decided once per swipe that sells, before its first sale, on the balances
+        // its plan was made from. A kept withdrawal's swipe decided it already, with the interrupted
+        // swipe's other rules; one with none kept, or none finished, is decided here (CL-3).
+        if !carried.holdEvaluated {
+            switch holdOutcome(dollars: read.holdings[WithdrawEntryFunds.dollarsID] ?? 0, swipeSells: !authorization.sells.isEmpty) {
+            case nil: return .unknown
+            case .hold: return .failed(.partiallyConverted, nil)
+            case .release, .refused, .notEvaluated: break
+            }
+        }
 
         // 3. Keep every id before the first call.
         let attemptID = UUID()
@@ -623,8 +635,9 @@ final class WithdrawSubmissionCoordinator {
             }
             switch settlement {
             case .finalized:
-                attempt.sells[index].finalizedAt = now()
-                guard persist(attempt) else { return .failed(.partiallyConverted, nil) }
+                let finished = now()
+                attempt.sells[index].finalizedAt = finished
+                guard record(attempt.sells[index], finalizedAt: finished), persist(attempt) else { return .failed(.partiallyConverted, nil) }
                 guard provesSignedFees(of: &attempt) else { return .unknown }
             case .unknown:
                 return .unknown
@@ -638,16 +651,19 @@ final class WithdrawSubmissionCoordinator {
         // 5. Prove every sale paid in, and read the Dollars they left. The send is what those hold, up to
         // the send the review approved, and B7 says whether that is close enough to go ahead.
         var signedSend = carried.signedSend
+        // The Dollars of the read the send is funded from, which the sales it draws on are proven by.
+        var fundedDollars = read.holdings[WithdrawEntryFunds.dollarsID] ?? 0
         if !attempt.sells.isEmpty {
             guard let cover = try? Cover(authorization: authorization, beforeQuarks: attempt.sells.first?.dollarsBefore) else {
                 return .failed(.partiallyConverted, nil)
             }
             switch await provenFunds(after: attempt.converted?.sells ?? [], covering: cover) {
-            case .funds(_, let decision):
+            case .funds(let proven, let decision):
                 guard let decision, decision.verdict == .sendApproved, let held = decision.sendQuarks else {
                     return .failed(.partiallyConverted, nil)
                 }
                 signedSend = held
+                fundedDollars = proven.holdings[WithdrawEntryFunds.dollarsID] ?? 0
             case .unproven:
                 return .failed(.partiallyConverted, nil)
             case .signedOut:
@@ -664,6 +680,8 @@ final class WithdrawSubmissionCoordinator {
             sending.keepSend(held)
             attempt.authorization.keepSend(held)
         }
+        // The sales this send draws on are proven or void before it is made, and the rest are dropped.
+        guard applySend(fundedDollars: fundedDollars) else { return .unknown }
         attempt.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
         let settlement = await run(.send, of: &attempt, to: swipe.address) { [transport, sending] ids in
             try await transport.send(sending, destination: swipe.address, swapID: ids.swap, fundingIntentID: ids.funding)
@@ -756,6 +774,8 @@ final class WithdrawSubmissionCoordinator {
         /// The send the Dollars held once every sale finished allow, in USDF quarks, when that is under
         /// the send the review approved. Nil signs the approved send.
         var signedSend: UInt64?
+        /// Whether the credit-lag hold was decided for this swipe already.
+        var holdEvaluated = false
     }
 
     private enum Kept {
@@ -820,11 +840,12 @@ final class WithdrawSubmissionCoordinator {
             }
             switch settlement {
             case .finalized:
-                kept.sells[index].finalizedAt = now()
+                let finished = now()
+                kept.sells[index].finalizedAt = finished
                 // Whether this device made the sell finalize or only learns now that it had, the review
                 // may predate its credit.
                 paidInSinceReview = true
-                guard persist(kept) else { return .stop(.failed(.partiallyConverted, nil)) }
+                guard record(kept.sells[index], finalizedAt: finished), persist(kept) else { return .stop(.failed(.partiallyConverted, nil)) }
             case .unknown:
                 return .stop(.unknown)
             case .failed(let route, let error):
@@ -889,7 +910,7 @@ final class WithdrawSubmissionCoordinator {
                 // 4.3d unless the send goes ahead: a quote that moved, a net that fell past 1%, a fee that
                 // rose or a send under the minimum.
                 guard let held = heldSend, kept.send?.mayLand != true else { return .stop(.failed(.partiallyConverted, nil)) }
-                return await finish(&kept, sending: held, to: swipe.address)
+                return await finish(&kept, sending: held, fundedDollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0, to: swipe.address)
             }
 
             // The balances now decide what this swipe sells: planned over them, then held to what
@@ -910,11 +931,15 @@ final class WithdrawSubmissionCoordinator {
                 freshTerms = plannedTerms
             }
             let sellsMore = fresh.legs.contains(where: \.conversion)
-            let lags = sellsMore && converted.creditMayLag(
-                dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
-                held: { funds.holdings[$0] ?? 0 },
-                at: now()
-            )
+            var lags = false
+            if sellsMore {
+                switch holdOutcome(dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0, swipeSells: true) {
+                case nil: return .stop(.unknown)
+                case .hold: lags = true
+                case .release, .refused, .notEvaluated: break
+                }
+                carried.holdEvaluated = true
+            }
             let outcome = WithdrawInterruptedSwipe.decide(
                 record: record,
                 noted: terms.noted,
@@ -945,6 +970,34 @@ final class WithdrawSubmissionCoordinator {
         return .proceed(carried)
     }
 
+    // MARK: - Credit-lag hold -
+
+    /// Decides the hold for a swipe over `dollars`, the Dollars of the balances it was planned from, and
+    /// keeps the sales as the decision left them. Nil when the sales can't be kept, which stops the swipe.
+    private func holdOutcome(dollars: UInt64, swipeSells: Bool) -> WithdrawCreditLagHold.Outcome? {
+        guard let nowMs = WithdrawSubmissionStore.milliseconds(now()) else { return nil }
+        let evaluation = WithdrawCreditLagHold.evaluate(store.sales(), nowMs: nowMs, dollars: dollars, swipeSells: swipeSells)
+        guard evaluation.outcome == .notEvaluated || store.saveSales(evaluation.sales) else { return nil }
+        return evaluation.outcome
+    }
+
+    /// Keeps the sale of `sell`, which read back finalized at `date`.
+    private func record(_ sell: WithdrawSubmissionStore.KeptSell, finalizedAt date: Date) -> Bool {
+        store.record(.init(
+            id: WithdrawSubmissionStore.saleID(of: sell),
+            finalizedAtMs: WithdrawSubmissionStore.milliseconds(date),
+            dollarsBefore: sell.dollarsBefore,
+            expectedDelivered: sell.netQuarks
+        ))
+    }
+
+    /// Marks the sales a send funded by `fundedDollars` draws on proven or void, drops every other
+    /// unproven one, and keeps the result. Done before the send is made, so a relaunch finds it.
+    private func applySend(fundedDollars: UInt64) -> Bool {
+        guard let nowMs = WithdrawSubmissionStore.milliseconds(now()) else { return false }
+        return store.saveSales(WithdrawCreditLagHold.afterSend(store.sales(), nowMs: nowMs, fundedDollars: fundedDollars).sales)
+    }
+
     /// Whether `kept`'s created send may be funded for `swipe`. While conversions are paused, only
     /// a send of Dollars that no sale paid for may be, and only for a swipe that sells nothing.
     private func mayFundSend(of kept: WithdrawSubmissionStore.Attempt, for swipe: Swipe) -> Bool {
@@ -959,7 +1012,8 @@ final class WithdrawSubmissionCoordinator {
     /// Sends the kept approval of a swipe that finished it: every sale it made is paid in, and what the
     /// Dollars held, `held` USDF quarks, is what the send signs. The send is kept under its own ids, with
     /// the lower amount in its own field, before the call.
-    private func finish(_ kept: inout WithdrawSubmissionStore.Attempt, sending held: UInt64, to address: PublicKey) async -> Kept {
+    private func finish(_ kept: inout WithdrawSubmissionStore.Attempt, sending held: UInt64, fundedDollars: UInt64, to address: PublicKey) async -> Kept {
+        guard applySend(fundedDollars: fundedDollars) else { return .stop(.unknown) }
         if held < kept.authorization.amountQuarks { kept.authorization.keepSend(held) }
         kept.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
         swipe?.attempt = kept

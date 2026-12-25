@@ -507,6 +507,26 @@ struct WithdrawV2BalanceWaitTests {
         #expect(s.rig.succeeded)
     }
 
+    @Test("The swipe that finishes the kept approval proves the sale in the sales it keeps, once the Dollars show its credit")
+    func balance_wait_finish_proves_the_sale() async throws {
+        let s = try await Self.setup(.fresh, balanceChecks: 4)
+        s.answer([s.short])
+        await s.rig.submit(s.plan)
+        try #require(s.rig.coordinator.state == .failed(.partiallyConverted))
+        let before = s.rig.store.sales()
+        try #require(before.count == 1)
+        try #require(before.allSatisfy { !$0.isProven })
+
+        s.rig.transport.funds = [s.short, Self.covered(over: s.short)]
+        await s.rig.submit(s.reviewedShort)
+
+        try #require(s.rig.transport.sends.count == 1)
+        // The Dollars the send was funded from, 14,000,000, are at least what the sale was priced to
+        // leave (its Dollars before plus what it delivered), so the send proves it.
+        #expect(s.rig.store.sales().map(\.id) == before.map(\.id))
+        #expect(s.rig.store.sales().allSatisfy { $0.isProven })
+    }
+
     @Test("A review over balances that don't show a finalized sale's credit sells nothing again after the next sale failed")
     func balance_wait_lagging_credit_after_second_sale_failed_no_resell() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.twoSells])
@@ -554,8 +574,11 @@ struct WithdrawV2BalanceWaitTests {
         #expect(next.succeeded)
     }
 
-    @Test("Once the holdings differ from what the sale left, the Jeffy left is sold again")
-    func balance_wait_lagging_credit_ends_when_holdings_change() async throws {
+    // The credit-lag hold reads the Dollars balance alone: token balances are not inputs to it, so a
+    // change in what else the account holds neither ends the hold nor starts one.
+
+    @Test("Other holdings that moved don't end the hold: the sale's credit still hasn't shown in the Dollars")
+    func balance_wait_lagging_credit_holds_when_holdings_change() async throws {
         let s = try await Self.setup(.fresh, balanceChecks: 4)
         s.answer([s.short])
         await s.rig.submit(s.plan)
@@ -564,15 +587,18 @@ struct WithdrawV2BalanceWaitTests {
         // The account bought more Jeffy meanwhile, so the balances aren't what the sale left.
         let moved = Self.moved(s.short)
         s.rig.transport.funds = [moved, Self.covered(over: moved)]
+        let before = s.rig.transport.events.count
         await s.rig.submitReviewedAfterKept(try WithdrawFunds.plan(moved))
 
-        #expect(s.rig.transport.sells.count == 2)
-        #expect(s.rig.transport.sends.count == 1)
-        #expect(s.rig.succeeded)
+        #expect(s.rig.transport.sells.count == 1)
+        #expect(s.rig.transport.sends.isEmpty)
+        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
+        // The kept swipe's own read, and nothing after it: the hold is decided before it is signed.
+        #expect(Array(s.rig.transport.events[before...]) == ["refresh"])
     }
 
-    @Test("Once the Dollars fall below what the sale started from, the Jeffy left is sold again")
-    func balance_wait_lagging_credit_ends_when_dollars_fall() async throws {
+    @Test("Dollars below where the sale started don't end the hold, only a credit that shows does (credit-dollars-below-where-they-started)")
+    func balance_wait_lagging_credit_holds_when_dollars_fall() async throws {
         let s = try await Self.setup(.fresh, balanceChecks: 4)
         s.answer([s.short])
         await s.rig.submit(s.plan)
@@ -584,8 +610,9 @@ struct WithdrawV2BalanceWaitTests {
         s.rig.transport.funds = [spent, Self.covered(over: spent)]
         await s.rig.submitReviewedAfterKept(try WithdrawFunds.plan(spent))
 
-        #expect(s.rig.transport.sells.count == 2)
-        #expect(s.rig.transport.sends.count == 1)
+        #expect(s.rig.transport.sells.count == 1)
+        #expect(s.rig.transport.sends.isEmpty)
+        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
     }
 
     struct Elapsed: CustomTestStringConvertible, Sendable {

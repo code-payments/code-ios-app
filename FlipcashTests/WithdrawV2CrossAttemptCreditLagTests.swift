@@ -8,7 +8,7 @@ import Testing
 import FlipcashCore
 @testable import Flipcash
 
-/// The credit-lag refusal reads only the last attempt's sells. These run a swipe that sells token B
+/// The credit-lag hold counts every sale in its window, whichever attempt made it. These run a swipe that sells token B
 /// while an earlier attempt's sale of token A was still uncredited, then a third swipe over balances
 /// that show A's credit and not B's, through the coordinator, and count the sells that reach the
 /// transport.
@@ -112,16 +112,37 @@ struct WithdrawV2CrossAttemptCreditLagTests {
         #expect(two.rig.transport.sells.count == 2)
     }
 
-    @Test("Dollars that show A's credit cover the largest amount a conversion may grow to, so no third sale is planned", arguments: BToken.allCases)
-    func cross_attempt_a_credit_covers_the_approved_amount(token: BToken) async throws {
+    // The two sales finalize 61 s apart, so on a swipe 9 s after the second both are counted and the
+    // second is inside the 60 s window. A's net is 5,940,000 (a $10.00 sale from $4.00 of Dollars) and
+    // B's 3,960,000: expected Dollars 4,000,000 + 5,940,000 + 3,960,000 = 13,900,000.
+
+    @Test("Dollars that show A's credit and not B's hold a swipe that would sell the $0.06 they leave short, whatever B's balance shows", arguments: BToken.allCases)
+    func cross_attempt_a_credit_alone_holds_a_swipe_that_sells(token: BToken) async throws {
         let two = try await Self.twoSwipes(amountB: 8_000_000)
+        // 4,000,000 + 5,940,000 = 9,940,000 is under the 10,000,000 entered, so the plan sells the rest.
+        try #require(two.netA == 5_940_000 && two.netB == 3_960_000)
 
         try await Self.thirdSwipe(two, over: two.funds(token))
 
-        // The Dollars A paid already cover what the first review approved, so the swipe sends them.
+        #expect(two.rig.transport.sells.count == 2)
+        #expect(two.rig.transport.sends.isEmpty)
+        #expect(two.rig.coordinator.state == .failed(.partiallyConverted))
+    }
+
+    @Test("Dollars that show both credits cover the amount, so the swipe sells nothing and sends it", arguments: BToken.allCases)
+    func cross_attempt_both_credits_cover_the_amount(token: BToken) async throws {
+        let two = try await Self.twoSwipes(amountB: 8_000_000)
+        let bHeld = token == .stale ? two.bHeldBefore : two.bHeldBefore - two.bQuarks
+        let funds = WithdrawFunds.usd(
+            dollars: Self.dollars0 + two.netA + two.netB,
+            tokens: [(Self.jeffy, bHeld), (Self.speck, two.aHeldAfter)]
+        )
+
+        try await Self.thirdSwipe(two, over: funds)
+
         #expect(two.rig.transport.sells.count == 2)
         #expect(two.rig.transport.sends.count == 1)
-        #expect(two.rig.succeeded)
+        #expect(two.rig.succeeded, "\(two.rig.coordinator.state)")
     }
 
     @Test("A third swipe for more than the first review approved sells nothing, whatever B's balance shows", arguments: BToken.allCases)
@@ -212,110 +233,5 @@ struct WithdrawV2CrossAttemptCreditLagTests {
         #expect(two.rig.transport.sells.isEmpty)
         #expect(two.rig.transport.sends.isEmpty)
         #expect(two.rig.coordinator.state == .failed(.partiallyConverted))
-    }
-
-    private static func sell(
-        dollarsBefore: UInt64?,
-        heldBefore: UInt64?,
-        net: UInt64 = 5_000_000,
-        quarks: UInt64 = 6_000_000
-    ) -> WithdrawSubmissionStore.Converted {
-        let sell = KeptSell(
-            source: jeffy, quarks: quarks, netQuarks: net, ids: .generate(), mayLand: true,
-            finalizedAt: Date(timeIntervalSinceReferenceDate: 1_000_000), dollarsBefore: dollarsBefore, heldBefore: heldBefore, attemptID: UUID()
-        )
-        return .init(approved: .init(currency: "usd", amountMicros: 1, amountQuarks: 1), sells: [sell])
-    }
-
-    private static let soon = Date(timeIntervalSinceReferenceDate: 1_000_001)
-
-    @Test("A sale kept without its Dollars reading releases")
-    func unknown_dollars_reading_releases() {
-        #expect(!Self.sell(dollarsBefore: nil, heldBefore: 20_000_000).creditMayLag(dollars: 4_000_000, held: { _ in 14_000_000 }, at: Self.soon))
-    }
-
-    @Test("A sale kept without its token reading releases")
-    func unknown_token_reading_releases() {
-        #expect(!Self.sell(dollarsBefore: 4_000_000, heldBefore: nil).creditMayLag(dollars: 4_000_000, held: { _ in 14_000_000 }, at: Self.soon))
-    }
-
-    @Test("A Dollars balance that reads as missing (zero) over a nonzero reading releases")
-    func missing_dollars_balance_releases() {
-        #expect(!Self.sell(dollarsBefore: 4_000_000, heldBefore: 20_000_000).creditMayLag(dollars: 0, held: { _ in 14_000_000 }, at: Self.soon))
-    }
-
-    @Test("A token balance that reads as missing (zero) after a partial sale releases")
-    func missing_token_balance_releases() {
-        #expect(!Self.sell(dollarsBefore: 4_000_000, heldBefore: 20_000_000).creditMayLag(dollars: 4_000_000, held: { _ in 0 }, at: Self.soon))
-    }
-
-    // MARK: One token sold in two attempts
-
-    /// Jeffy sold by two attempts that started from the same Dollars: the older for 6M quarks (net
-    /// 5M) from 20M held, the latest for 3M (net 4M) from `latestHeldBefore`, 9 s before `soon`.
-    private static func jeffyTwice(latestHeldBefore: UInt64) -> WithdrawSubmissionStore.Converted {
-        let older = KeptSell(
-            source: jeffy, quarks: 6_000_000, netQuarks: 5_000_000, ids: .generate(), mayLand: true,
-            finalizedAt: Date(timeIntervalSinceReferenceDate: 999_990), dollarsBefore: dollars0, heldBefore: 20_000_000, attemptID: UUID()
-        )
-        let latest = KeptSell(
-            source: jeffy, quarks: 3_000_000, netQuarks: 4_000_000, ids: .generate(), mayLand: true,
-            finalizedAt: Date(timeIntervalSinceReferenceDate: 999_992), dollarsBefore: dollars0, heldBefore: latestHeldBefore, attemptID: UUID()
-        )
-        return .init(approved: .init(currency: "usd", amountMicros: 1, amountQuarks: 1), sells: [older, latest])
-    }
-
-    @Test("A token sold in two attempts is held by its latest sale's reading, though the older sale's no longer matches")
-    func token_sold_twice_is_held_by_its_latest_sale() {
-        // The latest sale's own credit shows (4M + 4M), the older's (5M) doesn't, and Jeffy stands
-        // at what the latest sale left (14M - 3M). The older sale's reading (20M, or 14M) is long past.
-        let two = Self.jeffyTwice(latestHeldBefore: 14_000_000)
-
-        #expect(two.creditMayLag(dollars: 8_000_000, held: { _ in 11_000_000 }, at: Self.soon))
-    }
-
-    @Test("A token sold in two attempts releases when its latest sale's reading doesn't match, though the older sale's does")
-    func token_sold_twice_releases_when_its_latest_sale_no_longer_matches() {
-        // Jeffy was topped up between the attempts, so the latest sale started from 25M. It now
-        // reads 14M, which the older sale's reading allows (20M - 6M) and the latest's doesn't.
-        let two = Self.jeffyTwice(latestHeldBefore: 25_000_000)
-
-        #expect(!two.creditMayLag(dollars: 8_000_000, held: { _ in 14_000_000 }, at: Self.soon))
-    }
-
-    // MARK: Sells kept without an attempt id
-
-    /// Speck and Jeffy sold from the same Dollars: Speck (net 5M) first, Jeffy (net 4M) last, both
-    /// debited as sold. `attemptIDs` names the attempt of each, or nil for a sell kept before it was
-    /// recorded.
-    private static func twoSells(attemptIDs: (UUID?, UUID?)) -> WithdrawSubmissionStore.Converted {
-        let first = KeptSell(
-            source: speck, quarks: 6_000_000, netQuarks: 5_000_000, ids: .generate(), mayLand: true,
-            finalizedAt: Date(timeIntervalSinceReferenceDate: 999_990), dollarsBefore: dollars0, heldBefore: 20_000_000, attemptID: attemptIDs.0
-        )
-        let last = KeptSell(
-            source: jeffy, quarks: 3_000_000, netQuarks: 4_000_000, ids: .generate(), mayLand: true,
-            finalizedAt: Date(timeIntervalSinceReferenceDate: 999_992), dollarsBefore: dollars0, heldBefore: 14_000_000, attemptID: attemptIDs.1
-        )
-        return .init(approved: .init(currency: "usd", amountMicros: 1, amountQuarks: 1), sells: [first, last])
-    }
-
-    /// Where each token stands once both sells are debited.
-    private static let debitedBoth: (String) -> UInt64 = { $0 == speck ? 14_000_000 : 11_000_000 }
-
-    @Test("A sale kept without an attempt id stands alone, so another sale from the same Dollars isn't counted with it")
-    func sell_without_an_attempt_id_stands_alone() {
-        let two = Self.twoSells(attemptIDs: (nil, nil))
-
-        // The last sale's own credit shows (4M + 4M), the first's (5M) doesn't. Counted together
-        // they'd still owe the first's credit; alone the last one has been paid.
-        #expect(!two.creditMayLag(dollars: 8_000_000, held: Self.debitedBoth, at: Self.soon))
-    }
-
-    @Test("The same readings hold when the sales are kept under two attempts")
-    func the_same_sells_with_attempt_ids_are_counted_together() {
-        let two = Self.twoSells(attemptIDs: (UUID(), UUID()))
-
-        #expect(two.creditMayLag(dollars: 8_000_000, held: Self.debitedBoth, at: Self.soon))
     }
 }
