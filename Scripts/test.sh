@@ -20,6 +20,10 @@
 # same bundle ID, so on a shared simulator one session's install terminates
 # another session's running test host mid-test.
 #
+# Local runs pass -collect-test-diagnostics never, which saves 15-20 s after a
+# failing test. Set TEST_DIAGNOSTICS=1 to leave it out when a test hangs or the
+# test host dies with no crash report. --ci-destination never passes it.
+#
 # --ci-destination runs on the device and runtime the "Large text" workflow pins
 # (CI_SIMULATOR_DEVICE and CI_SIMULATOR_RUNTIME in .github/workflows/large-text.yml),
 # on this checkout's "Flipcash CI <device> <checkout dir>", and warns when this Xcode
@@ -149,10 +153,21 @@ xcodebuild_args=(
     -destination "id=$sim_udid"
     -parallel-testing-enabled NO
     -resultBundlePath "$bundle"
-    "${args[@]}"
 )
 
-echo "+ xcodebuild test -scheme Flipcash -destination 'id=$sim_udid' -parallel-testing-enabled NO ${args[*]}"
+# After a failing test xcodebuild collects simulator diagnostics, which adds
+# 15-20 s after the last test and about 50 MB to the result bundle. Local runs
+# skip them. The failure messages and crash report stay in the bundle.
+# --ci-destination keeps them. Set TEST_DIAGNOSTICS=1 to keep them locally too,
+# for a test that hangs or a test host that dies with no crash report.
+diagnostics_flag=""
+if [ "$ci_destination" -eq 0 ] && [ -z "${TEST_DIAGNOSTICS:-}" ]; then
+    xcodebuild_args+=(-collect-test-diagnostics never)
+    diagnostics_flag=" -collect-test-diagnostics never"
+fi
+xcodebuild_args+=("${args[@]}")
+
+echo "+ xcodebuild test -scheme Flipcash -destination 'id=$sim_udid' -parallel-testing-enabled NO${diagnostics_flag} ${args[*]}"
 status=0
 if [ "$ci_destination" -eq 1 ]; then
     echo "+ full log: $dir/xcodebuild.log"
