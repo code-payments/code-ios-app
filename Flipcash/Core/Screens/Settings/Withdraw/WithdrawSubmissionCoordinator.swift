@@ -1042,7 +1042,9 @@ final class WithdrawSubmissionCoordinator {
     /// the lower amount in its own field, before the call.
     private func finish(_ kept: inout WithdrawSubmissionStore.Attempt, sending held: UInt64, fundedDollars: UInt64, to address: PublicKey) async -> Kept {
         guard applySend(fundedDollars: fundedDollars) else { return .stop(.unknown) }
-        if held < kept.authorization.amountQuarks { kept.authorization.keepSend(held) }
+        // Sets the signed send either way: Dollars that cover the approved send clear a lower amount a
+        // send that ended left behind.
+        kept.authorization.keepSend(held)
         kept.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
         swipe?.attempt = kept
         let authorization = kept.authorization

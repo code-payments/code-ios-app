@@ -914,6 +914,24 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.succeeded)
     }
 
+    @Test("A send that went out lower and ended is signed at the approved send once the Dollars cover it")
+    func endedLowerSend_dollarsCover_signsApproved() async throws {
+        let covered = WithdrawFunds.usd(dollars: 10_500_000)
+        let rig = WithdrawRig(funds: [covered])
+        _ = try endedSend(on: rig, state: .cancelled)
+        var kept = try #require(rig.store.attempt)
+        let approved = kept.authorization.amountQuarks
+        kept.authorization.keepSend(approved - 20_000)
+        #expect(kept.authorization.sendQuarks == approved - 20_000)
+        #expect(rig.store.save(kept))
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        #expect(rig.transport.sends.count == 1, "events: \(rig.transport.events)")
+        #expect(rig.transport.sentQuarks == [approved], "The stale lower send is not signed again")
+        #expect(rig.transport.keptSendAtCall == [nil])
+    }
+
     @Test("A fund the server refuses because it just cancelled the swap is a definite failure, not an unknown")
     func fundRefused_swapCancelled_failsDefinitely() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
