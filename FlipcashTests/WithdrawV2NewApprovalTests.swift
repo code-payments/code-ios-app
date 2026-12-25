@@ -105,4 +105,51 @@ struct WithdrawV2NewApprovalTests {
 
         #expect(kept.interruptedRecord.dollarsBeforeQuarks == 3_000_000)
     }
+
+    // MARK: - A new review is authorized as reviewed (B2) -
+
+    /// What `reduced` holds once the market, not the review, has moved: the same balances, with the
+    /// fee, a pool's sell fee or a pool's supply changed.
+    private static func drifted(
+        feeMicros: Int64 = 250_000,
+        supplyQuarks: UInt64 = WithdrawSource.testSupply
+    ) -> WithdrawEntryFunds {
+        let jeffy = WithdrawSource.worth(WithdrawFunds.jeffy, 5_000_000)
+        return WithdrawEntryFunds(
+            currency: .usd,
+            rate: .oneToOne,
+            dollarsQuarks: 3_000_000,
+            sources: [WithdrawSource(id: WithdrawFunds.jeffy, tokenQuarks: jeffy.tokenQuarks, supplyQuarks: supplyQuarks, sellFeeBps: 100)],
+            feeMicros: feeMicros,
+            fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
+            names: [WithdrawFunds.jeffy: "Jeffy"]
+        )
+    }
+
+    /// A second review of $5.00 over `reduced` after a kept sale, swiped over `market`.
+    private static func swipe(over market: WithdrawEntryFunds) async throws -> (rig: WithdrawRig, reviewed: WithdrawReviewedTerms) {
+        let first = try await keptAfterFirstSale()
+        let noted = try #require(first.store.attempt).interruptedNote
+        let reduced = WithdrawFunds.usd(dollars: 3_000_000, others: [(WithdrawFunds.jeffy, 5_000_000)])
+        let reviewed = try review(reduced, 5_000_000, noting: noted)
+        let second = relaunched(first, reading: market)
+        await second.submit(terms: reviewed)
+        return (second, reviewed)
+    }
+
+    @Test("A flat fee that rose since the new review is asked about, not paid")
+    func flatFeeJump_asks() async throws {
+        let (rig, _) = try await Self.swipe(over: Self.drifted(feeMicros: 400_000))
+
+        #expect(rig.transport.sells.isEmpty)
+        #expect(rig.transport.sends.isEmpty)
+    }
+
+    @Test("A price that fell since the new review does not sell more than the review approved")
+    func priceCrash_sellsNoMoreThanApproved() async throws {
+        let (rig, reviewed) = try await Self.swipe(over: Self.drifted(supplyQuarks: WithdrawSource.testSupply / 5))
+
+        let approved = try #require(reviewed.plan.legs.first { $0.conversion }).tokenQuarks
+        #expect(rig.transport.sells.allSatisfy { $0.quarks <= approved }, "sold \(rig.transport.sells.map(\.quarks)), approved \(approved)")
+    }
 }

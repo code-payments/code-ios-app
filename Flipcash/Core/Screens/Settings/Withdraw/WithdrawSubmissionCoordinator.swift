@@ -974,7 +974,9 @@ final class WithdrawSubmissionCoordinator {
             }
             carried.signedSend = isHeldShort ? heldSend : nil
             carried.funds = funds
-            carried.terms = freshTerms
+            // A new review is authorized as it was reviewed, so a fee or price that moved since is asked
+            // about (B7) and not planned over. A retry of the same review plans what is left of it.
+            carried.terms = outcome.isNewReview == true ? terms : freshTerms
             if outcome.isNewReview == true {
                 // A new review's swipe starts a new approval: every sale so far belongs to an earlier one.
                 carried.approvalAfter = outcome.approvalAfterQuarks ?? 0
