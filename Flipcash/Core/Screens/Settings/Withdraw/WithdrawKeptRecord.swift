@@ -52,8 +52,10 @@ extension WithdrawSubmissionStore.Attempt {
                 amountQuarks: entered,
                 sendQuarks: authorization.amountQuarks,
                 feeQuarks: authorization.feeQuarks,
-                signedNetQuarks: authorization.netQuarks,
+                signedNetQuarks: authorization.approvedNetQuarks,
                 approvedConversionQuarks: approvedConversionQuarks,
+                // Only an attempt that made the withdrawal's first sale read the Dollars before it.
+                dollarsBeforeQuarks: earlier == nil ? sells.first?.dollarsBefore : nil,
                 sales: sales.map(sale),
                 destination: destination
             )

@@ -198,6 +198,11 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var prepareError: Error?
     var sells: [(source: String, quarks: UInt64, swapID: SwapId, fundingIntentID: PublicKey)] = []
     var sends: [(amountMicros: Int64, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey)] = []
+    /// For each send: the USDF quarks it signs, the send the review approved, and the lower send the
+    /// kept attempt already held when the call began.
+    var sentQuarks: [UInt64] = []
+    var sentApprovedQuarks: [UInt64] = []
+    var keptSendAtCall: [UInt64?] = []
     var funded: [(swapID: SwapId, fundingIntentID: PublicKey)] = []
     /// What `state(of:)` answers per swap id; missing means the server has no such swap.
     var serverStates: [SwapId: SwapState] = [:]
@@ -334,6 +339,9 @@ final class FakeWithdrawTransport: WithdrawTransport {
             idsKeptBeforeCalls = false
         }
         sends.append((authorization.amountMicros, destination, swapID, fundingIntentID))
+        sentQuarks.append(authorization.sendQuarks)
+        sentApprovedQuarks.append(authorization.amountQuarks)
+        keptSendAtCall.append(store?.attempt?.authorization.signedSendQuarks)
         if let sendError { throw sendError }
         if sendLands { serverStates[swapID] = .funding }
         if holdSend {

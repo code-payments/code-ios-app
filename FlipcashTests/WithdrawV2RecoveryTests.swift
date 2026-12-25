@@ -200,6 +200,36 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.transport.tracked.map(\.successful) == [true])
     }
 
+    @Test("A created send signed below the approved send is funded once, and one at the approved send is not")
+    func createdSend_signedBelowTheApprovedSend_isFundedOnce() async throws {
+        // The review approved a $10.00 send, the Dollars held came to $9.95 once the sales finished, and
+        // the send was kept at that amount before its call: it lands as 9,950,000 less the 250,000 fee.
+        for (landed, funded) in [(UInt64(9_700_000), true), (UInt64(9_750_000), false)] {
+            let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+            let ids = WithdrawSubmissionStore.KeptIDs.generate()
+            let swapID = try #require(ids.swap)
+            var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, startedAt: rig.wall.date)
+            kept.authorization.keepSend(9_950_000)
+            kept.send = .init(ids: ids, mayLand: true)
+            #expect(rig.store.begin(kept, replacing: nil))
+            rig.transport.pending = [PendingWithdrawSwap(
+                swapID: swapID,
+                state: .created,
+                fundingIntentID: try #require(ids.fundingIntent),
+                fromMint: .usdf,
+                toMint: .usdc,
+                destinationOwner: WithdrawFunds.destination,
+                amountQuarks: landed,
+                feeQuarks: 250_000
+            )]
+            rig.transport.serverStates[swapID] = .created
+
+            await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
+
+            #expect(rig.transport.funded.map(\.swapID) == (funded ? [swapID] : []), "landed \(landed)")
+        }
+    }
+
     @Test("A created send that differs from its authorization is never funded", arguments: Mismatch.allCases)
     func createdSend_mismatched_isNeverFunded(mismatch: Mismatch) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])

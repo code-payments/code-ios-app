@@ -101,7 +101,7 @@ struct WithdrawV2SubmissionTests {
         #expect(relaunched.succeeded)
     }
 
-    @Test("A review from before a sale never sells again once that sale is proven")
+    @Test("A review from before a sale never sells again once that sale is proven, and finishes the kept send")
     func reviewBeforeSale_sellsNothing() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
         rig.transport.unprovenChecks = .max
@@ -112,12 +112,14 @@ struct WithdrawV2SubmissionTests {
         let relaunched = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: rig)
         relaunched.transport.serverStates = rig.transport.serverStates
         await relaunched.submit(reviewed)
-        // Refused as soon as the kept record is read against the balances: nothing was checked or prepared.
-        #expect(relaunched.transport.events == ["refresh"])
-        await relaunched.submit(reviewed)
 
-        #expect(relaunched.transport.moneyCalls.isEmpty)
-        #expect(relaunched.coordinator.state == .failed(.partiallyConverted))
+        // The same withdrawal with its one sale finished is finished, not planned again (finish case
+        // `interrupted-all-sold-review-open-while-the-last-sale-finished`): the Dollars held, 4,000,000
+        // plus the 5,940,000 the sale delivered, cover the approved send, which goes out as approved.
+        #expect(relaunched.transport.sells.isEmpty)
+        #expect(relaunched.transport.moneyCalls == ["send"])
+        #expect(relaunched.transport.sentQuarks == [reviewed.sendQuarks])
+        #expect(relaunched.succeeded)
     }
 
     @Test("Two sales with only one proven are not topped up with another sale")

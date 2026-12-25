@@ -49,6 +49,8 @@ public enum WithdrawInterruptedSwipe {
         public let feeQuarks: UInt64
         public let signedNetQuarks: UInt64?
         public let approvedConversionQuarks: UInt64?
+        /// The Dollars held when the approval's first swipe was planned, or nil on a record that doesn't carry it.
+        public let dollarsBeforeQuarks: UInt64?
         public let sales: [Sale]
         public let destination: String?
 
@@ -62,6 +64,7 @@ public enum WithdrawInterruptedSwipe {
             feeQuarks: UInt64,
             signedNetQuarks: UInt64?,
             approvedConversionQuarks: UInt64?,
+            dollarsBeforeQuarks: UInt64? = nil,
             sales: [Sale],
             destination: String? = nil
         ) {
@@ -74,6 +77,7 @@ public enum WithdrawInterruptedSwipe {
             self.feeQuarks = feeQuarks
             self.signedNetQuarks = signedNetQuarks
             self.approvedConversionQuarks = approvedConversionQuarks
+            self.dollarsBeforeQuarks = dollarsBeforeQuarks
             self.sales = sales
             self.destination = destination
         }
@@ -215,6 +219,86 @@ public enum WithdrawInterruptedSwipe {
             let allowed = plan.sendQuarks <= record.amountQuarks || sameCurrency
             return allowed ? outcome(.sellAndSend) : outcome(.partiallyConverted, .overTheApproval)
         }
+    }
+
+    /// The kept approval a swipe finishes, with the sales it holds.
+    public struct Finishing: Equatable, Sendable {
+        public let approval: WithdrawApproval
+        public let completed: [(source: String, expectedDeliveredQuarks: UInt64)]
+
+        public static func == (lhs: Finishing, rhs: Finishing) -> Bool {
+            lhs.approval == rhs.approval
+                && lhs.completed.map(\.source) == rhs.completed.map(\.source)
+                && lhs.completed.map(\.expectedDeliveredQuarks) == rhs.completed.map(\.expectedDeliveredQuarks)
+        }
+    }
+
+    /// The withdrawal a swipe is for, read at the rate now.
+    public struct Withdrawal: Equatable, Sendable {
+        public let currency: String
+        public let amountMicros: Int64
+        public let amountQuarks: UInt64
+        public let fx: Decimal
+        public let minorDigits: Int
+
+        public init(currency: String, amountMicros: Int64, amountQuarks: UInt64, fx: Decimal, minorDigits: Int) {
+            self.currency = currency
+            self.amountMicros = amountMicros
+            self.amountQuarks = amountQuarks
+            self.fx = fx
+            self.minorDigits = minorDigits
+        }
+    }
+
+    /// The kept approval `withdrawal` finishes, or nil when the swipe is planned from the balances as before.
+    ///
+    /// A swipe finishes it when it is not on a new review, the record is tagged and has sales, every sale
+    /// is finished, nothing is left of its approval, and the swipe is for the withdrawal that review
+    /// approved: the same currency, amount entered and amount in USDF quarks. Nothing is planned or sold
+    /// then, whatever the wallet holds, and the send is measured from the Dollars balance.
+    ///
+    /// - Returns: the approval the record's review showed, rebuilt from the record, and the sales it holds.
+    public static func finishing(record: Record, noted: Noted?, withdrawal: Withdrawal) -> Finishing? {
+        guard terms(of: record) == .amountIncludesFees, carriesItsFigures(record, terms: .amountIncludesFees),
+              !isNewReview(record: record, noted: noted),
+              let send = record.sendQuarks, let approved = record.approvedConversionQuarks,
+              !record.sales.isEmpty,
+              record.currency == withdrawal.currency,
+              record.amountMicros == withdrawal.amountMicros,
+              record.amountQuarks == withdrawal.amountQuarks,
+              approved <= record.amountQuarks,
+              let used = total(record.sales.map { $0.approvedQuarks ?? 0 }), used >= approved,
+              Set(record.sales.map(\.source)).count == record.sales.count
+        else { return nil }
+
+        var completed: [(source: String, expectedDeliveredQuarks: UInt64)] = []
+        for sale in record.sales {
+            guard sale.state == .finished, let delivered = sale.expectedDeliveredQuarks else { return nil }
+            completed.append((sale.source, delivered))
+        }
+
+        let net = record.signedNetQuarks ?? send - record.feeQuarks
+        var legs: [WithdrawApproval.Leg] = []
+        let dollarsRow = record.amountQuarks - approved
+        if dollarsRow > 0 {
+            legs.append(.init(source: "dollars", conversion: false, tokenQuarks: 0, deliveredQuarks: dollarsRow, sellFeeBps: 0))
+        }
+        legs += completed.map {
+            .init(source: $0.source, conversion: true, tokenQuarks: 0, deliveredQuarks: $0.expectedDeliveredQuarks, sellFeeBps: 0)
+        }
+        let approval = WithdrawApproval(
+            amountMicros: record.amountMicros,
+            amountQuarks: record.amountQuarks,
+            sendQuarks: send,
+            withdrawalFeeQuarks: record.feeQuarks,
+            signedNetQuarks: net,
+            // The estimate the record's review showed: the net rounded half-up to a cent.
+            signedNetCents: Int64((net + 5_000) / 10_000),
+            fx: withdrawal.fx,
+            minorDigits: withdrawal.minorDigits,
+            legs: legs
+        )
+        return Finishing(approval: approval, completed: completed)
     }
 
     /// The sum of `values`, or nil when it does not fit.

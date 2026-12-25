@@ -482,13 +482,14 @@ struct WithdrawV2BalanceWaitTests {
         WithdrawFunds.usd(dollars: 14_000_000, tokens: [(WithdrawFunds.jeffy, 1)])
     }
 
-    @Test("A review over the balances a finalized sale hasn't credited yet sells nothing again, after the wait gave up", arguments: Path.allCases)
+    @Test("A review over the balances a finalized sale hasn't credited yet sells nothing again, and finishes the kept send once the credit shows", arguments: Path.allCases)
     func balance_wait_lagging_credit_after_short_throughout_no_second_sale(path: Path) async throws {
         let s = try await Self.setup(path, balanceChecks: 4)
         s.answer([s.short])
         await s.rig.submit(s.plan)
         try #require(s.rig.coordinator.state == .failed(.partiallyConverted))
         try #require(s.rig.transport.sells.count == s.sells)
+        let approved = try #require(s.rig.store.attempt?.authorization.amountQuarks)
 
         // The Jeffy debit shows, the Dollars still don't, and the review plans to sell the Jeffy left.
         let sellsAgain = s.reviewedShort.legs.contains { $0.conversion }
@@ -496,9 +497,14 @@ struct WithdrawV2BalanceWaitTests {
         s.rig.transport.funds = [s.short, Self.covered(over: s.short)]
         await s.rig.submit(s.reviewedShort)
 
+        // The same withdrawal with every sale finished is finished, not planned again (finish cases of
+        // `interrupted_cases`): the first read is short so the swipe waits, the second covers the send
+        // approved before the sale, and that is what goes out. Dollars held 14,000,000 >= approved send.
         #expect(s.rig.transport.sells.count == s.sells)
-        #expect(s.rig.transport.sends.isEmpty)
-        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(s.rig.transport.sends.count == 1)
+        #expect(s.rig.transport.sentApprovedQuarks == [approved])
+        #expect(s.rig.transport.sentQuarks == [approved])
+        #expect(s.rig.succeeded)
     }
 
     @Test("A review over balances that don't show a finalized sale's credit sells nothing again after the next sale failed")
@@ -522,7 +528,7 @@ struct WithdrawV2BalanceWaitTests {
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
     }
 
-    @Test("A review over balances that don't show a finalized sale's credit sells nothing again after a relaunch mid-wait")
+    @Test("A review over balances that don't show a finalized sale's credit sells nothing again after a relaunch mid-wait, and finishes the kept send")
     func balance_wait_lagging_credit_after_relaunch_no_second_sale() async throws {
         let s = try await Self.setup(.fresh, parks: true)
         s.answer([s.short])
@@ -534,14 +540,18 @@ struct WithdrawV2BalanceWaitTests {
         s.rig.balanceSleeps.release()
         await running.value
         try #require(s.rig.transport.sells.count == 1)
+        let approved = try #require(s.rig.store.attempt?.authorization.amountQuarks)
 
         let next = WithdrawRig(funds: [s.short, Self.covered(over: s.short)], sharing: s.rig)
         next.transport.serverStates = s.rig.transport.serverStates
         await next.submit(s.reviewedShort)
 
+        // The same withdrawal with its sale finished is finished (finish cases of `interrupted_cases`):
+        // the first read is short so it waits, the second holds 14,000,000 >= the approved send.
         #expect(next.transport.sells.isEmpty)
-        #expect(next.transport.sends.isEmpty)
-        #expect(next.coordinator.state == .failed(.partiallyConverted))
+        #expect(next.transport.sentApprovedQuarks == [approved])
+        #expect(next.transport.sentQuarks == [approved])
+        #expect(next.succeeded)
     }
 
     @Test("Once the holdings differ from what the sale left, the Jeffy left is sold again")

@@ -72,6 +72,7 @@ import Testing
             let withdrawalFeeUsdfQuarks: UInt64
             let signedNetUsdfQuarks: UInt64?
             let approvedConversionUsdfQuarks: UInt64?
+            let dollarsBeforeUsdfQuarks: UInt64?
             let sells: [Sale]
         }
 
@@ -98,6 +99,8 @@ import Testing
             let amountMicros: Int64
             let currency: String
             let fxRate: String
+            let amountUsdfQuarks: UInt64
+            let minorDigits: Int
             let withdrawalFeeUsdfQuarks: UInt64
             let dollarsUsdfQuarks: UInt64
             let sources: [WithdrawPricingTests.Source]
@@ -107,12 +110,27 @@ import Testing
             let kept: Kept
             let review: Review
             let creditMayLag: Bool
+            let balanceWaitEnded: Bool
             let keptClock: Clock?
             let retry: Retry
         }
 
         struct Expected: Decodable, Sendable {
-            struct Finish: Decodable, Sendable {}
+            /// `expected.finish`: what a swipe that finishes the kept approval reads and decides.
+            struct Finish: Decodable, Sendable {
+                let waitTargetUsdfQuarks: UInt64?
+                let waitSlackUsdfQuarks: UInt64?
+                let dollarsHeldUsdfQuarks: UInt64?
+                let nowSendUsdfQuarks: UInt64?
+                let nowSignedNetUsdfQuarks: UInt64?
+                let nowUsdCents: Int64?
+                let withdrawalFeeChanged: Bool
+                let sendBelowMinimum: Bool
+                let estimateTooLow: Bool
+                let sendUsdfQuarks: UInt64?
+                let signedNetUsdfQuarks: UInt64?
+                let leftInDollarsUsdfQuarks: UInt64?
+            }
 
             let termsRead: String?
             let status: String
@@ -176,6 +194,7 @@ import Testing
             feeQuarks: kept.withdrawalFeeUsdfQuarks,
             signedNetQuarks: kept.signedNetUsdfQuarks,
             approvedConversionQuarks: kept.approvedConversionUsdfQuarks,
+            dollarsBeforeQuarks: kept.dollarsBeforeUsdfQuarks,
             sales: kept.sells.map {
                 WithdrawInterruptedSwipe.Sale(
                     source: $0.source,

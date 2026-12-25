@@ -89,12 +89,29 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     var dollarsQuarks: UInt64? = nil
     /// ``amountIncludesFees`` on a record written under these rules, and nil before them.
     var terms: String? = nil
+    /// The USDF quarks the send signs when the Dollars held once every sale finished came to less than
+    /// ``amountQuarks``, the send the review approved, or nil when it signs ``amountQuarks``. Kept before
+    /// the send's call, so a relaunch signs the same amount, and never written over ``amountQuarks``,
+    /// which a build before this field reads as the approved send.
+    private(set) var signedSendQuarks: UInt64? = nil
     /// The highest conversion fee each sale may have been signed at, in USDF quarks, keyed by source.
     /// A signed call whose reply was lost can still land, so a cheaper retry never lowers it.
     private(set) var signedFeeQuarks: [String: UInt64] = [:]
 
-    /// What arrives in USDC quarks: the send less the flat fee.
-    var netQuarks: UInt64 { amountQuarks - feeQuarks }
+    /// What arrives in USDC quarks: the send it signs less the flat fee.
+    var netQuarks: UInt64 { sendQuarks - feeQuarks }
+
+    /// What the review approved to arrive: the approved send less the flat fee, whatever the send signs.
+    var approvedNetQuarks: UInt64 { amountQuarks - feeQuarks }
+
+    /// The USDF quarks the send signs: what the wallet held once every sale finished, up to the send the
+    /// review approved.
+    var sendQuarks: UInt64 { signedSendQuarks.map { min($0, amountQuarks) } ?? amountQuarks }
+
+    /// Signs `quarks` of Dollars in the send, never more than the send the review approved.
+    mutating func keepSend(_ quarks: UInt64) {
+        signedSendQuarks = quarks < amountQuarks ? quarks : nil
+    }
 
     /// The tag a record written under the rule that conversion fees come out of the amount carries.
     static let amountIncludesFees = "amount_includes_fees"
@@ -283,9 +300,13 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
         guard matches(pin.rate), let fee, amountQuarks > feeQuarks else {
             throw WithdrawTransportError.quoteChanged
         }
+        let send = sendQuarks
+        guard send > feeQuarks, holdings >= send else { throw WithdrawTransportError.quoteChanged }
+        // A lower send is worth its own display amount, converted the way the review converts a send.
         // A record from a build before the conversion fees came out of the amount sent the amount.
-        let nativeMicros = sendMicros ?? amountMicros
-        guard holdings >= amountQuarks else { throw WithdrawTransportError.quoteChanged }
+        let nativeMicros = send < amountQuarks
+            ? WithdrawPricing.displayMicros(send, at: pin.rate)
+            : sendMicros ?? amountMicros
         if sendMicros == nil {
             // Stored before the send had its own figure: the display amount must still be these quarks.
             let stored = ExchangedFiat(
@@ -295,7 +316,7 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
             guard stored.onChainAmount.quarks == amountQuarks else { throw WithdrawTransportError.quoteChanged }
         }
         let amount = ExchangedFiat(
-            onChainAmount: TokenAmount(quarks: amountQuarks, mint: .usdf),
+            onChainAmount: TokenAmount(quarks: send, mint: .usdf),
             nativeAmount: FiatAmount(value: Decimal(nativeMicros) / 1_000_000, currency: pin.rate.currency),
             currencyRate: pin.rate
         )

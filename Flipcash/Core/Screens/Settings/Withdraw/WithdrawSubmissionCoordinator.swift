@@ -635,16 +635,19 @@ final class WithdrawSubmissionCoordinator {
             }
         }
 
-        // 5. Prove every sale paid in, and that it left enough Dollars.
+        // 5. Prove every sale paid in, and read the Dollars they left. The send is what those hold, up to
+        // the send the review approved, and B7 says whether that is close enough to go ahead.
+        var signedSend = carried.signedSend
         if !attempt.sells.isEmpty {
-            switch await provenFunds(
-                after: attempt.converted?.sells ?? [],
-                covering: Cover(authorization: authorization)
-            ) {
-            case .funds(let funds):
-                guard funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= authorization.amountQuarks else {
+            guard let cover = try? Cover(authorization: authorization, beforeQuarks: attempt.sells.first?.dollarsBefore) else {
+                return .failed(.partiallyConverted, nil)
+            }
+            switch await provenFunds(after: attempt.converted?.sells ?? [], covering: cover) {
+            case .funds(_, let decision):
+                guard let decision, decision.verdict == .sendApproved, let held = decision.sendQuarks else {
                     return .failed(.partiallyConverted, nil)
                 }
+                signedSend = held
             case .unproven:
                 return .failed(.partiallyConverted, nil)
             case .signedOut:
@@ -654,10 +657,16 @@ final class WithdrawSubmissionCoordinator {
             }
         }
 
-        // 6. Send, under ids no earlier attempt kept.
+        // 6. Send, under ids no earlier attempt kept. A send under the approved one is kept in its own
+        // field with the ids, so a relaunch signs the same amount.
+        var sending = authorization
+        if let held = signedSend, held < authorization.amountQuarks {
+            sending.keepSend(held)
+            attempt.authorization.keepSend(held)
+        }
         attempt.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
-        let settlement = await run(.send, of: &attempt, to: swipe.address) { [transport] ids in
-            try await transport.send(authorization, destination: swipe.address, swapID: ids.swap, fundingIntentID: ids.funding)
+        let settlement = await run(.send, of: &attempt, to: swipe.address) { [transport, sending] ids in
+            try await transport.send(sending, destination: swipe.address, swapID: ids.swap, fundingIntentID: ids.funding)
         }
         switch settlement {
         case .finalized:
@@ -744,6 +753,9 @@ final class WithdrawSubmissionCoordinator {
         var terms: WithdrawReviewedTerms?
         /// The conversion the approval stands for once this swipe's sales are made, when it moved.
         var approvalAfter: UInt64?
+        /// The send the Dollars held once every sale finished allow, in USDF quarks, when that is under
+        /// the send the review approved. Nil signs the approved send.
+        var signedSend: UInt64?
     }
 
     private enum Kept {
@@ -834,32 +846,69 @@ final class WithdrawSubmissionCoordinator {
                 return .stop(.failed(.partiallyConverted, WithdrawTransportError.conversionsPaused))
             }
             carried.converted = converted
-            let reviewSellsMore = swipe.terms.plan.legs.contains(where: \.conversion)
-            let sources = Set(swipe.terms.plan.legs.filter(\.conversion).map(\.source))
+            let terms = swipe.terms
+            let reviewSellsMore = terms.plan.legs.contains(where: \.conversion)
+            let sources = Set(terms.plan.legs.filter(\.conversion).map(\.source))
+            // A kept approval whose sales all finished is finished, not planned again: nothing is sold,
+            // whatever the balances hold, and the wait is for the Dollars its own send needs.
+            let record = kept.interruptedRecord
+            let finishing = WithdrawInterruptedSwipe.finishing(
+                record: record,
+                noted: terms.noted,
+                withdrawal: .init(
+                    currency: terms.currency.rawValue, amountMicros: terms.amountMicros, amountQuarks: terms.amountQuarks,
+                    fx: terms.fx, minorDigits: terms.currency.maximumFractionDigits
+                )
+            )
             // A swipe that sells more spends these Dollars on the next sale, and step 5 waits for the
             // send's amount once that sale is proven. Dollars the review held can only be short if
             // something spent them, which no wait undoes.
-            let cover = reviewSellsMore ? nil : Cover(quarks: swipe.terms.sendQuarks, terms: swipe.terms)
+            let cover: Cover? = if let finishing {
+                Cover(finishing: finishing, terms: terms, beforeQuarks: record.dollarsBeforeQuarks)
+            } else if reviewSellsMore {
+                nil
+            } else {
+                Cover(review: terms)
+            }
             let funds: WithdrawEntryFunds
+            let decision: WithdrawApprovalDecision?
             switch await provenFunds(after: converted.sells, selling: sources, covering: cover) {
-            case .funds(let proven):
+            case .funds(let proven, let read):
                 funds = proven
+                decision = read
             case .unproven:
                 return .stop(.failed(.partiallyConverted, nil))
             case .signedOut:
                 stop()
                 return .stop(.unknown)
             }
+            // What the Dollars held allow, when B7 goes ahead on a send under the approved one.
+            let heldSend = decision?.verdict == .sendApproved ? decision?.sendQuarks : nil
+
+            if finishing != nil {
+                // 4.3d unless the send goes ahead: a quote that moved, a net that fell past 1%, a fee that
+                // rose or a send under the minimum.
+                guard let held = heldSend, kept.send?.mayLand != true else { return .stop(.failed(.partiallyConverted, nil)) }
+                return await finish(&kept, sending: held, to: swipe.address)
+            }
 
             // The balances now decide what this swipe sells: planned over them, then held to what
-            // the first approval left (B10).
-            let terms = swipe.terms
-            guard funds.currency == terms.currency, funds.rate.fx == terms.fx,
-                  let fresh = funds.plan(amountMicros: terms.amountMicros), fresh.status == .ok,
-                  var freshTerms = funds.reviewedTerms(plan: fresh) else {
-                return .stop(.failed(.partiallyConverted, nil))
+            // the first approval left (B10). A review that sells nothing and holds a little under its
+            // send, within what B7 allows, is sent as it is: planning over those balances would sell
+            // the shortfall.
+            let isHeldShort = !reviewSellsMore && heldSend.map { $0 < terms.sendQuarks } == true
+            var fresh = terms.plan
+            var freshTerms = terms
+            if !isHeldShort {
+                guard funds.currency == terms.currency, funds.rate.fx == terms.fx,
+                      let planned = funds.plan(amountMicros: terms.amountMicros), planned.status == .ok,
+                      var plannedTerms = funds.reviewedTerms(plan: planned) else {
+                    return .stop(.failed(.partiallyConverted, nil))
+                }
+                plannedTerms.noted = terms.noted
+                fresh = planned
+                freshTerms = plannedTerms
             }
-            freshTerms.noted = terms.noted
             let sellsMore = fresh.legs.contains(where: \.conversion)
             let lags = sellsMore && converted.creditMayLag(
                 dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
@@ -867,7 +916,7 @@ final class WithdrawSubmissionCoordinator {
                 at: now()
             )
             let outcome = WithdrawInterruptedSwipe.decide(
-                record: kept.interruptedRecord,
+                record: record,
                 noted: terms.noted,
                 plan: fresh,
                 currency: terms.currency.rawValue,
@@ -881,13 +930,14 @@ final class WithdrawSubmissionCoordinator {
             case .partiallyConverted, nil:
                 return .stop(.failed(.partiallyConverted, nil))
             }
-            guard sellsMore || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= fresh.sendQuarks else {
+            guard sellsMore || isHeldShort || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= fresh.sendQuarks else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
             // The review predates a sale this swipe funded, so its sales still include that one.
             guard !sellsMore || !paidInSinceReview else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
+            carried.signedSend = isHeldShort ? heldSend : nil
             carried.funds = funds
             carried.terms = freshTerms
             carried.approvalAfter = outcome.approvalAfterQuarks ?? kept.approvedConversionQuarks
@@ -906,6 +956,24 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
+    /// Sends the kept approval of a swipe that finished it: every sale it made is paid in, and what the
+    /// Dollars held, `held` USDF quarks, is what the send signs. The send is kept under its own ids, with
+    /// the lower amount in its own field, before the call.
+    private func finish(_ kept: inout WithdrawSubmissionStore.Attempt, sending held: UInt64, to address: PublicKey) async -> Kept {
+        if held < kept.authorization.amountQuarks { kept.authorization.keepSend(held) }
+        kept.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
+        swipe?.attempt = kept
+        let authorization = kept.authorization
+        switch await run(.send, of: &kept, to: address) { [transport] ids in
+            try await transport.send(authorization, destination: address, swapID: ids.swap, fundingIntentID: ids.funding)
+        } {
+        case .finalized: return .stop(.sent(kept))
+        case .unknown: return .stop(.unknown)
+        case .abandoned: return .stop(.failed(partial(.balanceChanged, after: kept.converted), nil))
+        case .failed(let route, let error): return .stop(.failed(partial(route, after: kept.converted), error))
+        }
+    }
+
     /// Whether `attempt` sends exactly what `swipe` reviewed, to the same wallet.
     private static func sameTerms(_ attempt: WithdrawSubmissionStore.Attempt, _ swipe: Swipe) -> Bool {
         attempt.amountMicros == swipe.terms.amountMicros
@@ -917,43 +985,70 @@ final class WithdrawSubmissionCoordinator {
 
     // MARK: - Delivery -
 
-    /// What the Dollars read after the sales must cover, and the quote they were reviewed at.
+    /// What the Dollars read after the sales are held to: the approval the review made, the sales of it
+    /// that finished and what each was priced to deliver, and the quote it was reviewed at.
     private struct Cover {
-        /// The Dollars the next step needs, in USDF quarks.
-        let quarks: UInt64
+        let approval: WithdrawApproval
+        let completed: [(source: String, expectedDeliveredQuarks: UInt64)]
+        /// The Dollars before the withdrawal's first sale, nil once a relaunch lost the read.
+        let beforeQuarks: UInt64?
         let currency: String
         /// Units of `currency` per US dollar, as `Decimal.description`.
         let fx: String
-        let feeQuarks: UInt64
 
-        init(quarks: UInt64, terms: WithdrawReviewedTerms) {
-            self.quarks = quarks
-            currency = terms.currency.rawValue
-            fx = terms.fx.description
-            feeQuarks = terms.feeQuarks
-        }
-
-        init(authorization: WithdrawAuthorization) {
-            quarks = authorization.amountQuarks
+        /// The sales of `authorization`, which a new review's Dollars row never includes.
+        init(authorization: WithdrawAuthorization, beforeQuarks: UInt64?) throws {
+            approval = try authorization.approval()
+            completed = authorization.sells.map { ($0.source, $0.netQuarks) }
+            self.beforeQuarks = beforeQuarks
             currency = authorization.currency
             fx = authorization.fx
-            feeQuarks = authorization.feeQuarks
         }
 
-        /// Whether `funds` hold too few Dollars, and the quote is still the reviewed one. Only then can
-        /// waiting for a credit help: a new fee, rate or currency needs a new review.
-        func awaitsCredit(in funds: WithdrawEntryFunds) -> Bool {
-            funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 < quarks
-                && funds.currency.rawValue == currency
-                && funds.rate.fx.description == fx
-                && funds.fee.quarks == feeQuarks
+        /// The kept approval a swipe finishes, whose sales all finished.
+        init(finishing: WithdrawInterruptedSwipe.Finishing, terms: WithdrawReviewedTerms, beforeQuarks: UInt64?) {
+            approval = finishing.approval
+            completed = finishing.completed
+            self.beforeQuarks = beforeQuarks
+            currency = terms.currency.rawValue
+            fx = terms.fx.description
+        }
+
+        /// A review that sells nothing: its Dollars row already holds whatever earlier sales delivered.
+        init(review terms: WithdrawReviewedTerms) {
+            let net = terms.sendQuarks > terms.feeQuarks ? terms.sendQuarks - terms.feeQuarks : 0
+            approval = WithdrawApproval(
+                amountMicros: terms.amountMicros, amountQuarks: terms.amountQuarks, sendQuarks: terms.sendQuarks,
+                withdrawalFeeQuarks: terms.feeQuarks, signedNetQuarks: net, signedNetCents: Int64((net + 5_000) / 10_000),
+                fx: terms.fx, minorDigits: terms.currency.maximumFractionDigits,
+                legs: terms.plan.legs.map {
+                    .init(source: $0.source, conversion: $0.conversion, tokenQuarks: $0.tokenQuarks, deliveredQuarks: $0.deliveredQuarks, sellFeeBps: $0.sellFeeBps)
+                }
+            )
+            completed = []
+            beforeQuarks = nil
+            currency = terms.currency.rawValue
+            fx = terms.fx.description
+        }
+
+        /// B7's decision over `funds`, or nil when the quote is no longer the reviewed one: a new rate or
+        /// currency needs a new review. `waitEnded` is whether this read is the wait's last.
+        func decision(in funds: WithdrawEntryFunds, waitEnded: Bool) -> WithdrawApprovalDecision? {
+            guard funds.currency.rawValue == currency, funds.rate.fx.description == fx else { return nil }
+            return approval.decide(
+                completed: completed,
+                dollars: .init(beforeQuarks: beforeQuarks, nowQuarks: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0, waitEnded: waitEnded),
+                flatFeeQuarks: funds.fee.quarks,
+                sources: []
+            )
         }
     }
 
     /// What ``provenFunds(after:selling:covering:)`` came to.
     private enum Proof {
-        /// Read after every sale was proven. With a `cover`, short only once the wait ran out.
-        case funds(WithdrawEntryFunds)
+        /// Read after every sale was proven, and B7's decision over it when there was a `cover`: nil when
+        /// the quote changed. The wait is over by then, whether the Dollars arrived or it ran out.
+        case funds(WithdrawEntryFunds, WithdrawApprovalDecision?)
         /// The sales couldn't be shown paid in time.
         case unproven
         /// The account signed out. Nothing is drawn, failed or reported.
@@ -990,7 +1085,10 @@ final class WithdrawSubmissionCoordinator {
             guard !isStopped else { return .signedOut }
             do {
                 let funds = try await bounded { [transport] in try await transport.trackedFunds(of: tracked, after: sales) }
-                guard let cover, cover.awaitsCredit(in: funds), (waited ?? 0) < timing.balanceChecks else { return .funds(funds) }
+                guard let cover else { return .funds(funds, nil) }
+                // This read is the wait's last once it spent every check, and the decision says so.
+                let decision = cover.decision(in: funds, waitEnded: (waited ?? 0) >= timing.balanceChecks)
+                guard decision?.verdict == .waitForDollars else { return .funds(funds, decision) }
                 waited = (waited ?? 0) + 1
                 interval = timing.balanceInterval
             } catch WithdrawTransportError.signedOut {
