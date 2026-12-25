@@ -109,7 +109,7 @@ Display for sanity check.
 
 ### 6. Verify CI gates (normal release)
 
-For a **normal release off `origin/main`**, unit tests (`FlipcashTests` + `FlipcashCoreTests`) and Thread Sanitizer (`Sanitizers`) already run on GitHub Actions on every push to `main`. Verify both are green on the exact `origin/main` SHA instead of re-running them locally:
+For a **normal release off `origin/main`**, unit tests (`FlipcashTests` + `FlipcashCoreTests`) run on GitHub Actions on every push to `main`, and Thread Sanitizer (`Sanitizers`) runs there nightly and on dispatch. Verify both are green on the exact `origin/main` SHA instead of re-running them locally:
 
 ```bash
 MAIN_SHA=$(git rev-parse origin/main)
@@ -120,7 +120,7 @@ gh run list --workflow sanitizers.yml --commit "$MAIN_SHA" --json status,conclus
 - **Both workflows report `status: "completed"` and `conclusion: "success"`** → proceed to step 7. Only `FlipcashUITests` (which needs local `secrets.local.xcconfig`) runs locally, and it runs in **step 9b** in parallel while Xcode Cloud builds the tag.
 - **Either workflow failed** → **STOP.** Fix on `main` before cutting the release.
 - **Either workflow is still `in_progress` / `queued`** → tell the user and either wait for it to finish or ask if they want to run that gate locally instead.
-- **No `sanitizers.yml` run exists for `$MAIN_SHA`** (e.g. before the workflow has run on `main`) → mark TSan as needing a local run in step 9b.
+- **No `sanitizers.yml` run exists for `$MAIN_SHA`** (the nightly run has not reached this commit yet) → run `gh workflow run sanitizers.yml --ref main`, wait for it (about 20 min: build 9.6 min + shard 7.5 min at p50), and re-check the run for `$MAIN_SHA`; a dispatch always runs. If the user would rather not wait, mark TSan as needing a local run in step 9b.
 
 For a **hotfix** (commits cherry-picked onto `release/flipcash-*`, not covered by `main` CI), skip this check — both `AllTargets` and `Sanitizers` run locally in step 9b (or run them here before pushing if the user prefers).
 
