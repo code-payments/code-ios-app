@@ -382,6 +382,47 @@ import Testing
         #expect(try #require(pricing.plan(amountMicros: typed.amountMicros)).status == typed.status)
     }
 
+    @Test("The minimum is the exact unrounded one: the amount less its conversion fees, at the rate, reaches the flat fee plus one unit")
+    func minimumIsExact() throws {
+        let source = WithdrawSource(id: "token", tokenQuarks: 4_000_000_000_000, supplyQuarks: 50_000 * 10_000_000_000, sellFeeBps: 1_000)
+        let unit = Decimal(10_000)
+        var checked = 0
+        var differs = 0
+        var wrong: [String] = []
+        for fx in ["0.307123", "1.37", "3.25"] {
+            let rate = Rate(fx: try #require(Decimal(string: fx)), currency: .cad)
+            // The conversion fees of each amount don't depend on the flat fee, so they are read with none.
+            let free = WithdrawPricing(
+                dollars: Self.dollars, dollarsQuarks: 0, sources: [source],
+                fee: TokenAmount(quarks: 0, mint: .usdf), rate: rate
+            )
+            for amountMicros in stride(from: Int64(90_000), through: 130_000, by: 10_000) {
+                let sized = try #require(free.plan(amountMicros: amountMicros))
+                try #require(sized.status == .ok)
+                let conversion = Decimal(sized.conversionFeeQuarks)
+                // The flat fees around the one where the minimum reaches this amount.
+                let at = ((Decimal(amountMicros) - unit) / rate.fx - conversion) as NSDecimalNumber
+                let first = UInt64(max(at.doubleValue.rounded(.down), 5)) - 4
+                for fee in first...(first + 8) {
+                    let pricing = WithdrawPricing(
+                        dollars: Self.dollars, dollarsQuarks: 0, sources: [source],
+                        fee: TokenAmount(quarks: fee, mint: .usdf), rate: rate
+                    )
+                    let plan = try #require(pricing.plan(amountMicros: amountMicros))
+                    let shouldBe = Decimal(amountMicros) < (Decimal(fee) + conversion) * rate.fx + unit
+                        || sized.amountQuarks <= fee + sized.conversionFeeQuarks
+                    checked += 1
+                    // Where the minimum rounded up to a micro and the exact one part ways.
+                    if (Decimal(amountMicros) - conversion * rate.fx < Decimal(plan.minimumMicros)) != shouldBe { differs += 1 }
+                    if (plan.status == .belowMinimum) != shouldBe { wrong.append("\(amountMicros) fee \(fee) at \(fx)") }
+                }
+            }
+        }
+        try #require(checked > 0)
+        try #require(differs > 0, "no amount here tells the exact minimum from the rounded one")
+        #expect(wrong.isEmpty, "\(wrong.count) of \(checked) amounts, \(differs) where the rounded minimum differs: \(wrong.prefix(5))")
+    }
+
     @Test("A sale just under one cent is refused, not enlarged, even where it shows one cent")
     func saleUnderOneUnit_isNotEnlarged() throws {
         let testCase = try #require(Self.fixture.pricingCases.first { $0.name == "price-cad-sale-rounds-down-under-minimum" })

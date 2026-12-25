@@ -402,8 +402,10 @@ public struct WithdrawPricing: Equatable, Sendable {
     private func isBelowMinimum(amountMicros: Int64, amount: UInt64, rows: [Row]) -> Bool {
         guard let minimumMicros else { return true }
         let conversionFee = rows.reduce(0) { $0 + $1.sale.feeQuarks }
-        let afterFees = Decimal(amountMicros) - Decimal(conversionFee) * rate.fx
-        return afterFees < Decimal(minimumMicros) || amount <= fee.quarks + conversionFee
+        // The minimum is exact: rounding the flat fee up to a micro first would refuse an amount that
+        // reaches the fee plus one unit once the conversion fees are counted at the rate.
+        let owed = (Decimal(fee.quarks) + Decimal(conversionFee)) * rate.fx + Decimal(unitMicros)
+        return Decimal(amountMicros) < owed || amount <= fee.quarks + conversionFee
     }
 
     /// The smallest whole-minor-unit amount, from the minimum up to the hint, that isn't refused as
