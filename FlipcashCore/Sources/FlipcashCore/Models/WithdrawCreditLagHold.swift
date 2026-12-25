@@ -167,15 +167,19 @@ public enum WithdrawCreditLagHold {
             let sale = sales[index]
             guard !sale.isVoid, let before = sale.dollarsBefore, let delivered = sale.expectedDelivered,
                   before <= amountMax, delivered <= amountMax else { return nil }
-            if position == 0 || before >= base + total {
+            let (reached, reachedOverflow) = base.addingReportingOverflow(total)
+            if position == 0 || (!reachedOverflow && before >= reached) {
                 base = before
                 total = delivered
             } else {
                 base = max(base, before)
-                total += delivered
+                let (sum, overflow) = total.addingReportingOverflow(delivered)
+                guard !overflow else { return nil }
+                total = sum
             }
         }
-        guard !counted.isEmpty, base + total <= amountMax else { return nil }
-        return base + total
+        let (expected, overflow) = base.addingReportingOverflow(total)
+        guard !counted.isEmpty, !overflow, expected <= amountMax else { return nil }
+        return expected
     }
 }

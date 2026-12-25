@@ -162,4 +162,19 @@ import Testing
         #expect(e.expectedDollars == 12)   // both read 4 before: base 4, total 5 + 3
         #expect(e.outcome == .release)     // b's age 110_000 is past its window
     }
+    @Test("A sum past the amount ceiling reads as unknown instead of trapping")
+    func expectedDollarsPastTheCeilingIsUnknown() {
+        let top = UInt64(Int64.max)
+        // Two sales: base + total reaches 2^64 on the second.
+        let a = WithdrawCreditLagHold.Sale(id: "a", finalizedAtMs: 1_800_000_000_000, dollarsBefore: top, expectedDelivered: top)
+        let b = WithdrawCreditLagHold.Sale(id: "b", finalizedAtMs: 1_800_000_010_000, dollarsBefore: top, expectedDelivered: 2)
+        #expect(WithdrawCreditLagHold.expectedDollars([a, b], counted: [0, 1]) == nil)
+
+        // Three sales read 0 before: the running total passes 2^64 on the third.
+        let sales = [top, top, 2].enumerated().map {
+            WithdrawCreditLagHold.Sale(id: "s\($0.offset)", finalizedAtMs: 1_800_000_000_000 + Int64($0.offset) * 10_000,
+                                       dollarsBefore: 0, expectedDelivered: $0.element)
+        }
+        #expect(WithdrawCreditLagHold.expectedDollars(sales, counted: [0, 1, 2]) == nil)
+    }
 }
