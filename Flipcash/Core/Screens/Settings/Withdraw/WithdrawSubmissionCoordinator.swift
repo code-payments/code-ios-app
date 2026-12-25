@@ -810,6 +810,7 @@ final class WithdrawSubmissionCoordinator {
                 // not be funded now.
                 if send.mayLand { return .stop(.unknown) }
             case .created:
+                guard readsAsTerms(kept) else { return .stop(.unknown) }
                 switch await recover(.send, of: &kept, to: swipe.address, pending: pending) {
                 case .finalized: return .stop(.sent(kept))
                 case .unknown: return .stop(.unknown)
@@ -819,6 +820,9 @@ final class WithdrawSubmissionCoordinator {
                 }
             }
         }
+
+        // A record that reads as neither kind of terms is settled no further and replaced by nothing.
+        guard readsAsTerms(kept) else { return .stop(.unknown) }
 
         var paidInSinceReview = false
         for index in kept.sells.indices where !kept.sells[index].completed {
@@ -968,6 +972,12 @@ final class WithdrawSubmissionCoordinator {
             carried.approvalAfter = outcome.approvalAfterQuarks ?? kept.approvedConversionQuarks
         }
         return .proceed(carried)
+    }
+
+    /// Whether the kept attempt's record reads as terms at all (B9). Whether it carries what a sale needs
+    /// is asked of ``WithdrawInterruptedSwipe`` once the swipe plans.
+    private func readsAsTerms(_ kept: WithdrawSubmissionStore.Attempt) -> Bool {
+        WithdrawInterruptedSwipe.terms(of: kept.interruptedRecord) != nil
     }
 
     // MARK: - Credit-lag hold -

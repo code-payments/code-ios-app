@@ -21,46 +21,43 @@ extension WithdrawSubmissionStore.Attempt {
 
     /// The record the swipe decides on.
     ///
-    /// A record reads as tagged only when it carries every figure that reading needs: its tag, the
-    /// approved conversion, each sale's share, and each finished sale's `sold`. Anything less (an
-    /// attempt from an installed build, or one that carried its finished sells) reads as it did
-    /// before B10: the amount the first approval stored, against the send a swipe plans.
+    /// The record is passed on as it is stored, figures and all, so ``WithdrawInterruptedSwipe`` reads
+    /// what the swipe may do with it and fails closed on the rest: a tag nothing reads, a tagged record
+    /// that lacks a figure, an untagged one that carries one (B9, B10). Nothing here repairs a record
+    /// into one that reads. A record from an installed build has no tag and none of those figures.
     var interruptedRecord: WithdrawInterruptedSwipe.Record {
-        let sales = interruptedSales
-        let isTagged = authorization.terms == WithdrawAuthorization.amountIncludesFees
-            && authorization.enteredQuarks != nil
-            && approvedConversionQuarks != nil
-            && sales.allSatisfy { $0.sell.approvedQuarks != nil && ($0.state == .uncertain || $0.sell.soldQuarks != nil) }
-
         func sale(_ entry: (sell: WithdrawSubmissionStore.KeptSell, state: WithdrawInterruptedSwipe.Sale.State)) -> WithdrawInterruptedSwipe.Sale {
-            let isFinished = entry.state == .finished
-            return WithdrawInterruptedSwipe.Sale(
+            WithdrawInterruptedSwipe.Sale(
                 source: entry.sell.source,
                 state: entry.state,
-                approvedQuarks: isTagged ? entry.sell.approvedQuarks : nil,
-                soldQuarks: isTagged && isFinished ? entry.sell.soldQuarks : nil,
-                expectedDeliveredQuarks: isTagged && isFinished ? entry.sell.netQuarks : nil
+                approvedQuarks: entry.sell.approvedQuarks,
+                soldQuarks: entry.sell.soldQuarks,
+                expectedDeliveredQuarks: entry.state == .finished ? entry.sell.netQuarks : nil
             )
         }
+        let sales = interruptedSales.map(sale)
 
-        if isTagged, let entered = authorization.enteredQuarks {
+        if let tag = authorization.terms {
+            let entered = authorization.enteredQuarks
+            let (net, underflow) = authorization.amountQuarks.subtractingReportingOverflow(authorization.feeQuarks)
             return WithdrawInterruptedSwipe.Record(
-                tag: WithdrawAuthorization.amountIncludesFees,
+                tag: tag,
                 attemptID: id.uuidString,
                 currency: currency,
                 amountMicros: amountMicros,
-                amountQuarks: entered,
-                sendQuarks: authorization.amountQuarks,
+                amountQuarks: entered ?? authorization.amountQuarks,
+                // A tagged record without the amount entered has no send to read.
+                sendQuarks: entered == nil ? nil : authorization.amountQuarks,
                 feeQuarks: authorization.feeQuarks,
-                signedNetQuarks: authorization.approvedNetQuarks,
+                signedNetQuarks: underflow ? nil : net,
                 approvedConversionQuarks: approvedConversionQuarks,
                 // Only an attempt that made the withdrawal's first sale read the Dollars before it.
                 dollarsBeforeQuarks: earlier == nil ? sells.first?.dollarsBefore : nil,
-                sales: sales.map(sale),
+                sales: sales,
                 destination: destination
             )
         }
-        // What the first approval of this conversion stored, as ``Converted/allowsSales`` read it.
+        // What the first approval of this conversion stored.
         let approved = converted?.approved
         return WithdrawInterruptedSwipe.Record(
             tag: nil,
@@ -71,8 +68,8 @@ extension WithdrawSubmissionStore.Attempt {
             sendQuarks: nil,
             feeQuarks: authorization.feeQuarks,
             signedNetQuarks: nil,
-            approvedConversionQuarks: nil,
-            sales: sales.map(sale),
+            approvedConversionQuarks: approvedConversionQuarks,
+            sales: sales,
             destination: destination
         )
     }

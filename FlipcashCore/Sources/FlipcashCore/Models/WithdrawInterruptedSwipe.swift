@@ -340,7 +340,7 @@ public enum WithdrawInterruptedSwipe {
 
     /// The signed net the record stands on, or nil when it cannot be read: the send less the flat fee.
     public static func keptSignedNet(of record: Record) -> UInt64? {
-        keptSend(of: record).map { $0 - record.feeQuarks }
+        keptSend(of: record).flatMap { $0 >= record.feeQuarks ? $0 - record.feeQuarks : nil }
     }
 
     /// Whether `swipe` is the withdrawal `record` kept, or nil when the record fails closed. The
@@ -371,7 +371,7 @@ public enum WithdrawInterruptedSwipe {
 
     /// How the record reads, or nil when it reads as neither terms (`attempts_scope`: the tag, the
     /// send, the flat fee and the stored net).
-    static func terms(of record: Record) -> Terms? {
+    public static func terms(of record: Record) -> Terms? {
         let fee = record.feeQuarks
         switch record.tag {
         case nil:

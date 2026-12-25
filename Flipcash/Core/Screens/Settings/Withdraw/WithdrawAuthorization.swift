@@ -101,9 +101,6 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     /// What arrives in USDC quarks: the send it signs less the flat fee.
     var netQuarks: UInt64 { sendQuarks - feeQuarks }
 
-    /// What the review approved to arrive: the approved send less the flat fee, whatever the send signs.
-    var approvedNetQuarks: UInt64 { amountQuarks - feeQuarks }
-
     /// The USDF quarks the send signs: what the wallet held once every sale finished, up to the send the
     /// review approved.
     var sendQuarks: UInt64 { signedSendQuarks.map { min($0, amountQuarks) } ?? amountQuarks }
