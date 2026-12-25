@@ -914,6 +914,23 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.succeeded)
     }
 
+    @Test("A swipe to another wallet over a finished approval keeps the send under that wallet, so a recovery sends it there")
+    func endedSend_otherWallet_keepsNewDestination() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
+        _ = try endedSend(on: rig, state: .cancelled)
+        let other = try #require(PublicKey.generate())
+        let terms = try #require(WithdrawFunds.mixed.reviewedTerms(plan: try WithdrawFunds.plan(WithdrawFunds.mixed)))
+        // The send goes out and its answer is lost, so the kept record stays for a recovery to read.
+        rig.transport.sendError = URLError(.notConnectedToInternet)
+
+        await rig.coordinator.submit(terms: terms, address: other)
+
+        let kept = try #require(rig.store.attempt, "events: \(rig.transport.events)")
+        #expect(kept.send != nil)
+        #expect(rig.transport.sends.last?.destination.base58 == other.base58)
+        #expect(kept.destination == other.base58, "The kept send goes to the wallet the swipe named")
+    }
+
     @Test("A send that went out lower and ended is signed at the approved send once the Dollars cover it")
     func endedLowerSend_dollarsCover_signsApproved() async throws {
         let covered = WithdrawFunds.usd(dollars: 10_500_000)

@@ -114,8 +114,9 @@ final class WithdrawSubmissionStore {
         let receiveMicros: Int64
         /// The display currency's code.
         let currency: String
-        /// The USDC destination owner in base58.
-        let destination: String
+        /// The USDC destination owner in base58. A swipe that finishes a kept approval for another wallet
+        /// moves it, so the send it makes is read back under the wallet it went to.
+        var destination: String
         /// The exact quantities, fee and rate the swipe authorized, and what each sale was signed at.
         var authorization: WithdrawAuthorization
         var sells: [KeptSell] = []

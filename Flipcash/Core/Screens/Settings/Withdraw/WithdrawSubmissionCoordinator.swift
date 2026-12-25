@@ -1045,6 +1045,7 @@ final class WithdrawSubmissionCoordinator {
         // Sets the signed send either way: Dollars that cover the approved send clear a lower amount a
         // send that ended left behind.
         kept.authorization.keepSend(held)
+        kept.destination = address.base58
         kept.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
         swipe?.attempt = kept
         let authorization = kept.authorization
