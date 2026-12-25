@@ -1160,6 +1160,49 @@ struct WithdrawV2TransportTests {
         #expect(throws: WithdrawTransportError.quoteChanged) { try signed(currency: "USD", fx: 1.40) }
     }
 
+    @Test("The send is signed at the send, not at the amount entered")
+    func signedSend_conversionWithdrawal_signsTheSend() async throws {
+        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
+        let authorization = try await rig.prepared()
+
+        let signed = try authorization.signedSend(
+            pin: .fresh(bonded: false, currencyCode: "USD", exchangeRate: 1.0),
+            fee: TokenAmount(quarks: 250_000, mint: .usdf),
+            holdings: 9_940_000
+        )
+
+        #expect(signed.onChainAmount.quarks == 9_940_000)
+        #expect(signed.nativeAmount.value == Decimal(string: "9.94"))
+        #expect(throws: WithdrawTransportError.quoteChanged) {
+            try authorization.signedSend(
+                pin: .fresh(bonded: false, currencyCode: "USD", exchangeRate: 1.0),
+                fee: TokenAmount(quarks: 250_000, mint: .usdf),
+                holdings: 9_939_999
+            )
+        }
+    }
+
+    /// An installed build stored the send as `amountQuarks` and its display amount as `amountMicros`,
+    /// with none of the new fields.
+    @Test("A record stored before the send had its own figure signs its stored amount")
+    func signedSend_legacyRecord_signsItsStoredAmount() throws {
+        let funds = WithdrawFunds.usd(dollars: 20_000_000, tokens: [], feeQuarks: 250_000)
+        let terms = try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds, 10_000_000)))
+        var legacy = WithdrawFunds.authorization(terms)
+        legacy.enteredQuarks = nil
+        legacy.sendMicros = nil
+        legacy.terms = nil
+
+        let signed = try legacy.signedSend(
+            pin: .fresh(bonded: false, currencyCode: "USD", exchangeRate: 1.0),
+            fee: funds.fee,
+            holdings: 20_000_000
+        )
+
+        #expect(signed.onChainAmount.quarks == 10_000_000)
+        #expect(legacy.netQuarks == 9_750_000)
+    }
+
     // MARK: Pricing
 
     /// Prices $10.00 from Dollars and a one-cent sale of Jeffy, holding `tokens` and `held`
@@ -1203,13 +1246,24 @@ struct WithdrawV2TransportTests {
         }
     }
 
-    @Test("Until the send is the amount less conversion fees, a conversion withdrawal is refused before its first sale")
-    func price_conversionWithdrawal_refusedBeforeAnySale() async throws {
-        // Reviewed terms are the amount entered, so the Dollars held plus what the sales deliver
-        // fall short of it by the conversion fees. `prepare` runs before the first sale.
+    /// B1: the amount entered is the total taken, so conversion fees come out of it. Worked by hand:
+    /// the sale sells 5,999,950 and delivers 5,939,950, a fee of 60,000. The send is
+    /// 10,000,000 − 60,000 = 9,940,000, which is exactly the Dollars held plus what the sale
+    /// delivers (4,000,050 + 5,939,950). The net is 9,940,000 − 250,000 = 9,690,000.
+    @Test("A conversion withdrawal is priced with the send as the amount less the conversion fees")
+    func price_conversionWithdrawal_sendIsAmountLessConversionFees() async throws {
         let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
 
-        await #expect(throws: WithdrawTransportError.quoteChanged) { try await rig.prepared() }
+        let authorization = try await rig.prepared()
+
+        #expect(authorization.sells.map(\.soldQuarks) == [5_999_950])
+        #expect(authorization.sells.map(\.netQuarks) == [5_939_950])
+        #expect(authorization.amountMicros == 10_000_000)
+        #expect(authorization.enteredQuarks == 10_000_000)
+        #expect(authorization.amountQuarks == 9_940_000)
+        #expect(authorization.sendMicros == 9_940_000)
+        #expect(authorization.netQuarks == 9_690_000)
+        #expect(authorization.terms == WithdrawAuthorization.amountIncludesFees)
     }
 
     @Test("A partial sale takes the fewest tokens that cover the rest after the fee")

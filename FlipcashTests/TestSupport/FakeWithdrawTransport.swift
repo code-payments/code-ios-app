@@ -97,8 +97,11 @@ enum WithdrawFunds {
                 )
             },
             amountMicros: terms.amountMicros,
-            amountQuarks: terms.amountQuarks,
-            feeQuarks: terms.feeQuarks
+            amountQuarks: terms.sendQuarks,
+            feeQuarks: terms.feeQuarks,
+            enteredQuarks: terms.amountQuarks,
+            sendMicros: terms.sendMicros,
+            terms: WithdrawAuthorization.amountIncludesFees
         )
     }
 
@@ -113,7 +116,7 @@ enum WithdrawFunds {
             id: UUID(),
             startedAt: startedAt,
             amountMicros: amountMicros,
-            receiveMicros: amountMicros - terms.feeMicros,
+            receiveMicros: terms.sendMicros - terms.feeMicros,
             currency: terms.currency.rawValue,
             destination: destination.base58,
             authorization: authorization(terms)

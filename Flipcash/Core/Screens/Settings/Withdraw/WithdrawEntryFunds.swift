@@ -112,15 +112,16 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
 
     /// The terms a swipe on `plan` authorizes, or nil when they can't be signed.
     func reviewedTerms(plan: WithdrawPricedPlan) -> WithdrawReviewedTerms? {
-        guard plan.status == .ok, plan.netQuarks != nil else { return nil }
+        guard plan.status == .ok, plan.netQuarks != nil, let sendMicros = plan.sendMicros else { return nil }
         return WithdrawReviewedTerms(
             plan: plan,
             currency: currency,
             fx: rate.fx,
             amountMicros: plan.amountMicros,
-            // The gross amount, not the send: the sends are signed from it until the send slice
-            // lands, and `WithdrawAuthorization` refuses a conversion plan whose sales fall short.
+            // What the amount entered takes at most. The send is this less the conversion fees.
             amountQuarks: plan.amountQuarks,
+            sendQuarks: plan.sendQuarks,
+            sendMicros: sendMicros,
             feeQuarks: plan.withdrawalFeeQuarks,
             feeMicros: feeMicros
         )

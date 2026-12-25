@@ -16,15 +16,19 @@ nonisolated struct WithdrawReviewedTerms: Equatable, Sendable {
     let fx: Decimal
     /// The amount leaving Dollars, in display micros.
     let amountMicros: Int64
-    /// The amount leaving Dollars, in USDF quarks.
+    /// The amount entered, in USDF quarks: the most the withdrawal takes, conversion fees included.
     let amountQuarks: UInt64
+    /// What the review says is sent, in USDF quarks: ``amountQuarks`` less the conversion fees.
+    let sendQuarks: UInt64
+    /// ``sendQuarks`` in display micros.
+    let sendMicros: Int64
     /// The flat withdrawal fee in USDF quarks.
     let feeQuarks: UInt64
     /// The flat withdrawal fee as displayed, in display micros.
     let feeMicros: Int64
 
-    /// What arrives in USDC quarks.
-    var netQuarks: UInt64 { amountQuarks - feeQuarks }
+    /// What arrives in USDC quarks: the send less the flat fee.
+    var netQuarks: UInt64 { sendQuarks - feeQuarks }
 }
 
 /// The exact quantities one swipe signs: every sale's token quarks, the send, its fee and the rate
@@ -65,18 +69,29 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     /// Units of the display currency per US dollar, as `Decimal.description`.
     let fx: String
     let sells: [Sell]
-    /// The amount leaving Dollars, in display micros.
+    /// The amount entered, in display micros.
     let amountMicros: Int64
-    /// The amount leaving Dollars, in USDF quarks.
+    /// The USDF quarks the send signs, which a build before the conversion fees came out of the amount
+    /// also stored as the amount entered. Compare it with a send, never with ``enteredQuarks``.
     let amountQuarks: UInt64
     /// The flat withdrawal fee in USDF quarks.
     let feeQuarks: UInt64
+    /// The amount entered in USDF quarks, or nil on a record from a build that kept no tag. With it,
+    /// ``amountQuarks`` is the send and the conversion fees came out of this amount.
+    var enteredQuarks: UInt64? = nil
+    /// The send in display micros, or nil on a record from a build that kept no tag.
+    var sendMicros: Int64? = nil
+    /// ``amountIncludesFees`` on a record written under these rules, and nil before them.
+    var terms: String? = nil
     /// The highest conversion fee each sale may have been signed at, in USDF quarks, keyed by source.
     /// A signed call whose reply was lost can still land, so a cheaper retry never lowers it.
     private(set) var signedFeeQuarks: [String: UInt64] = [:]
 
-    /// What arrives in USDC quarks.
+    /// What arrives in USDC quarks: the send less the flat fee.
     var netQuarks: UInt64 { amountQuarks - feeQuarks }
+
+    /// The tag a record written under the rule that conversion fees come out of the amount carries.
+    static let amountIncludesFees = "amount_includes_fees"
 
     // MARK: - Signed fees -
 
@@ -108,7 +123,7 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     ) throws -> WithdrawAuthorization {
         guard funds.currency == terms.currency,
               funds.rate.fx == terms.fx,
-              terms.amountQuarks > terms.feeQuarks else {
+              terms.sendQuarks > terms.feeQuarks else {
             throw WithdrawTransportError.quoteChanged
         }
 
@@ -125,14 +140,17 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
                 )
             },
             amountMicros: terms.amountMicros,
-            amountQuarks: terms.amountQuarks,
-            feeQuarks: terms.feeQuarks
+            amountQuarks: terms.sendQuarks,
+            feeQuarks: terms.feeQuarks,
+            enteredQuarks: terms.amountQuarks,
+            sendMicros: terms.sendMicros,
+            terms: Self.amountIncludesFees
         )
         let dollars = funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0
         // The sales were sized to the Dollars reviewed. Any other balance, such as one an earlier
         // sale already paid into, needs other sales, so it needs a fresh review.
         guard authorization.sells.isEmpty || dollars == terms.plan.heldDollarsQuarks,
-              total(dollars: dollars, sells: authorization.sells) >= terms.amountQuarks else {
+              total(dollars: dollars, sells: authorization.sells) >= terms.sendQuarks else {
             throw WithdrawTransportError.quoteChanged
         }
         _ = try authorization.prices(from: 0, market: Market(pins: pins, sellFeeBps: sellFeeBps, holdings: funds.holdings))
@@ -241,13 +259,22 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
         guard matches(pin.rate), let fee, amountQuarks > feeQuarks else {
             throw WithdrawTransportError.quoteChanged
         }
-        let amount = ExchangedFiat(
-            nativeAmount: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: pin.rate.currency),
-            rate: pin.rate
-        )
-        guard amount.onChainAmount.quarks == amountQuarks, holdings >= amountQuarks else {
-            throw WithdrawTransportError.quoteChanged
+        // A record from a build before the conversion fees came out of the amount sent the amount.
+        let nativeMicros = sendMicros ?? amountMicros
+        guard holdings >= amountQuarks else { throw WithdrawTransportError.quoteChanged }
+        if sendMicros == nil {
+            // Stored before the send had its own figure: the display amount must still be these quarks.
+            let stored = ExchangedFiat(
+                nativeAmount: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: pin.rate.currency),
+                rate: pin.rate
+            )
+            guard stored.onChainAmount.quarks == amountQuarks else { throw WithdrawTransportError.quoteChanged }
         }
+        let amount = ExchangedFiat(
+            onChainAmount: TokenAmount(quarks: amountQuarks, mint: .usdf),
+            nativeAmount: FiatAmount(value: Decimal(nativeMicros) / 1_000_000, currency: pin.rate.currency),
+            currencyRate: pin.rate
+        )
         guard fee.quarks == feeQuarks else { throw WithdrawTransportError.feeChanged }
         return amount
     }

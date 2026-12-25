@@ -877,7 +877,7 @@ final class WithdrawSubmissionCoordinator {
     private static func sameTerms(_ attempt: WithdrawSubmissionStore.Attempt, _ swipe: Swipe) -> Bool {
         attempt.amountMicros == swipe.terms.amountMicros
             && attempt.currency == swipe.terms.currency.rawValue
-            && attempt.authorization.amountQuarks == swipe.terms.amountQuarks
+            && attempt.authorization.amountQuarks == swipe.terms.sendQuarks
             && attempt.authorization.feeQuarks == swipe.terms.feeQuarks
             && attempt.destination == swipe.address.base58
     }
