@@ -15,7 +15,8 @@ name: Cross-platform vector gate
 #                                  shards (fitting inside GitHub's 5-runner macOS
 #                                  cap alongside Large text and Vectors). Skipped
 #                                  when no app/test input changed. Quarantined
-#                                  tests run non-blockingly at the end of shard 3.
+#                                  tests run non-blockingly at the end of shard 3,
+#                                  except on pull requests.
 
 on:
   pull_request:
@@ -401,9 +402,13 @@ jobs:
 
       # Run the 2 quarantined tests on shard 3's already-booted simulator (the
       # lightest shard, since shard 1 also runs FlipcashCoreTests) rather than
-      # burning a dedicated macos-15 runner slot. Non-blocking.
+      # burning a dedicated macos-15 runner slot. Non-blocking: continue-on-error
+      # keeps a failure here from failing the job, so "Flipcash build and tests"
+      # never depends on it. Skipped on pull requests, where it added ~85 s (p50)
+      # to shard 3 for a result nothing reads; it still runs on main, merge groups
+      # and manual dispatches.
       - name: Run quarantined tests (non-blocking)
-        if: matrix.shard == 3 && !cancelled()
+        if: matrix.shard == 3 && github.event_name != 'pull_request' && !cancelled()
         continue-on-error: true
         env:
           LOUPE_TARGET: ${{ steps.loupe.outputs.target }}
