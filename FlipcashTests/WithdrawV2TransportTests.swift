@@ -1911,7 +1911,7 @@ struct WithdrawV2TransportTests {
                 sellFeeBps: [source: 100],
                 holdings: [source: 10 * token]
             )
-            return try authorization.signedSale(sale, market: market).amount.onChainAmount.quarks
+            return try authorization.signedSale(sale, market: market, flatFeeQuarks: 250_000).amount.onChainAmount.quarks
         }
 
         #expect(try sign(soldQuarks: 10_000) > 0)
@@ -2459,6 +2459,47 @@ struct WithdrawV2TransportTests {
     ] as [(any Error, WithdrawCallFailure)])
     func callFailure_classifies(error: any Error, expected: WithdrawCallFailure) {
         #expect(WithdrawCallFailure(error) == expected)
+    }
+}
+
+/// B7 against the real transport: what a price that moved before any sale asks, and what it never asks.
+@MainActor
+@Suite("Withdraw v2 asks for fresh terms")
+struct WithdrawV2AskTests {
+
+    /// How far the Jeffy reserve moves, in whole tokens (a fall lowers what a sale delivers), and whether
+    /// the swipe then asks for fresh terms.
+    /// Only a net that fell more than 1% under the lower of the estimate shown and the net approved asks;
+    /// a price that rose never does.
+    @Test("A swipe asks for fresh terms only when the net fell past 1%, and sells nothing when it does",
+          arguments: [
+              (-1, false), (-200, false), (-10_000, false), (-18_500, false), (-19_000, true), (-20_000, true), (-40_000, true),
+              (10_000, false), (40_000, false),
+          ] as [(Int64, Bool)])
+    func priceMoved_beforeAnySale(shift: Int64, asks: Bool) async throws {
+        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
+        let terms = try rig.terms()
+        let reviewed = try #require(terms.plan.legs.last?.tokenQuarks)
+        await rig.moveReserve(of: [.jeffy], to: UInt64(Int64(supply) + shift * Int64(token)))
+        rig.calls.onSellFinalized = {
+            let sale = try #require(rig.store.attempt?.authorization.sells.first)
+            try rig.hold([.usdf: 4_000_050 + sale.netQuarks, .jeffy: 2_000 * token - sale.quarks])
+        }
+
+        await rig.submit(terms)
+
+        if asks {
+            #expect(rig.coordinator.state == .failed(.feeChanged))
+            #expect(rig.calls.sells.isEmpty)
+            #expect(rig.calls.withdrawals.isEmpty)
+        } else {
+            guard case .succeeded = rig.coordinator.state else {
+                Issue.record("Expected success, got \(rig.coordinator.state)")
+                return
+            }
+            // The approved quantity is sold whatever it is worth now.
+            #expect(rig.calls.sells.map(\.quarks) == [reviewed])
+        }
     }
 }
 

@@ -84,8 +84,9 @@ nonisolated enum WithdrawTransportError: Error, Equatable {
     case rateUnavailable
     /// The rate, price or balances no longer match what the review showed, so nothing was signed.
     case quoteChanged
-    /// The flat fee or a pool's fee no longer matches what the review showed, and nothing else
-    /// stands in the way, so nothing was signed.
+    /// The review needs fresh terms (B7): the flat fee changed, a pool's sell fee rose, or the
+    /// estimate it showed fell more than 1% short of what the wallet now prices, with no sale
+    /// finished, so nothing was signed.
     case feeChanged
     /// The withdrawal needs a sale while ``WithdrawConversions/paused``, so nothing was signed.
     case conversionsPaused
@@ -107,7 +108,7 @@ nonisolated enum WithdrawFailureRoute: Equatable, Sendable {
     /// 3.6, "Swipe didn't go through. Swipe again to retry." A known failure before anything
     /// moved.
     case swipeAgain
-    /// 3.6 as well, but a fee changed since the review, so the swipe waits for a fresh one.
+    /// 3.6 as well, but the review needs fresh terms (B7), so the swipe waits for a fresh one.
     case feeChanged
     /// 4.3a, "Rate Unavailable".
     case rateUnavailable

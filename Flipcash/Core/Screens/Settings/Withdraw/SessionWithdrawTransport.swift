@@ -236,7 +236,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
 
     /// Prices `sell` and every sale after it against what the server charges and the newest proofs
     /// held. The proofs are picked after the reads, so a slow read can't let one go stale unseen.
-    /// Throws ``WithdrawTransportError/feeChanged`` only when a fee is all that changed.
+    /// Throws ``WithdrawTransportError/feeChanged`` when fresh terms would settle it and nothing was sold.
     private func signedSale(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization) async throws -> WithdrawAuthorization.SignedSale {
         let sources = authorization.sells.drop { $0 != sell }.map(\.source)
         let (fee, sellFeeBps) = try await readTerms { (try await flatFee(), try await poolFees(of: sources)) }
@@ -247,14 +247,11 @@ final class SessionWithdrawTransport: WithdrawTransport {
         let holdings = Dictionary(uniqueKeysWithValues: sources.map { source in
             (source, (try? PublicKey(base58: source)).flatMap { session.balance(for: $0)?.quarks } ?? 0)
         })
-        do {
-            let signed = try authorization.signedSale(sell, market: .init(pins: pins, sellFeeBps: sellFeeBps, holdings: holdings))
-            guard fee.quarks == authorization.feeQuarks else { throw WithdrawTransportError.feeChanged }
-            return signed
-        } catch WithdrawTransportError.feeChanged
-            where !authorization.covers(dollars: session.balance(for: .usdf)?.quarks ?? 0, from: sell) {
-            throw WithdrawTransportError.quoteChanged
-        }
+        return try authorization.signedSale(
+            sell,
+            market: .init(pins: pins, sellFeeBps: sellFeeBps, holdings: holdings),
+            flatFeeQuarks: fee.quarks
+        )
     }
 
     private func signedSend(under authorization: WithdrawAuthorization) async throws -> (ExchangedFiat, VerifiedState) {

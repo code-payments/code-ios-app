@@ -785,6 +785,70 @@ struct Failures {
         #expect(flow.rig.transport.moneyCalls.isEmpty)
     }
 
+    /// `funds` with the same holdings on a curve whose supply is `supplyQuarks`, so a sale of the same
+    /// worth takes other token quantities while every balance reads as before.
+    private static func repriced(_ funds: WithdrawEntryFunds, supplyQuarks: UInt64) -> WithdrawEntryFunds {
+        WithdrawEntryFunds(
+            currency: .usd,
+            rate: .oneToOne,
+            dollarsQuarks: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
+            sources: funds.holdings.filter { $0.key != WithdrawEntryFunds.dollarsID }.map {
+                WithdrawSource(id: $0.key, tokenQuarks: $0.value, supplyQuarks: supplyQuarks, sellFeeBps: 100)
+            },
+            feeMicros: funds.feeMicros,
+            fee: funds.fee,
+            names: funds.names
+        )
+    }
+
+    /// B7 asks for fresh terms before any sale: the old quantities can't be swiped again, and the next
+    /// swipe sells what the fresh terms plan.
+    @Test(
+        "A swipe stopped for fresh terms before any sale stays locked, then sells the re-planned quantities",
+        arguments: [
+            WithdrawFunds.mixed,
+            WithdrawFunds.usd(dollars: 0, others: [(WithdrawFunds.jeffy, 20_000_000)]),
+        ]
+    )
+    func askedForFreshTerms_sellsTheReplannedQuantities(shown: WithdrawEntryFunds) async throws {
+        let fresh = Self.repriced(shown, supplyQuarks: WithdrawSource.testSupply - 5_000 * 10_000_000_000)
+        let old = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: shown).tokenQuarks
+        let replanned = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: fresh).tokenQuarks
+        try #require(replanned != old)
+        let flow = FlowRig(shown, submitted: [shown, shown, WithdrawFunds.settled(fresh)])
+        try await flow.reachReview()
+        flow.fresh = fresh
+        flow.rig.transport.prepareError = WithdrawTransportError.feeChanged
+
+        #expect(try await flow.swipe() == .shook)
+        #expect(try !flow.review.canSwipe)
+        // The quantities that were approved can't be swiped again.
+        #expect(try await flow.swipe() == .refused)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+
+        try await WithdrawRig.until { flow.model.reviewModel?.canSwipe == true }
+        flow.rig.transport.prepareError = nil
+        #expect(try await flow.swipe() == .confirmed)
+        try await WithdrawRig.until { flow.rig.transport.sends.count == 1 }
+        #expect(flow.rig.transport.sells.map(\.quarks) == [replanned])
+    }
+
+    @Test("A swipe stopped for fresh terms whose read fails stays locked and says the rate is unavailable")
+    func askedForFreshTerms_failedReadStaysLocked() async throws {
+        let flow = FlowRig(WithdrawFunds.mixed, submitted: [Self.mixedDearer])
+        try await flow.reachReview()
+        flow.fresh = nil
+        flow.rig.transport.prepareError = WithdrawTransportError.feeChanged
+
+        try await Self.swipeIntoChangedFee(flow, .none)
+
+        #expect(flow.submission.tray == .failure(.rateUnavailable))
+        flow.submission.cancel()
+        #expect(try !flow.review.canSwipe)
+        #expect(try await flow.swipe() == .refused)
+        #expect(flow.rig.transport.moneyCalls.isEmpty)
+    }
+
     @Test("A balance that fell from $10 to $5 names the balance, even while the fee rose from $0.25 to $0.50")
     func balanceAndFeeChanged_namesBalance() async throws {
         let flow = FlowRig(

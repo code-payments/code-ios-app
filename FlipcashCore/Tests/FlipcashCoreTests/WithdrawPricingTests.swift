@@ -321,22 +321,6 @@ import Testing
         #expect(try #require(pricing.amountQuarks(amountMicros: ceiling + 1)) > pricing.ceilingQuarks)
     }
 
-    // MARK: - Approvals -
-
-    /// The sales `plan` was approved with, as the app keeps them.
-    static func approval(of plan: WithdrawPricedPlan, at rate: Rate) -> WithdrawSaleApproval {
-        WithdrawSaleApproval(
-            sales: plan.legs.filter(\.conversion).map {
-                .init(
-                    source: $0.source,
-                    price: WithdrawSalePrice(tokenQuarks: $0.tokenQuarks, soldQuarks: $0.soldQuarks, deliveredQuarks: $0.deliveredQuarks),
-                    sellFeeBps: $0.sellFeeBps
-                )
-            },
-            rate: rate
-        )
-    }
-
     // MARK: - Sweep -
 
     @Test("Every cent from $8.00 to $10.99 is planned, and holds or stops when the reserve moves", arguments: fixture.pricingSweep.setups)
@@ -358,26 +342,16 @@ import Testing
         var lastLegs: [UInt64] = []
         for amount in stride(from: sweep.fromMicros, through: sweep.throughMicros, by: Int(sweep.incrementMicros)) {
             let plan = try #require(pricing.plan(amountMicros: amount))
-            let approval = Self.approval(of: plan, at: pricing.rate)
-            if plan.status == .ok, approval.prices(in: same) == approval.sales.map(\.price) { accepted += 1 }
+            let holds = plan.legs.filter(\.conversion).allSatisfy { leg in
+                same[leg.source]?.price(selling: leg.tokenQuarks)
+                    == WithdrawSalePrice(tokenQuarks: leg.tokenQuarks, soldQuarks: leg.soldQuarks, deliveredQuarks: leg.deliveredQuarks)
+            }
+            if plan.status == .ok, holds { accepted += 1 }
             lastLegs.append(try #require(plan.legs.last).tokenQuarks)
         }
 
         #expect(lastLegs == setup.lastLegTokenQuarks)
         #expect(accepted == setup.accepted)
-    }
-
-    @Test("A whole sale that goes from $5.22 to $5.23 needs a fresh review")
-    func wholeSale_showsOneCentHigher_isRefused() throws {
-        let setup = try #require(Self.fixture.pricingSweep.setups.first { $0.name == "two-currencies" })
-        let jeffy = try #require(setup.sources.first)
-        let price = try #require(Self.source(jeffy).price(selling: jeffy.tokenQuarks))
-        let approval = WithdrawSaleApproval(sales: [.init(source: jeffy.id, price: price, sellFeeBps: 100)], rate: .oneToOne)
-        let higher = Self.source(jeffy, supplyQuarks: setup.approvedThenReserveRises.supplyQuarks)
-
-        #expect(price.soldQuarks == 5_222_799)
-        #expect(higher.price(selling: jeffy.tokenQuarks)?.soldQuarks == 5_227_383)
-        #expect(approval.prices(in: [jeffy.id: higher]) == nil)
     }
 
     // MARK: - Minimums -
