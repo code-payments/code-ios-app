@@ -110,6 +110,15 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     /// What arrives in USDC quarks: the send it signs less the flat fee.
     var netQuarks: UInt64 { sendQuarks - feeQuarks }
 
+    /// Writes this authorization as a build that kept no tag did: the send is the amount, and nothing
+    /// reads it as one whose amount includes the fees.
+    mutating func dropTags() {
+        terms = nil
+        enteredQuarks = nil
+        sendMicros = nil
+        dollarsQuarks = nil
+    }
+
     /// The USDF quarks the send signs: what the wallet held once every sale finished, up to the send the
     /// review approved.
     var sendQuarks: UInt64 { signedSendQuarks.map { min($0, amountQuarks) } ?? amountQuarks }

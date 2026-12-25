@@ -570,7 +570,7 @@ final class WithdrawSubmissionCoordinator {
 
         // 2. Check the rate, balances, fee and allocation, and price every leg, before any money
         // moves.
-        let authorization: WithdrawAuthorization
+        var authorization: WithdrawAuthorization
         let read: WithdrawEntryFunds
         switch await authorize(terms, funds: carried.funds) {
         case .success(let value): (authorization, read) = value
@@ -578,6 +578,7 @@ final class WithdrawSubmissionCoordinator {
         }
 
         guard !isStopped else { return .unknown }
+        if carried.keepsInstalledTerms { authorization.dropTags() }
 
         // The credit-lag hold, decided once per swipe that sells, before its first sale, on the balances
         // its plan was made from. A kept withdrawal's swipe decided it already, with the interrupted
@@ -621,6 +622,17 @@ final class WithdrawSubmissionCoordinator {
         attempt.approvedConversionQuarks = carried.approvalAfter
             ?? terms.plan.legs.filter(\.conversion).reduce(0) { $0 + $1.takenQuarks }
         attempt.priorApprovalSells = carried.priorApprovalSells
+        if carried.keepsInstalledTerms {
+            // The record an installed build left reads as `amount_is_the_send` only while it holds none of
+            // the figures a tagged record does, and what replaces it has to read the same way.
+            attempt.approvedConversionQuarks = nil
+            attempt.sells = attempt.sells.map { sell in
+                var plain = sell
+                plain.approvedQuarks = nil
+                plain.soldQuarks = nil
+                return plain
+            }
+        }
         guard store.begin(attempt, replacing: carried.keptID) else {
             return .failed(partial(.balanceChanged, after: carried.converted), nil)
         }
@@ -781,6 +793,10 @@ final class WithdrawSubmissionCoordinator {
         var signedSend: UInt64?
         /// Whether the credit-lag hold was decided for this swipe already.
         var holdEvaluated = false
+        /// Whether the attempt this swipe keeps is written as an installed build wrote it. It is when the
+        /// record it replaces is untagged and the review is not a new one: that record's sales carry none
+        /// of the figures a tagged one needs, so a tagged copy of it would never read again (B9).
+        var keepsInstalledTerms = false
     }
 
     private enum Kept {
@@ -999,6 +1015,7 @@ final class WithdrawSubmissionCoordinator {
             // A new review is authorized as it was reviewed, so a fee or price that moved since is asked
             // about (B7) and not planned over. A retry of the same review plans what is left of it.
             carried.terms = outcome.isNewReview == true ? terms : freshTerms
+            carried.keepsInstalledTerms = outcome.isNewReview != true && kept.authorization.terms == nil
             if outcome.isNewReview == true {
                 // A new review's swipe starts a new approval: every sale so far belongs to an earlier one.
                 carried.approvalAfter = outcome.approvalAfterQuarks ?? 0
