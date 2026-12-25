@@ -42,6 +42,8 @@ final class WithdrawReviewModel {
         let id: String
         let name: String
         let amount: String
+        /// The currency's icon, or nil for the monogram.
+        var imageURL: URL? = nil
     }
 
     /// A swipe that arrived after the quote moved on, or while nothing may be submitted.
@@ -190,7 +192,8 @@ final class WithdrawReviewModel {
             return BreakdownRow(
                 id: leg.source,
                 name: funds.name(of: leg.source),
-                amount: leg.partial ? "\(used) of \(funds.text(usdfQuarks: leg.balanceQuarks))" : used
+                amount: leg.partial ? "\(used) of \(funds.text(usdfQuarks: leg.balanceQuarks))" : used,
+                imageURL: funds.imageURL(of: leg.source)
             )
         }
     }

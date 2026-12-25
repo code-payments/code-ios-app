@@ -23,7 +23,8 @@ private enum ReviewFunds {
         dollars: Int64,
         others: [(String, Int64)] = [],
         feeMicros: Int64 = 250_000,
-        names: [String: String] = [jeffy: "Jeffy", speck: "Speck"]
+        names: [String: String] = [jeffy: "Jeffy", speck: "Speck"],
+        imageURLs: [String: URL] = [:]
     ) -> WithdrawEntryFunds {
         WithdrawEntryFunds(
             currency: .usd,
@@ -32,7 +33,8 @@ private enum ReviewFunds {
             sources: others.map { .worth($0.0, $0.1) },
             feeMicros: feeMicros,
             fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
-            names: names
+            names: names,
+            imageURLs: imageURLs
         )
     }
 
@@ -242,6 +244,21 @@ struct Breakdown {
             .init(id: WithdrawEntryFunds.dollarsID, name: "Dollars", amount: "$4.00"),
             .init(id: ReviewFunds.jeffy, name: "Jeffy", amount: "$6.00 of $20.00"),
         ])
+    }
+
+    @Test("3.7: every row carries its currency's icon, Dollars included, and a currency with none carries nil")
+    func rowIcons() throws {
+        let dollarsIcon = try #require(URL(string: "https://example.com/usdf.png"))
+        let jeffyIcon = try #require(URL(string: "https://example.com/jeffy.png"))
+        let funds = ReviewFunds.usd(
+            dollars: 4_000_000,
+            others: [(ReviewFunds.jeffy, 20_000_000), (ReviewFunds.speck, 5_000_000)],
+            imageURLs: [WithdrawEntryFunds.dollarsID: dollarsIcon, ReviewFunds.jeffy: jeffyIcon]
+        )
+        let model = reviewModel(amount: 28_000_000, funds: funds)
+        let rows = model.breakdownRows
+        #expect(rows.map(\.id) == [WithdrawEntryFunds.dollarsID, ReviewFunds.speck, ReviewFunds.jeffy])
+        #expect(rows.map(\.imageURL) == [dollarsIcon, nil, jeffyIcon])
     }
 
     @Test("C4: the rows add up to the amount, conversion fees included")

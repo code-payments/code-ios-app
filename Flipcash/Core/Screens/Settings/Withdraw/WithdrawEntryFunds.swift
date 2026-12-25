@@ -38,6 +38,10 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
     /// Each balance's currency name by planner id, for the Breakdown rows.
     var names: [String: String]
 
+    /// Each balance's currency icon by planner id, for the balances that have one. Dollars carries the
+    /// icon the app shows for them elsewhere.
+    var imageURLs: [String: URL]
+
     /// - Parameters:
     ///   - dollarsQuarks: The Dollars held, in USDF quarks.
     ///   - sources: Every balance but Dollars.
@@ -50,7 +54,8 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         feeMicros: Int64,
         fee: TokenAmount,
         holdings: [String: UInt64]? = nil,
-        names: [String: String] = [:]
+        names: [String: String] = [:],
+        imageURLs: [String: URL] = [:]
     ) {
         self.currency = currency
         self.rate = rate
@@ -62,11 +67,18 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
             uniquingKeysWith: { $1 }
         )
         self.names = names
+        self.imageURLs = imageURLs
     }
 
     /// The name a Breakdown row shows for `id`: "Dollars" for Dollars, else the currency's name.
     func name(of id: String) -> String {
         id == Self.dollarsID ? "Dollars" : (names[id] ?? id)
+    }
+
+    /// The icon a Breakdown row shows for `id`, or nil when the currency has none, which the row
+    /// draws as its monogram.
+    func imageURL(of id: String) -> URL? {
+        imageURLs[id]
     }
 
     /// The display currency's fraction digits.
@@ -198,7 +210,8 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
             feeMicros: feeMicros,
             fee: fee,
             holdings: holdings,
-            names: names
+            names: names,
+            imageURLs: imageURLs
         )
     }
 
@@ -235,9 +248,11 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         var dollarsQuarks: UInt64 = 0
         var sources: [WithdrawSource] = []
         var names: [String: String] = [:]
+        var imageURLs: [String: URL] = [:]
         var holdings: [String: UInt64] = [:]
         for stored in session.balances {
             names[stored.mint.base58] = stored.name
+            imageURLs[stored.mint.base58] = stored.imageURL
             holdings[stored.mint.base58] = stored.quarks
             if stored.mint == .usdf {
                 dollarsQuarks = stored.quarks
@@ -259,7 +274,8 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
             feeMicros: roundedHalfUpToUnit(feeFiatMicros, minorDigits: currency.maximumFractionDigits),
             fee: fee,
             holdings: holdings,
-            names: names
+            names: names,
+            imageURLs: imageURLs
         )
     }
 

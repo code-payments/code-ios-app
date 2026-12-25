@@ -261,11 +261,12 @@ private struct Production {
         tokens: [(PublicKey, UInt64)] = [],
         supplyQuarks: UInt64 = supply,
         feeQuarks: UInt64 = 250_000,
-        display: (currency: CurrencyCode, fx: Double)? = nil
+        display: (currency: CurrencyCode, fx: Double)? = nil,
+        images: [PublicKey: URL] = [:]
     ) async throws {
         container = try SessionContainer.makeTest(
             holdings: (dollars.map { [.init(mint: .usdf, quarks: $0)] } ?? [])
-                + tokens.map { .init(mint: .makeLaunchpad(address: $0.0, supplyFromBonding: supplyQuarks), quarks: $0.1) }
+                + tokens.map { .init(mint: .makeLaunchpad(address: $0.0, supplyFromBonding: supplyQuarks, imageURL: images[$0.0]), quarks: $0.1) }
         )
         container.ratesController.configureTestRates(
             balanceCurrency: display?.currency ?? .usd,
@@ -498,6 +499,20 @@ private final class ChangingTransport: WithdrawTransport {
 struct WithdrawV2TransportTests {
 
     // MARK: Whole withdrawals
+
+    @Test("The funds a review reads carry each balance's icon: Dollars its own, a currency with none, none")
+    func currentFunds_carryIcons() async throws {
+        let jeffyIcon = try #require(URL(string: "https://example.com/jeffy.png"))
+        let rig = try await Production(
+            dollars: 4_000_050,
+            tokens: [(.jeffy, 2_000 * token), (.mock, 1_000 * token)],
+            images: [.jeffy: jeffyIcon]
+        )
+        let funds = try #require(WithdrawEntryFunds.current(session: rig.container.session, ratesController: rig.container.ratesController))
+        #expect(funds.imageURL(of: WithdrawEntryFunds.dollarsID) == MintMetadata.usdf.imageURL)
+        #expect(funds.imageURL(of: PublicKey.jeffy.base58) == jeffyIcon)
+        #expect(funds.imageURL(of: PublicKey.mock.base58) == nil)
+    }
 
     @Test("A sale and send sign the quantities priced before the first sale")
     func submit_saleThenSend_signsAuthorizedQuantities() async throws {

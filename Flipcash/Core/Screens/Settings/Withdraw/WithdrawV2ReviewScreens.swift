@@ -380,7 +380,10 @@ struct WithdrawV2BreakdownScreen: View {
                                         .fill(Color.rowSeparator)
                                         .frame(height: 1)
                                 }
-                                HStack {
+                                HStack(spacing: 12) {
+                                    // Decorative: the row reads as the name, then the amount.
+                                    TokenIcon(url: row.imageURL, monogramID: row.id, size: 30)
+                                        .accessibilityHidden(true)
                                     Text(row.name)
                                         .font(.appTextMedium)
                                         .foregroundStyle(Color.textMain)

@@ -356,7 +356,8 @@ struct WithdrawV2Sandbox: View {
                 sources: [Self.source(PublicKey.usdc.base58, worth: 54_650_000)],
                 feeMicros: feeMicros,
                 fee: TokenAmount(quarks: UInt64(feeMicros), mint: .usdf),
-                names: [PublicKey.usdc.base58: "Jeffy"]
+                names: [PublicKey.usdc.base58: "Jeffy"],
+                imageURLs: Self.dollarsIcons
             )
         }
 
@@ -372,7 +373,8 @@ struct WithdrawV2Sandbox: View {
                     sources: [Self.source(PublicKey.usdc.base58, worth: 54_650_000)],
                     feeMicros: 500_000,
                     fee: TokenAmount(quarks: 500_000, mint: .usdf),
-                    names: [PublicKey.usdc.base58: "Jeffy"]
+                    names: [PublicKey.usdc.base58: "Jeffy"],
+                    imageURLs: Self.dollarsIcons
                 )
             case .cad:
                 let rate = Rate(fx: fx, currency: .cad)
@@ -383,7 +385,8 @@ struct WithdrawV2Sandbox: View {
                     sources: [Self.source(PublicKey.usdc.base58, worth: 54_650_000)],
                     feeMicros: WithdrawEntryFunds.roundedHalfUpToUnit(WithdrawPricing.displayMicros(500_000, at: rate), minorDigits: 2),
                     fee: TokenAmount(quarks: 500_000, mint: .usdf),
-                    names: [PublicKey.usdc.base58: "Jeffy"]
+                    names: [PublicKey.usdc.base58: "Jeffy"],
+                    imageURLs: Self.dollarsIcons
                 )
             case .manyCurrencies:
                 var sources: [WithdrawSource] = []
@@ -400,10 +403,15 @@ struct WithdrawV2Sandbox: View {
                     sources: sources,
                     feeMicros: 500_000,
                     fee: TokenAmount(quarks: 500_000, mint: .usdf),
-                    names: names
+                    names: names,
+                    imageURLs: Self.dollarsIcons
                 )
             }
         }
+
+        /// The Dollars icon the app shows, so a Breakdown row draws one beside the monograms of the
+        /// currencies that have none.
+        private static let dollarsIcons: [String: URL] = MintMetadata.usdf.imageURL.map { [WithdrawEntryFunds.dollarsID: $0] } ?? [:]
 
         /// A balance of `id` worth `usdQuarks`, on a pool of 50,000 tokens that charges 1%.
         private static func source(_ id: String, worth usdQuarks: UInt64) -> WithdrawSource {
