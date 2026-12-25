@@ -194,7 +194,7 @@ final class WithdrawSubmissionCoordinator {
     struct Processing: Equatable {
         /// When the swipe committed.
         let startedAt: Date
-        /// What leaves the balance, fee included.
+        /// The send, the figure the feed entry carries when it arrives.
         let amountQuarks: UInt64
     }
 
@@ -326,7 +326,7 @@ final class WithdrawSubmissionCoordinator {
         }
         let swipe = Swipe(terms: terms, address: address, startedAt: now())
         self.swipe = swipe
-        processing = Processing(startedAt: swipe.startedAt, amountQuarks: terms.amountQuarks)
+        processing = Processing(startedAt: swipe.startedAt, amountQuarks: terms.sendQuarks)
         state = .submitting(startedAt: swipe.startedAt)
         startClock()
         let run = Task { @MainActor [weak self] in
@@ -401,7 +401,7 @@ final class WithdrawSubmissionCoordinator {
 
     private var keptProcessing: Processing? {
         guard let kept = store.attempt, !kept.isKnownFailure else { return nil }
-        return Processing(startedAt: kept.startedAt, amountQuarks: kept.authorization.amountQuarks)
+        return Processing(startedAt: kept.startedAt, amountQuarks: kept.authorization.sendQuarks)
     }
 
     /// Opens 4.2 once 30 seconds have passed since the swipe, in wall-clock time, time in the
