@@ -255,6 +255,8 @@ public struct WithdrawPricing: Equatable, Sendable {
     public let fee: TokenAmount
     /// The display currency's rate.
     public let rate: Rate
+    /// The minor digits the currency shows, which set the smallest unit every minimum is measured in.
+    public let minorDigits: Int
     /// The most a withdrawal can take, in USDF quarks: usable Dollars plus what every other usable
     /// balance is worth whole before its sell fee. The amount entered is the total taken, so the
     /// fees come out of it.
@@ -273,8 +275,11 @@ public struct WithdrawPricing: Equatable, Sendable {
     private static let minimumSearchLimit: Int64 = 10_000
 
     /// - Parameter sources: Every balance but Dollars.
-    public init(dollars: String, dollarsQuarks: UInt64, sources: [WithdrawSource], fee: TokenAmount, rate: Rate) {
-        let unit = Self.unit(of: rate)
+    /// - Parameter minorDigits: The currency's minor digits. The app leaves it out and reads them
+    ///   from the currency; a vector names them per case, so no figure assumes two.
+    public init(dollars: String, dollarsQuarks: UInt64, sources: [WithdrawSource], fee: TokenAmount, rate: Rate, minorDigits: Int? = nil) {
+        let digits = minorDigits ?? rate.currency.maximumFractionDigits
+        let unit = Decimal(microsPerMinorUnit(minorDigits: digits))
         var excluded: [String] = []
         var usable: [Balance] = []
         for source in sources where source.tokenQuarks > 0 {
@@ -293,6 +298,7 @@ public struct WithdrawPricing: Equatable, Sendable {
         self.dollarsQuarks = dollarsQuarks
         self.fee = fee
         self.rate = rate
+        self.minorDigits = digits
         self.usableDollars = usesDollars ? dollarsQuarks : 0
         self.usable = usable.sorted {
             ($0.whole.soldQuarks, $0.source.id) < ($1.whole.soldQuarks, $1.source.id)
@@ -325,7 +331,7 @@ public struct WithdrawPricing: Equatable, Sendable {
         guard let amount = amountQuarks(amountMicros: amountMicros),
               let ceilingMicros = ((Decimal(ceilingQuarks) + Decimal(string: "0.5")!) * rate.fx).integer(.up, as: Int64.self),
               let minimumMicros = minimumMicros,
-              let hint = (Decimal(ceilingQuarks) * rate.fx / Self.unit(of: rate)).integer(.down, as: Int64.self) else {
+              let hint = (Decimal(ceilingQuarks) * rate.fx / Decimal(unitMicros)).integer(.down, as: Int64.self) else {
             return nil
         }
 
@@ -340,12 +346,12 @@ public struct WithdrawPricing: Equatable, Sendable {
                 status = .belowMinimum
             } else {
                 rows = sized
-                if !allowsSmallSales, let small = rows.first(where: { $0.conversion && !Self.isAtLeastOneUnit($0.sale.soldQuarks, at: rate) }) {
+                if !allowsSmallSales, let small = rows.first(where: { $0.conversion && !Self.isAtLeastOneUnit($0.sale.soldQuarks, at: rate, minorDigits: minorDigits) }) {
                     status = .preflightFailed
                     failure = .legBelowMinimum(
                         source: small.source,
                         soldMicros: displayMicros(small.sale.soldQuarks),
-                        minimumMicros: Self.unitMicros(of: rate)
+                        minimumMicros: unitMicros
                     )
                     rows = []
                 }
@@ -355,10 +361,10 @@ public struct WithdrawPricing: Equatable, Sendable {
         let isFunded = status == .ok
         let conversionFee = rows.reduce(0) { $0 + $1.sale.feeQuarks }
         let send = amount - min(amount, conversionFee)
-        let unit = Self.unitMicros(of: rate)
+        let unit = unitMicros
         // Minor units are pinned only for a funded plan and an amount that is whole minor units.
         let amountUnits: Int64? = isFunded && amountMicros % unit == 0 ? amountMicros / unit : nil
-        let sendUnits = amountUnits == nil ? nil : Self.displayUnits(send, at: rate)
+        let sendUnits = amountUnits == nil ? nil : Self.displayUnits(send, at: rate, minorDigits: minorDigits)
         return WithdrawPricedPlan(
             amountMicros: amountMicros,
             amountQuarks: amount,
@@ -389,7 +395,7 @@ public struct WithdrawPricing: Equatable, Sendable {
     /// can be withdrawn, compared with the amount as typed since the quarks it converts to can
     /// round to just below it.
     private var minimumMicros: Int64? {
-        (Decimal(fee.quarks) * rate.fx + Self.unit(of: rate)).integer(.up, as: Int64.self)
+        (Decimal(fee.quarks) * rate.fx + Decimal(unitMicros)).integer(.up, as: Int64.self)
     }
 
     /// Whether the amount is refused as too small to send after the conversion fees come out of it.
@@ -404,7 +410,7 @@ public struct WithdrawPricing: Equatable, Sendable {
     /// below the minimum, or nil when none is. A closed form misses it because the fees depend on
     /// which balances the amount sells, so each candidate is sized.
     private func minAmountMicros(hint: Int64, minimumMicros: Int64) -> Int64? {
-        let unit = Self.unitMicros(of: rate)
+        let unit = unitMicros
         let first = (minimumMicros + unit - 1) / unit
         guard first <= hint else { return nil }
         let last = min(hint, first + Self.minimumSearchLimit - 1)
@@ -473,7 +479,7 @@ public struct WithdrawPricing: Equatable, Sendable {
             taken += row.taken
             var breakdown: Int64?
             if let amountUnits {
-                let units = index == rows.count - 1 ? amountUnits : Self.displayUnits(taken, at: rate)
+                let units = index == rows.count - 1 ? amountUnits : Self.displayUnits(taken, at: rate, minorDigits: minorDigits)
                 breakdown = units - previousUnits
                 previousUnits = units
             }
@@ -513,20 +519,20 @@ public struct WithdrawPricing: Equatable, Sendable {
 
     /// `usdfQuarks` in whole smallest units of `rate`'s currency, rounded half-up once from the
     /// exact value.
-    public static func displayUnits(_ usdfQuarks: UInt64, at rate: Rate) -> Int64 {
-        (Decimal(usdfQuarks) * rate.fx / unit(of: rate)).integer(.plain, as: Int64.self) ?? .max
+    public static func displayUnits(_ usdfQuarks: UInt64, at rate: Rate, minorDigits: Int? = nil) -> Int64 {
+        (Decimal(usdfQuarks) * rate.fx / unit(of: rate, minorDigits: minorDigits)).integer(.plain, as: Int64.self) ?? .max
     }
 
     /// Whether `usdfQuarks` is worth one smallest unit of `rate`'s currency before any rounding.
-    static func isAtLeastOneUnit(_ usdfQuarks: UInt64, at rate: Rate) -> Bool {
-        Decimal(usdfQuarks) * rate.fx >= unit(of: rate)
+    static func isAtLeastOneUnit(_ usdfQuarks: UInt64, at rate: Rate, minorDigits: Int? = nil) -> Bool {
+        Decimal(usdfQuarks) * rate.fx >= unit(of: rate, minorDigits: minorDigits)
     }
 
-    private static func unitMicros(of rate: Rate) -> Int64 {
-        microsPerMinorUnit(minorDigits: rate.currency.maximumFractionDigits)
-    }
+    private var unitMicros: Int64 { microsPerMinorUnit(minorDigits: minorDigits) }
 
-    private static func unit(of rate: Rate) -> Decimal { Decimal(unitMicros(of: rate)) }
+    private static func unit(of rate: Rate, minorDigits: Int? = nil) -> Decimal {
+        Decimal(microsPerMinorUnit(minorDigits: minorDigits ?? rate.currency.maximumFractionDigits))
+    }
 }
 
 private extension Decimal {
