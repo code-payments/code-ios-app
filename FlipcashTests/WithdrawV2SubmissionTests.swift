@@ -132,6 +132,7 @@ struct WithdrawV2SubmissionTests {
         }
         try #require(kept.sells.count == 2)
         kept.keepReviewedFees()
+        kept.keepApprovedFigures(of: try WithdrawFunds.plan(before, 100_000_000))
         #expect(rig.store.begin(kept, replacing: nil))
         var left = before.holdings
         for sell in kept.sells { left[sell.source, default: 0] -= sell.quarks }
@@ -450,6 +451,7 @@ struct WithdrawV2SubmissionTests {
         kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
         kept.authorization.keepSignedFees([sale.source: sale.soldQuarks - sale.deliveredQuarks])
         kept.reported = true
+        kept.keepApprovedFigures(of: try WithdrawFunds.plan(WithdrawFunds.mixed))
         #expect(rig.store.begin(kept, replacing: nil))
         func created(_ swapID: SwapId, funding: PublicKey) -> PendingWithdrawSwap {
             PendingWithdrawSwap(
@@ -465,20 +467,13 @@ struct WithdrawV2SubmissionTests {
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 
-        // Funding moved the balances, so the reviewed allocation no longer holds: review again.
+        // The kept sale is funded by its own id, and the approval it was sold under sends once it is proven.
         #expect(rig.transport.funded.map(\.swapID) == [ids.swap!])
         #expect(rig.transport.funded.map(\.fundingIntentID) == [ids.fundingIntent!])
         #expect(rig.transport.sells.isEmpty)
-        #expect(rig.transport.sends.isEmpty)
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.store.attempt?.sells.map(\.completed) == [true])
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
-
-        #expect(rig.transport.funded.count == 1)
-        #expect(rig.transport.sells.isEmpty)
         #expect(rig.transport.sends.count == 1)
         #expect(rig.succeeded)
+        #expect(rig.store.attempt == nil)
     }
 
     @Test("Review Again after a partial failure never sells the converted currency again")

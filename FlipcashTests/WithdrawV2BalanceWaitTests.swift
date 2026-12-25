@@ -656,6 +656,7 @@ struct WithdrawV2BalanceWaitTests {
         let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
         kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
         kept.authorization.keepSignedFees([sale.source: sale.soldQuarks - sale.deliveredQuarks])
+        kept.keepApprovedFigures(of: try WithdrawFunds.plan(WithdrawFunds.mixed))
         #expect(rig.store.begin(kept, replacing: nil))
         // The server has it finalized, which this device only learns now; the review predates it.
         rig.transport.serverStates[ids.swap!] = .finalized

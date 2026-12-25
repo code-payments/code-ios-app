@@ -338,7 +338,7 @@ private struct Production {
         }
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         let swapID = try #require(ids.swap)
-        let kept = WithdrawSubmissionStore.Attempt(
+        var kept = WithdrawSubmissionStore.Attempt(
             id: UUID(),
             startedAt: Date(timeIntervalSince1970: 1_800_000_000),
             amountMicros: terms.amountMicros,
@@ -348,6 +348,10 @@ private struct Production {
             authorization: authorization,
             sells: [.init(source: sale.source, quarks: sale.quarks, netQuarks: sale.netQuarks, ids: ids, mayLand: true)]
         )
+        // A swipe on the review kept the conversion it approved and each sale's share of it.
+        kept.approvedConversionQuarks = sale.quarks
+        kept.sells[0].approvedQuarks = sale.quarks
+        kept.sells[0].soldQuarks = sale.soldQuarks
         try #require(store.begin(kept, replacing: nil))
         let terms = FakeSessionCalls.SwapTerms(
             swapID: swapID, from: try PublicKey(base58: sale.source), to: .usdf, quarks: sale.quarks,
