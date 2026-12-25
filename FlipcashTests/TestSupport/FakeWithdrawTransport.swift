@@ -526,6 +526,15 @@ struct WithdrawRig {
         await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
     }
 
+    /// Submits `plan` as a review made over the kept withdrawal as it stands now: the review noted
+    /// the record before it read its balances, so a swipe on it may sell more than the first
+    /// approval left (B10).
+    func submitReviewedAfterKept(_ plan: WithdrawPricedPlan) async {
+        var terms = WithdrawFunds.dollarsOnly.reviewedTerms(plan: plan)!
+        terms.noted = store.attempt?.interruptedNote
+        await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
+    }
+
     var succeeded: Bool {
         switch coordinator.state {
         case .succeeded: true

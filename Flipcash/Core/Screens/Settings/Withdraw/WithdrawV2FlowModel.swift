@@ -103,20 +103,28 @@ final class WithdrawV2FlowModel {
         load: @MainActor () async throws -> WithdrawEntryFunds
     ) async -> WithdrawFailureRoute? {
         let entered = addressModel?.address
+        let noted = submission.keptNote
         let fresh = try? await load()
         guard path.last == .address, addressModel?.address == entered else { return nil }
         guard let fresh else { return .rateUnavailable }
         adopt(fresh)
         if let refusal = WithdrawReviewModel.refusal(amountMicros: amountMicros, funds: fresh) { return refusal }
-        pushReview(amountMicros: amountMicros, address: address, funds: fresh)
+        pushReview(amountMicros: amountMicros, address: address, funds: fresh, noted: noted)
         return nil
     }
 
-    private func pushReview(amountMicros: Int64, address: PublicKey, funds: WithdrawEntryFunds) {
+    private func pushReview(
+        amountMicros: Int64,
+        address: PublicKey,
+        funds: WithdrawEntryFunds,
+        noted: WithdrawInterruptedSwipe.Noted? = nil
+    ) {
         reviewModel = WithdrawReviewModel(
             amountMicros: amountMicros,
             address: address,
             funds: funds,
+            noted: noted,
+            keptNote: { [submission] in submission.keptNote },
             onRefused: { [submission] in submission.present(refusal: $0) },
             onSubmit: onSubmit
         )

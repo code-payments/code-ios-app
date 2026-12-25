@@ -26,6 +26,10 @@ nonisolated struct WithdrawReviewedTerms: Equatable, Sendable {
     let feeQuarks: UInt64
     /// The flat withdrawal fee as displayed, in display micros.
     let feeMicros: Int64
+    /// What the review noted about the kept withdrawal before it read the balances these terms were
+    /// priced from. A swipe on a review made after the last sale landed may sell more than the first
+    /// approval left; see ``WithdrawInterruptedSwipe``.
+    var noted: WithdrawInterruptedSwipe.Noted?
 
     /// What arrives in USDC quarks: the send less the flat fee.
     var netQuarks: UInt64 { sendQuarks - feeQuarks }

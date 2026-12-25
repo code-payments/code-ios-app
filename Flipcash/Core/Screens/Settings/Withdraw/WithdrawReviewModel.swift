@@ -74,6 +74,11 @@ final class WithdrawReviewModel {
 
     private var generation = 0
 
+    /// What this review noted of the kept withdrawal before it read the balances it plans on.
+    /// Attached to the terms a swipe submits.
+    @ObservationIgnored private var noted: WithdrawInterruptedSwipe.Noted?
+
+    @ObservationIgnored private let keptNote: @MainActor () -> WithdrawInterruptedSwipe.Noted?
     @ObservationIgnored private let clock: any Clock<Duration>
     @ObservationIgnored private let onRefused: @MainActor (WithdrawFailureRoute) -> Void
     @ObservationIgnored private let onSubmit: @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
@@ -83,10 +88,14 @@ final class WithdrawReviewModel {
     ///   - onRefused: Shows why the amount can't be sent: when a refresh first finds out, and again
     ///     on each swipe until a quote lands.
     ///   - onSubmit: Gets the terms on screen and the address when a swipe completes.
+    ///   - noted: What the kept withdrawal looked like before `funds` was read.
+    ///   - keptNote: Reads that again, before a requote reads its funds.
     init(
         amountMicros: Int64,
         address: PublicKey,
         funds: WithdrawEntryFunds,
+        noted: WithdrawInterruptedSwipe.Noted? = nil,
+        keptNote: @escaping @MainActor () -> WithdrawInterruptedSwipe.Noted? = { nil },
         clock: any Clock<Duration> = ContinuousClock(),
         onRefused: @escaping @MainActor (WithdrawFailureRoute) -> Void = { _ in },
         onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
@@ -94,6 +103,8 @@ final class WithdrawReviewModel {
         self.amountMicros = amountMicros
         self.address = address
         self.funds = funds
+        self.noted = noted
+        self.keptNote = keptNote
         self.clock = clock
         self.onRefused = onRefused
         self.onSubmit = onSubmit
@@ -253,6 +264,7 @@ final class WithdrawReviewModel {
         phase = .refreshing
         swipeArm += 1
 
+        let notedBeforeLoad = keptNote()
         let fresh: WithdrawEntryFunds
         do {
             fresh = try await load()
@@ -278,6 +290,7 @@ final class WithdrawReviewModel {
         refusal = nil
         needsFreshTerms = false
         funds = fresh
+        noted = notedBeforeLoad
         plan = freshPlan
         guard hadEstimate || isRefreshable else {
             phase = .ready
@@ -304,10 +317,11 @@ final class WithdrawReviewModel {
     /// submitted; otherwise hands the exact terms on screen to `onSubmit`.
     func commitSwipe(arm: Int) async throws {
         guard arm == swipeArm, canSwipe else { throw SwipeRefused() }
-        guard refusal == nil, let plan, let terms = funds.reviewedTerms(plan: plan) else {
+        guard refusal == nil, let plan, var terms = funds.reviewedTerms(plan: plan) else {
             onRefused(refusal ?? .balanceChanged)
             throw SwipeRefused()
         }
+        terms.noted = noted
         try await onSubmit(terms, address)
     }
 

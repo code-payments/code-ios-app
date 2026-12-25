@@ -109,6 +109,9 @@ final class WithdrawSubmissionModel {
     /// Whether a swipe can really submit.
     var isLive: Bool { coordinator != nil }
 
+    /// What a review notes of the kept withdrawal, taken before it reads its balances.
+    var keptNote: WithdrawInterruptedSwipe.Noted? { coordinator?.keptNote }
+
     /// Whether back is locked and the card is dimmed.
     var isBusy: Bool { phase != .idle }
 

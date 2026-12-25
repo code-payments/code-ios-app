@@ -112,7 +112,8 @@ struct WithdrawV2SubmissionTests {
         let relaunched = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: rig)
         relaunched.transport.serverStates = rig.transport.serverStates
         await relaunched.submit(reviewed)
-        #expect(relaunched.transport.events == ["refresh", "pending"])
+        // Refused as soon as the kept record is read against the balances: nothing was checked or prepared.
+        #expect(relaunched.transport.events == ["refresh"])
         await relaunched.submit(reviewed)
 
         #expect(relaunched.transport.moneyCalls.isEmpty)

@@ -72,7 +72,8 @@ struct WithdrawV2CrossAttemptCreditLagTests {
         let shortB = WithdrawFunds.usd(dollars: dollars0, tokens: [(jeffy, bHeld - saleB.tokenQuarks)])
         rig.wall.date = rig.wall.start.addingTimeInterval(61)
         rig.transport.funds = [fundsB, shortB]
-        await rig.submit(try WithdrawFunds.plan(fundsB, amountB))
+        // A review made after A's sale: the swipe may sell what it plans, B's own approval.
+        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(fundsB, amountB))
         try #require(rig.coordinator.state == .failed(.partiallyConverted))
         try #require(rig.transport.sells.map(\.source) == [speck, jeffy])
 

@@ -554,7 +554,7 @@ struct WithdrawV2BalanceWaitTests {
         // The account bought more Jeffy meanwhile, so the balances aren't what the sale left.
         let moved = Self.moved(s.short)
         s.rig.transport.funds = [moved, Self.covered(over: moved)]
-        await s.rig.submit(try WithdrawFunds.plan(moved))
+        await s.rig.submitReviewedAfterKept(try WithdrawFunds.plan(moved))
 
         #expect(s.rig.transport.sells.count == 2)
         #expect(s.rig.transport.sends.count == 1)
@@ -572,7 +572,7 @@ struct WithdrawV2BalanceWaitTests {
         let jeffy = s.short.holdings[WithdrawFunds.jeffy] ?? 0
         let spent = WithdrawFunds.usd(dollars: 1_000_000, tokens: [(WithdrawFunds.jeffy, jeffy)])
         s.rig.transport.funds = [spent, Self.covered(over: spent)]
-        await s.rig.submit(try WithdrawFunds.plan(spent))
+        await s.rig.submitReviewedAfterKept(try WithdrawFunds.plan(spent))
 
         #expect(s.rig.transport.sells.count == 2)
         #expect(s.rig.transport.sends.count == 1)
@@ -598,7 +598,7 @@ struct WithdrawV2BalanceWaitTests {
 
         s.rig.wall.date = s.rig.wall.start.addingTimeInterval(elapsed.seconds)
         s.rig.transport.funds = [s.short, Self.covered(over: s.short)]
-        await s.rig.submit(s.reviewedShort)
+        await s.rig.submitReviewedAfterKept(s.reviewedShort)
 
         #expect(s.rig.transport.sells.count == (elapsed.refused ? 1 : 2))
         #expect(s.rig.transport.sends.count == (elapsed.refused ? 0 : 1))

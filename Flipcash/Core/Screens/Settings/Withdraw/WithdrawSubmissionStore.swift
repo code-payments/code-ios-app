@@ -55,6 +55,12 @@ final class WithdrawSubmissionStore {
         /// The attempt that made this sell, or nil for a sell kept before it was recorded. Sells of
         /// different attempts can share a ``dollarsBefore`` and are never one swipe's.
         var attemptID: UUID?
+        /// The share of the approved conversion this sell was approved for, in Dollars quarks, or nil
+        /// for a sell kept before it was recorded.
+        var approvedQuarks: UInt64?
+        /// What the sell was priced to sell for, in Dollars quarks, or nil for a sell kept before it was
+        /// recorded.
+        var soldQuarks: UInt64?
 
         var completed: Bool { finalizedAt != nil }
 
@@ -183,6 +189,9 @@ final class WithdrawSubmissionStore {
         var reported: Bool = false
         /// Whether the attempt settled as a failure, or nil when nothing recorded it.
         var failed: Bool?
+        /// What the review approved the withdrawal to take from other currencies, in Dollars quarks, or
+        /// nil for an attempt kept before it was recorded. A later attempt of the same approval keeps it.
+        var approvedConversionQuarks: UInt64?
 
         /// Whether no swap of this attempt can still move money because it settled as a failure. An
         /// attempt kept before ``failed`` was recorded fired its event only then.

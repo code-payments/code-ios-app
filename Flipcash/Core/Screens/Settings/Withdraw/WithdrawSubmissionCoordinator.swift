@@ -208,6 +208,11 @@ final class WithdrawSubmissionCoordinator {
     /// Called with each new ``state`` in order, so none is missed between two view updates.
     @ObservationIgnored var onStateChange: (@MainActor (WithdrawSubmissionState) -> Void)?
 
+    /// What a review notes of the kept withdrawal, or nil when none is kept. A review takes it
+    /// before it reads the balances it plans on, so a swipe on it can tell a review made after the
+    /// kept sales from one made before them (B10).
+    var keptNote: WithdrawInterruptedSwipe.Noted? { store.attempt?.interruptedNote }
+
     @ObservationIgnored private let transport: any WithdrawTransport
     @ObservationIgnored private let store: WithdrawSubmissionStore
     @ObservationIgnored private let timing: Timing
@@ -533,8 +538,7 @@ final class WithdrawSubmissionCoordinator {
     // MARK: - Run -
 
     private func execute(_ swipe: Swipe) async -> Outcome {
-        let terms = swipe.terms
-        guard terms.plan.status == .ok, let reviewedReceive = terms.plan.receiveMicros else {
+        guard swipe.terms.plan.status == .ok, swipe.terms.plan.receiveMicros != nil else {
             return .failed(.balanceChanged, nil)
         }
 
@@ -546,6 +550,9 @@ final class WithdrawSubmissionCoordinator {
         case .stop(let outcome): return outcome
         case .proceed(let value): carried = value
         }
+        // A swipe on a kept withdrawal sells what the balances now plan, not what the review planned.
+        let terms = carried.terms ?? swipe.terms
+        guard let reviewedReceive = terms.plan.receiveMicros else { return .failed(.balanceChanged, nil) }
 
         // Before any read or write a sale would need, on a first swipe and on a retry alike.
         guard conversions == .available || !terms.plan.legs.contains(where: \.conversion) else {
@@ -590,11 +597,16 @@ final class WithdrawSubmissionCoordinator {
                     ids: .generate(),
                     dollarsBefore: read.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
                     heldBefore: read.holdings[sell.source] ?? 0,
-                    attemptID: attemptID
+                    attemptID: attemptID,
+                    approvedQuarks: terms.plan.legs.first { $0.conversion && $0.source == sell.source }?.takenQuarks,
+                    soldQuarks: sell.soldQuarks
                 )
             },
             earlier: carried.converted
         )
+        // What the first approval covered, which a swipe on this record may sell no more than.
+        attempt.approvedConversionQuarks = carried.approvalAfter
+            ?? terms.plan.legs.filter(\.conversion).reduce(0) { $0 + $1.takenQuarks }
         guard store.begin(attempt, replacing: carried.keptID) else {
             return .failed(partial(.balanceChanged, after: carried.converted), nil)
         }
@@ -727,6 +739,10 @@ final class WithdrawSubmissionCoordinator {
         var converted: WithdrawSubmissionStore.Converted?
         /// The balances read after ``converted`` finalized. The swipe is planned from these.
         var funds: WithdrawEntryFunds?
+        /// The terms ``funds`` plan, which replace the review's when the kept withdrawal went on.
+        var terms: WithdrawReviewedTerms?
+        /// The conversion the approval stands for once this swipe's sales are made, when it moved.
+        var approvalAfter: UInt64?
     }
 
     private enum Kept {
@@ -816,21 +832,13 @@ final class WithdrawSubmissionCoordinator {
             guard conversions == .available else {
                 return .stop(.failed(.partiallyConverted, WithdrawTransportError.conversionsPaused))
             }
-            let sellsMore = swipe.terms.plan.legs.contains(where: \.conversion)
-            let amount = swipe.terms.amountQuarks
-            if sellsMore, !converted.allowsSales(
-                currency: swipe.terms.currency.rawValue,
-                amountMicros: swipe.terms.amountMicros,
-                amountQuarks: amount
-            ) {
-                return .stop(.failed(.partiallyConverted, nil))
-            }
             carried.converted = converted
+            let reviewSellsMore = swipe.terms.plan.legs.contains(where: \.conversion)
             let sources = Set(swipe.terms.plan.legs.filter(\.conversion).map(\.source))
             // A swipe that sells more spends these Dollars on the next sale, and step 5 waits for the
             // send's amount once that sale is proven. Dollars the review held can only be short if
             // something spent them, which no wait undoes.
-            let cover = sellsMore ? nil : Cover(quarks: amount, terms: swipe.terms)
+            let cover = reviewSellsMore ? nil : Cover(quarks: swipe.terms.sendQuarks, terms: swipe.terms)
             let funds: WithdrawEntryFunds
             switch await provenFunds(after: converted.sells, selling: sources, covering: cover) {
             case .funds(let proven):
@@ -841,23 +849,47 @@ final class WithdrawSubmissionCoordinator {
                 stop()
                 return .stop(.unknown)
             }
-            guard sellsMore || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= amount else {
+
+            // The balances now decide what this swipe sells: planned over them, then held to what
+            // the first approval left (B10).
+            let terms = swipe.terms
+            guard funds.currency == terms.currency, funds.rate.fx == terms.fx,
+                  let fresh = funds.plan(amountMicros: terms.amountMicros), fresh.status == .ok,
+                  var freshTerms = funds.reviewedTerms(plan: fresh) else {
+                return .stop(.failed(.partiallyConverted, nil))
+            }
+            freshTerms.noted = terms.noted
+            let sellsMore = fresh.legs.contains(where: \.conversion)
+            let lags = sellsMore && converted.creditMayLag(
+                dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
+                held: { funds.holdings[$0] ?? 0 },
+                at: now()
+            )
+            let outcome = WithdrawInterruptedSwipe.decide(
+                record: kept.interruptedRecord,
+                noted: terms.noted,
+                plan: fresh,
+                currency: terms.currency.rawValue,
+                creditMayLag: lags
+            )
+            switch outcome.decision {
+            case .sellAndSend, .sendFromDollars:
+                break
+            case .failClosed, .waitForSale:
+                return .stop(.unknown)
+            case .partiallyConverted, nil:
+                return .stop(.failed(.partiallyConverted, nil))
+            }
+            guard sellsMore || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= fresh.sendQuarks else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
             // The review predates a sale this swipe funded, so its sales still include that one.
             guard !sellsMore || !paidInSinceReview else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
-            // A sale can finalize before the balances show its credit. A review over balances that
-            // still show exactly what the sale left would sell the same token again.
-            guard !sellsMore || !converted.creditMayLag(
-                dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
-                held: { funds.holdings[$0] ?? 0 },
-                at: now()
-            ) else {
-                return .stop(.failed(.partiallyConverted, nil))
-            }
             carried.funds = funds
+            carried.terms = freshTerms
+            carried.approvalAfter = outcome.approvalAfterQuarks ?? kept.approvedConversionQuarks
         }
         return .proceed(carried)
     }
