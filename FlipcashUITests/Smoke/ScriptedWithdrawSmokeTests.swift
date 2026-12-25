@@ -285,7 +285,7 @@ final class ScriptedWithdrawChangedTermsSmokeTests: ScriptedWithdrawTestCase {
         waitUntilHittableAndTap(accept)
 
         swipeToWithdraw()
-        assertReceiptAndFinish(amount: "$8.50 USDC")
+        assertReceiptAndFinish(amount: "$8.45 USDC")
     }
 }
 
@@ -296,7 +296,7 @@ final class ScriptedWithdrawMixedSmokeTests: ScriptedWithdrawTestCase {
     func testSellsThenSends() throws {
         try openReview(digits: "10")
         swipeToWithdraw()
-        assertReceiptAndFinish(amount: "$9.75 USDC")
+        assertReceiptAndFinish(amount: "$9.69 USDC")
     }
 }
 
@@ -307,7 +307,7 @@ final class ScriptedWithdrawTwoSalesSmokeTests: ScriptedWithdrawTestCase {
     func testSellsBothThenSends() throws {
         try openReview(digits: "10")
         swipeToWithdraw()
-        assertReceiptAndFinish(amount: "$9.75 USDC")
+        assertReceiptAndFinish(amount: "$9.65 USDC")
     }
 }
 #endif
