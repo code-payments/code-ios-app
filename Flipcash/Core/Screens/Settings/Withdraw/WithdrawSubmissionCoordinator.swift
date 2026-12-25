@@ -975,6 +975,25 @@ final class WithdrawSubmissionCoordinator {
             guard !sellsMore || !paidInSinceReview else {
                 return .stop(.failed(.partiallyConverted, nil))
             }
+            // A retry plans over the balances it finds, and `authorize` compares those figures with
+            // themselves. So what the review approved is held here: the flat fee, each sale's pool fee,
+            // and the tokens a sale may take. A change asks again (Ruling C) and sells nothing.
+            if outcome.isNewReview != true {
+                guard funds.fee.quarks == terms.feeQuarks else {
+                    return .stop(.failed(.partiallyConverted, WithdrawTransportError.feeChanged))
+                }
+                for leg in fresh.legs where leg.conversion {
+                    guard let approved = terms.plan.legs.first(where: { $0.source == leg.source && $0.conversion }) else {
+                        return .stop(.failed(.partiallyConverted, WithdrawTransportError.quoteChanged))
+                    }
+                    guard leg.sellFeeBps <= approved.sellFeeBps else {
+                        return .stop(.failed(.partiallyConverted, WithdrawTransportError.feeChanged))
+                    }
+                    guard leg.tokenQuarks <= approved.tokenQuarks else {
+                        return .stop(.failed(.partiallyConverted, WithdrawTransportError.quoteChanged))
+                    }
+                }
+            }
             carried.signedSend = isHeldShort ? heldSend : nil
             carried.funds = funds
             // A new review is authorized as it was reviewed, so a fee or price that moved since is asked
