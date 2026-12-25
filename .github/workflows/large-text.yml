@@ -29,6 +29,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Every job only checks out the repository. Artifacts and caches use the runner's
+# own token, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
 concurrency:
   group: large-text-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
@@ -67,9 +72,14 @@ jobs:
     name: Large-text snapshots and audit
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: macos-15
+    # Runner label and Xcode pin come from the same repository variables as Build
+    # Flipcash in vectors.yml (see the note there). The snapshot baselines are
+    # recorded on one Xcode and simulator runtime, so a runner image with a
+    # different runtime can fail them until they are re-recorded.
+    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-15') || vars.IOS_MACOS_RUNNER || 'macos-15' }}
     timeout-minutes: 45
     env:
+      CI_XCODE_PIN: ${{ !github.event.pull_request.head.repo.fork && vars.IOS_MACOS_RUNNER && vars.IOS_XCODE_VERSION || '' }}
       CI_XCODE_VERSION: "26.3"
       CI_SIMULATOR_DEVICE: iPhone 17 Pro
       CI_SIMULATOR_RUNTIME: iOS 26.2

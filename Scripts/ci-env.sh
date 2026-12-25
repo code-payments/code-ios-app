@@ -17,12 +17,27 @@
 #
 # Usage:
 #   Scripts/ci-env.sh [expected-xcode-version]
+#
+# CI_XCODE_PIN (optional, e.g. 26.3) selects /Applications/Xcode_<CI_XCODE_PIN>.app
+# instead of the newest installed Xcode, and fails if it is missing. The workflows
+# set it from the IOS_XCODE_VERSION repository variable, so a runner image that
+# also ships a newer Xcode (a Blacksmith macOS image can) doesn't silently change
+# the toolchain. Unset or empty keeps the newest-Xcode behavior.
 
 set -euo pipefail
 
 expected_version="${1:-}"
+pin="${CI_XCODE_PIN:-}"
 
-XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
+if [ -n "$pin" ]; then
+    XCODE="/Applications/Xcode_${pin}.app"
+    if [ ! -d "$XCODE" ]; then
+        echo "::error::CI_XCODE_PIN=${pin} but ${XCODE} is not installed. Installed: $(ls -d /Applications/Xcode_*.app 2>/dev/null | tr '\n' ' ')"
+        exit 1
+    fi
+else
+    XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1 || true)
+fi
 if [ -n "$XCODE" ]; then
     sudo xcode-select -s "$XCODE"
 fi

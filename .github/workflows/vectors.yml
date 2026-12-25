@@ -26,6 +26,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Every job only checks out the repository. Artifacts and caches use the runner's
+# own token, not GITHUB_TOKEN.
+permissions:
+  contents: read
+
 # Only PR runs are superseded by a newer push. A push to main that cancelled its
 # predecessor would also cancel the run that seeds the DerivedData cache (caches
 # saved on main are the only ones other branches can read).
@@ -198,7 +203,15 @@ jobs:
     name: Build Flipcash
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: macos-15
+    # Runner label and Xcode pin come from repository variables (Settings >
+    # Secrets and variables > Actions > Variables). Unset, this is macos-15 with the
+    # newest installed Xcode, as before. IOS_MACOS_RUNNER=blacksmith-6vcpu-macos-15
+    # moves this job to Blacksmith; set IOS_XCODE_VERSION (e.g. 26.3) with it so
+    # ci-env.sh picks the same Xcode there. Pull requests from forks always use
+    # macos-15, so they never spend paid minutes and never see the pin.
+    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-15') || vars.IOS_MACOS_RUNNER || 'macos-15' }}
+    env:
+      CI_XCODE_PIN: ${{ !github.event.pull_request.head.repo.fork && vars.IOS_MACOS_RUNNER && vars.IOS_XCODE_VERSION || '' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -330,7 +343,11 @@ jobs:
     name: Flipcash tests (${{ matrix.shard }}/3)
     needs: [changes, app-build]
     if: needs.changes.outputs.app == 'true'
-    runs-on: macos-15
+    # Same runner as Build Flipcash: the products are built with one Xcode and must
+    # run on that Xcode's simulator runtime. See the note on that job.
+    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-15') || vars.IOS_MACOS_RUNNER || 'macos-15' }}
+    env:
+      CI_XCODE_PIN: ${{ !github.event.pull_request.head.repo.fork && vars.IOS_MACOS_RUNNER && vars.IOS_XCODE_VERSION || '' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -431,7 +448,10 @@ jobs:
     name: UI smoke tests
     needs: [changes, app-build]
     if: needs.changes.outputs.app == 'true' && github.event_name != 'pull_request'
-    runs-on: macos-15
+    # Same runner as Build Flipcash, for the same reason as the test shards.
+    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-15') || vars.IOS_MACOS_RUNNER || 'macos-15' }}
+    env:
+      CI_XCODE_PIN: ${{ !github.event.pull_request.head.repo.fork && vars.IOS_MACOS_RUNNER && vars.IOS_XCODE_VERSION || '' }}
     continue-on-error: true
     timeout-minutes: 15
     steps:
