@@ -573,7 +573,7 @@ struct Failures {
         #expect(flow.rig.transport.sends.count == 1)
     }
 
-    /// ``WithdrawFunds/mixed`` once its flat fee rose from $0.25 to $0.50, so $9.75 lands as $9.50.
+    /// ``WithdrawFunds/mixed`` once its flat fee rose from $0.25 to $0.50, so the $9.94 sent lands as $9.44 where it landed as $9.69.
     private static let mixedDearer = WithdrawFunds.usd(
         dollars: 4_000_000,
         others: [(WithdrawFunds.jeffy, 20_000_000)],
@@ -624,13 +624,14 @@ struct Failures {
     func feeChanged_mixedKeepsAccept(overlap: Overlap) async throws {
         let flow = FlowRig(WithdrawFunds.mixed, submitted: [Self.mixedDearer])
         try await flow.reachReview()
-        #expect(try flow.review.receiveText == "$9.75 USDC")
+        // $10.00 over $4.00 of Dollars sells $6.00 of Jeffy, which delivers $5.94: $9.94 is sent, and $9.69 lands.
+        #expect(try flow.review.receiveText == "$9.69 USDC")
         flow.fresh = Self.mixedDearer
 
         try await Self.swipeIntoChangedFee(flow, overlap)
 
         let review = try flow.review
-        #expect(review.phase == .dropped(previousMicros: 9_750_000, newMicros: 9_500_000))
+        #expect(review.phase == .dropped(previousMicros: 9_690_000, newMicros: 9_440_000))
         #expect(review.requiresAccept)
         #expect(!review.canSwipe)
         #expect(flow.submission.showsRetryNotice)
@@ -681,7 +682,7 @@ struct Failures {
 
         flow.fresh = Self.mixedDearer
         try await flow.tick()
-        #expect(try flow.review.phase == .dropped(previousMicros: 9_750_000, newMicros: 9_500_000))
+        #expect(try flow.review.phase == .dropped(previousMicros: 9_690_000, newMicros: 9_440_000))
         #expect(try !flow.review.canSwipe)
         #expect(flow.rig.transport.moneyCalls.isEmpty)
     }
@@ -987,8 +988,10 @@ struct Failures {
         #expect(try flow.review.funds == WithdrawFunds.mixedDelivered)
         #expect(flow.rig.transport.sends.count == 1)
 
+        // The Review is still for $10.00, and the $9.94 shown is $0.06 short of it, so this swipe sells that
+        // much more Jeffy.
         #expect(try await flow.swipe() == .confirmed)
-        #expect(flow.rig.transport.sells.count == 1)
+        #expect(flow.rig.transport.sells.count == 2)
         #expect(flow.rig.transport.sends.count == 2)
     }
 

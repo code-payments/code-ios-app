@@ -96,7 +96,7 @@ struct WithdrawV2SubmissionTests {
 
         relaunched.transport.serverStates = rig.transport.serverStates
         relaunched.transport.funds = [WithdrawFunds.mixedDelivered]
-        await relaunched.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+        await relaunched.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
         #expect(relaunched.transport.moneyCalls == ["send"])
         #expect(relaunched.succeeded)
     }
@@ -153,10 +153,13 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.transport.moneyCalls.isEmpty)
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
 
-        let fully = delivered(kept.sells.map(\.netQuarks).reduce(0, +))
+        // Each sale delivered its gross less the 1% fee, so the Dollars show a little under the $100.00: a swipe
+        // sized to what they hold sells nothing.
+        let fullNet = kept.sells.map(\.netQuarks).reduce(0, +)
+        let fully = delivered(fullNet)
         rig.transport.funds = [fully]
         rig.transport.serverStates[swaps[1]] = .finalized
-        await rig.submit(try WithdrawFunds.plan(fully, 100_000_000))
+        await rig.submit(try WithdrawFunds.plan(fully, Int64(fullNet)))
         #expect(rig.transport.moneyCalls == ["send"])
         #expect(rig.succeeded)
     }
@@ -212,14 +215,15 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.transport.sells.count == 1)
 
         let credited = Self.oneAndNineSold
-        #expect(credited.holdings[WithdrawEntryFunds.dollarsID] == 5_000_000)
+        // The $4.00 sale delivered $3.96 after its 1% fee, so the $1.00 held is $4.96.
+        #expect(credited.holdings[WithdrawEntryFunds.dollarsID] == 4_960_000)
         let next = WithdrawRig(funds: [credited], sharing: rig)
         next.transport.serverStates = rig.transport.serverStates
         await next.submit(try WithdrawFunds.plan(credited, 8_000_000))
         #expect(next.transport.moneyCalls.isEmpty)
         #expect(next.coordinator.state == .failed(.partiallyConverted))
 
-        await next.submit(try WithdrawFunds.plan(credited, 5_000_000))
+        await next.submit(try WithdrawFunds.plan(credited, 4_960_000))
         #expect(next.transport.moneyCalls == ["send"])
         #expect(next.succeeded)
     }
@@ -469,7 +473,7 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
         #expect(rig.store.attempt?.sells.map(\.completed) == [true])
 
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
 
         #expect(rig.transport.funded.count == 1)
         #expect(rig.transport.sells.isEmpty)
@@ -489,7 +493,8 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.transport.tracked.map(\.successful) == [false])
 
         rig.transport.funds = [WithdrawFunds.speckDelivered, WithdrawFunds.twoDelivered]
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.speckDelivered))
+        // The Speck sale delivered $2.97 of its $3.00, so $9.97 is what the first approval left room to sell for.
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.speckDelivered, 9_970_000))
 
         #expect(rig.transport.sells.map(\.source) == [WithdrawFunds.speck, WithdrawFunds.jeffy, WithdrawFunds.jeffy])
         #expect(rig.transport.sends.count == 1)

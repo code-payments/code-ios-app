@@ -16,6 +16,8 @@ enum ScriptedWithdraw {
     nonisolated static let scenarioIDs: Set = [
         "withdraw-dollars",
         "withdraw-mixed",
+        "withdraw-full-balance",
+        "withdraw-near-minimum",
         "withdraw-two-sales",
         "withdraw-pending",
         "withdraw-changed-terms",

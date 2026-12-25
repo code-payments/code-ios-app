@@ -17,7 +17,8 @@ struct WithdrawFeature: ScriptedFeature {
     ]
     /// Every scenario this feature serves, by exact id.
     static let ids: Set = feeIDs.union(restartIDs).union([
-        "withdraw-changed-terms", "withdraw-dollars", "withdraw-mixed", "withdraw-pending", "withdraw-two-sales",
+        "withdraw-changed-terms", "withdraw-dollars", "withdraw-full-balance", "withdraw-mixed",
+        "withdraw-near-minimum", "withdraw-pending", "withdraw-two-sales",
     ])
 
     static let resumeMarker = "scripted.session/Resume"

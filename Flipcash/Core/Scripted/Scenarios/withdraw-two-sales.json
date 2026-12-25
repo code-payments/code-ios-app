@@ -61,12 +61,12 @@
         },
         {
           "source": "mock",
-          "tokenQuarks": 4670053670135,
-          "deliveredUsdfQuarks": 4829429
+          "tokenQuarks": 4573335581352,
+          "deliveredUsdfQuarks": 4729428
         }
       ],
       "send": {
-        "usdfQuarks": 10000000,
+        "usdfQuarks": 9899999,
         "feeUsdfQuarks": 250000
       },
       "timeline": [

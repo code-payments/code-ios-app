@@ -24,11 +24,12 @@ struct ScriptedWithdrawTests {
 
     // MARK: - Fixtures -
 
-    @Test("The feature serves the twelve shared scenarios by exact id")
+    @Test("The feature serves the fourteen shared scenarios by exact id")
     func ids() {
         #expect(WithdrawFeature.ids == [
             "withdraw-changed-terms", "withdraw-dollars", "withdraw-flat-fee-changed", "withdraw-flat-fee-unavailable",
-            "withdraw-mixed", "withdraw-pending", "withdraw-pool-fee-changed", "withdraw-restart-failed",
+            "withdraw-full-balance", "withdraw-mixed", "withdraw-near-minimum", "withdraw-pending",
+            "withdraw-pool-fee-changed", "withdraw-restart-failed",
             "withdraw-restart-failed-converted", "withdraw-restart-success", "withdraw-restart-success-converted",
             "withdraw-two-sales",
         ])
@@ -1389,7 +1390,7 @@ struct ScriptedWithdrawTests {
         try await run.connected { service in
             _ = try await run.sell(#require(run.seed.sales.first), through: service)
         }
-        #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000 - 5_802_277_826_707])
+        #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000 - 5_744_241_888_695])
     }
 
     // MARK: - Reads -
@@ -1797,9 +1798,10 @@ private final class Run {
     func send(through service: TransactionService, swap: SwapId = .generate(), funding: PublicKey = .generate()!,
               mayFund: @escaping @Sendable () -> Bool = { true }) async throws -> SwapId {
         let send = try #require(seed.send), proofs = try proofs()
+        let amount = try sendAmount(rate: proofs.rate)
         return try await withCheckedThrowingContinuation { continuation in
             service.withdrawAsUSDC(
-                amount: sendAmount(rate: proofs.rate), verifiedState: VerifiedState(rateProto: proofs.rate),
+                amount: amount, verifiedState: VerifiedState(rateProto: proofs.rate),
                 destinationOwner: ledger.destination, fee: TokenAmount(quarks: send.feeUsdfQuarks, mint: .usdf),
                 sourceCluster: cluster, swapId: swap, fundingIntentID: funding, mayFund: mayFund
             ) {
@@ -1816,7 +1818,7 @@ private final class Run {
         switch swapping {
         case .send:
             state = VerifiedState(rateProto: proofs.rate)
-            (amount, from, to, source) = (sendAmount(rate: proofs.rate), .usdf, .usdc, cluster)
+            (amount, from, to, source) = (try sendAmount(rate: proofs.rate), .usdf, .usdc, cluster)
         case .sale:
             let sale = seed.sales[0], token = try token(sale.source)
             state = VerifiedState(rateProto: proofs.rate, reserveProto: proofs.reserves[token.address.data])
@@ -1893,9 +1895,17 @@ private final class Run {
     }
 
     /// The amount `WithdrawAuthorization.signedSend` signs.
-    private func sendAmount(rate: Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate) -> ExchangedFiat {
+    /// The send is the fixture's own figure (`send.usdfQuarks`), not the amount entered: a sale's fees come out of
+    /// the amount, so the entered $10.00 sends $9.94 once a $4.00 Dollars balance is topped up.
+    private func sendAmount(rate: Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate) throws -> ExchangedFiat {
         let rate = VerifiedState(rateProto: rate).rate
-        return ExchangedFiat(nativeAmount: FiatAmount(value: Decimal(string: seed.amount)!, currency: rate.currency), rate: rate)
+        let send = try #require(seed.send)
+        let micros = WithdrawPricing.displayMicros(UInt64(send.usdfQuarks), at: rate)
+        return ExchangedFiat(
+            onChainAmount: TokenAmount(quarks: UInt64(send.usdfQuarks), mint: .usdf),
+            nativeAmount: FiatAmount(value: Decimal(micros) / 1_000_000, currency: rate.currency),
+            currencyRate: rate
+        )
     }
 
     // MARK: Hand-built requests
@@ -1967,7 +1977,7 @@ private final class Run {
         let proofs = try proofs(), terms = swap.initiate.stablecoin
         return try IntentFundSwap(
             intentID: PublicKey(base58: terms.fundingID), swapId: #require(SwapId(terms.id)), sourceCluster: cluster,
-            amount: sendAmount(rate: proofs.rate), verifiedState: VerifiedState(rateProto: proofs.rate),
+            amount: try sendAmount(rate: proofs.rate), verifiedState: VerifiedState(rateProto: proofs.rate),
             fromMint: .usdf, toMint: .usdc
         )
     }

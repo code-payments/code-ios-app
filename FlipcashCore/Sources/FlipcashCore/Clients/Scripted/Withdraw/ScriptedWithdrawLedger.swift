@@ -388,7 +388,9 @@ final class ScriptedWithdrawLedger {
         case .send:
             guard let send = seed.send else { throw refuse("no send") }
             // The app's own USDF metadata, which its session accounts and the shipping send use.
-            (mint, authority, quarks, native) = (.usdf, .usdcAuthority, send.usdfQuarks, amount)
+            // The send signs its own quarks in display micros, not the amount entered: the sale's fees come out of it.
+            let shown = WithdrawPricing.displayAmount(send.usdfQuarks, at: Rate(fx: fx, currency: currency)).value
+            (mint, authority, quarks, native) = (.usdf, .usdcAuthority, send.usdfQuarks, Self.micros(shown))
         }
 
         var unsigned = submit

@@ -509,15 +509,18 @@ struct WithdrawV2TransportTests {
         #expect(expected.sells.count == 1)
         #expect(rig.calls.sells.map(\.quarks) == expected.sells.map(\.quarks))
         #expect(rig.calls.sellCaps == [false])
-        #expect(4_000_050 + expected.sells[0].netQuarks >= 10_000_000)
-        #expect(rig.calls.withdrawals.map(\.quarks) == [10_000_000])
+        // B3: the sale is sized to the $5.999950 the Dollars fall short by, and its 1% fee comes out
+        // of what it pays: floor(5_999_950 x 0.99) = 5_939_950. The send is the Dollars held then,
+        // 4_000_050 + 5_939_950 = 9_940_000, and the receipt is that less the 250_000 flat fee.
+        #expect(expected.sells[0].netQuarks == 5_939_950)
+        #expect(rig.calls.withdrawals.map(\.quarks) == [9_940_000])
         #expect(rig.calls.withdrawals.map(\.feeQuarks) == [250_000])
         #expect(rig.calls.withdrawals.map(\.destination) == [WithdrawFunds.destination])
         guard case .succeeded(let receipt) = rig.coordinator.state else {
             Issue.record("Expected success, got \(rig.coordinator.state)")
             return
         }
-        #expect(receipt.usdcMicros == 9_750_000)
+        #expect(receipt.usdcMicros == 9_690_000)
     }
 
     @Test("A finalized sale whose Dollars are missing from the accounts read after it sends nothing")
@@ -910,11 +913,13 @@ struct WithdrawV2TransportTests {
     @Test("After a relaunch, a finished sale pays for nothing until the server lists the account it sold from")
     func relaunch_soldRowLeftOut_holdsUntilListed() async throws {
         let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
-        await rig.submit(try rig.terms())
+        // The review made before the sale. A new review over the Dollars it delivered would plan
+        // another sale, so the relaunched swipe resumes this one.
+        let terms = try rig.terms()
+        await rig.submit(terms)
         let sale = try #require(rig.store.attempt?.sells.first)
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
         try rig.hold([.usdf: 4_000_050 + sale.netQuarks, .jeffy: 0])
-        let terms = try rig.terms()
         let next = Production.coordinator(over: rig.relaunched(), store: rig.store)
 
         rig.calls.holdings = [.usdf: 4_000_050 + sale.netQuarks]
@@ -924,7 +929,8 @@ struct WithdrawV2TransportTests {
 
         rig.calls.holdings = [.usdf: 4_000_050 + sale.netQuarks, .jeffy: 0]
         await next.submit(terms: terms, address: WithdrawFunds.destination)
-        #expect(rig.calls.withdrawals.map(\.quarks) == [10_000_000])
+        // The send is the Dollars held once the sale paid: 4_000_050 + 5_939_950.
+        #expect(rig.calls.withdrawals.map(\.quarks) == [9_940_000])
         #expect(rig.calls.sells.count == 1)
         guard case .succeeded = next.state else {
             Issue.record("Expected success, got \(next.state)")
@@ -953,7 +959,9 @@ struct WithdrawV2TransportTests {
                 await pins.clear()
                 await pins.saveRates([.staleRate()])
             case .dollars:
-                try rig.hold([.usdf: 9_999_999])
+                // Less than the 1% the swipe tolerates: the send floor is 9_902_500, since
+                // net x 100 >= 99 x 9_750_000 needs a net of 9_652_500 before the 250_000 fee.
+                try rig.hold([.usdf: 9_000_000])
             }
         })
         if afterSale {
@@ -982,7 +990,7 @@ struct WithdrawV2TransportTests {
     }
 
     enum SaleChange: CaseIterable, Sendable {
-        case poolFeeUp, poolFeeOnePoint, noMetadata, withdrawalFee, noFlags, reserveLower, reserveHigher, tokens
+        case poolFeeUp, poolFeeOnePoint, noMetadata, withdrawalFee, noFlags, reserveLower, tokens
 
         /// Whether the terms couldn't be read, as opposed to read and different.
         var isUnread: Bool { self == .noMetadata || self == .noFlags }
@@ -992,7 +1000,9 @@ struct WithdrawV2TransportTests {
             switch self {
             case .poolFeeUp, .poolFeeOnePoint, .withdrawalFee: .feeChanged
             case .noMetadata, .noFlags: .rateUnavailable
-            case .reserveLower, .reserveHigher, .tokens: .balanceChanged
+            // B7: a net that fell past 1% asks, and with no sale finished that is the requote route.
+            case .reserveLower: .feeChanged
+            case .tokens: .balanceChanged
             }
         }
     }
@@ -1029,10 +1039,10 @@ struct WithdrawV2TransportTests {
             case .noFlags:
                 rig.calls.flagsError = URLError(.timedOut)
             case .reserveLower:
-                await rig.moveReserve(of: [mint], to: supply - 200 * token)
-            case .reserveHigher:
-                // Moves either sale's worth by over four cents.
-                await rig.moveReserve(of: [mint], to: supply + 10_000 * token)
+                // 30,000 tokens lower pays 2.6% less for the same quantity, so either sale alone takes
+                // the whole net past 1% (500 tokens: 5,170,571 -> 5,036,281; gen_withdraw_v2.py `curve_net`).
+                // A rise is never asked about, so no case moves the reserve up.
+                await rig.moveReserve(of: [mint], to: supply - 30_000 * token)
             case .tokens:
                 let held = try #require(rig.store.attempt?.authorization.sells.first { $0.source == mint.base58 }).quarks
                 try rig.hold([mint: held - 1])
@@ -1098,7 +1108,9 @@ struct WithdrawV2TransportTests {
             .freshReserve(mint: .jeffy, supplyFromBonding: supply / 2),
         ])
 
-        await #expect(throws: WithdrawTransportError.quoteChanged) {
+        // B7: a pool that halves pays far more than 1% less than the approved net, which only a fresh
+        // review can settle, so the swipe asks for one (feeChanged) and sells nothing.
+        await #expect(throws: WithdrawTransportError.feeChanged) {
             try await rig.transport.sell(sale, under: authorization, swapID: .generate(), fundingIntentID: .generate()!)
         }
         #expect(rig.calls.sells.isEmpty)
@@ -1206,8 +1218,9 @@ struct WithdrawV2TransportTests {
     // MARK: Pricing
 
     /// Prices $10.00 from Dollars and a one-cent sale of Jeffy, holding `tokens` and `held`
-    /// Dollars once reviewed.
-    private func priceCentSale(tokens: UInt64, held: UInt64 = 9_990_050) throws -> WithdrawAuthorization {
+    /// Dollars once reviewed. The cent is the smallest sale a plan makes: a leg that sells less
+    /// than one smallest unit (10,000 micros here) is refused when the plan is made.
+    private func priceCentSale(tokens: UInt64, held: UInt64 = 9_990_000) throws -> WithdrawAuthorization {
         func funds(dollars: UInt64, tokens: UInt64) -> WithdrawEntryFunds {
             WithdrawEntryFunds(
                 currency: .usd,
@@ -1218,7 +1231,7 @@ struct WithdrawV2TransportTests {
                 fee: TokenAmount(quarks: 250_000, mint: .usdf)
             )
         }
-        let reviewed = funds(dollars: 9_990_050, tokens: 10 * token)
+        let reviewed = funds(dollars: 9_990_000, tokens: 10 * token)
         return try WithdrawAuthorization.price(
             terms: try #require(reviewed.reviewedTerms(plan: try WithdrawFunds.plan(reviewed))),
             funds: funds(dollars: held, tokens: tokens),
@@ -1238,7 +1251,7 @@ struct WithdrawV2TransportTests {
         #expect(throws: WithdrawTransportError.quoteChanged) { try priceCentSale(tokens: sold - 1) }
     }
 
-    @Test("Dollars other than the ones the sale was sized to are refused, more or fewer", arguments: [9_990_049, 9_990_051] as [UInt64])
+    @Test("Dollars other than the ones the sale was sized to are refused, more or fewer", arguments: [9_989_999, 9_990_001] as [UInt64])
     func price_dollarsMoved_quoteChanged(held: UInt64) throws {
         #expect(try priceCentSale(tokens: 10 * token).sells.count == 1)
         #expect(throws: WithdrawTransportError.quoteChanged) {
@@ -1266,31 +1279,41 @@ struct WithdrawV2TransportTests {
         #expect(authorization.terms == WithdrawAuthorization.amountIncludesFees)
     }
 
-    @Test("A partial sale takes the fewest tokens that cover the rest after the fee")
+    /// B7 sizes the sale so what it sells (before the fee) reaches the shortfall of 5,999,950 micros.
+    /// `smallest_quantity(S, 2000 tokens, 5_999_950, 0)` gives 5,744,194,009,046 quarks, which sell
+    /// for 5,999,950.0000004 and one fewer for 5,999,949.999999.
+    @Test("A partial sale takes the fewest tokens that sell for the rest")
     func price_quantity_isSmallest() async throws {
         let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
         let sale = try #require(try await rig.prepared().sells.first)
         func delivered(_ quarks: UInt64) throws -> Decimal {
-            let sold = DiscreteBondingCurve().sell(tokenQuarks: Int(quarks), feeBps: 100, supplyQuarks: Int(supply))
+            let sold = DiscreteBondingCurve().sell(tokenQuarks: Int(quarks), feeBps: 0, supplyQuarks: Int(supply))
             return try #require(sold).netUSDF.asDecimal() * 1_000_000
         }
 
+        #expect(sale.quarks == 5_744_194_009_046)
         #expect(try delivered(sale.quarks) >= 5_999_950)
         #expect(try delivered(sale.quarks - 1) < 5_999_950)
     }
 
-    /// $10.00 takes one more token quark once the reserve is 2,000 quarks lower. $8.46 takes no more.
-    @Test("One more token quark at the same cents stops before any call, and none more sends the reviewed quantity", arguments: [
-        (10_000_000, 5_802_277_826_707, false), (8_460_000, 4_312_749_037_656, true),
-    ] as [(Int64, UInt64, Bool)])
-    func submit_reserve2000QuarksLower(amountMicros: Int64, reviewed: UInt64, sends: Bool) async throws {
+    /// Both amounts take one more token quark once the reserve is 2,000 quarks lower (the fewest
+    /// quarks netting 5,940,000 and 4,415,400, from `smallest_quantity` in gen_withdraw_v2.py).
+    /// B7 prices the swipe at the approved quantity and stops only on a net that fell past 1%, so
+    /// both swipes sell the reviewed quantity, which pays about one micro less. The send is the Dollars
+    /// held once the sale paid. Worked by hand: $10.00 sells 6,000,000 and delivers 5,940,000, so
+    /// 4,000,000 + 5,940,000 = 9,940,000; $8.46 sells 4,460,000 and delivers floor(4,460,000 x 0.99) =
+    /// 4,415,400, so 4,000,000 + 4,415,400 = 8,415,400.
+    @Test("One more token quark at the same cents still sends the reviewed quantity", arguments: [
+        (10_000_000, 5_744_241_888_695, 9_940_000), (8_460_000, 4_269_612_774_372, 8_415_400),
+    ] as [(Int64, UInt64, UInt64)])
+    func submit_reserve2000QuarksLower(amountMicros: Int64, reviewed: UInt64, send: UInt64) async throws {
         let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
         let terms = try rig.terms(amountMicros)
         #expect(terms.plan.legs.last?.tokenQuarks == reviewed)
         await rig.moveReserve(of: [.jeffy], to: supply - 2_000)
         let funds = try await rig.transport.refreshedFunds()
         let fresh = try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds, amountMicros)))
-        #expect(fresh.plan.legs.last?.tokenQuarks == (sends ? reviewed : reviewed + 1))
+        #expect(fresh.plan.legs.last?.tokenQuarks == reviewed + 1)
         #expect(fresh.plan.legs.last?.soldMicros == terms.plan.legs.last?.soldMicros)
         rig.calls.onSellFinalized = {
             let sale = try #require(rig.store.attempt?.authorization.sells.first)
@@ -1299,18 +1322,11 @@ struct WithdrawV2TransportTests {
 
         await rig.submit(terms)
 
-        if sends {
-            #expect(rig.calls.sells.map(\.quarks) == [reviewed])
-            #expect(rig.calls.withdrawals.map(\.quarks) == [UInt64(amountMicros)])
-        } else {
-            #expect(rig.calls.sells.isEmpty)
-            #expect(rig.calls.withdrawals.isEmpty)
-            #expect(rig.store.attempt == nil)
-            #expect(rig.coordinator.state == .failed(.balanceChanged))
-
-            // The refreshed review and its own swipe send the new quantity.
-            await rig.submit(fresh)
-            #expect(rig.calls.sells.map(\.quarks) == [reviewed + 1])
+        #expect(rig.calls.sells.map(\.quarks) == [reviewed])
+        #expect(rig.calls.withdrawals.map(\.quarks) == [send])
+        guard case .succeeded = rig.coordinator.state else {
+            Issue.record("Expected success, got \(rig.coordinator.state)")
+            return
         }
     }
 
@@ -1322,7 +1338,7 @@ struct WithdrawV2TransportTests {
         var sellFeeBps = 100
     }
 
-    /// $6.06 of Jeffy at a $0.06 fee, after its pool moves before the swipe and again at dispatch.
+    /// $6.00 of Jeffy at a $0.06 fee, after its pool moves before the swipe and again at dispatch.
     struct Move: Sendable {
         let atSubmit: Pool
         let atDispatch: Pool
@@ -1330,22 +1346,26 @@ struct WithdrawV2TransportTests {
         let signed: (soldQuarks: UInt64, feeQuarks: UInt64)?
     }
 
-    @Test("A sale is signed at what its tokens are worth now, unless it or its fee shows higher than the review", arguments: [
-        Move(atSubmit: .init(), atDispatch: .init(), signed: (6_060_606, 60_606)),
-        Move(atSubmit: .init(tokensAdded: 100), atDispatch: .init(tokensAdded: 100), signed: (6_061_138, 60_612)),
-        Move(atSubmit: .init(), atDispatch: .init(tokensAdded: 100), signed: (6_061_138, 60_612)),
-        Move(atSubmit: .init(tokensAdded: 100), atDispatch: .init(), signed: (6_060_606, 60_606)),
-        Move(atSubmit: .init(sellFeeBps: 99), atDispatch: .init(sellFeeBps: 99), signed: (6_060_606, 60_000)),
-        Move(atSubmit: .init(), atDispatch: .init(sellFeeBps: 99), signed: (6_060_606, 60_000)),
+    /// B7: the swipe sells the approved quantity, 5,744,241,888,695 token quarks, at the price then. A rise
+    /// is never asked about and the send stays at the approved 9,940,000; only a fee rate above the review's
+    /// asks. The figures are `curve_gross` at the pool's supply in gen_withdraw_v2.py, with the sold figure
+    /// rounded half-up and the fee that less floor(gross x (10,000 - bps) / 10,000).
+    @Test("A sale is signed at what its tokens are worth now, and only a fee rate above the review's stops it", arguments: [
+        Move(atSubmit: .init(), atDispatch: .init(), signed: (6_000_000, 60_000)),
+        Move(atSubmit: .init(tokensAdded: 100), atDispatch: .init(tokensAdded: 100), signed: (6_000_526, 60_005)),
+        Move(atSubmit: .init(), atDispatch: .init(tokensAdded: 100), signed: (6_000_526, 60_005)),
+        Move(atSubmit: .init(tokensAdded: 100), atDispatch: .init(), signed: (6_000_000, 60_000)),
+        Move(atSubmit: .init(sellFeeBps: 99), atDispatch: .init(sellFeeBps: 99), signed: (6_000_000, 59_400)),
+        Move(atSubmit: .init(), atDispatch: .init(sellFeeBps: 99), signed: (6_000_000, 59_400)),
         // The fee back at the reviewed one is no rise: the review is the baseline, not the last read.
-        Move(atSubmit: .init(sellFeeBps: 99), atDispatch: .init(), signed: (6_060_606, 60_606)),
-        // $6.064861 still shows $6.06. $6.065393 shows $6.07, however small the last step was.
-        Move(atSubmit: .init(tokensAdded: 500), atDispatch: .init(tokensAdded: 800), signed: (6_064_861, 60_650)),
-        Move(atSubmit: .init(tokensAdded: 500), atDispatch: .init(tokensAdded: 900), signed: nil),
-        Move(atSubmit: .init(tokensAdded: 800), atDispatch: .init(tokensAdded: 900), signed: nil),
-        Move(atSubmit: .init(tokensAdded: 900), atDispatch: .init(tokensAdded: 900), signed: nil),
-        Move(atSubmit: .init(), atDispatch: .init(tokensAdded: 900), signed: nil),
-        // One more basis point shows the same cents and still delivers the approved share.
+        Move(atSubmit: .init(sellFeeBps: 99), atDispatch: .init(), signed: (6_000_000, 60_000)),
+        Move(atSubmit: .init(tokensAdded: 500), atDispatch: .init(tokensAdded: 800), signed: (6_004_212, 60_043)),
+        // A price rise is never asked about, however far it shows, and the send stays the approved one.
+        Move(atSubmit: .init(tokensAdded: 500), atDispatch: .init(tokensAdded: 900), signed: (6_004_739, 60_048)),
+        Move(atSubmit: .init(tokensAdded: 800), atDispatch: .init(tokensAdded: 900), signed: (6_004_739, 60_048)),
+        Move(atSubmit: .init(tokensAdded: 900), atDispatch: .init(tokensAdded: 900), signed: (6_004_739, 60_048)),
+        Move(atSubmit: .init(), atDispatch: .init(tokensAdded: 900), signed: (6_004_739, 60_048)),
+        // One more basis point asks, whatever the price did.
         Move(atSubmit: .init(tokensAdded: 200, sellFeeBps: 101), atDispatch: .init(tokensAdded: 200, sellFeeBps: 101), signed: nil),
         Move(atSubmit: .init(), atDispatch: .init(tokensAdded: 200, sellFeeBps: 101), signed: nil),
     ])
@@ -1370,56 +1390,40 @@ struct WithdrawV2TransportTests {
         guard let signed = move.signed else {
             #expect(rig.calls.sells.isEmpty)
             #expect(rig.calls.withdrawals.isEmpty)
-            #expect(coordinator.state == .failed(move.atDispatch.sellFeeBps > 100 ? .feeChanged : .balanceChanged))
+            #expect(coordinator.state == .failed(.feeChanged))
             return
         }
-        #expect(rig.calls.sells.map(\.quarks) == [5_802_277_826_707])
+        #expect(rig.calls.sells.map(\.quarks) == [5_744_241_888_695])
         #expect(rig.calls.sellValues == [Decimal(signed.soldQuarks) / 1_000_000])
         // The fee was kept before the sale's answer came back.
         #expect(keptFees == [[PublicKey.jeffy.base58: signed.feeQuarks]])
-        #expect(rig.calls.withdrawals.map(\.quarks) == [10_000_000])
+        #expect(rig.calls.withdrawals.map(\.quarks) == [9_940_000])
         #expect(rig.calls.withdrawals.map(\.feeQuarks) == [250_000])
         guard case .succeeded(let receipt) = coordinator.state else {
             Issue.record("Expected success, got \(coordinator.state)")
             return
         }
-        #expect(receipt.usdcMicros == 9_750_000)
+        #expect(receipt.usdcMicros == 9_690_000)
     }
 
-    @Test("A whole sale that went from $5.222799 to $5.227383 shows $5.23, not $5.22, and is refused", arguments: [false, true])
-    func submit_wholeSaleShowsOneCentHigher_sellsNothing(atDispatch: Bool) async throws {
-        let rig = try await Production(dollars: 0, tokens: [(.jeffy, 500 * token), (.second, 2_000 * token)])
-        let terms = try rig.terms()
-        #expect(terms.plan.legs.map(\.soldQuarks) == [5_222_799, 4_878_211])
-        let transport = ChangingTransport(base: rig.transport, beforeSell: { _ in
-            await rig.moveReserve(of: [.jeffy], to: supply + 1_000 * token)
-        })
-        if !atDispatch {
-            await rig.moveReserve(of: [.jeffy], to: supply + 1_000 * token)
-        }
-        let coordinator = Production.coordinator(over: transport, store: rig.store)
-
-        await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
-
-        #expect(transport.sellCalls == (atDispatch ? 1 : 0))
-        #expect(rig.calls.sells.isEmpty)
-        #expect(rig.calls.withdrawals.isEmpty)
-        #expect(coordinator.state == .failed(.balanceChanged))
-    }
-
-    /// $8.42 whose fees show $0.05 and $0.03, and $0.08 together at $0.084990.
+    /// $8.42 whose fees show $0.05 and $0.03, and $0.08 together at $0.084141.
     private func feesUnderHalfACent() async throws -> (rig: Production, terms: WithdrawReviewedTerms) {
         let tokens: [PublicKey: UInt64] = [.jeffy: 500 * token, .second: 2_000 * token]
         let rig = try await Production(dollars: 6_000, tokens: [(.jeffy, 500 * token), (.second, 2_000 * token)])
         rig.creditSales(dollars: 6_000, tokens: tokens)
         let terms = try rig.terms(8_420_000)
         let conversions = terms.plan.legs.filter(\.conversion)
-        try #require(conversions.map { $0.soldQuarks - $0.deliveredQuarks } == [52_228, 32_762])
+        try #require(conversions.map { $0.soldQuarks - $0.deliveredQuarks } == [52_228, 31_913])
         return (rig, terms)
     }
 
-    @Test("Conversion fees that each show the same cents are refused once their sum shows more", arguments: [100, 200] as [UInt64], [false, true])
-    func submit_feesTogetherShowMore_sellsNothing(tokensAdded: UInt64, atDispatch: Bool) async throws {
+    /// B7 compares no fee, so two fees whose sum shows more than reviewed stop nothing: each sale sells
+    /// the reviewed quantity, and the send stays the one approved. The sold figures round the exact
+    /// curve value (`curve_gross`) at the pool's price then. The first sale is the whole 500-token
+    /// balance: 5,223,257 and 3,191,481 at 100 tokens more, 5,223,716 and 3,191,761 at 200. The send is the approved $8.42 less the reviewed fees of
+    /// 52,228 + 31,913 = 84,141, which is 8,335,859.
+    @Test("Pools that rise sell the reviewed quantities, whatever the fees sum to", arguments: [100, 200] as [UInt64], [false, true])
+    func submit_feesTogetherShowMore_sellsReviewedQuantities(tokensAdded: UInt64, atDispatch: Bool) async throws {
         let (rig, terms) = try await feesUnderHalfACent()
         func move() async { await rig.moveReserve(of: [.jeffy, .second], to: supply + tokensAdded * token) }
         if !atDispatch { await move() }
@@ -1428,19 +1432,15 @@ struct WithdrawV2TransportTests {
 
         await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
 
-        if tokensAdded == 100 {
-            #expect(rig.calls.sellValues == [Decimal(5_223_257) / 1_000_000, Decimal(3_276_478) / 1_000_000])
-            #expect(rig.calls.withdrawals.map(\.quarks) == [8_420_000])
-        } else {
-            #expect(rig.calls.sells.isEmpty)
-            #expect(rig.calls.withdrawals.isEmpty)
-            #expect(coordinator.state == .failed(.balanceChanged))
-        }
+        let sold: [Decimal] = tokensAdded == 100 ? [5_223_257, 3_191_481] : [5_223_716, 3_191_761]
+        #expect(rig.calls.sellValues == sold.map { $0 / 1_000_000 })
+        #expect(rig.calls.withdrawals.map(\.quarks) == [8_335_859])
     }
 
-    /// The first sale is signed at a $0.052233 fee, above the reviewed $0.052228. With the second at
-    /// $0.032768 that shows $0.09, where the reviewed fee would still show $0.08.
-    @Test("A second sale counts the fee the first was signed at, even when the first's answer was lost",
+    /// The first sale is signed at a $0.052233 fee, above the reviewed $0.052228. B7 compares no fee
+    /// sum, so the second sale is signed whatever it comes to, at its own price (3,191,481 at 100 tokens
+    /// more, 3,191,761 at 200, from `curve_gross`), and the send is the approved 8,335,859.
+    @Test("A second sale is signed after a first that cost more in fees, even when the first's answer was lost",
           arguments: [100, 200] as [UInt64], [false, true])
     func submit_secondSale_countsSignedFee(tokensAdded: UInt64, losesAnswer: Bool) async throws {
         let (rig, terms) = try await feesUnderHalfACent()
@@ -1457,18 +1457,14 @@ struct WithdrawV2TransportTests {
         await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
 
         #expect(transport.sellCalls == 2)
-        let first = Decimal(5_223_257) / 1_000_000
-        if tokensAdded == 100 {
-            #expect(rig.calls.sellValues == [first, Decimal(3_276_478) / 1_000_000])
-            #expect(rig.calls.withdrawals.map(\.quarks) == [8_420_000])
-        } else {
-            #expect(rig.calls.sellValues == [first])
-            #expect(rig.calls.withdrawals.isEmpty)
-            #expect(coordinator.state == .failed(.partiallyConverted))
-        }
+        let second: Decimal = tokensAdded == 100 ? 3_191_481 : 3_191_761
+        #expect(rig.calls.sellValues == [Decimal(5_223_257) / 1_000_000, second / 1_000_000])
+        #expect(rig.calls.withdrawals.map(\.quarks) == [8_335_859])
     }
 
-    @Test("A kept sale is funded again only while the highest fee it may have been signed at still fits the review",
+    /// B7 compares no fee against the review, so a kept sale is funded again at either fee while the fee
+    /// stays within what the sale sold (`createdSale_withoutSignedFee_holds` covers the ones that don't).
+    @Test("A kept sale is funded again at any signed fee the sale could have paid",
           arguments: [52_236, 52_228] as [UInt64])
     func createdSale_countsHighestPossibleFee(signedFee: UInt64) async throws {
         let (rig, terms) = try await feesUnderHalfACent()
@@ -1478,9 +1474,8 @@ struct WithdrawV2TransportTests {
 
         await rig.submit(terms)
 
-        // $0.084996 shows the reviewed $0.08, and $0.085004 shows $0.09.
-        #expect(rig.calls.funded.map(\.swapID) == (signedFee == 52_228 ? [swapID] : []))
-        #expect(rig.coordinator.state == (signedFee == 52_228 ? .failed(.partiallyConverted) : .stillProcessing))
+        #expect(rig.calls.funded.map(\.swapID) == [swapID])
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
         #expect(rig.calls.sells.isEmpty)
         #expect(rig.calls.withdrawals.isEmpty)
         let kept = try #require(rig.reloadedStore().attempt)
@@ -1565,7 +1560,8 @@ struct WithdrawV2TransportTests {
 
         #expect(transport.fundCalls == 2)
         #expect(feesAtRetry.first == [PublicKey.jeffy.base58: firstFee])
-        #expect(rig.calls.funded.map(\.swapID) == (tokensAdded == 0 ? swapIDs : [swapIDs[0]]))
+        // B7 compares no fee sum, so the second kept sale is funded after the first at either fee.
+        #expect(rig.calls.funded.map(\.swapID) == swapIDs)
         #expect(rig.calls.sells.count == 1)
         #expect(rig.calls.withdrawals.isEmpty)
         #expect(coordinator.state == .failed(.partiallyConverted))
@@ -1585,7 +1581,7 @@ struct WithdrawV2TransportTests {
         #expect(rig.calls.funded.isEmpty)
         #expect(rig.calls.sells.count == 2)
         #expect(!rig.calls.sellTerms.map(\.swapID).contains(swapID))
-        #expect(rig.calls.withdrawals.map(\.quarks) == [8_420_000])
+        #expect(rig.calls.withdrawals.map(\.quarks) == [8_335_859])
     }
 
     enum Moment: CaseIterable, Sendable {
@@ -1629,7 +1625,9 @@ struct WithdrawV2TransportTests {
         // The send moves Dollars alone, so it is signed with the rate and no reserve.
         if age.rate < 600, age.reserve < 600 || moment == .send {
             #expect(rig.calls.sells.count == 2)
-            #expect(rig.calls.withdrawals.map(\.quarks) == [10_000_000])
+            // B1: the two sales deliver 5,170,571 and 4,729,428 (the `withdraw-two-sales` figures), so the
+            // send is their sum, 9,899,999.
+            #expect(rig.calls.withdrawals.map(\.quarks) == [9_899_999])
         } else {
             #expect(rig.calls.sells.count == moment.sales)
             #expect(rig.calls.withdrawals.isEmpty)
@@ -1647,13 +1645,16 @@ struct WithdrawV2TransportTests {
         let fee: String
     }
 
-    /// 500 tokens more make the sale worth $6.063265, which shows the same yen and fils. 600 more
-    /// make it $6.063797, which shows one more of each, though in USD both show $6.06.
-    @Test("A sale is refused once it shows one more of the currency's own smallest unit", arguments: [
-        Precision(currency: .jpy, fx: 150, amountMicros: 1_500_000_000, digits: 0, sold: "909", fee: "9"),
-        Precision(currency: .kwd, fx: 0.307, amountMicros: 3_070_000, digits: 3, sold: "1.861", fee: "0.019"),
+    /// The review sizes the sale at $6.00 and the fee at $0.06, which read ¥900 and ¥9, or 1.842 and
+    /// 0.018 in KWD. 500 tokens more make the sale worth 6,002,632 micros and 600 more 6,003,159
+    /// (`curve_gross` of 5,744,241,888,695 quarks, rounded), which is one more of the currency's own
+    /// unit in each. B7 never asks about a rise, so both sell the reviewed quantity at the price then
+    /// and send the approved $9.94.
+    @Test("A sale that shows one more of the currency's own smallest unit still sells the reviewed quantity", arguments: [
+        Precision(currency: .jpy, fx: 150, amountMicros: 1_500_000_000, digits: 0, sold: "900", fee: "9"),
+        Precision(currency: .kwd, fx: 0.307, amountMicros: 3_070_000, digits: 3, sold: "1.842", fee: "0.018"),
     ], [false, true])
-    func submit_showsOneUnitHigher_sellsNothing(shown: Precision, atDispatch: Bool) async throws {
+    func submit_showsOneUnitHigher_sellsReviewedQuantity(shown: Precision, atDispatch: Bool) async throws {
         #expect(shown.currency.maximumFractionDigits == shown.digits)
         #expect(CurrencyCode.allCurrencies(in: .current).contains { $0.currency == shown.currency })
         for tokensAdded in [500, 600] as [UInt64] {
@@ -1682,21 +1683,17 @@ struct WithdrawV2TransportTests {
 
             await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
 
-            if tokensAdded == 500 {
-                let fx = Rate(exchangeRate: shown.fx, currency: shown.currency).fx
-                #expect(rig.calls.sells.map(\.quarks) == [5_802_277_826_707])
-                #expect(rig.calls.sellValues == [Decimal(6_063_265) * fx / 1_000_000])
-                #expect(rig.calls.withdrawals.map(\.quarks) == [10_000_000])
-            } else {
-                #expect(rig.calls.sells.isEmpty)
-                #expect(rig.calls.withdrawals.isEmpty)
-                #expect(coordinator.state == .failed(.balanceChanged))
-            }
+            let fx = Rate(exchangeRate: shown.fx, currency: shown.currency).fx
+            let sold: Decimal = tokensAdded == 500 ? 6_002_632 : 6_003_159
+            #expect(rig.calls.sells.map(\.quarks) == [5_744_241_888_695])
+            #expect(rig.calls.sellValues == [sold * fx / 1_000_000])
+            #expect(rig.calls.withdrawals.map(\.quarks) == [9_940_000])
         }
     }
 
     /// `price-smallest-quantity-delivers-a-surplus`: on a 20,000,000-token supply one token quark is
-    /// worth more than a USDF quark, so the smallest sale covering $6.00 delivers $6.000009.
+    /// worth more than a USDF quark, so the smallest sale worth $6.00 is worth $6.000016 and delivers
+    /// $5.940016 after the fee. $6.00 is taken, the send is $9.94, and the 16 quarks stay in Dollars.
     @Test("The surplus of the smallest sale stays in Dollars, and the approved send and payout don't change")
     func submit_smallestSaleDeliversSurplus_staysInDollars() async throws {
         let held: UInt64 = 10_000_000
@@ -1704,23 +1701,23 @@ struct WithdrawV2TransportTests {
         rig.creditSales(dollars: 4_000_000, tokens: [.jeffy: held])
         let terms = try rig.terms()
         let leg = try #require(terms.plan.legs.last)
-        #expect(leg.tokenQuarks == 145_716)
-        #expect(leg.deliveredQuarks == 6_000_009)
+        #expect(leg.tokenQuarks == 144_259)
+        #expect(leg.deliveredQuarks == 5_940_016)
 
         await rig.submit(terms)
 
-        #expect(rig.calls.sells.map(\.quarks) == [145_716])
-        #expect(rig.calls.sellValues == [Decimal(6_060_616) / 1_000_000])
-        #expect(rig.calls.withdrawals.map(\.quarks) == [10_000_000])
+        #expect(rig.calls.sells.map(\.quarks) == [144_259])
+        #expect(rig.calls.sellValues == [Decimal(6_000_016) / 1_000_000])
+        #expect(rig.calls.withdrawals.map(\.quarks) == [9_940_000])
         #expect(rig.calls.withdrawals.map(\.feeQuarks) == [250_000])
-        // The fake never debits the send, so the balance still holds the $10.00 it moves.
-        #expect(rig.container.session.balance(for: .usdf)?.quarks == 10_000_000 + 9)
-        #expect(rig.container.session.balance(for: .jeffy)?.quarks == held - 145_716)
+        // The fake never debits the send, so the balance still holds the $9.94 it moves and the 16 over.
+        #expect(rig.container.session.balance(for: .usdf)?.quarks == 9_940_000 + 16)
+        #expect(rig.container.session.balance(for: .jeffy)?.quarks == held - 144_259)
         guard case .succeeded(let receipt) = rig.coordinator.state else {
             Issue.record("Expected success, got \(rig.coordinator.state)")
             return
         }
-        #expect(receipt.usdcMicros == 9_750_000)
+        #expect(receipt.usdcMicros == 9_690_000)
     }
 
     // MARK: Sweep
@@ -1732,15 +1729,11 @@ struct WithdrawV2TransportTests {
         case twoCurrencies
     }
 
-    /// Why a swipe on a review from before the reserve moved is refused.
+    /// What a swipe on a review from before the reserve moved did.
     private struct Refusals: Equatable {
         var sent = 0
-        /// The approved tokens no longer deliver what they were approved to.
-        var needsMoreTokens = 0
-        /// They still do, but a sale shows a higher cent than the review did.
-        var saleShowsMore = 0
-        /// Every sale shows the same cents or fewer, but a conversion fee, or their sum, shows more.
-        var feeShowsMore = 0
+        /// The sales' net fell more than 1% under the review's, and nothing was sold.
+        var netFellPastOnePercent = 0
         /// The transport's answer differs from the cause worked out from the curve.
         var unexplained = 0
     }
@@ -1754,60 +1747,52 @@ struct WithdrawV2TransportTests {
         let rig = try await Production(dollars: wallet == .oneCurrencyAndDollars ? 4_000_000 : 0, tokens: tokens)
         let reviews = try (Int64(800)..<1_100).map { try rig.terms($0 * 10_000) }
 
-        func cents(_ quarks: UInt64) -> UInt64 { (quarks + 5_000) / 10_000 }
+        let dollars: UInt64 = wallet == .oneCurrencyAndDollars ? 4_000_000 : 0
 
+        /// B7 stops a swipe when the net it would deliver is more than 1% under the review's: what the
+        /// sales pay now, added to the Dollars held, up to the approved send, less the flat fee, in
+        /// integers. The prices come from `WithdrawSource`, which the pricing vectors cover.
         func swipe(at supplyQuarks: UInt64) async throws -> Refusals {
             await rig.moveReserve(of: tokens.map(\.0), to: supplyQuarks)
             let funds = try await rig.transport.refreshedFunds()
             var result = Refusals()
             for terms in reviews {
                 let conversions = terms.plan.legs.filter(\.conversion)
-                let now = try conversions.map { leg in
+                let delivered = try conversions.reduce(UInt64(0)) { total, leg in
                     let source = WithdrawSource(
                         id: leg.source, tokenQuarks: leg.heldTokenQuarks, supplyQuarks: supplyQuarks, sellFeeBps: leg.sellFeeBps
                     )
-                    return (leg, try #require(source.price(selling: leg.tokenQuarks)))
+                    return total + (try #require(source.price(selling: leg.tokenQuarks))).deliveredQuarks
                 }
-                let short = now.contains { $1.deliveredQuarks < $0.deliveredQuarks }
-                let saleRose = now.contains { cents($1.soldQuarks) > cents($0.soldQuarks) }
-                let fees = now.map { (reviewed: $0.soldQuarks - $0.deliveredQuarks, now: $1.soldQuarks - $1.deliveredQuarks) }
-                let feeRose = fees.contains { cents($0.now) > cents($0.reviewed) }
-                    || cents(fees.reduce(0) { $0 + $1.now }) > cents(fees.reduce(0) { $0 + $1.reviewed })
+                let netNow = min(terms.sendQuarks, dollars + delivered) - terms.feeQuarks
+                let fellPastOnePercent = netNow * 100 < 99 * terms.netQuarks
                 do {
                     let authorization = try await rig.transport.prepare(terms, funds: funds)
                     let signed = authorization.sells.map(\.quarks) == conversions.map(\.tokenQuarks)
-                        && authorization.amountQuarks == UInt64(terms.amountMicros)
-                    if signed, !short, !saleRose, !feeRose { result.sent += 1 } else { result.unexplained += 1 }
-                } catch WithdrawTransportError.quoteChanged {
-                    if short {
-                        result.needsMoreTokens += 1
-                    } else if saleRose {
-                        result.saleShowsMore += 1
-                    } else if feeRose {
-                        result.feeShowsMore += 1
-                    } else {
-                        result.unexplained += 1
-                    }
+                        && authorization.amountQuarks == terms.sendQuarks
+                    if signed, !fellPastOnePercent { result.sent += 1 } else { result.unexplained += 1 }
+                } catch WithdrawTransportError.feeChanged {
+                    if fellPastOnePercent { result.netFellPastOnePercent += 1 } else { result.unexplained += 1 }
                 }
             }
             return result
         }
 
+        // A price step is 100 tokens, and a 100-token fall moves a sale about 0.01%, so a rise or a small
+        // fall is sent for every cent: B7 stops only a net more than 1% under the review's.
         #expect(try await swipe(at: supply) == Refusals(sent: 300))
         #expect(try await swipe(at: supply + 2_000) == Refusals(sent: 300))
-        #expect(try await swipe(at: supply - 2_000) == (wallet == .oneCurrencyAndDollars
-            ? Refusals(sent: 51, needsMoreTokens: 249)
-            : Refusals(sent: 106, needsMoreTokens: 194)))
-        // One price step is 100 tokens. A step down pays less for every sale. Steps up pay more, and
-        // are refused once a sale shows a higher cent.
-        #expect(try await swipe(at: supply - 100 * token) == Refusals(needsMoreTokens: 300))
-        #expect(try await swipe(at: supply + 100 * token) == (wallet == .oneCurrencyAndDollars
-            ? Refusals(sent: 285, saleShowsMore: 15)
-            : Refusals(sent: 288, saleShowsMore: 12)))
-        #expect(try await swipe(at: supply + 1_000 * token) == (wallet == .oneCurrencyAndDollars
-            ? Refusals(sent: 151, saleShowsMore: 149)
-            : Refusals(saleShowsMore: 300)))
-        #expect(try await swipe(at: supply + 10_000 * token) == Refusals(saleShowsMore: 300))
+        #expect(try await swipe(at: supply - 2_000) == Refusals(sent: 300))
+        #expect(try await swipe(at: supply - 100 * token) == Refusals(sent: 300))
+        #expect(try await swipe(at: supply + 100 * token) == Refusals(sent: 300))
+        #expect(try await swipe(at: supply + 1_000 * token) == Refusals(sent: 300))
+        #expect(try await swipe(at: supply + 10_000 * token) == Refusals(sent: 300))
+        // A fall of 30,000 tokens takes 2.6% off a 500-token sale, which is past 1% for every cent.
+        #expect(try await swipe(at: supply - 30_000 * token) == Refusals(netFellPastOnePercent: 300))
+        // Around the 1% edge the transport and the curve agree on which cents go.
+        let edge = try await swipe(at: supply - 12_000 * token)
+        #expect(edge.unexplained == 0)
+        #expect(edge.sent + edge.netFellPastOnePercent == 300)
     }
 
     @Test("Every sale the sweep authorizes is signed at its reviewed tokens and value")
@@ -1822,8 +1807,8 @@ struct WithdrawV2TransportTests {
 
             #expect(rig.calls.sells.last?.quarks == leg.tokenQuarks)
             #expect(rig.calls.sellValues.last == Decimal(leg.soldMicros) / 1_000_000)
-            // $4.00 of Dollars and the sale cover the entered amount.
-            #expect(4_000_000 + leg.deliveredQuarks >= UInt64(terms.amountMicros))
+            // $4.00 of Dollars and the sale cover the send.
+            #expect(4_000_000 + leg.deliveredQuarks >= terms.sendQuarks)
         }
         #expect(rig.calls.sells.count == 300)
     }
@@ -1838,17 +1823,25 @@ struct WithdrawV2TransportTests {
         let fee: UInt64
         let net: UInt64
         let receive: String
+        /// What the receipt shows when a sale of 200,000 covers the shortfall: the 1% pool fee is 2,000,
+        /// so the send and the net are each 2,000 under the figures above.
+        let convertedReceive: String
     }
 
     @Test("The amount signed, the review, a refreshed quote and the receipt agree on one rounding", arguments: [
-        Entered(amountMicros: 1_000_000, fx: 1.40, gross: 714_286, fee: 250_000, net: 464_286, receive: "$0.46"),
-        Entered(amountMicros: 1_890_000, fx: 1.40, gross: 1_350_000, fee: 250_000, net: 1_100_000, receive: "$1.10"),
-        Entered(amountMicros: 1_010_000, fx: 1.28, gross: 789_063, fee: 250_000, net: 539_063, receive: "$0.54"),
-        Entered(amountMicros: 1_000_000, fx: 1.01, gross: 990_099, fee: 250_000, net: 740_099, receive: "$0.74"),
-        Entered(amountMicros: 107_650_000, fx: 1.3737, gross: 78_365_000, fee: 500_000, net: 77_865_000, receive: "$77.87"),
+        Entered(amountMicros: 1_000_000, fx: 1.40, gross: 714_286, fee: 250_000, net: 464_286, receive: "$0.46", convertedReceive: "$0.46"),
+        Entered(amountMicros: 1_890_000, fx: 1.40, gross: 1_350_000, fee: 250_000, net: 1_100_000, receive: "$1.10", convertedReceive: "$1.10"),
+        Entered(amountMicros: 1_010_000, fx: 1.28, gross: 789_063, fee: 250_000, net: 539_063, receive: "$0.54", convertedReceive: "$0.54"),
+        Entered(amountMicros: 1_000_000, fx: 1.01, gross: 990_099, fee: 250_000, net: 740_099, receive: "$0.74", convertedReceive: "$0.74"),
+        Entered(amountMicros: 107_650_000, fx: 1.3737, gross: 78_365_000, fee: 500_000, net: 77_865_000, receive: "$77.87", convertedReceive: "$77.86"),
     ], [false, true])
     func cadAmounts_agreeEverywhere(entered: Entered, converts: Bool) async throws {
-        // Short by $0.20 when converting, so a sale of Jeffy covers the rest and the quote refreshes.
+        // Short by $0.20 when converting, so a sale of Jeffy covers the rest and the quote refreshes. The
+        // sale is sized to sell 200,000 USDF quarks and delivers floor(200,000 × 0.99) = 198,000, so the
+        // 1% pool fee of 2,000 comes out of the amount entered: the send and the net are 2,000 lower.
+        let conversionFee: UInt64 = converts ? 2_000 : 0
+        let send = entered.gross - conversionFee
+        let net = entered.net - conversionFee
         let dollars = converts ? entered.gross - 200_000 : 200_000_000
         let rig = try await Production(
             dollars: dollars, tokens: converts ? [(.jeffy, 2_000 * token)] : [], feeQuarks: entered.fee, display: (.cad, entered.fx)
@@ -1864,30 +1857,31 @@ struct WithdrawV2TransportTests {
             funds: try #require(WithdrawEntryFunds.current(session: rig.container.session, ratesController: rig.container.ratesController)),
             onSubmit: { terms, _ in submitted = terms }
         )
-        #expect(review.displayedEstimateMicros == Int64(entered.net))
-        #expect(review.receiveText.contains(entered.receive))
+        #expect(review.displayedEstimateMicros == Int64(net))
+        #expect(review.receiveText.contains(converts ? entered.convertedReceive : entered.receive))
 
         // A quote at the same terms compares the same figure, so nothing needs accepting.
         #expect(review.isRefreshable == converts)
         await review.refresh { try await rig.transport.refreshedFunds() }
         #expect(review.pill == (converts ? .updated : nil))
         #expect(!review.requiresAccept)
-        #expect(review.displayedEstimateMicros == Int64(entered.net))
+        #expect(review.displayedEstimateMicros == Int64(net))
 
         try await review.commitSwipe(arm: review.swipeArm)
         let terms = try #require(submitted)
         #expect(terms.amountQuarks == entered.gross)
-        #expect(terms.netQuarks == entered.net)
+        #expect(terms.sendQuarks == send)
+        #expect(terms.netQuarks == net)
         await rig.submit(terms)
 
         #expect(rig.calls.sells.count == (converts ? 1 : 0))
-        #expect(rig.calls.withdrawals.map(\.quarks) == [entered.gross])
+        #expect(rig.calls.withdrawals.map(\.quarks) == [send])
         #expect(rig.calls.withdrawals.map(\.feeQuarks) == [entered.fee])
         guard case .succeeded(let receipt) = rig.coordinator.state else {
             Issue.record("Expected success, got \(rig.coordinator.state)")
             return
         }
-        #expect(receipt.usdcMicros == Int64(entered.net))
+        #expect(receipt.usdcMicros == Int64(net))
         #expect(review.receiveText == WithdrawReviewModel.usdcText(receipt.usdcMicros))
     }
 
@@ -1997,12 +1991,18 @@ struct WithdrawV2TransportTests {
         case rateTooOld, reserveTooOld
 
         /// The highest conversion fee the sale may have been signed at once it is funded again, or nil
-        /// when it can't be. The earlier call's $0.060606 still counts after the pool's fee fell.
+        /// when it can't be. The earlier call's $0.06 still counts after the pool's fee fell. B7 compares
+        /// no fee against the review, so a pool that rose 1,000 tokens funds it too, signed at
+        /// sold − floor(gross × 0.99) of `curve_gross` there for the 5,744,241,888,695 tokens: 6,005,265 − 5,945,212 = 60,053.
+        /// A pool 2,000 quarks lower prices the sale at 5,999,999.9999996 (`curve_gross`): it still rounds to the
+        /// 6,000,000 sold, but floor(gross × 0.99) falls to 5,939,999, so the fee it is funded at is 60,001.
         var signedFee: UInt64? {
             switch self {
-            case .none, .poolFeeDown: 60_606
-            case .higherSupply: 60_612
-            case .missingReserve, .lowerSupply, .oneMoreQuark, .showsMore, .poolFee, .poolFeeOnePoint, .withdrawalFee,
+            case .none, .poolFeeDown: 60_000
+            case .higherSupply: 60_005
+            case .showsMore: 60_053
+            case .oneMoreQuark: 60_001
+            case .missingReserve, .lowerSupply, .poolFee, .poolFeeOnePoint, .withdrawalFee,
                  .noFlags, .noMetadata, .tokens, .rateTooOld, .reserveTooOld: nil
             }
         }
@@ -2058,8 +2058,9 @@ struct WithdrawV2TransportTests {
         if let signedFee = drift.signedFee {
             // The balances never show the credit, and the sale still isn't made twice.
             #expect(rig.calls.funded.map(\.swapID) == [swapID])
-            #expect(rig.calls.funded.map(\.quarks) == [5_802_277_826_707])
-            #expect(rig.calls.funded.map(\.verifiedState.supplyFromBonding) == [drift == .higherSupply ? supply + 100 * token : supply])
+            #expect(rig.calls.funded.map(\.quarks) == [5_744_241_888_695])
+            let pools: [Drift: UInt64] = [.higherSupply: supply + 100 * token, .showsMore: supply + 1_000 * token, .oneMoreQuark: supply - 2_000]
+            #expect(rig.calls.funded.map(\.verifiedState.supplyFromBonding) == [pools[drift] ?? supply])
             #expect(keptFees == [[PublicKey.jeffy.base58: signedFee]])
             #expect(rig.coordinator.state == .failed(.partiallyConverted))
         } else {
@@ -2071,15 +2072,29 @@ struct WithdrawV2TransportTests {
 
     // MARK: One unit of rounding
 
-    /// A whole balance worth 4,345,832 USDF quarks when approved at 1.2 CAD, and 4,345,833 at each
-    /// refreshed supply. Those are CA$5.2149996, which shows CA$5.21. Rounded to micros first they
-    /// show CA$5.22, and priced again from the exact curve value the last supply gives CA$5.215.
+    /// A sale sized to sell 4,345,833 USDF quarks, which is CA$5.2149996 at 1.2 and shows CA$5.21.
+    /// Rounded to micros first it would show CA$5.22. The fewest token quarks selling that much on the
+    /// reviewed supply are 4,160,296,846,287 (`smallest_quantity` in gen_withdraw_v2.py with a 0 fee),
+    /// worth 4,345,833.0000005. Both refreshed supplies still round to 4,345,833, at 4,345,833.137
+    /// and 4,345,833.412, and the second is worth CA$5.2150001 priced again from the exact curve.
     private enum HalfCent {
-        static let tokens: UInt64 = 4_160_295_888_778
-        static let refreshedSupplies: [UInt64] = [500_002_182_684_788, 500_003_055_759_122]
+        static let tokens: UInt64 = 4_160_296_846_287
+        static let refreshedSupplies: [UInt64] = [500_000_300_000_000, 500_000_900_000_000]
         static let refreshedValue = Decimal(string: "5.2149996")!
+        /// What the review needs, in token quarks, on each supply: the fewest that sell 4,345,833.
+        static func tokens(at supplyQuarks: UInt64) -> UInt64 {
+            switch supplyQuarks {
+            case refreshedSupplies[0]: 4_160_296_714_682
+            case refreshedSupplies[1]: 4_160_296_451_472
+            default: tokens
+            }
+        }
+        /// The 4,345,833 the sale sells.
+        static let soldQuarks: UInt64 = 4_345_833
         /// CA$10.00 at 1.2, in USDF quarks.
-        static let sendQuarks: UInt64 = 8_333_333
+        static let amountQuarks: UInt64 = 8_333_333
+        /// The send: the amount less the sale's fee, 4,345,833 - floor(4,345,833 x 0.99) = 43,459.
+        static let sendQuarks: UInt64 = 8_289_874
 
         static func price(at supplyQuarks: UInt64) throws -> WithdrawSalePrice {
             try #require(WithdrawSource(id: PublicKey.jeffy.base58, tokenQuarks: tokens, supplyQuarks: supplyQuarks, sellFeeBps: 100).price(selling: tokens))
@@ -2089,8 +2104,8 @@ struct WithdrawV2TransportTests {
         @MainActor
         static func rig(at supplyQuarks: UInt64 = supply, extraDollars: UInt64 = 0) async throws -> Production {
             try await Production(
-                dollars: sendQuarks - price(at: supplyQuarks).deliveredQuarks + extraDollars,
-                tokens: [(.jeffy, tokens)], supplyQuarks: supplyQuarks, display: (.cad, 1.2)
+                dollars: amountQuarks - soldQuarks + extraDollars,
+                tokens: [(.jeffy, tokens(at: supplyQuarks))], supplyQuarks: supplyQuarks, display: (.cad, 1.2)
             )
         }
     }
@@ -2107,10 +2122,10 @@ struct WithdrawV2TransportTests {
     @Test("Review shows CA$5.21 for a sale just under half a cent more, whole or in part", arguments: [supply] + HalfCent.refreshedSupplies)
     func review_justUnderHalfACent_roundsOnce(supplyQuarks: UInt64) async throws {
         let price = try HalfCent.price(at: supplyQuarks)
-        #expect(price.soldQuarks == (supplyQuarks == supply ? 4_345_832 : 4_345_833))
+        #expect(price.soldQuarks == HalfCent.soldQuarks)
 
         let whole = try review(try await HalfCent.rig(at: supplyQuarks))
-        #expect(whole.displayPlan?.legs.last?.tokenQuarks == HalfCent.tokens)
+        #expect(whole.displayPlan?.legs.last?.tokenQuarks == HalfCent.tokens(at: supplyQuarks))
         #expect(whole.breakdownRows.last?.amount == "CA$5.21")
         #expect(whole.conversionFeesText == "CA$0.05")
 
@@ -2119,12 +2134,12 @@ struct WithdrawV2TransportTests {
         #expect(part.breakdownRows.last?.amount == "CA$5.21 of CA$5.21")
     }
 
-    /// 20,833 USDF quarks are CA$0.0249996.
+    /// 20,833 USDF quarks are CA$0.0249996. The sale sells 2,083,300 (`smallest_quantity` gives
+    /// 1,994,165,881,285 token quarks, worth 2,083,300.0000004), and 2,083,300 - floor(2,083,300 x 0.99) = 20,833.
     @Test("The conversion fees round once from their sum")
     func review_feesJustUnderHalfACent_roundOnce() async throws {
-        // The sale has to deliver 2,062,467 quarks, 99% of 2,083,300.
         let rig = try await Production(
-            dollars: HalfCent.sendQuarks - 2_062_467, tokens: [(.jeffy, 2_000 * token)], display: (.cad, 1.2)
+            dollars: HalfCent.amountQuarks - 2_083_300, tokens: [(.jeffy, 2_000 * token)], display: (.cad, 1.2)
         )
         let model = try review(rig)
         #expect(model.displayPlan?.conversionFeeQuarks == 20_833)
@@ -2137,7 +2152,7 @@ struct WithdrawV2TransportTests {
         let terms = try rig.terms()
         let swapID = try await rig.keepCreatedSale(terms)
         let kept = try #require(rig.store.attempt)
-        #expect(kept.authorization.sells.map(\.soldQuarks) == [4_345_832])
+        #expect(kept.authorization.sells.map(\.soldQuarks) == [HalfCent.soldQuarks])
         let fundingIntentID = try #require(kept.sells.first?.ids.fundingIntent)
         await rig.moveReserve(of: [.jeffy], to: supplyQuarks)
         var after: WithdrawAuthorization?

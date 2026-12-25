@@ -85,7 +85,9 @@ struct WithdrawV2BalanceWaitTests {
             return Setup(
                 rig: rig,
                 plan: try WithdrawFunds.plan(funds),
-                laterPlan: try WithdrawFunds.plan(WithdrawFunds.mixedDelivered),
+                // A $10.00 review sells Jeffy for the $6.00 the Dollars were short, which delivers $5.94: a later swipe
+                // over what then shows is sized to the $9.94 it holds, and sells nothing.
+                laterPlan: try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount),
                 short: debited,
                 reviewedShort: try WithdrawFunds.plan(debited),
                 covered: WithdrawFunds.mixedDelivered,
@@ -438,12 +440,15 @@ struct WithdrawV2BalanceWaitTests {
     @Test("A swipe that sells more after a kept sale never waits on the Dollars, which it spends on the next sale")
     func balance_wait_sells_more_no_wait() async throws {
         let rig = try Self.keptSpeckRig()
-        // The Speck sale's Dollars show, and still fall short of the send: the next sale makes up the rest.
-        rig.transport.funds = [WithdrawFunds.speckDelivered, WithdrawFunds.twoDelivered]
-        let plan = try WithdrawFunds.plan(WithdrawFunds.speckDelivered)
+        // The Speck sale's Dollars show, and still fall short of the send: the next sale makes up the rest, and the read after it holds that sale's credit.
+        rig.transport.funds = [WithdrawFunds.speckDelivered, WithdrawFunds.settled(WithdrawFunds.speckDelivered)]
+        // The Speck sale of $3.00 delivered $2.97, so a $10.00 review sells $7.03 of Jeffy, three cents over the
+        // $7.00 the first approval left. The review was made after the kept sale (it noted the record), so the
+        // cap on a review that predates it (B10) does not apply to it.
+        let plan = try WithdrawFunds.plan(WithdrawFunds.speckDelivered, 10_000_000)
         try #require(plan.legs.filter(\.conversion).map(\.source) == [WithdrawFunds.jeffy])
 
-        await rig.submit(plan)
+        await rig.submitReviewedAfterKept(plan)
 
         // Only the Jeffy is sold, and the kept Speck sale is proven by one read without a wait.
         #expect(rig.transport.sells.map(\.source) == [WithdrawFunds.jeffy])
@@ -462,8 +467,10 @@ struct WithdrawV2BalanceWaitTests {
         var kept = try WithdrawFunds.kept(WithdrawFunds.twoSells, startedAt: rig.wall.date)
         kept.earlier = .init(
             approved: .init(currency: CurrencyCode.usd.rawValue, amountMicros: 10_000_000, amountQuarks: 10_000_000),
-            sells: [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true, finalizedAt: rig.wall.date)]
+            sells: [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true, finalizedAt: rig.wall.date, dollarsBefore: 0)]
         )
+        // The first approval covered $3.00 of Speck and $7.00 of Jeffy: $7.00 is left after the Speck sale.
+        kept.keepApprovedFigures(of: try WithdrawFunds.plan(WithdrawFunds.twoSells))
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.serverStates[ids.swap!] = .finalized
         return rig

@@ -39,12 +39,12 @@
       "sales": [
         {
           "source": "jeffy",
-          "tokenQuarks": 4593231467078,
-          "deliveredUsdfQuarks": 4750000
+          "tokenQuarks": 4547290379500,
+          "deliveredUsdfQuarks": 4702500
         }
       ],
       "send": {
-        "usdfQuarks": 8750000,
+        "usdfQuarks": 8702500,
         "feeUsdfQuarks": 250000
       },
       "timeline": [

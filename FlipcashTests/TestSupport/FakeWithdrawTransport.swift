@@ -47,10 +47,13 @@ enum WithdrawFunds {
     }
 
     static let dollarsOnly = usd(dollars: 20_000_000)
-    /// $4.00 of Dollars, then $6.060606 of Jeffy for a $10.00 send.
+    /// $4.00 of Dollars, then Jeffy sold for the $6.00 a $10.00 review is short.
     static let mixed = usd(dollars: 4_000_000, others: [(jeffy, 20_000_000)])
-    /// `mixed` once its Jeffy sell delivered $6.00.
+    /// `mixed` once its Jeffy sell delivered: $6.00 sold, less its 1% fee, is $5.94, so $9.94 shows.
     static let mixedDelivered = settled(mixed)
+    /// What `mixedDelivered` holds. A review of $10.00 over it is $0.06 short, so a later swipe that sells
+    /// nothing is a review of this amount.
+    static let mixedDeliveredAmount: Int64 = 9_940_000
     /// No Dollars, $3.00 of Speck and $20.00 of Jeffy: two sells, Speck first.
     static let twoSells = usd(dollars: 0, others: [(speck, 3_000_000), (jeffy, 20_000_000)])
     /// `twoSells` once only its Speck sell delivered.
@@ -125,6 +128,25 @@ enum WithdrawFunds {
 }
 
 extension WithdrawSubmissionStore.Attempt {
+
+    /// Keeps what a swipe on a B7 review stores with its attempt: the conversion the approval covers,
+    /// and each sell's share of it and the figure it was priced to sell for. A kept attempt built
+    /// without them reads as one from an installed build, which a swipe plans as it did before B7.
+    ///
+    /// `plan` is the approved plan. The sells that finished in an earlier attempt are kept the same way.
+    mutating func keepApprovedFigures(of plan: WithdrawPricedPlan) {
+        approvedConversionQuarks = plan.legs.filter(\.conversion).reduce(0) { $0 + $1.takenQuarks }
+        func figures(_ sell: WithdrawSubmissionStore.KeptSell) -> WithdrawSubmissionStore.KeptSell {
+            var sell = sell
+            sell.approvedQuarks = plan.legs.first { $0.conversion && $0.source == sell.source }?.takenQuarks
+            sell.soldQuarks = authorization.sells.first { $0.source == sell.source }?.soldQuarks
+            return sell
+        }
+        sells = sells.map(figures)
+        if let earlier {
+            self.earlier = .init(approved: earlier.approved, sells: earlier.sells.map(figures))
+        }
+    }
 
     /// Keeps the reviewed fee of every sale, as a call that signed them at the review would.
     mutating func keepReviewedFees() {
