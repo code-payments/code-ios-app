@@ -18,7 +18,8 @@ import FlipcashStore
 /// from ``isRequested(in:)`` before it builds its container, so a sandbox never reaches a live service.
 ///
 /// - `--withdraw-v2-sandbox`: USD. $200.00 of Dollars plus $54.65 in another currency at the 1%
-///   default sell fee, so the ceiling reads "Enter up to $254.10". The fee is $0.50.
+///   default sell fee, so the ceiling reads "Enter up to $254.65", the whole balance before the
+///   conversion fee. The fee is $0.50.
 /// - `--withdraw-v2-sandbox-cad`: the same balances shown in CAD. Each refresh moves the rate
 ///   through 1.39, 1.40 and 1.43, so a mixed review of CA$300 lands up (3.5b), down 0.7% (3.5b),
 ///   then down 2.1% (3.5c), and round again.
@@ -27,7 +28,7 @@ import FlipcashStore
 /// - `--withdraw-v2-sandbox-review=<state>`, with or without `-cad`: opens a mixed review straight
 ///   at `ready` (3.4), `updating` (3.5), `updated` (3.5b, pill held), `dropped` (3.5c) or
 ///   `breakdown` (3.7). USD reviews $10.23 over $5.00 of Dollars, so 3.5c reads the copy's
-///   "$9.73 to $9.50"; CAD reviews CA$300.00 at 1.40, moving to 1.39 (3.5b) or 1.43 (3.5c).
+///   "$9.68 to $9.45"; CAD reviews CA$300.00 at 1.40, moving to 1.39 (3.5b) or 1.43 (3.5c).
 /// - `--withdraw-v2-sandbox-activity[=<event>]`: Money, with a seeded history of withdrawals (one
 ///   processing, one completed with its fee and amount sent, one failed, one from before v2) among
 ///   other rows. `=settling` completes the processing one 30 seconds after launch, and `=arriving`

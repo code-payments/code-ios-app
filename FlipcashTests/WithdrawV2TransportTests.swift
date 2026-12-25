@@ -1203,6 +1203,15 @@ struct WithdrawV2TransportTests {
         }
     }
 
+    @Test("Until the send is the amount less conversion fees, a conversion withdrawal is refused before its first sale")
+    func price_conversionWithdrawal_refusedBeforeAnySale() async throws {
+        // Reviewed terms are the amount entered, so the Dollars held plus what the sales deliver
+        // fall short of it by the conversion fees. `prepare` runs before the first sale.
+        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
+
+        await #expect(throws: WithdrawTransportError.quoteChanged) { try await rig.prepared() }
+    }
+
     @Test("A partial sale takes the fewest tokens that cover the rest after the fee")
     func price_quantity_isSmallest() async throws {
         let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])

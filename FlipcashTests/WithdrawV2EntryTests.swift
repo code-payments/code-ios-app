@@ -66,19 +66,19 @@ struct AmountEntry {
         #expect(model.hint == "Enter up to $12.34")
     }
 
-    @Test("A3: one other currency shows its balance less the 1% conversion fee")
+    @Test("B6: one other currency shows its whole balance, before the 1% conversion fee")
     func otherCurrencyCeiling() {
         let model = amountModel(Funds.usd(dollars: 0, others: [(Funds.otherID, 10_000_000)]))
-        #expect(model.plan?.ceilingMicros == 9_900_000)
-        #expect(model.hint == "Enter up to $9.90")
+        #expect(model.plan?.ceilingMicros == 10_000_000)
+        #expect(model.hint == "Enter up to $10.00")
     }
 
     @Test("A3: a ceiling between units is floored, never rounded up")
     func ceilingFloored() {
-        // 1,234,567 less 1% is 1,222,221.33, and a sale delivers whole quarks, rounded down.
+        // The ceiling is the whole balance, 1,234,567, and the hint floors it to a cent.
         let model = amountModel(Funds.usd(dollars: 0, others: [(Funds.otherID, 1_234_567)]))
-        #expect(model.plan?.ceilingMicros == 1_222_221)
-        #expect(model.hint == "Enter up to $1.22")
+        #expect(model.plan?.ceilingMicros == 1_234_567)
+        #expect(model.hint == "Enter up to $1.23")
     }
 
     @Test("A3: dust is left out of the ceiling")

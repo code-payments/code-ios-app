@@ -95,17 +95,19 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         }
     }
 
-    /// The USDF quarks a send of `amountMicros` takes from Dollars at ``rate``, fee included,
-    /// rounded as the signed amount is. Nil without a usable rate.
+    /// The USDF quarks `amountMicros` takes from balances in total at ``rate``, conversion fees and
+    /// the flat fee included, rounded as the signed amount is. Nil without a usable rate.
     func amountQuarks(_ amountMicros: Int64) -> UInt64? {
-        pricing.sendQuarks(amountMicros: amountMicros)
+        pricing.amountQuarks(amountMicros: amountMicros)
     }
 
-    /// The USDC micros that arrive when `amountMicros` leaves Dollars: the signed amount less the
-    /// exact fee, not the displayed amounts converted back. Nil when the fee isn't covered.
+    /// The USDC micros that arrive for `amountMicros`: the amount less its conversion fees (the send),
+    /// less the exact flat fee, not the displayed amounts converted back. Nil when the fee isn't
+    /// covered.
     func netUsdcMicros(amountMicros: Int64) -> Int64? {
-        guard let amount = amountQuarks(amountMicros), amount > fee.quarks else { return nil }
-        return Int64(exactly: amount - fee.quarks)
+        guard let plan = plan(amountMicros: amountMicros),
+              let net = displayPlan(for: plan)?.netQuarks else { return nil }
+        return Int64(exactly: net)
     }
 
     /// The terms a swipe on `plan` authorizes, or nil when they can't be signed.
@@ -116,7 +118,9 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
             currency: currency,
             fx: rate.fx,
             amountMicros: plan.amountMicros,
-            amountQuarks: plan.sendQuarks,
+            // The gross amount, not the send: the sends are signed from it until the send slice
+            // lands, and `WithdrawAuthorization` refuses a conversion plan whose sales fall short.
+            amountQuarks: plan.amountQuarks,
             feeQuarks: plan.withdrawalFeeQuarks,
             feeMicros: feeMicros
         )

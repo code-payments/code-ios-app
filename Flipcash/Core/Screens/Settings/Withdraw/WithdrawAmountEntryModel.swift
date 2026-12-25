@@ -53,15 +53,24 @@ final class WithdrawAmountEntryModel {
         funds.plan(amountMicros: amountMicros)
     }
 
-    /// The ceiling hint, as "Enter up to $254.10", floored to the smallest unit.
+    /// The ceiling hint, as "Enter up to $254.10": the whole balance before any conversion fee,
+    /// floored to the smallest unit.
     var ceilingHint: String {
-        "Enter up to \(funds.flooredText(micros: plan?.ceilingMicros ?? 0))"
+        "Enter up to \(funds.text(micros: ceilingHintMicros))"
     }
 
-    /// The minimum hint, shown for a positive amount below the fee plus one smallest unit.
+    /// The ceiling in whole smallest units, in micros.
+    private var ceilingHintMicros: Int64 {
+        (plan?.hintMinorUnits ?? 0) * funds.unitMicros
+    }
+
+    /// The minimum hint, shown for a positive amount whose send, the amount less its conversion fees,
+    /// is below the flat fee plus one smallest unit. The figure is the smallest amount that passes.
+    /// When no amount up to the ceiling passes, it falls back to the fee plus one smallest unit.
     var minimumHint: String? {
         guard amountMicros > 0, let plan, plan.status == .belowMinimum else { return nil }
-        return "Minimum withdrawal \(funds.ceiledText(micros: plan.minimumMicros))"
+        let figure = plan.minAmountMicros.map(funds.text(micros:)) ?? funds.ceiledText(micros: plan.minimumMicros)
+        return "Minimum withdrawal \(figure)"
     }
 
     /// The text under the amount.
@@ -85,9 +94,7 @@ final class WithdrawAmountEntryModel {
     /// own "Enter up to" line and turns it red when Next is disabled.
     var subtitle: EnterAmountView.Subtitle {
         if let minimumHint { return .error(minimumHint) }
-        let ceiling = plan?.ceilingMicros ?? 0
-        let floored = ceiling - ceiling % funds.unitMicros
-        let value = Decimal(floored) / 1_000_000
+        let value = Decimal(ceilingHintMicros) / 1_000_000
         return .balanceWithLimit(ExchangedFiat(
             nativeAmount: FiatAmount(value: value, currency: funds.currency),
             rate: funds.rate

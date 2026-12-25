@@ -28,16 +28,52 @@ public struct WithdrawSource: Equatable, Sendable {
     /// The delivered figure is floored once from the exact curve value less the fee, as the chain
     /// pays it. The sold figure is the exact curve value rounded half-up once.
     public func price(selling quarks: UInt64) -> WithdrawSalePrice? {
-        guard let supplyQuarks, quarks <= supplyQuarks,
-              let tokens = Int(exactly: quarks),
-              let supply = Int(exactly: supplyQuarks),
-              let bps = Int(exactly: sellFeeBps), (0...10_000).contains(bps),
-              let sale = DiscreteBondingCurve().sell(tokenQuarks: tokens, feeBps: bps, supplyQuarks: supply),
+        guard let sale = curveSale(selling: quarks),
               let sold = (sale.grossUSDF.asDecimal() * 1_000_000).integer(.plain, as: UInt64.self),
               let delivered = (sale.netUSDF.asDecimal() * 1_000_000).integer(.down, as: UInt64.self) else {
             return nil
         }
         return WithdrawSalePrice(tokenQuarks: quarks, soldQuarks: sold, deliveredQuarks: delivered)
+    }
+
+    private func curveSale(selling quarks: UInt64) -> DiscreteBondingCurve.SellEstimation? {
+        guard let supplyQuarks, quarks <= supplyQuarks,
+              let tokens = Int(exactly: quarks),
+              let supply = Int(exactly: supplyQuarks),
+              let bps = Int(exactly: sellFeeBps), (0...10_000).contains(bps) else {
+            return nil
+        }
+        return DiscreteBondingCurve().sell(tokenQuarks: tokens, feeBps: bps, supplyQuarks: supply)
+    }
+
+    /// What selling `quarks` is worth before the pool's fee, in USDF quarks, exact.
+    private func exactWorth(selling quarks: UInt64) -> Decimal? {
+        curveSale(selling: quarks).map { $0.grossUSDF.asDecimal() * 1_000_000 }
+    }
+
+    /// What selling `quarks` is worth before the pool's fee, in whole USDF quarks, floored.
+    func worthQuarks(selling quarks: UInt64) -> UInt64? {
+        exactWorth(selling: quarks)?.integer(.down, as: UInt64.self)
+    }
+
+    /// The sale of the fewest token quarks whose exact value before the fee reaches `target` USDF
+    /// quarks, or nil when the whole balance doesn't. One token quark fewer is worth less than
+    /// `target`.
+    func smallestSale(worth target: UInt64) -> WithdrawSalePrice? {
+        guard target > 0, let whole = exactWorth(selling: tokenQuarks), whole >= Decimal(target) else { return nil }
+        // `short` never reaches `target`; `smallest` always does.
+        var smallest = tokenQuarks
+        var short: UInt64 = 0
+        while smallest > short + 1 {
+            let middle = short + (smallest - short) / 2
+            guard let worth = exactWorth(selling: middle) else { return nil }
+            if worth >= Decimal(target) {
+                smallest = middle
+            } else {
+                short = middle
+            }
+        }
+        return price(selling: smallest)
     }
 
     /// The sale of the fewest token quarks that delivers at least `need` USDF quarks after the fee,
@@ -114,6 +150,14 @@ public struct WithdrawPricedPlan: Equatable, Sendable {
         public let feeMicros: Int64
         /// ``deliveredQuarks`` in display micros.
         public let deliveredMicros: Int64
+        /// What the leg takes from its balance, in USDF quarks. It is ``soldQuarks`` less the
+        /// surplus on the last leg, so the legs' taken figures add up to the amount entered.
+        public let takenQuarks: UInt64
+        /// ``takenQuarks`` in display micros.
+        public let takenMicros: Int64
+        /// What Breakdown shows for the leg in whole minor units, or nil unless the plan is `ok`
+        /// and the amount is whole minor units. The rows add up to the amount.
+        public let breakdownMinorUnits: Int64?
 
         /// The leg's conversion fee in USDF quarks.
         public var feeQuarks: UInt64 { soldQuarks - deliveredQuarks }
@@ -121,14 +165,31 @@ public struct WithdrawPricedPlan: Equatable, Sendable {
         public var partial: Bool { tokenQuarks < heldTokenQuarks }
     }
 
-    /// The entered amount in display micros. It is what leaves Dollars, whatever the sales deliver.
+    /// The entered amount in display micros. It is the total taken from balances.
     public let amountMicros: Int64
-    /// The entered amount in USDF quarks, the flat fee included.
-    public let sendQuarks: UInt64
+    /// The entered amount in USDF quarks: the total taken from balances, conversion fees and the
+    /// flat fee included.
+    public let amountQuarks: UInt64
     /// The flat withdrawal fee in USDF quarks.
     public let withdrawalFeeQuarks: UInt64
-    /// The most a withdrawal can send, in USDF quarks.
+    /// The most a withdrawal can take, in USDF quarks: what every usable balance is worth before
+    /// any conversion fee.
     public let ceilingQuarks: UInt64
+    /// The ceiling in whole minor units, rounded down: the most the entry hint offers.
+    public let hintMinorUnits: Int64
+    /// The smallest whole-minor-unit amount that isn't refused as below the minimum, or nil when
+    /// none up to the hint is.
+    public let minAmountMicros: Int64?
+    /// ``amountMicros`` in whole minor units, or nil unless ``status`` is `ok` and the amount is a
+    /// whole number of them.
+    public let amountMinorUnits: Int64?
+    /// ``sendQuarks`` in whole minor units, rounded half-up, or nil as ``amountMinorUnits`` is.
+    public let sendMinorUnits: Int64?
+    /// What the legs' fees come to in whole minor units: the amount less the send, so it is a
+    /// remainder. Nil as ``amountMinorUnits`` is.
+    public let conversionFeeMinorUnits: Int64?
+    /// ``sendQuarks`` in display micros, or nil unless ``status`` is `ok`.
+    public let sendMicros: Int64?
     /// The Dollars held when priced, in USDF quarks, including a balance too small to use.
     public let heldDollarsQuarks: UInt64
     /// The largest amount in display micros that ``ceilingQuarks`` covers.
@@ -157,7 +218,10 @@ public struct WithdrawPricedPlan: Equatable, Sendable {
         return legs.contains(where: \.conversion) ? .mixed : .dollarsOnly
     }
 
-    /// What arrives in USDC quarks: the amount less the flat fee, or nil when the fee isn't covered.
+    /// What is signed and moved: the amount less the conversion fees.
+    public var sendQuarks: UInt64 { amountQuarks - min(amountQuarks, conversionFeeQuarks) }
+
+    /// What arrives in USDC quarks: the send less the flat fee, or nil when the fee isn't covered.
     public var netQuarks: UInt64? {
         sendQuarks > withdrawalFeeQuarks ? sendQuarks - withdrawalFeeQuarks : nil
     }
@@ -191,14 +255,22 @@ public struct WithdrawPricing: Equatable, Sendable {
     public let fee: TokenAmount
     /// The display currency's rate.
     public let rate: Rate
-    /// The most a withdrawal can send, in USDF quarks: usable Dollars plus what selling every other
-    /// usable balance whole delivers.
+    /// The most a withdrawal can take, in USDF quarks: usable Dollars plus what every other usable
+    /// balance is worth whole before its sell fee. The amount entered is the total taken, so the
+    /// fees come out of it.
     public let ceilingQuarks: UInt64
     /// The planner ids of balances too small to use, sorted.
     public let excludedSources: [String]
 
     private let usableDollars: UInt64
     private let usable: [Balance]
+    /// What selling everything delivers to Dollars after the sell fees. Money is empty when this
+    /// doesn't cover the flat fee.
+    private let ceilingDeliveredQuarks: UInt64
+
+    /// The most candidates the minimum-amount search tries. It stops at the first one that isn't
+    /// refused, which is the first or close to it unless fees dominate.
+    private static let minimumSearchLimit: Int64 = 10_000
 
     /// - Parameter sources: Every balance but Dollars.
     public init(dollars: String, dollarsQuarks: UInt64, sources: [WithdrawSource], fee: TokenAmount, rate: Rate) {
@@ -225,13 +297,14 @@ public struct WithdrawPricing: Equatable, Sendable {
         self.usable = usable.sorted {
             ($0.whole.soldQuarks, $0.source.id) < ($1.whole.soldQuarks, $1.source.id)
         }
-        self.ceilingQuarks = usable.reduce(usesDollars ? dollarsQuarks : 0) { $0 + $1.whole.deliveredQuarks }
+        self.ceilingQuarks = usable.reduce(usesDollars ? dollarsQuarks : 0) { $0 + $1.whole.soldQuarks }
+        self.ceilingDeliveredQuarks = usable.reduce(usesDollars ? dollarsQuarks : 0) { $0 + $1.whole.deliveredQuarks }
         self.excludedSources = excluded.sorted()
     }
 
-    /// The USDF quarks `amountMicros` of the display currency takes from Dollars, rounded half-up
-    /// once as the signed amount is, or nil when it can't be converted.
-    public func sendQuarks(amountMicros: Int64) -> UInt64? {
+    /// The USDF quarks `amountMicros` of the display currency takes from balances in total,
+    /// rounded half-up once, or nil when it can't be converted.
+    public func amountQuarks(amountMicros: Int64) -> UInt64? {
         guard rate.fx > 0, amountMicros >= 0 else { return nil }
         return ExchangedFiat(
             nativeAmount: FiatAmount(value: Decimal(amountMicros) / 1_000_000, currency: rate.currency),
@@ -241,109 +314,187 @@ public struct WithdrawPricing: Equatable, Sendable {
 
     /// How `amountMicros` is funded, or nil when it can't be converted.
     ///
-    /// Dollars go first, then the smallest balance. A balance the rest of the amount needs whole is
-    /// sold whole; the last one sells the fewest tokens that cover what is left after its fee.
+    /// The amount entered is the total taken from balances, conversion fees included. Dollars go
+    /// first, then the smallest balance. A balance the rest of the amount needs whole is sold
+    /// whole; the last one sells the fewest tokens whose value before the fee covers what is left,
+    /// and any surplus stays in Dollars.
     ///
     /// - Parameter allowsSmallSales: Whether to return the legs even when a sale is worth less than
     ///   one smallest unit. Such a plan can be drawn, never run.
     public func plan(amountMicros: Int64, allowsSmallSales: Bool = false) -> WithdrawPricedPlan? {
-        guard let send = sendQuarks(amountMicros: amountMicros),
-              let ceilingMicros = ((Decimal(ceilingQuarks) + Decimal(string: "0.5")!) * rate.fx).integer(.up, as: Int64.self) else {
-            return nil
-        }
-        // What the entry says is the least that can be withdrawn. The entered amount is compared
-        // with it as typed, since the quarks it converts to can round to just below it.
-        guard let minimumMicros = (Decimal(fee.quarks) * rate.fx + Self.unit(of: rate)).integer(.up, as: Int64.self) else {
+        guard let amount = amountQuarks(amountMicros: amountMicros),
+              let ceilingMicros = ((Decimal(ceilingQuarks) + Decimal(string: "0.5")!) * rate.fx).integer(.up, as: Int64.self),
+              let minimumMicros = minimumMicros,
+              let hint = (Decimal(ceilingQuarks) * rate.fx / Self.unit(of: rate)).integer(.down, as: Int64.self) else {
             return nil
         }
 
         var status = WithdrawFundingPlan.Status.ok
         var failure: WithdrawFundingPlan.PreflightFailure?
-        var legs: [WithdrawPricedPlan.Leg] = []
-        if send > ceilingQuarks {
+        var rows: [Row] = []
+        if amount > ceilingQuarks {
             status = .overCeiling
-        } else if amountMicros < minimumMicros || send <= fee.quarks {
-            status = .belowMinimum
         } else {
-            guard let funded = self.legs(covering: send) else { return nil }
-            legs = funded
-            if !allowsSmallSales, let small = legs.first(where: { $0.conversion && !Self.isAtLeastOneUnit($0.soldQuarks, at: rate) }) {
-                status = .preflightFailed
-                failure = .legBelowMinimum(
-                    source: small.source,
-                    soldMicros: small.soldMicros,
-                    minimumMicros: Self.unitMicros(of: rate)
-                )
-                legs = []
+            guard let sized = sizeRows(covering: amount) else { return nil }
+            if isBelowMinimum(amountMicros: amountMicros, amount: amount, rows: sized) {
+                status = .belowMinimum
+            } else {
+                rows = sized
+                if !allowsSmallSales, let small = rows.first(where: { $0.conversion && !Self.isAtLeastOneUnit($0.sale.soldQuarks, at: rate) }) {
+                    status = .preflightFailed
+                    failure = .legBelowMinimum(
+                        source: small.source,
+                        soldMicros: displayMicros(small.sale.soldQuarks),
+                        minimumMicros: Self.unitMicros(of: rate)
+                    )
+                    rows = []
+                }
             }
         }
 
         let isFunded = status == .ok
+        let conversionFee = rows.reduce(0) { $0 + $1.sale.feeQuarks }
+        let send = amount - min(amount, conversionFee)
+        let unit = Self.unitMicros(of: rate)
+        // Minor units are pinned only for a funded plan and an amount that is whole minor units.
+        let amountUnits: Int64? = isFunded && amountMicros % unit == 0 ? amountMicros / unit : nil
+        let sendUnits = amountUnits == nil ? nil : Self.displayUnits(send, at: rate)
         return WithdrawPricedPlan(
             amountMicros: amountMicros,
-            sendQuarks: send,
+            amountQuarks: amount,
             withdrawalFeeQuarks: fee.quarks,
             ceilingQuarks: ceilingQuarks,
+            hintMinorUnits: hint,
+            minAmountMicros: minAmountMicros(hint: hint, minimumMicros: minimumMicros),
+            amountMinorUnits: amountUnits,
+            sendMinorUnits: sendUnits,
+            conversionFeeMinorUnits: amountUnits.flatMap { amountUnits in sendUnits.map { amountUnits - $0 } },
+            sendMicros: isFunded ? displayMicros(send) : nil,
             heldDollarsQuarks: dollarsQuarks,
             // An amount rounds to at most the ceiling only while it is strictly below half a quark over.
             ceilingMicros: ceilingQuarks == 0 ? 0 : ceilingMicros - 1,
             minimumMicros: minimumMicros,
-            moneyState: ceilingQuarks == 0 ? .zero : ceilingQuarks <= fee.quarks ? .atOrBelowFee : .spendable,
+            moneyState: ceilingQuarks == 0 ? .zero : ceilingDeliveredQuarks <= fee.quarks ? .atOrBelowFee : .spendable,
             status: status,
             failure: failure,
-            legs: legs,
+            legs: legs(from: rows, amountUnits: amountUnits),
             excludedSources: excludedSources,
-            grossMicros: isFunded ? displayMicros(legs.reduce(0) { $0 + $1.soldQuarks }) : nil,
-            conversionFeeMicros: isFunded ? displayMicros(legs.reduce(0) { $0 + $1.feeQuarks }) : nil,
+            grossMicros: isFunded ? displayMicros(rows.reduce(0) { $0 + $1.sale.soldQuarks }) : nil,
+            conversionFeeMicros: isFunded ? displayMicros(conversionFee) : nil,
             receiveMicros: isFunded && send > fee.quarks ? displayMicros(send - fee.quarks) : nil
         )
     }
 
-    private func legs(covering send: UInt64) -> [WithdrawPricedPlan.Leg]? {
-        var need = send
-        var legs: [WithdrawPricedPlan.Leg] = []
+    /// The flat fee plus one smallest unit, in display micros. What the entry says is the least that
+    /// can be withdrawn, compared with the amount as typed since the quarks it converts to can
+    /// round to just below it.
+    private var minimumMicros: Int64? {
+        (Decimal(fee.quarks) * rate.fx + Self.unit(of: rate)).integer(.up, as: Int64.self)
+    }
+
+    /// Whether the amount is refused as too small to send after the conversion fees come out of it.
+    private func isBelowMinimum(amountMicros: Int64, amount: UInt64, rows: [Row]) -> Bool {
+        guard let minimumMicros else { return true }
+        let conversionFee = rows.reduce(0) { $0 + $1.sale.feeQuarks }
+        let afterFees = Decimal(amountMicros) - Decimal(conversionFee) * rate.fx
+        return afterFees < Decimal(minimumMicros) || amount <= fee.quarks + conversionFee
+    }
+
+    /// The smallest whole-minor-unit amount, from the minimum up to the hint, that isn't refused as
+    /// below the minimum, or nil when none is. A closed form misses it because the fees depend on
+    /// which balances the amount sells, so each candidate is sized.
+    private func minAmountMicros(hint: Int64, minimumMicros: Int64) -> Int64? {
+        let unit = Self.unitMicros(of: rate)
+        let first = (minimumMicros + unit - 1) / unit
+        guard first <= hint else { return nil }
+        let last = min(hint, first + Self.minimumSearchLimit - 1)
+        for units in first...last {
+            let amountMicros = units * unit
+            guard let amount = amountQuarks(amountMicros: amountMicros), amount <= ceilingQuarks,
+                  let rows = sizeRows(covering: amount) else { continue }
+            if !isBelowMinimum(amountMicros: amountMicros, amount: amount, rows: rows) { return amountMicros }
+        }
+        return nil
+    }
+
+    /// One balance's sale before display figures are drawn from it.
+    private struct Row {
+        let source: String
+        let conversion: Bool
+        let held: UInt64
+        let balance: UInt64
+        let sellFeeBps: Int64
+        let sale: WithdrawSalePrice
+        /// What the row takes from its balance: the sale before its fee, less any surplus.
+        let taken: UInt64
+    }
+
+    /// Sizes the sales for `amount` USDF quarks taken in total, Dollars first. A balance worth no
+    /// more than what is left is sold whole; otherwise the fewest tokens whose value before the fee
+    /// reaches what is left are sold, and the surplus stays in Dollars.
+    private func sizeRows(covering amount: UInt64) -> [Row]? {
+        var need = amount
+        var rows: [Row] = []
         if usableDollars > 0, need > 0 {
             let used = min(usableDollars, need)
-            legs.append(leg(
+            rows.append(Row(
                 source: dollars, conversion: false, held: usableDollars, balance: usableDollars, sellFeeBps: 0,
-                sale: WithdrawSalePrice(tokenQuarks: used, soldQuarks: used, deliveredQuarks: used)
+                sale: WithdrawSalePrice(tokenQuarks: used, soldQuarks: used, deliveredQuarks: used), taken: used
             ))
             need -= used
         }
         for balance in usable where need > 0 {
             let sale: WithdrawSalePrice
-            if balance.whole.deliveredQuarks <= need {
+            let taken: UInt64
+            if balance.whole.soldQuarks <= need {
                 sale = balance.whole
+                taken = sale.soldQuarks
             } else {
-                guard let smallest = balance.source.smallestSale(delivering: need) else { return nil }
+                guard let smallest = balance.source.smallestSale(worth: need) else { return nil }
                 sale = smallest
+                taken = need
             }
-            legs.append(leg(
+            rows.append(Row(
                 source: balance.source.id, conversion: true, held: balance.source.tokenQuarks,
-                balance: balance.whole.soldQuarks, sellFeeBps: balance.source.sellFeeBps, sale: sale
+                balance: balance.whole.soldQuarks, sellFeeBps: balance.source.sellFeeBps, sale: sale, taken: taken
             ))
-            need -= min(need, sale.deliveredQuarks)
+            need -= taken
         }
-        return need == 0 ? legs : nil
+        return need == 0 ? rows : nil
     }
 
-    private func leg(
-        source: String, conversion: Bool, held: UInt64, balance: UInt64, sellFeeBps: Int64, sale: WithdrawSalePrice
-    ) -> WithdrawPricedPlan.Leg {
-        WithdrawPricedPlan.Leg(
-            source: source,
-            conversion: conversion,
-            tokenQuarks: sale.tokenQuarks,
-            heldTokenQuarks: held,
-            balanceQuarks: balance,
-            soldQuarks: sale.soldQuarks,
-            deliveredQuarks: sale.deliveredQuarks,
-            sellFeeBps: sellFeeBps,
-            balanceMicros: displayMicros(balance),
-            soldMicros: displayMicros(sale.soldQuarks),
-            feeMicros: displayMicros(sale.feeQuarks),
-            deliveredMicros: displayMicros(sale.deliveredQuarks)
-        )
+    /// The legs as Breakdown shows them. Each row's minor units are the rounded running total of
+    /// what is taken less the one before, so the rows add up to the amount; the last row takes
+    /// whatever rounding leaves.
+    private func legs(from rows: [Row], amountUnits: Int64?) -> [WithdrawPricedPlan.Leg] {
+        var taken: UInt64 = 0
+        var previousUnits: Int64 = 0
+        return rows.enumerated().map { index, row in
+            taken += row.taken
+            var breakdown: Int64?
+            if let amountUnits {
+                let units = index == rows.count - 1 ? amountUnits : Self.displayUnits(taken, at: rate)
+                breakdown = units - previousUnits
+                previousUnits = units
+            }
+            return WithdrawPricedPlan.Leg(
+                source: row.source,
+                conversion: row.conversion,
+                tokenQuarks: row.sale.tokenQuarks,
+                heldTokenQuarks: row.held,
+                balanceQuarks: row.balance,
+                soldQuarks: row.sale.soldQuarks,
+                deliveredQuarks: row.sale.deliveredQuarks,
+                sellFeeBps: row.sellFeeBps,
+                balanceMicros: displayMicros(row.balance),
+                soldMicros: displayMicros(row.sale.soldQuarks),
+                feeMicros: displayMicros(row.sale.feeQuarks),
+                deliveredMicros: displayMicros(row.sale.deliveredQuarks),
+                takenQuarks: row.taken,
+                takenMicros: displayMicros(row.taken),
+                breakdownMinorUnits: breakdown
+            )
+        }
     }
 
     private func displayMicros(_ usdfQuarks: UInt64) -> Int64 {

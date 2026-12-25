@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import FlipcashCore
 
-/// `test-vectors/withdraw_v2.json` (orchestrator commit 4eecb299): the Withdraw v2 ceiling, the
+/// `test-vectors/withdraw_v2.json` (orchestrator commit ef354fbf): the Withdraw v2 ceiling, the
 /// funding order, the conversion fees, the amount checks, what a send can run and where a refreshed
 /// estimate lands. The canonical copy lives in the orchestrator repo; this one is synced byte for
 /// byte. Never edit it locally. `cases` are raw planner arithmetic; `executable_cases` are what a
@@ -47,11 +47,13 @@ import Testing
             let ceilingMicros: Int64
             let moneyState: String
             let minMicros: Int64
+            let minAmountMicros: Int64?
             let status: String
             let card: String?
             let legs: [Leg]
             let grossMicros: Int64?
             let conversionFeeMicros: Int64?
+            let sendMicros: Int64?
             let receiveMicros: Int64?
         }
 
@@ -87,11 +89,13 @@ import Testing
             let ceilingMicros: Int64
             let moneyState: String
             let minMicros: Int64
+            let minAmountMicros: Int64?
             let status: String
             let card: String?
             let legs: [Case.Leg]
             let grossMicros: Int64?
             let conversionFeeMicros: Int64?
+            let sendMicros: Int64?
             let receiveMicros: Int64?
             let excludedSources: [String]
             let failure: Failure?
@@ -182,8 +186,8 @@ import Testing
     @Test("The fixture loads every case and the app's fee constants")
     func fixtureLoads() {
         #expect(Self.fixture.algorithm == "withdraw-v2")
-        #expect(Self.fixture.cases.count == 38)
-        #expect(Self.fixture.executableCases.count == 28)
+        #expect(Self.fixture.cases.count == 46)
+        #expect(Self.fixture.executableCases.count == 32)
         #expect(Self.fixture.quoteLandings.count == 14)
         #expect(Self.fixture.constants.quoteDropBps == WithdrawQuoteLanding.dropThresholdBps)
         #expect(Self.fixture.constants.dollarsFeeBps == Int64(LaunchpadFee.dollarsFeeBps))
@@ -200,11 +204,13 @@ import Testing
 
         #expect(plan.ceilingMicros == expected.ceilingMicros)
         #expect(plan.minimumMicros == expected.minMicros)
+        #expect(plan.minAmountMicros == expected.minAmountMicros)
         #expect(Self.name(plan.moneyState) == expected.moneyState)
         #expect(Self.name(plan.status) == expected.status)
         #expect(plan.card.map(Self.name) == expected.card)
         #expect(plan.grossMicros == expected.grossMicros)
         #expect(plan.conversionFeeMicros == expected.conversionFeeMicros)
+        #expect(plan.sendMicros == expected.sendMicros)
         #expect(plan.receiveMicros == expected.receiveMicros)
         #expect(plan.legs.map(Self.leg) == expected.legs)
     }
@@ -224,7 +230,7 @@ import Testing
         let flagged = try #require(plan.legsBelowMinimumTransfer.first)
         #expect(plan.legsBelowMinimumTransfer.count == 1)
         #expect(flagged.conversion)
-        #expect(flagged.soldMicros == 51)
+        #expect(flagged.soldMicros == 50)
     }
 
     @Test("Cases whose conversions all sell a smallest unit or more flag nothing", arguments: fixture.cases)
@@ -253,11 +259,13 @@ import Testing
 
         #expect(plan.ceilingMicros == expected.ceilingMicros)
         #expect(plan.minimumMicros == expected.minMicros)
+        #expect(plan.minAmountMicros == expected.minAmountMicros)
         #expect(Self.name(plan.moneyState) == expected.moneyState)
         #expect(Self.name(plan.status) == expected.status)
         #expect(plan.card.map(Self.name) == expected.card)
         #expect(plan.grossMicros == expected.grossMicros)
         #expect(plan.conversionFeeMicros == expected.conversionFeeMicros)
+        #expect(plan.sendMicros == expected.sendMicros)
         #expect(plan.receiveMicros == expected.receiveMicros)
         #expect(plan.legs.map(Self.leg) == expected.legs)
         #expect(plan.excludedSources == expected.excludedSources)
@@ -286,13 +294,13 @@ import Testing
 
     @Test("A failed preflight starts no conversion and never raises the sale")
     func failedPreflightHasNoLegs() throws {
-        let testCase = try #require(Self.fixture.executableCases.first { $0.name == "exec-fifty-one-micro-partial" })
+        let testCase = try #require(Self.fixture.executableCases.first { $0.name == "exec-fifty-micro-partial" })
         let plan = try Self.execute(testCase)
         #expect(plan.status == .preflightFailed)
         #expect(plan.legs.isEmpty)
-        #expect(plan.failure == .legBelowMinimum(source: "jeffy", soldMicros: 51, minimumMicros: 10_000))
-        // The raw planner still plans the 51-micro sale; only preflight refuses it.
-        #expect(try Self.plan(Case(name: testCase.name, input: testCase.raw, expected: Self.emptyExpected)).legsBelowMinimumTransfer.map(\.soldMicros) == [51])
+        #expect(plan.failure == .legBelowMinimum(source: "jeffy", soldMicros: 50, minimumMicros: 10_000))
+        // The raw planner still plans the 50-micro sale; only preflight refuses it.
+        #expect(try Self.plan(Case(name: testCase.name, input: testCase.raw, expected: Self.emptyExpected)).legsBelowMinimumTransfer.map(\.soldMicros) == [50])
     }
 
     @Test("Excluded balances are validated like every other balance")
@@ -323,8 +331,8 @@ import Testing
     // MARK: - Names -
 
     static let emptyExpected = Case.Expected(
-        ceilingMicros: 0, moneyState: "", minMicros: 0, status: "", card: nil, legs: [],
-        grossMicros: nil, conversionFeeMicros: nil, receiveMicros: nil
+        ceilingMicros: 0, moneyState: "", minMicros: 0, minAmountMicros: nil, status: "", card: nil, legs: [],
+        grossMicros: nil, conversionFeeMicros: nil, sendMicros: nil, receiveMicros: nil
     )
 
     static func name(_ landing: WithdrawQuoteLanding) -> String {

@@ -130,8 +130,13 @@ final class WithdrawReviewModel {
     /// "Withdrawal amount": the amount entered.
     var amountText: String { funds.text(micros: amountMicros) }
 
-    /// "Conversion fees": the sum of the sell fees, paid on top of the amount.
-    var conversionFeesText: String { funds.text(usdfQuarks: displayPlan?.conversionFeeQuarks ?? 0) }
+    /// "Conversion fees": the sum of the sell fees, taken out of the amount. Read as the amount less
+    /// the send, each in whole smallest units, so the rows add up on screen.
+    var conversionFeesText: String {
+        guard let plan = displayPlan else { return funds.text(usdfQuarks: 0) }
+        guard let units = plan.conversionFeeMinorUnits else { return funds.text(usdfQuarks: plan.conversionFeeQuarks) }
+        return funds.text(micros: units * funds.unitMicros)
+    }
 
     /// "Less fee": the flat withdrawal fee.
     var feeText: String { funds.feeText }
@@ -142,7 +147,8 @@ final class WithdrawReviewModel {
         card == .mixed ? "Estimated to receive" : "You receive"
     }
 
-    /// The estimate on screen in USDC micros: the signed amount less the exact flat fee.
+    /// The estimate on screen in USDC micros: the send, the amount less its conversion fees, less the
+    /// exact flat fee.
     var displayedEstimateMicros: Int64? {
         guard displayPlan?.receiveMicros != nil else { return nil }
         return funds.netUsdcMicros(amountMicros: amountMicros)
@@ -163,10 +169,13 @@ final class WithdrawReviewModel {
     }
 
     /// The Breakdown rows: Dollars first, then the other currencies from the smallest balance up.
-    /// Only the last row can be partial, and it reads "$1.10 of $4.50".
+    /// Each row reads what is taken from that currency before its fee, in whole smallest units, so
+    /// the rows add up to the withdrawal amount. Only the last row can be partial, and it reads
+    /// "$1.10 of $4.50", the balance's whole value before the fee.
     var breakdownRows: [BreakdownRow] {
         (displayPlan?.legs ?? []).map { leg in
-            let used = funds.text(usdfQuarks: leg.soldQuarks)
+            let used = leg.breakdownMinorUnits.map { funds.text(micros: $0 * funds.unitMicros) }
+                ?? funds.text(usdfQuarks: leg.takenQuarks)
             return BreakdownRow(
                 id: leg.source,
                 name: funds.name(of: leg.source),

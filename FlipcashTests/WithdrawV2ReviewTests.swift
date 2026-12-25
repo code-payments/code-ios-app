@@ -153,7 +153,7 @@ struct Cards {
         #expect(model.canSwipe)
     }
 
-    @Test("R3, R5: a mixed card adds conversion fees on top and keeps them off the estimate")
+    @Test("R3, R5: a mixed card takes conversion fees out of the amount and the estimate")
     func mixedCard() {
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
         #expect(model.card == .mixed)
@@ -161,8 +161,9 @@ struct Cards {
         #expect(model.conversionFeesText == "$0.06")
         #expect(model.feeText == "$0.25")
         #expect(model.receiveLabel == "Estimated to receive")
-        #expect(model.displayedEstimateMicros == 9_750_000)
-        #expect(model.receiveText == "$9.75 USDC")
+        // $10.00 less the $0.06 conversion fee less the $0.25 fee.
+        #expect(model.displayedEstimateMicros == 9_690_000)
+        #expect(model.receiveText == "$9.69 USDC")
         #expect(model.isRefreshable)
         #expect(model.showsWarning)
         #expect(model.canSwipe)
@@ -197,8 +198,9 @@ struct Cards {
         let funds = ReviewFunds.cad(fx: 2, dollars: 0, jeffy: 40_000_000, feeMicros: 500_000)
         let model = reviewModel(amount: 10_500_000, funds: funds)
         #expect(model.card == .mixed)
-        #expect(model.displayedEstimateMicros == 5_000_000)
-        #expect(model.receiveText == "$5.00 USDC")
+        // CA$10.50 is 5,250,000 USDF quarks; less the 1% conversion fee and the $0.25 fee.
+        #expect(model.displayedEstimateMicros == 4_947_500)
+        #expect(model.receiveText == "$4.95 USDC")
     }
 
     @Test("A Dollars-only review never refreshes its quote")
@@ -220,7 +222,7 @@ struct Cards {
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed, submissions: submissions)
         try await model.commitSwipe(arm: model.swipeArm)
         #expect(submissions.plans.count == 1)
-        #expect(submissions.plans.first?.receiveMicros == 9_750_000)
+        #expect(submissions.plans.first?.receiveMicros == 9_690_000)
     }
 }
 }
@@ -233,22 +235,22 @@ extension WithdrawV2ReviewTests {
 @Suite("C · Breakdown")
 struct Breakdown {
 
-    @Test("C2, C3: Dollars first, then the partial last row as \"$6.06 of $20.00\"")
+    @Test("C2, C3: Dollars first, then the partial last row as \"$6.00 of $20.00\"")
     func rows() {
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
         #expect(model.breakdownRows == [
             .init(id: WithdrawEntryFunds.dollarsID, name: "Dollars", amount: "$4.00"),
-            .init(id: ReviewFunds.jeffy, name: "Jeffy", amount: "$6.06 of $20.00"),
+            .init(id: ReviewFunds.jeffy, name: "Jeffy", amount: "$6.00 of $20.00"),
         ])
     }
 
-    @Test("C4: the rows add up to the amount plus the conversion fees")
+    @Test("C4: the rows add up to the amount, conversion fees included")
     func rowsSum() throws {
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed)
         let plan = try #require(model.displayPlan)
-        let sold = plan.legs.reduce(Int64(0)) { $0 + $1.soldMicros }
-        #expect(sold == 10_060_606)
-        #expect(sold == model.amountMicros + (plan.conversionFeeMicros ?? 0))
+        let taken = plan.legs.reduce(Int64(0)) { $0 + $1.takenMicros }
+        #expect(taken == 10_000_000)
+        #expect(taken == model.amountMicros)
     }
 
     @Test("C2: a balance too small to sell has no row")
@@ -256,7 +258,7 @@ struct Breakdown {
         let funds = ReviewFunds.usd(dollars: 1_000_000, others: [(ReviewFunds.speck, 9_999), (ReviewFunds.jeffy, 5_000_000)])
         let model = reviewModel(amount: 2_000_000, funds: funds)
         #expect(model.breakdownRows.map(\.id) == [WithdrawEntryFunds.dollarsID, ReviewFunds.jeffy])
-        #expect(model.breakdownRows.last?.amount == "$1.01 of $5.00")
+        #expect(model.breakdownRows.last?.amount == "$1.00 of $5.00")
     }
 
     @Test("C5: 54 currencies give 54 rows, smallest balance first, only the last partial")
@@ -278,7 +280,7 @@ struct Breakdown {
         #expect(rows.dropLast().allSatisfy { !$0.amount.contains(" of ") })
         #expect(rows.last?.amount.hasSuffix(" of $1.53") == true)
         let plan = try #require(model.displayPlan)
-        #expect(plan.legs.reduce(Int64(0)) { $0 + $1.soldMicros } == 67_000_000 + (plan.conversionFeeMicros ?? 0))
+        #expect(plan.legs.reduce(Int64(0)) { $0 + $1.takenMicros } == 67_000_000)
     }
 
     @Test("C7: the tray names the 1% rate")
@@ -308,7 +310,7 @@ struct QuoteRefresh {
 
         #expect(model.phase == .refreshing)
         #expect(model.pill == .updating)
-        #expect(model.receiveText == "$9.75 USDC")
+        #expect(model.receiveText == "$9.65 USDC")
         #expect(model.amountText == "$10.00")
         #expect(model.showsWarning)
         #expect(!model.canSwipe)
@@ -319,7 +321,7 @@ struct QuoteRefresh {
         gate.release(ReviewFunds.jeffyOnly(feeMicros: 200_000))
         await refresh.value
         #expect(model.phase == .updated)
-        #expect(model.receiveText == "$9.80 USDC")
+        #expect(model.receiveText == "$9.70 USDC")
     }
 
     @Test("D1-2: a move up lands as 3.5b with no Accept")
@@ -331,28 +333,29 @@ struct QuoteRefresh {
         #expect(!model.requiresAccept)
         #expect(model.showsWarning)
         #expect(model.canSwipe)
-        #expect(model.receiveText == "$9.80 USDC")
+        #expect(model.receiveText == "$9.70 USDC")
     }
 
     @Test("D1-3: down by exactly 1% of the cents shown lands as 3.5b, one cent more as 3.5c")
     func onePercentEdge() async {
-        // $10.00 less 1% is $9.90.
-        let exact = reviewModel(amount: 10_250_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000))
+        // $10,353,535 less its 1% conversion fee is $10.25, so $10.00 after the $0.25 fee,
+        // and $10.00 less 1% is $9.90.
+        let exact = reviewModel(amount: 10_353_535, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000))
         await exact.refresh { ReviewFunds.jeffyOnly(feeMicros: 350_000) }
         #expect(exact.phase == .updated)
         #expect(exact.receiveText == "$9.90 USDC")
 
-        let over = reviewModel(amount: 10_250_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000))
+        let over = reviewModel(amount: 10_353_535, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000))
         await over.refresh { ReviewFunds.jeffyOnly(feeMicros: 360_000) }
         #expect(over.phase == .dropped(previousMicros: 10_000_000, newMicros: 9_890_000))
     }
 
     @Test("Q45: a sub-cent move that leaves the cents shown unchanged lands as 3.5b")
     func subCentMove() async {
-        // $9.7549 and $9.7451 both read "$9.75 USDC".
-        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 245_100))
+        // $9.7549 and $9.7451 both read "$9.75 USDC": $9.90 less the fee.
+        let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 145_100))
         #expect(model.receiveText == "$9.75 USDC")
-        await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 254_900) }
+        await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 154_900) }
         #expect(model.phase == .updated)
         #expect(model.receiveText == "$9.75 USDC")
         #expect(!model.requiresAccept)
@@ -362,10 +365,10 @@ struct QuoteRefresh {
     @Test("Q45: a raw drop past 1% that shows as exactly 1% lands as 3.5b")
     func rawDropShownAsOnePercent() async {
         // $1.004999 to $0.994 is 1.09% raw, but reads $1.00 to $0.99, exactly 1%.
-        let model = reviewModel(amount: 1_250_000, funds: ReviewFunds.jeffyOnly(feeMicros: 245_001))
+        let model = reviewModel(amount: 1_250_000, funds: ReviewFunds.jeffyOnly(feeMicros: 232_501))
         #expect(model.displayedEstimateMicros == 1_004_999)
         #expect(model.receiveText == "$1.00 USDC")
-        await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 256_000) }
+        await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 243_500) }
         #expect(model.displayedEstimateMicros == 994_000)
         #expect(model.phase == .updated)
         #expect(model.receiveText == "$0.99 USDC")
@@ -374,7 +377,8 @@ struct QuoteRefresh {
     @Test("D1-4, D1-7: $1.00 to $0.98 lands as 3.5c with the callout, and nothing submits")
     func smallDropNeedsAccept() async {
         let submissions = Submissions()
-        let model = reviewModel(amount: 1_250_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000), submissions: submissions)
+        // 1,262,626 less its 1% conversion fee is $1.25, so $1.00 after the $0.25 fee.
+        let model = reviewModel(amount: 1_262_626, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000), submissions: submissions)
         #expect(model.receiveText == "$1.00 USDC")
 
         await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 270_000) }
@@ -396,9 +400,9 @@ struct QuoteRefresh {
     @Test("D1-7: the callout carries the frame's example amounts")
     func calloutExample() async {
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 270_000))
-        #expect(model.receiveText == "$9.73 USDC")
+        #expect(model.receiveText == "$9.63 USDC")
         await model.refresh { ReviewFunds.jeffyOnly(feeMicros: 500_000) }
-        #expect(model.dropMessage == "Updated from $9.73 to $9.50 USDC (-$0.23). Accept the new amount to continue.")
+        #expect(model.dropMessage == "Updated from $9.63 to $9.40 USDC (-$0.23). Accept the new amount to continue.")
     }
 
     @Test("3.5c at CA$300.00: the card, fees and Breakdown show the new quote before Accept")
@@ -410,24 +414,24 @@ struct QuoteRefresh {
         #expect(model.amountText == "CA$300.00")
         #expect(model.feeText == "CA$0.70")
         #expect(model.conversionFeesText == "CA$0.20")
-        // CA$300.00 less CA$0.70 at 1.40 CAD per USD.
-        #expect(model.receiveText == "$213.79 USDC")
-        #expect(model.breakdownRows.map(\.amount) == ["CA$280.00", "CA$20.20 of CA$76.51"])
+        // CA$300.00 less CA$0.20 and CA$0.70 at 1.40 CAD per USD.
+        #expect(model.receiveText == "$213.64 USDC")
+        #expect(model.breakdownRows.map(\.amount) == ["CA$280.00", "CA$20.00 of CA$76.51"])
 
         // At 1.43 the same balances restate higher and the fee rounds to CA$0.72.
         await model.refresh {
             ReviewFunds.cad(fx: 1.43, dollars: 286_000_000, jeffy: 78_149_500, feeMicros: 720_000, feeQuarks: 500_000)
         }
-        #expect(model.phase == .dropped(previousMicros: 213_790_000, newMicros: 209_290_000))
-        #expect(model.dropMessage == "Updated from $213.79 to $209.29 USDC (-$4.50). Accept the new amount to continue.")
+        #expect(model.phase == .dropped(previousMicros: 213_640_000, newMicros: 209_190_000))
+        #expect(model.dropMessage == "Updated from $213.64 to $209.19 USDC (-$4.45). Accept the new amount to continue.")
         #expect(model.amountText == "CA$300.00")
         #expect(model.feeText == "CA$0.72")
         #expect(model.conversionFeesText == "CA$0.14")
-        #expect(model.receiveText == "$209.29 USDC")
-        #expect(model.breakdownRows.map(\.amount) == ["CA$286.00", "CA$14.14 of CA$78.15"])
+        #expect(model.receiveText == "$209.19 USDC")
+        #expect(model.breakdownRows.map(\.amount) == ["CA$286.00", "CA$14.00 of CA$78.15"])
         let card = [model.amountText, model.feeText, model.conversionFeesText, model.receiveText]
             + model.breakdownRows.map(\.amount)
-        #expect(!card.contains { $0.contains("213.79") })
+        #expect(!card.contains { $0.contains("213.64") })
 
         // Nothing submits until Accept, and Accept needs a fresh drag.
         #expect(!model.canSwipe)
@@ -438,14 +442,14 @@ struct QuoteRefresh {
         #expect(submissions.plans.isEmpty)
 
         model.acceptNewAmount()
-        #expect(model.receiveText == "$209.29 USDC")
+        #expect(model.receiveText == "$209.19 USDC")
         await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
             try await model.commitSwipe(arm: droppedArm)
         }
         try await model.commitSwipe(arm: model.swipeArm)
         #expect(submissions.plans.count == 1)
-        // The exact fee, $0.50 at 1.43, comes off once: not the CA$0.72 shown.
-        #expect(submissions.plans.first?.receiveMicros == 299_285_000)
+        // The exact fee, $0.50 at 1.43, comes off once, after the CA$0.14 conversion fee: not the CA$0.72 shown.
+        #expect(submissions.plans.first?.receiveMicros == 299_144_999)
     }
 
     @Test("D1-8: Accept lands the new estimate with a fresh swipe at rest")
@@ -457,7 +461,7 @@ struct QuoteRefresh {
 
         model.acceptNewAmount()
         #expect(model.phase == .ready)
-        #expect(model.receiveText == "$9.50 USDC")
+        #expect(model.receiveText == "$9.40 USDC")
         #expect(model.swipeArm != droppedArm)
         #expect(model.canSwipe)
         #expect(model.showsWarning)
@@ -466,7 +470,7 @@ struct QuoteRefresh {
         }
         try await model.commitSwipe(arm: model.swipeArm)
         #expect(submissions.plans.count == 1)
-        #expect(submissions.plans.first?.receiveMicros == 9_500_000)
+        #expect(submissions.plans.first?.receiveMicros == 9_400_000)
     }
 
     @Test("Q45: a drag begun before the quote changed can't submit")
@@ -528,11 +532,11 @@ struct QuoteRefresh {
         let up = reviewModel(amount: 10_500_000, funds: start)
         await up.refresh { ReviewFunds.cad(fx: 1.99, dollars: 0, jeffy: 40_000_000, feeMicros: 500_000) }
         #expect(up.phase == .updated)
-        #expect(up.displayedEstimateMicros == 5_026_382)
+        #expect(up.displayedEstimateMicros == 4_973_618)
 
         let down = reviewModel(amount: 10_500_000, funds: start)
         await down.refresh { ReviewFunds.cad(fx: 2.5, dollars: 0, jeffy: 40_000_000, feeMicros: 630_000) }
-        #expect(down.phase == .dropped(previousMicros: 5_000_000, newMicros: 3_950_000))
+        #expect(down.phase == .dropped(previousMicros: 4_950_000, newMicros: 3_910_000))
     }
 
     @Test("Terms marked stale lock the swipe through a failed load, until valid ones land")
@@ -571,7 +575,7 @@ struct QuoteRefresh {
         )
         await model.refresh { throw LoadFailed() }
         #expect(model.phase == .ready)
-        #expect(model.receiveText == "$9.75 USDC")
+        #expect(model.receiveText == "$9.65 USDC")
         #expect(model.refusal == .rateUnavailable)
         #expect(refusals == [.rateUnavailable])
 
@@ -597,7 +601,7 @@ struct QuoteRefresh {
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.jeffyOnly(feeMicros: 250_000), submissions: submissions)
         await model.refresh { ReviewFunds.usd(dollars: 0, others: [(ReviewFunds.jeffy, 5_000_000)]) }
         #expect(model.refusal == .balanceChanged)
-        #expect(model.receiveText == "$9.75 USDC")
+        #expect(model.receiveText == "$9.65 USDC")
         await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
             try await model.commitSwipe(arm: model.swipeArm)
         }
@@ -649,11 +653,11 @@ struct ProductionPlan {
         let entry = WithdrawAmountEntryModel(funds: funds, amountValidator: validator) { _ in }
         entry.enteredAmount = "2.00"
         let plan = try #require(entry.plan)
-        #expect(plan.ceilingMicros == 5_950_000)
-        #expect(entry.hint == "Enter up to $5.95")
+        #expect(plan.ceilingMicros == 6_000_000)
+        #expect(entry.hint == "Enter up to $6.00")
         #expect(plan.excludedSources == [ReviewFunds.speck])
-        #expect(plan.legs.map(\.soldMicros) == [1_000_000, 1_010_101])
-        #expect(plan.receiveMicros == 1_750_000)
+        #expect(plan.legs.map(\.soldMicros) == [1_000_000, 1_000_000])
+        #expect(plan.receiveMicros == 1_740_000)
         #expect(entry.canProceed)
     }
 
@@ -661,10 +665,10 @@ struct ProductionPlan {
     func dollars4999() throws {
         let funds = ReviewFunds.usd(dollars: 4_999, others: [(ReviewFunds.jeffy, 5_000_000)])
         let plan = try #require(funds.plan(amountMicros: 1_000_000))
-        #expect(plan.ceilingMicros == 4_950_000)
+        #expect(plan.ceilingMicros == 5_000_000)
         #expect(plan.excludedSources == [WithdrawEntryFunds.dollarsID])
         #expect(plan.legs.map(\.source) == [ReviewFunds.jeffy])
-        #expect(plan.receiveMicros == 750_000)
+        #expect(plan.receiveMicros == 740_000)
     }
 
     @Test("exec-raw-funds-executable-refuses: an unsellable balance can't lift the ceiling")
@@ -687,8 +691,8 @@ struct ProductionPlan {
         entry.enteredAmount = "5.01"
         let plan = try #require(entry.plan)
         #expect(plan.status == .preflightFailed)
-        #expect(plan.ceilingMicros == 9_959_900)
-        #expect(plan.failure == .legBelowMinimum(source: ReviewFunds.jeffy, soldMicros: 101, minimumMicros: 10_000))
+        #expect(plan.ceilingMicros == 10_009_900)
+        #expect(plan.failure == .legBelowMinimum(source: ReviewFunds.jeffy, soldMicros: 100, minimumMicros: 10_000))
         #expect(entry.canProceed)
         entry.next()
         #expect(handed == [5_010_000])
@@ -708,10 +712,10 @@ struct ProductionPlan {
     @Test("exec-mixed-dollars-then-partial: the review shows the case's figures")
     func mixedCase() throws {
         let plan = try #require(ReviewFunds.mixed.plan(amountMicros: 10_000_000))
-        #expect(plan.ceilingMicros == 23_800_000)
-        #expect(plan.grossMicros == 10_060_606)
-        #expect(plan.conversionFeeMicros == 60_606)
-        #expect(plan.receiveMicros == 9_750_000)
+        #expect(plan.ceilingMicros == 24_000_000)
+        #expect(plan.grossMicros == 10_000_000)
+        #expect(plan.conversionFeeMicros == 60_000)
+        #expect(plan.receiveMicros == 9_690_000)
     }
 }
 }

@@ -327,7 +327,7 @@ struct WithdrawV2ActivityTests {
         let host = try Host.sandbox()
         defer { host.close() }
 
-        try await host.waitForText("Enter up to $254.10")
+        try await host.waitForText("Enter up to $254.65")
     }
 
     @Test("Other entries keep the Details they have today", arguments: [Feed.received, Feed.conversion])
