@@ -10,9 +10,9 @@ nonisolated private let logger = Logger(label: "flipcash.withdraw-v2")
 
 // MARK: - Transport -
 
-/// Told the conversion fee, in USDF quarks, a sale is about to be signed at. Nothing is signed when
-/// it throws.
-typealias WillSignSale = @MainActor @Sendable (UInt64) throws -> Void
+/// Told the conversion fee a sale is about to be signed at and the Dollars it is priced to deliver after
+/// it (its `expected_delivered`), both in USDF quarks. Nothing is signed when it throws.
+typealias WillSignSale = @MainActor @Sendable (_ feeQuarks: UInt64, _ deliveredQuarks: UInt64) throws -> Void
 
 /// The calls a Withdraw v2 send makes, so the coordinator can be driven by a fake in tests.
 /// ``SessionWithdrawTransport`` is the production one.
@@ -637,6 +637,8 @@ final class WithdrawSubmissionCoordinator {
             switch settlement {
             case .finalized:
                 let finished = now()
+                // The price it was signed at, which the kept copy holds, not the review's.
+                takeSignedFees(into: &attempt)
                 attempt.sells[index].finalizedAt = finished
                 guard record(attempt.sells[index], finalizedAt: finished), persist(attempt) else { return .failed(.partiallyConverted, nil) }
                 guard provesSignedFees(of: &attempt) else { return .unknown }
@@ -655,7 +657,7 @@ final class WithdrawSubmissionCoordinator {
         // The Dollars of the read the send is funded from, which the sales it draws on are proven by.
         var fundedDollars = read.holdings[WithdrawEntryFunds.dollarsID] ?? 0
         if !attempt.sells.isEmpty {
-            guard let cover = try? Cover(authorization: authorization, beforeQuarks: attempt.sells.first?.dollarsBefore) else {
+            guard let cover = try? Cover(authorization: attempt.authorization, beforeQuarks: attempt.sells.first?.dollarsBefore) else {
                 return .failed(.partiallyConverted, nil)
             }
             switch await provenFunds(after: attempt.converted?.sells ?? [], covering: cover) {
@@ -848,6 +850,7 @@ final class WithdrawSubmissionCoordinator {
             switch settlement {
             case .finalized:
                 let finished = now()
+                takeSignedFees(into: &kept)
                 kept.sells[index].finalizedAt = finished
                 // Whether this device made the sell finalize or only learns now that it had, the review
                 // may predate its credit.
@@ -1073,7 +1076,7 @@ final class WithdrawSubmissionCoordinator {
         /// The sales of `authorization`, which a new review's Dollars row never includes.
         init(authorization: WithdrawAuthorization, beforeQuarks: UInt64?) throws {
             approval = try authorization.approval()
-            completed = authorization.sells.map { ($0.source, $0.netQuarks) }
+            completed = authorization.sells.map { ($0.source, authorization.expectedDelivered(of: $0)) }
             self.beforeQuarks = beforeQuarks
             currency = authorization.currency
             fx = authorization.fx
@@ -1256,19 +1259,29 @@ final class WithdrawSubmissionCoordinator {
     /// later check counts it. A lower fee never replaces one an earlier call was signed at, since
     /// that call can still land. Throws when the attempt is no longer the one kept.
     private func keepSignedFee(of sell: WithdrawAuthorization.Sell, in attempt: WithdrawSubmissionStore.Attempt) -> WillSignSale {
-        { [weak self, id = attempt.id] feeQuarks in
+        { [weak self, id = attempt.id] feeQuarks, deliveredQuarks in
             // Changes only the kept copy's fee. A call that outlived its budget can get here late.
             guard let self, !isStopped else { throw WithdrawTransportError.signedOut }
             guard var kept = store.attempt, kept.id == id else { throw WithdrawTransportError.quoteChanged }
             kept.authorization.keepSignedFees([sell.source: feeQuarks])
+            kept.authorization.keepSignedDelivered([sell.source: deliveredQuarks])
             guard persist(kept) else { throw WithdrawTransportError.quoteChanged }
         }
     }
 
-    /// Counts the fees kept with the stored copy in `attempt` too, so writing it never lowers them.
+    /// Counts the fees and priced deliveries kept with the stored copy in `attempt` too, so writing it
+    /// never lowers a fee, and the sales it keeps carry what each was signed to deliver.
     private func takeSignedFees(into attempt: inout WithdrawSubmissionStore.Attempt) {
-        guard let kept = store.attempt, kept.id == attempt.id else { return }
-        attempt.authorization.keepSignedFees(kept.authorization.signedFeeQuarks)
+        if let kept = store.attempt, kept.id == attempt.id {
+            attempt.authorization.keepSignedFees(kept.authorization.signedFeeQuarks)
+            if let delivered = kept.authorization.signedDeliveredQuarks {
+                attempt.authorization.keepSignedDelivered(delivered)
+            }
+        }
+        for index in attempt.sells.indices {
+            guard let delivered = attempt.authorization.signedDeliveredQuarks?[attempt.sells[index].source] else { continue }
+            attempt.sells[index].netQuarks = delivered
+        }
     }
 
     /// Whether every finished sale of `attempt` has the fee it was signed at kept.
@@ -1442,7 +1455,7 @@ final class WithdrawSubmissionCoordinator {
             case .sell(let index): authorization.sells[index]
             case .send: nil
             }
-            let willSign: WillSignSale = if let sell { keepSignedFee(of: sell, in: attempt) } else { { _ in } }
+            let willSign: WillSignSale = if let sell { keepSignedFee(of: sell, in: attempt) } else { { _, _ in } }
             let settlement = await call(leg, of: &attempt, to: destination, swap: swap) { [transport] in
                 try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding, willSign: willSign)
             }

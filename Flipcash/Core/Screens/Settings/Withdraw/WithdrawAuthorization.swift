@@ -97,6 +97,11 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     /// The highest conversion fee each sale may have been signed at, in USDF quarks, keyed by source.
     /// A signed call whose reply was lost can still land, so a cheaper retry never lowers it.
     private(set) var signedFeeQuarks: [String: UInt64] = [:]
+    /// The Dollars each signed sale was priced to deliver after its fee, in USDF quarks, keyed by source:
+    /// its `expected_delivered`. It is the price at the fresh supply read just before the sale was
+    /// signed, which can differ from the ``Sell/netQuarks`` the review showed. Nil on a record from a
+    /// build that kept none, which reads ``Sell/netQuarks``.
+    private(set) var signedDeliveredQuarks: [String: UInt64]? = nil
 
     /// What arrives in USDC quarks: the send it signs less the flat fee.
     var netQuarks: UInt64 { sendQuarks - feeQuarks }
@@ -118,6 +123,19 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     /// Counts `fees`, keyed by source, among those the sales may have been signed at.
     mutating func keepSignedFees(_ fees: [String: UInt64]) {
         signedFeeQuarks.merge(fees, uniquingKeysWith: max)
+    }
+
+    /// Counts `delivered`, keyed by source, among the figures the sales may have been signed at. A sale
+    /// signed twice (the sale, then its funding) keeps the lower one, the safe side of B7's tolerance.
+    mutating func keepSignedDelivered(_ delivered: [String: UInt64]) {
+        var kept = signedDeliveredQuarks ?? [:]
+        kept.merge(delivered, uniquingKeysWith: min)
+        signedDeliveredQuarks = kept
+    }
+
+    /// What `sell` was priced to deliver when it was signed, or the review's figure while none is kept.
+    func expectedDelivered(of sell: Sell) -> UInt64 {
+        signedDeliveredQuarks?[sell.source] ?? sell.netQuarks
     }
 
     /// Whether the fee each of `sells` may have been signed at is kept and possible. A fee is never
@@ -233,7 +251,7 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
             throw WithdrawTransportError.quoteChanged
         }
         let decision = try approval().decide(
-            completed: sells[..<start].map { ($0.source, $0.netQuarks) },
+            completed: sells[..<start].map { ($0.source, expectedDelivered(of: $0)) },
             dollars: nil,
             flatFeeQuarks: flatFeeQuarks,
             sources: sources
@@ -266,6 +284,8 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
         let amount: ExchangedFiat
         let pin: VerifiedState
         let feeQuarks: UInt64
+        /// What the sale is priced to deliver after that fee: its `expected_delivered`.
+        let deliveredQuarks: UInt64
     }
 
     /// The amount to sign for `sell`: its approved quarks at what they are worth in `market`. Throws
@@ -285,7 +305,8 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
                 currencyRate: pin.rate
             ),
             pin: pin,
-            feeQuarks: now.feeQuarks
+            feeQuarks: now.feeQuarks,
+            deliveredQuarks: now.deliveredQuarks
         )
     }
 

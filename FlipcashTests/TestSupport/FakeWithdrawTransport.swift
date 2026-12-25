@@ -180,12 +180,12 @@ extension WithdrawTransport {
 
     /// Sells without keeping the fee it is signed at, for a call no attempt was kept for.
     func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        try await self.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID, willSign: { _ in })
+        try await self.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID, willSign: { _, _ in })
     }
 
     /// Funds without keeping the fee it is signed at, for a call no attempt was kept for.
     func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey) async throws {
-        try await fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: { _ in })
+        try await fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: { _, _ in })
     }
 }
 
@@ -341,7 +341,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if store?.attempt?.sells.contains(where: { $0.ids.swap == swapID && $0.ids.fundingIntent == fundingIntentID }) != true {
             idsKeptBeforeCalls = false
         }
-        if reportsSignedFees { try willSign(sell.soldQuarks - sell.netQuarks) }
+        if reportsSignedFees { try willSign(sell.soldQuarks - sell.netQuarks, sell.netQuarks) }
         sells.append((sell.source, sell.quarks, swapID, fundingIntentID))
         if let error = sellErrors.removeValue(forKey: sell.source) { throw error }
         if sellLands { serverStates[swapID] = .funding }
@@ -392,7 +392,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         willSign: WillSignSale
     ) async throws {
         events.append("fund")
-        if let sell { try willSign(sell.soldQuarks - sell.netQuarks) }
+        if let sell { try willSign(sell.soldQuarks - sell.netQuarks, sell.netQuarks) }
         funded.append((pending.swapID, fundingIntentID))
         if let fundError { throw fundError }
         serverStates[pending.swapID] = .funding

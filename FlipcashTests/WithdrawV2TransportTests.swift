@@ -2522,6 +2522,181 @@ struct WithdrawV2AskTests {
     }
 }
 
+/// A sale counts for the figure it was priced at when it was signed (`expected_delivered`), not for the
+/// one the review showed, in B7's tolerance, the balance wait's target and the credit-lag ledger.
+@MainActor
+@Suite("Withdraw v2 signed sales", .serialized)
+struct WithdrawV2SignedSaleTests {
+
+    /// What selling `quarks` of `mint` delivers when the pool's supply is `supplyTokens` whole tokens.
+    private func delivered(_ quarks: UInt64, of mint: PublicKey, atSupply supplyTokens: UInt64, feeBps: Int64) throws -> UInt64 {
+        let source = WithdrawSource(id: mint.base58, tokenQuarks: quarks, supplyQuarks: supplyTokens * token, sellFeeBps: feeBps)
+        return try #require(source.price(selling: quarks)?.deliveredQuarks)
+    }
+
+    /// The supply, in whole tokens, whose price delivers `target` (to the token, so a hair above or below).
+    private func supplyTokens(delivering target: UInt64, selling quarks: UInt64, of mint: PublicKey, feeBps: Int64) throws -> UInt64 {
+        var low: UInt64 = 1_000, high: UInt64 = 400_000
+        while low < high {
+            let middle = (low + high) / 2
+            if try delivered(quarks, of: mint, atSupply: middle, feeBps: feeBps) >= target { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
+    private struct Move {
+        let mint: PublicKey
+        let supplyTokens: UInt64
+        let delivered: UInt64
+    }
+
+    /// The supply at which `leg` delivers `percent`/1000 of its reviewed figure.
+    private func move(_ mint: PublicKey, _ leg: WithdrawPricedPlan.Leg, to permille: UInt64) throws -> Move {
+        let target = leg.deliveredQuarks * permille / 1_000
+        let tokens = try supplyTokens(delivering: target, selling: leg.tokenQuarks, of: mint, feeBps: leg.sellFeeBps)
+        return Move(mint: mint, supplyTokens: tokens, delivered: try delivered(leg.tokenQuarks, of: mint, atSupply: tokens, feeBps: leg.sellFeeBps))
+    }
+
+    /// Credits what each sale made so far actually delivers, the way the chain pays it: the moved figure
+    /// where its pool moved, else the review's.
+    private func credit(_ rig: Production, dollars: UInt64, tokens: [PublicKey: UInt64], legs: [WithdrawPricedPlan.Leg], moves: [Move]) {
+        rig.calls.onSellFinalized = {
+            var balances = tokens
+            balances[.usdf] = dollars
+            for leg in legs.prefix(rig.calls.sells.count) {
+                let mint = try PublicKey(base58: leg.source)
+                balances[.usdf]! += moves.first { $0.mint == mint }?.delivered ?? leg.deliveredQuarks
+                balances[mint]! -= leg.tokenQuarks
+            }
+            try rig.hold(balances)
+        }
+    }
+
+    private func jeffyAndSecond() async throws -> (rig: Production, terms: WithdrawReviewedTerms, legs: [WithdrawPricedPlan.Leg], tokens: [PublicKey: UInt64]) {
+        let tokens: [PublicKey: UInt64] = [.jeffy: 500 * token, .second: 2_000 * token]
+        let rig = try await Production(dollars: 6_000, tokens: [(.jeffy, 500 * token), (.second, 2_000 * token)])
+        let terms = try rig.terms(8_420_000)
+        let legs = terms.plan.legs.filter(\.conversion)
+        try #require(legs.map(\.source) == [PublicKey.jeffy.base58, PublicKey.second.base58])
+        return (rig, terms, legs, tokens)
+    }
+
+    private func run(
+        _ rig: Production, _ terms: WithdrawReviewedTerms, moving moves: [Move], tokens: [PublicKey: UInt64], legs: [WithdrawPricedPlan.Leg]
+    ) async {
+        credit(rig, dollars: 6_000, tokens: tokens, legs: legs, moves: moves)
+        // Each pool moves just before its own sale is signed.
+        let transport = ChangingTransport(base: rig.transport, beforeSell: { sale in
+            if let move = moves.first(where: { $0.mint.base58 == legs[sale - 1].source }) {
+                await rig.moveReserve(of: [move.mint], to: move.supplyTokens * token)
+            }
+        })
+        await Production.coordinator(over: transport, store: rig.store).submit(terms: terms, address: WithdrawFunds.destination)
+    }
+
+    /// $8.42, reviewed to net $8.085859 at 1% of $0.080859. The first sale is signed 1.2% below its
+    /// review ($0.062 less) and the second 1% below ($0.032 less): each is inside the tolerance on its
+    /// own, together they are $0.094 and past it. The second sale is refused, since the first counts
+    /// for what it was signed at.
+    @Test("Two sales that each fall under 1% and together fall past it stop the second")
+    func twoSmallFalls_stopTheSecond() async throws {
+        let (rig, terms, legs, tokens) = try await jeffyAndSecond()
+        let net = terms.sendQuarks - terms.feeQuarks
+        let first = try move(.jeffy, legs[0], to: 988)
+        let second = try move(.second, legs[1], to: 990)
+        let firstFall = legs[0].deliveredQuarks - first.delivered
+        let secondFall = legs[1].deliveredQuarks - second.delivered
+        try #require(firstFall < net / 100 && secondFall < net / 100 && firstFall + secondFall > net / 100 + net / 1_000)
+
+        await run(rig, terms, moving: [first, second], tokens: tokens, legs: legs)
+
+        #expect(rig.calls.sells.map(\.mint) == [.jeffy])
+        #expect(rig.calls.withdrawals.isEmpty)
+    }
+
+    /// The same second fall with the first sale at its review price is inside the tolerance: both sell.
+    @Test("The same second fall after a first sale at its review price sells both")
+    func secondFallAlone_sellsBoth() async throws {
+        let (rig, terms, legs, tokens) = try await jeffyAndSecond()
+        let second = try move(.second, legs[1], to: 990)
+
+        await run(rig, terms, moving: [second], tokens: tokens, legs: legs)
+
+        #expect(rig.calls.sells.map(\.mint) == [.jeffy, .second])
+        #expect(rig.calls.withdrawals.count == 1)
+    }
+
+    /// A first sale signed 1.3% above its review offsets a second that falls 3.2%, which alone is past 1%
+    /// of the approved net (`tolerance-finished-sale-gain-offsets-the-next`): both sell.
+    @Test("A gain on the first sale offsets a fall on the second")
+    func firstGain_offsetsTheSecondFall() async throws {
+        let (rig, terms, legs, tokens) = try await jeffyAndSecond()
+        let net = terms.sendQuarks - terms.feeQuarks
+        let first = try move(.jeffy, legs[0], to: 1_013)
+        let second = try move(.second, legs[1], to: 968)
+        let gain = first.delivered - legs[0].deliveredQuarks
+        let fall = legs[1].deliveredQuarks - second.delivered
+        try #require(fall > net / 100 + net / 1_000 && fall - gain < net / 100 - net / 1_000)
+
+        await run(rig, terms, moving: [first, second], tokens: tokens, legs: legs)
+
+        #expect(rig.calls.sells.map(\.mint) == [.jeffy, .second])
+        #expect(rig.calls.withdrawals.count == 1)
+    }
+
+    /// $4 of Dollars and a Jeffy sale that is credited 1.2% under its review, exactly what it was signed to
+    /// deliver. The sale is proven and the send is what the wallet holds, not a hold on a credit that
+    /// the review's figure said would be larger.
+    @Test("A sale credited what it was signed to deliver is proven, not held")
+    func creditedAsSigned_isProven() async throws {
+        let tokens: [PublicKey: UInt64] = [.jeffy: 700 * token]
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 700 * token)])
+        let terms = try rig.terms(10_000_000)
+        let legs = terms.plan.legs.filter(\.conversion)
+        try #require(legs.count == 1)
+        let fall = try move(.jeffy, legs[0], to: 988)
+        try #require(fall.delivered < legs[0].deliveredQuarks)
+        rig.calls.onSellFinalized = { try rig.hold([.usdf: 4_000_000 + fall.delivered, .jeffy: 700 * token - legs[0].tokenQuarks]) }
+        let transport = ChangingTransport(base: rig.transport, beforeSell: { _ in
+            await rig.moveReserve(of: [.jeffy], to: fall.supplyTokens * token)
+        })
+
+        await Production.coordinator(over: transport, store: rig.store).submit(terms: terms, address: WithdrawFunds.destination)
+
+        #expect(rig.calls.withdrawals.map(\.quarks) == [4_000_000 + fall.delivered])
+        let sales = rig.store.sales()
+        #expect(sales.map(\.expectedDelivered) == [fall.delivered])
+        #expect(sales.map(\.isProven) == [true])
+    }
+
+    /// A call signed twice (the sale, then its funding) keeps the lower figure, the side B7 reads safely.
+    @Test("A sale signed twice keeps the lower delivered figure")
+    func signedTwice_keepsTheLower() async throws {
+        let rig = try await Production(dollars: nil, tokens: [(.jeffy, 700 * token)])
+        var authorization = try await rig.prepared(6_000_000)
+        let sell = try #require(authorization.sells.first)
+        #expect(authorization.expectedDelivered(of: sell) == sell.netQuarks)
+        authorization.keepSignedDelivered([sell.source: 5_900_000])
+        authorization.keepSignedDelivered([sell.source: 5_950_000])
+        #expect(authorization.expectedDelivered(of: sell) == 5_900_000)
+        authorization.keepSignedDelivered([sell.source: 5_800_000])
+        #expect(authorization.expectedDelivered(of: sell) == 5_800_000)
+    }
+
+    /// A record written before signed figures were kept has no such key and reads the review's figure.
+    @Test("A stored authorization with no signed figures reads the review's")
+    func storedWithoutKey_readsReviewed() async throws {
+        let rig = try await Production(dollars: nil, tokens: [(.jeffy, 700 * token)])
+        let authorization = try await rig.prepared(6_000_000)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(authorization)) as? [String: Any])
+        json.removeValue(forKey: "signedDeliveredQuarks")
+        let decoded = try JSONDecoder().decode(WithdrawAuthorization.self, from: JSONSerialization.data(withJSONObject: json))
+        let sell = try #require(decoded.sells.first)
+        #expect(decoded.signedDeliveredQuarks == nil)
+        #expect(decoded.expectedDelivered(of: sell) == sell.netQuarks)
+    }
+}
+
 private extension StoredMintMetadata {
     func changed(_ change: WithdrawV2TransportTests.MetadataChange) -> StoredMintMetadata {
         changed(change, sellFeeBps: change == .poolFee ? 200 : change == .poolFeeDown ? 99 : sellFeeBps)

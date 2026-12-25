@@ -200,7 +200,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
         try checkConversions()
         let signed = try await signedSale(sell, under: authorization)
         try checkSignedIn()
-        try willSign(signed.feeQuarks)
+        try willSign(signed.feeQuarks, signed.deliveredQuarks)
         try await calls.sell(
             amount: signed.amount,
             verifiedState: signed.pin,
@@ -288,7 +288,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
             throw WithdrawTransportError.quoteChanged
         }
         try checkSignedIn()
-        if let signed { try willSign(signed.feeQuarks) }
+        if let signed { try willSign(signed.feeQuarks, signed.deliveredQuarks) }
         try await calls.fundCreatedWithdrawal(
             swapId: pending.swapID,
             fundingIntentID: fundingIntentID,

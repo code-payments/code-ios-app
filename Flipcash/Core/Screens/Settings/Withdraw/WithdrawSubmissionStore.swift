@@ -39,8 +39,9 @@ final class WithdrawSubmissionStore {
         let source: String
         /// The exact token quarks the sell takes from the source.
         let quarks: UInt64
-        /// The Dollars quarks the sell was priced to deliver, after its fee.
-        let netQuarks: UInt64
+        /// The Dollars quarks the sell was priced to deliver, after its fee: the review's figure until the
+        /// sale is signed, then the one it was signed at (its `expected_delivered`).
+        var netQuarks: UInt64
         let ids: KeptIDs
         /// Whether a call for this sell can still reach the server: one was made and not known to be
         /// refused. Only the server's own answer about the swap settles it, however long that takes.
