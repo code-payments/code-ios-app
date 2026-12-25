@@ -99,13 +99,6 @@ final class WithdrawSubmissionStore {
         let approved: Approved
         /// Every sell that read back finalized, oldest first.
         let sells: [KeptSell]
-
-        /// Whether a later swipe for this amount may sell more. An interrupted conversion is only
-        /// ever finished, never grown past what its review approved.
-        func allowsSales(currency: String, amountMicros: Int64, amountQuarks: UInt64) -> Bool {
-            amountQuarks <= approved.amountQuarks
-                || (currency == approved.currency && amountMicros <= approved.amountMicros)
-        }
     }
 
     /// One swipe's attempt.
