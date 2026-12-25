@@ -1298,6 +1298,28 @@ struct WithdrawV2TransportTests {
         #expect(authorization.terms == WithdrawAuthorization.amountIncludesFees)
     }
 
+    /// A swipe that replaces an untagged record writes its authorization without the tag and the amount
+    /// entered. The send's display figure and the Dollars counted on stay, so it still signs the send.
+    @Test("An authorization written without its tags keeps the send and the Dollars it was priced at, and signs the send")
+    func dropTags_keepsTheSendFigures_andSigns() async throws {
+        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
+        var authorization = try await rig.prepared()
+
+        authorization.dropTags()
+
+        #expect(authorization.terms == nil)
+        #expect(authorization.enteredQuarks == nil)
+        #expect(authorization.sendMicros == 9_940_000)
+        #expect(authorization.dollarsQuarks == 4_000_050)
+        let signed = try authorization.signedSend(
+            pin: .fresh(bonded: false, currencyCode: "USD", exchangeRate: 1.0),
+            fee: TokenAmount(quarks: 250_000, mint: .usdf),
+            holdings: 9_940_000
+        )
+        #expect(signed.onChainAmount.quarks == 9_940_000)
+        #expect(signed.nativeAmount.value == Decimal(string: "9.94"))
+    }
+
     /// B7 sizes the sale so what it sells (before the fee) reaches the shortfall of 5,999,950 micros.
     /// `smallest_quantity(S, 2000 tokens, 5_999_950, 0)` gives 5,744,194,009,046 quarks, which sell
     /// for 5,999,950.0000004 and one fewer for 5,999,949.999999.

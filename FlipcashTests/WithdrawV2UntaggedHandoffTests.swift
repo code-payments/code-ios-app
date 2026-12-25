@@ -134,6 +134,45 @@ struct WithdrawV2UntaggedHandoffTests {
         #expect(WithdrawInterruptedSwipe.terms(of: record) == .amountIsTheSend)
     }
 
+    /// Dollars and a Jeffy balance in `currency`: $4.00 of Dollars and $20.00 of Jeffy, shown at `fx`.
+    private static func sellingFunds(_ currency: CurrencyCode, fx: Decimal, feeMicros: Int64) -> WithdrawEntryFunds {
+        WithdrawEntryFunds(
+            currency: currency,
+            rate: Rate(fx: fx, currency: currency),
+            dollarsQuarks: 4_000_000,
+            sources: [.worth(WithdrawFunds.jeffy, 20_000_000)],
+            feeMicros: feeMicros,
+            fee: TokenAmount(quarks: 250_000, mint: .usdf),
+            names: [WithdrawFunds.jeffy: "Jeffy"]
+        )
+    }
+
+    @Test("A selling authorization still signs its send once the swipe has replaced an untagged record",
+          arguments: [(CurrencyCode.usd, Decimal(1), Int64(250_000), Int64(10_000_000)),
+                      (.cad, Decimal(string: "1.4")!, 350_000, 14_000_000)])
+    func signedSend_afterDropTags_signsTheSend(currency: CurrencyCode, fx: Decimal, feeMicros: Int64, amountMicros: Int64) throws {
+        let funds = Self.sellingFunds(currency, fx: fx, feeMicros: feeMicros)
+        let terms = try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds, amountMicros)))
+        #expect(!terms.plan.legs.filter(\.conversion).isEmpty)
+        // The amount entered is more than the send: the sale's fee came out of it.
+        #expect(terms.sendQuarks < terms.amountQuarks)
+        var kept = try WithdrawFunds.kept(funds, amountMicros, startedAt: Date())
+        kept.authorization.dropTags()
+        // B9: the replacement still reads as an installed build's terms.
+        #expect(WithdrawInterruptedSwipe.terms(of: kept.interruptedRecord) == .amountIsTheSend)
+        let authorization = kept.authorization
+
+        let signed = try authorization.signedSend(
+            pin: .fresh(bonded: false, currencyCode: currency.rawValue, exchangeRate: Double(truncating: fx as NSDecimalNumber)),
+            fee: funds.fee,
+            holdings: terms.sendQuarks
+        )
+
+        #expect(signed.onChainAmount.quarks == terms.sendQuarks)
+        #expect(signed.nativeAmount.value == Decimal(terms.sendMicros) / 1_000_000)
+        #expect(authorization.netQuarks == terms.netQuarks)
+    }
+
     @Test("The upgraded record decodes as an untagged one, and reads as the old terms")
     func record_decodesUntagged() throws {
         let (rig, _) = try Self.upgradedRig()
@@ -247,11 +286,18 @@ struct WithdrawV2UntaggedHandoffTests {
         #expect(rig.store.attempt?.sells.count == 1)
         try Self.expectReadsAsInstalledTerms(rig)
 
+        // The first swipe's sale has credited by now, so a review of what the Dollars hold sells nothing.
+        let credited = WithdrawFunds.settled(WithdrawFunds.mixedDelivered, 10_000_000)
+        let held = Int64(try #require(credited.holdings[WithdrawEntryFunds.dollarsID]))
         rig.transport.failWaits = .none
-        rig.transport.funds = [WithdrawFunds.mixedDelivered]
+        rig.transport.funds = [credited]
         rig.wall.date += 601
-        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, 10_000_000))
+        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(credited, held))
 
         #expect(rig.coordinator.state != .stillProcessing)
+        #expect(rig.succeeded)
+        // The second swipe sells nothing beyond what the first sold, and both signed a send.
+        #expect(rig.transport.sells.count == 1)
+        #expect(rig.transport.sends.count == 2)
     }
 }

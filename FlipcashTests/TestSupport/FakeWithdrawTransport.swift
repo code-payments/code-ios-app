@@ -367,6 +367,13 @@ final class FakeWithdrawTransport: WithdrawTransport {
         fundingIntentID: PublicKey
     ) async throws {
         events.append("send")
+        // The real transport signs the send through this check before it calls the server, so a record
+        // it refuses fails here too, and a swipe can't pass on a record that could never sign.
+        _ = try authorization.signedSend(
+            pin: .fresh(bonded: false, currencyCode: authorization.currency, exchangeRate: Double(authorization.fx) ?? 1),
+            fee: TokenAmount(quarks: authorization.feeQuarks, mint: .usdf),
+            holdings: .max
+        )
         sentFees.append(authorization.feeQuarks)
         let kept = store?.attempt?.send?.ids
         if kept?.swap != swapID || kept?.fundingIntent != fundingIntentID {
