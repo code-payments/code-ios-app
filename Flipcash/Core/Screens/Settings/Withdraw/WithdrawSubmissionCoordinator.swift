@@ -806,7 +806,10 @@ final class WithdrawSubmissionCoordinator {
             case .inFlight, .unreadable:
                 return .stop(.unknown)
             case .failed:
+                // The server ended it, failed or cancelled, so it can't land: nothing holds the swipe
+                // for it, and the next send is made under new ids.
                 sendFailed = true
+                kept.send?.mayLand = false
             case .none:
                 // Ids no call was made under are dropped, so no two attempts ever share a swap.
                 if send.mayLand { return .stop(.unknown) }

@@ -872,6 +872,62 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.transport.moneyCalls.isEmpty)
     }
 
+    // MARK: A send the server ended is not one that may still land
+
+    /// A kept $10.00 send over `mixed` after its Jeffy sale finished, which the server holds in `state`. Only a
+    /// created swap is still listed as waiting on a client.
+    private func endedSend(on rig: WithdrawRig, state: SwapState) throws -> SwapId {
+        let ids = try keptSend(in: rig, funds: WithdrawFunds.mixed)
+        var kept = try #require(rig.store.attempt)
+        kept.earlier = try finishedSale(of: WithdrawFunds.jeffy, in: WithdrawFunds.mixed, on: rig)
+        kept.keepApprovedFigures(of: try WithdrawFunds.plan(WithdrawFunds.mixed))
+        #expect(rig.store.save(kept))
+        rig.transport.serverStates[ids.swapID] = state
+        if state != .created { rig.transport.pending = [] }
+        return ids.swapID
+    }
+
+    @Test("A created send under other terms stops the swipe as unknown, and makes no second send")
+    func createdSend_otherTerms_stopsUnknown() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
+        _ = try endedSend(on: rig, state: .created)
+
+        // A review of another amount than the one the send was made for.
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, 9_000_000))
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.transport.moneyCalls.isEmpty, "events: \(rig.transport.events)")
+    }
+
+    @Test("A send the server ended no longer holds the swipe: it goes on, sells nothing sold, and sends once under new ids", arguments: [
+        SwapState.cancelled, .failed,
+    ])
+    func endedSend_swipeGoesOn(ended: SwapState) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
+        let old = try endedSend(on: rig, state: ended)
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+
+        #expect(rig.transport.sells.isEmpty)
+        #expect(rig.transport.sends.count == 1, "events: \(rig.transport.events)")
+        #expect(rig.transport.sends.first?.swapID != old)
+        #expect(rig.succeeded)
+    }
+
+    @Test("A fund the server refuses because it just cancelled the swap is a definite failure, not an unknown")
+    func fundRefused_swapCancelled_failsDefinitely() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        let ids = try keptSend(in: rig)
+        // Created when read, then cancelled by the time the refusal is looked into.
+        rig.transport.stateSequence[ids.swapID] = [.created, .created, .cancelled]
+        rig.transport.fundError = ErrorSwap.denied([], kinds: [], messages: ["swap state is cancelled"])
+
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
+
+        #expect(rig.coordinator.state != .stillProcessing, "events: \(rig.transport.events)")
+        #expect(rig.transport.sends.isEmpty)
+    }
+
     @Test("A completed sale whose kept ids can't be read leaves the created send unfunded, with its ids kept")
     func malformedSale_createdSend_holds() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
