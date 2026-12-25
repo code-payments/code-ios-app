@@ -249,6 +249,9 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var sellErrors: [String: Error] = [:]
     /// Whether a sell reports the fee it is signed at before it is sent.
     var reportsSignedFees = true
+    /// What a sale of a source is signed to deliver, one figure per signing in order; a source with
+    /// none left signs the delivered figure of its sell. Lets a test sign one sale at two prices.
+    var signedDeliveries: [String: [UInt64]] = [:]
     var sendError: Error?
     var fundError: Error?
     var sentFees: [UInt64] = []
@@ -330,6 +333,15 @@ final class FakeWithdrawTransport: WithdrawTransport {
         return WithdrawFunds.authorization(terms)
     }
 
+    private func signWillSell(_ sell: WithdrawAuthorization.Sell, _ willSign: WillSignSale) throws {
+        var delivered = sell.netQuarks
+        if var queue = signedDeliveries[sell.source], !queue.isEmpty {
+            delivered = queue.removeFirst()
+            signedDeliveries[sell.source] = queue
+        }
+        try willSign(sell.soldQuarks - delivered, delivered)
+    }
+
     func sell(
         _ sell: WithdrawAuthorization.Sell,
         under authorization: WithdrawAuthorization,
@@ -341,7 +353,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if store?.attempt?.sells.contains(where: { $0.ids.swap == swapID && $0.ids.fundingIntent == fundingIntentID }) != true {
             idsKeptBeforeCalls = false
         }
-        if reportsSignedFees { try willSign(sell.soldQuarks - sell.netQuarks, sell.netQuarks) }
+        if reportsSignedFees { try signWillSell(sell, willSign) }
         sells.append((sell.source, sell.quarks, swapID, fundingIntentID))
         if let error = sellErrors.removeValue(forKey: sell.source) { throw error }
         if sellLands { serverStates[swapID] = .funding }
@@ -392,7 +404,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         willSign: WillSignSale
     ) async throws {
         events.append("fund")
-        if let sell { try willSign(sell.soldQuarks - sell.netQuarks, sell.netQuarks) }
+        if let sell { try signWillSell(sell, willSign) }
         funded.append((pending.swapID, fundingIntentID))
         if let fundError { throw fundError }
         serverStates[pending.swapID] = .funding

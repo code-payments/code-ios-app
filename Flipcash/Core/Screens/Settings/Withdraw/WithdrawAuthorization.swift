@@ -102,6 +102,10 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     /// signed, which can differ from the ``Sell/netQuarks`` the review showed. Nil on a record from a
     /// build that kept none, which reads ``Sell/netQuarks``.
     private(set) var signedDeliveredQuarks: [String: UInt64]? = nil
+    /// The highest figure each sale was signed to deliver, keyed by source. A sale signed twice at
+    /// different prices can credit either one, so the credit-lag hold waits for this one, while
+    /// ``signedDeliveredQuarks`` keeps B7's lower figure. Nil on a record from a build that kept none.
+    private(set) var signedHighestDeliveredQuarks: [String: UInt64]? = nil
 
     /// What arrives in USDC quarks: the send it signs less the flat fee.
     var netQuarks: UInt64 { sendQuarks - feeQuarks }
@@ -126,11 +130,21 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
     }
 
     /// Counts `delivered`, keyed by source, among the figures the sales may have been signed at. A sale
-    /// signed twice (the sale, then its funding) keeps the lower one, the safe side of B7's tolerance.
+    /// signed twice (the sale, then its funding) keeps the lower one, the safe side of B7's tolerance,
+    /// and also the higher one in ``signedHighestDeliveredQuarks``.
     mutating func keepSignedDelivered(_ delivered: [String: UInt64]) {
+        var highest = signedHighestDeliveredQuarks ?? signedDeliveredQuarks ?? [:]
+        highest.merge(delivered, uniquingKeysWith: max)
+        signedHighestDeliveredQuarks = highest
         var kept = signedDeliveredQuarks ?? [:]
         kept.merge(delivered, uniquingKeysWith: min)
         signedDeliveredQuarks = kept
+    }
+
+    /// The most `source`'s sale was signed to deliver, or `fallback` while none is kept. The credit-lag
+    /// hold expects this much, since a sale signed at either price can be the one that lands.
+    func highestDelivered(of source: String, fallback: UInt64) -> UInt64 {
+        signedHighestDeliveredQuarks?[source] ?? signedDeliveredQuarks?[source] ?? fallback
     }
 
     /// What `sell` was priced to deliver when it was signed, or the review's figure while none is kept.

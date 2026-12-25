@@ -640,7 +640,7 @@ final class WithdrawSubmissionCoordinator {
                 // The price it was signed at, which the kept copy holds, not the review's.
                 takeSignedFees(into: &attempt)
                 attempt.sells[index].finalizedAt = finished
-                guard record(attempt.sells[index], finalizedAt: finished), persist(attempt) else { return .failed(.partiallyConverted, nil) }
+                guard record(attempt.sells[index], in: attempt, finalizedAt: finished), persist(attempt) else { return .failed(.partiallyConverted, nil) }
                 guard provesSignedFees(of: &attempt) else { return .unknown }
             case .unknown:
                 return .unknown
@@ -858,7 +858,7 @@ final class WithdrawSubmissionCoordinator {
                 // Whether this device made the sell finalize or only learns now that it had, the review
                 // may predate its credit.
                 paidInSinceReview = true
-                guard record(kept.sells[index], finalizedAt: finished), persist(kept) else { return .stop(.failed(.partiallyConverted, nil)) }
+                guard record(kept.sells[index], in: kept, finalizedAt: finished), persist(kept) else { return .stop(.failed(.partiallyConverted, nil)) }
             case .unknown:
                 return .stop(.unknown)
             case .failed(let route, let error):
@@ -1009,13 +1009,14 @@ final class WithdrawSubmissionCoordinator {
         return evaluation.outcome
     }
 
-    /// Keeps the sale of `sell`, which read back finalized at `date`.
-    private func record(_ sell: WithdrawSubmissionStore.KeptSell, finalizedAt date: Date) -> Bool {
+    /// Keeps the sale of `sell`, which read back finalized at `date`. It expects the most it was signed
+    /// to deliver, since a sale signed at two prices can credit either one.
+    private func record(_ sell: WithdrawSubmissionStore.KeptSell, in attempt: WithdrawSubmissionStore.Attempt, finalizedAt date: Date) -> Bool {
         store.record(.init(
             id: WithdrawSubmissionStore.saleID(of: sell),
             finalizedAtMs: WithdrawSubmissionStore.milliseconds(date),
             dollarsBefore: sell.dollarsBefore,
-            expectedDelivered: sell.netQuarks
+            expectedDelivered: attempt.authorization.highestDelivered(of: sell.source, fallback: sell.netQuarks)
         ))
     }
 
@@ -1284,6 +1285,9 @@ final class WithdrawSubmissionCoordinator {
             attempt.authorization.keepSignedFees(kept.authorization.signedFeeQuarks)
             if let delivered = kept.authorization.signedDeliveredQuarks {
                 attempt.authorization.keepSignedDelivered(delivered)
+            }
+            if let highest = kept.authorization.signedHighestDeliveredQuarks {
+                attempt.authorization.keepSignedDelivered(highest)
             }
         }
         for index in attempt.sells.indices {
