@@ -289,8 +289,8 @@ private extension WithdrawApproval {
     func held(_ read: DollarsRead, dollarsRow: UInt64, expected: [UInt64], flat: UInt64) -> Held {
         let target = min(sendQuarks, expected.reduce(dollarsRow) { Self.add($0, $1) })
         let slack = expected.contains { $0 <= Self.smallSaleQuarks } ? 0 : Self.waitSlackQuarks
-        let dustMicros = Decimal(unitMicrosInt / 2)
-        let leftOut = dollarsRow == 0 && read.beforeQuarks.map { Decimal($0) * fx < dustMicros } == true
+        // Under half a unit, as the plan counts it: halving the unit in integers makes it 0 at six digits.
+        let leftOut = dollarsRow == 0 && read.beforeQuarks.map { Decimal($0) * fx * 2 < unitMicros } == true
         let before = leftOut ? read.beforeQuarks ?? 0 : 0
         let held = read.nowQuarks > before ? read.nowQuarks - before : 0
         var reached = held >= target

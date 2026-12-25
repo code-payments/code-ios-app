@@ -278,12 +278,13 @@ import Testing
     /// What one move of the reserve does to every amount of a sweep: how many are sent as approved,
     /// how many ask, and why.
     static func tally(_ setup: Sweep.Setup, _ sweep: Sweep, supplyQuarks: UInt64) throws -> Sweep.Move {
+        let rate = Rate.oneToOne
         let pricing = WithdrawPricing(
             dollars: "dollars",
             dollarsQuarks: setup.dollarsUsdfQuarks,
             sources: setup.sources.map { source($0, supplyQuarks: $0.supplyQuarks) },
             fee: TokenAmount(quarks: sweep.withdrawalFeeUsdfQuarks, mint: .usdf),
-            rate: .oneToOne
+            rate: rate
         )
         let moved = setup.sources.map { source($0, supplyQuarks: supplyQuarks) }
         var sent = 0, asked = 0, lower = 0, less = 0
@@ -296,7 +297,7 @@ import Testing
             let approved = WithdrawApproval(
                 amountMicros: plan.amountMicros, amountQuarks: plan.amountQuarks, sendQuarks: plan.sendQuarks,
                 withdrawalFeeQuarks: sweep.withdrawalFeeUsdfQuarks, signedNetQuarks: net, signedNetCents: cents,
-                fx: 1, minorDigits: 2,
+                fx: rate.fx, minorDigits: rate.currency.maximumFractionDigits,
                 legs: plan.legs.map {
                     .init(source: $0.source, conversion: $0.conversion, tokenQuarks: $0.tokenQuarks,
                           deliveredQuarks: $0.deliveredQuarks, sellFeeBps: $0.sellFeeBps)

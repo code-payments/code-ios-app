@@ -178,7 +178,8 @@ import Testing
             dollarsQuarks: retry.dollarsUsdfQuarks,
             sources: retry.sources.map { WithdrawPricingTests.source($0) },
             fee: TokenAmount(quarks: retry.withdrawalFeeUsdfQuarks, mint: .usdf),
-            rate: Rate(fx: try #require(Decimal(string: retry.fxRate)), currency: try CurrencyCode(currencyCode: retry.currency))
+            rate: Rate(fx: try #require(Decimal(string: retry.fxRate)), currency: try CurrencyCode(currencyCode: retry.currency)),
+            minorDigits: retry.minorDigits
         )
         return pricing.plan(amountMicros: retry.amountMicros)
     }
