@@ -5,8 +5,10 @@
 //  Copyright © 2026 Code Inc. All rights reserved.
 //
 
+import QuartzCore
 import SwiftUI
 import Testing
+import UIKit
 @testable import FlipcashUI
 
 @Suite("SwipeControl commit threshold")
@@ -72,14 +74,72 @@ struct SwipeIdleMotionTests {
 struct SwipeSuccessCheckTests {
 
     /// What a swipe to success drew and how long it held the check.
+    @MainActor
     private struct Run {
+        /// When each frame was taken, in seconds.
+        let times: [Double]
         /// How far each frame had gone from the loading thumb (0) to the check (1).
         let progress: [Double]
+        /// When the send was released to succeed, on the frames' clock.
+        let releasedAt: Double
         let hold: Duration
         let actions: Int
         let completions: Int
 
-        var blendedFrames: Int { progress.count { (0.1...0.9).contains($0) } }
+        enum Change {
+            case fade, snap
+            /// The frames were too far apart across the change to tell a fade from a snap.
+            case unobserved
+        }
+
+        /// The longest a frame may take across the change. A fade crosses from just off the loading
+        /// thumb to the check in at least 90 ms, which frames this close can't all miss.
+        static let longestFrame = SwipeMetrics.reduceMotionFade / 5
+
+        /// Frames strictly between the loading thumb and the check, which a snap draws none of.
+        /// A run whose frames were too far apart there is `unobserved`, so the count follows the
+        /// fade and not the runner's frame rate.
+        var change: Change {
+            // The spinner moves on its own, so the loading thumb is as far from rest as it ever got.
+            let loading = zip(times, progress).filter { $0.0 < releasedAt }.map(\.1).max() ?? 0
+            guard let arrival = progress.firstIndex(where: { $0 >= 0.9 }),
+                  let departure = progress[..<arrival].lastIndex(where: { $0 <= loading + 0.05 })
+            else { return .unobserved }
+            let across = times[departure...arrival]
+            guard zip(across, across.dropFirst()).allSatisfy({ $1 - $0 <= Self.longestFrame }) else {
+                return .unobserved
+            }
+            return arrival - departure - 1 >= 2 ? .fade : .snap
+        }
+    }
+
+    /// Reads the drawn glyph on every frame the display link delivers.
+    @MainActor
+    private final class FrameSampler: NSObject {
+        private(set) var times: [Double] = []
+        private(set) var frames: [[Double]] = []
+        private var link: CADisplayLink?
+        private let read: () -> [Double]
+
+        init(read: @escaping () -> [Double]) {
+            self.read = read
+        }
+
+        func start() {
+            let link = CADisplayLink(target: self, selector: #selector(tick))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+        }
+
+        @objc private func tick() {
+            times.append(CACurrentMediaTime())
+            frames.append(read())
+        }
     }
 
     @MainActor
@@ -107,6 +167,25 @@ struct SwipeSuccessCheckTests {
             completions += 1
             completedAt = .now
         }
+    }
+
+    private struct Unobserved: Error, CustomStringConvertible {
+        let attempts: Int
+        let frameGap: Duration
+        var description: String {
+            "The change to the check was never drawn on frames \(frameGap) apart in \(attempts) swipes"
+        }
+    }
+
+    /// The first swipe whose change the frames could see, since a loaded runner can draw too few of
+    /// them across a 200 ms fade to tell it from a snap.
+    private func observedRun(loadsStill: Bool, reduceMotion: Bool) async throws -> Run {
+        let attempts = 5
+        for _ in 1...attempts {
+            let run = try await run(loadsStill: loadsStill, reduceMotion: reduceMotion)
+            if run.change != .unobserved { return run }
+        }
+        throw Unobserved(attempts: attempts, frameGap: .seconds(Run.longestFrame))
     }
 
     private func run(loadsStill: Bool, reduceMotion: Bool) async throws -> Run {
@@ -144,31 +223,39 @@ struct SwipeSuccessCheckTests {
         try await Task.sleep(for: .seconds(1))
         let loading = host.pixels(in: glyph)
 
+        let sampler = FrameSampler { host.pixels(in: glyph) }
+        sampler.start()
+        // Frames of the loading thumb to tell the change from.
+        try await Task.sleep(for: .milliseconds(100))
+        let releasedAt = CACurrentMediaTime()
         send.succeed()
         try await waitUntil { send.succeededAt != nil }
-        var frames: [[Double]] = []
-        let start = ContinuousClock.now
-        while ContinuousClock.now - start < .milliseconds(600) {
-            frames.append(host.pixels(in: glyph))
-            try await Task.sleep(for: .milliseconds(8))
-        }
-        let check = try #require(frames.last)
+        try await Task.sleep(for: .milliseconds(600))
+        sampler.stop()
+        let check = try #require(sampler.frames.last)
         try await waitUntil { send.completedAt != nil }
 
         let change = zip(loading, check).map { $1 - $0 }
         let length = change.reduce(0) { $0 + $1 * $1 }
         try #require(length > 0, "The check never replaced the loading thumb")
-        let progress = frames.map { frame in
+        let progress = sampler.frames.map { frame in
             zip(zip(frame, loading), change).reduce(0) { $0 + ($1.0.0 - $1.0.1) * $1.1 } / length
         }
         let hold = try #require(send.completedAt) - #require(send.succeededAt)
-        return Run(progress: progress, hold: hold, actions: send.actions, completions: send.completions)
+        return Run(
+            times: sampler.times,
+            progress: progress,
+            releasedAt: releasedAt,
+            hold: hold,
+            actions: send.actions,
+            completions: send.completions
+        )
     }
 
     @Test("D2.10: under Reduce Motion the still thumb cross-fades to the check, which holds for a second", .timingSensitive)
     func stillThumbFadesToCheck() async throws {
-        let run = try await run(loadsStill: true, reduceMotion: true)
-        #expect(run.blendedFrames >= 2, "\(run.progress)")
+        let run = try await observedRun(loadsStill: true, reduceMotion: true)
+        #expect(run.change == .fade, "\(run.progress)")
         #expect(run.hold >= .seconds(SwipeMetrics.successHold))
         #expect(run.actions == 1)
         #expect(run.completions == 1)
@@ -178,8 +265,8 @@ struct SwipeSuccessCheckTests {
     func otherThumbsSnap(loadsStill: Bool, reduceMotion: Bool) async throws {
         let look = SwipeLoadingLook.resolve(loadsStill: loadsStill, reduceMotion: reduceMotion)
         #expect(look.checkFade == nil)
-        let run = try await run(loadsStill: loadsStill, reduceMotion: reduceMotion)
-        #expect(run.blendedFrames < 2, "\(run.progress)")
+        let run = try await observedRun(loadsStill: loadsStill, reduceMotion: reduceMotion)
+        #expect(run.change == .snap, "\(run.progress)")
         #expect(run.hold >= .seconds(SwipeMetrics.successHold))
         #expect(run.actions == 1)
         #expect(run.completions == 1)
