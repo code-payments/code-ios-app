@@ -885,10 +885,13 @@ final class WithdrawSubmissionCoordinator {
                 settlement = .finalized
             case .created:
                 // Only this device can fund it, and funding it sells the quantity the kept review showed.
-                // A swipe on another review waits for the swap to leave CREATED, as the send above does.
+                // The swipe funds it only when its review was not made over this attempt (the note's
+                // attempt id differs), it is to the wallet this attempt was kept for, and its plan has a
+                // conversion leg of the same source for at least the kept sell's quarks. Any other swipe
+                // waits for the swap to leave CREATED, as the send above does.
                 guard fundsKeptSale(kept.sells[index], of: kept, for: swipe) else {
-                    let mayStillLand = kept.sells.contains { !$0.completed && $0.mayLand } || kept.send?.mayLand == true
-                    return .stop(mayStillLand ? .unknown : .failed(.pendingElsewhere, nil))
+                    let mayStillLand = kept.hasUncertainSell() || kept.send?.mayLand == true
+                    return .stop(mayStillLand ? .unknown : .failed(partial(.pendingElsewhere, after: kept.converted), nil))
                 }
                 settlement = await recover(.sell(index), of: &kept, to: swipe.address, pending: pending)
             case .failed:
@@ -1109,11 +1112,13 @@ final class WithdrawSubmissionCoordinator {
     /// Whether `swipe` may fund `sell`, a kept sale whose swap the server still lists CREATED. Funding
     /// it sells the quantity the review that made it showed, so the swipe must be on a review that was
     /// not made over this attempt (its note doesn't name it, which a review's own first swipe never
-    /// does) and must show that sale: a conversion of the same source for no fewer tokens (B7).
+    /// does) and must show that sale: a conversion of the same source for no fewer tokens (B7), to the
+    /// wallet the attempt was kept for, since funding the sale is what lets that attempt's send go on.
     /// The ids are compared whatever else the note holds, since a note whose sales are uncertain or
     /// moved still says the review came after this attempt.
     private func fundsKeptSale(_ sell: WithdrawSubmissionStore.KeptSell, of kept: WithdrawSubmissionStore.Attempt, for swipe: Swipe) -> Bool {
         guard swipe.terms.noted?.attemptID != kept.id.uuidString else { return false }
+        guard kept.destination == swipe.address.base58 else { return false }
         return swipe.terms.plan.legs.contains { $0.conversion && $0.source == sell.source && $0.tokenQuarks >= sell.quarks }
     }
 
