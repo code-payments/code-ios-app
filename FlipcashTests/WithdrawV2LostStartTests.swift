@@ -577,6 +577,113 @@ struct WithdrawV2LostStartTests {
         #expect(rig.transport.tracked.isEmpty)
     }
 
+    /// What refuses the retry of a call whose answer was lost.
+    enum Refusal: CaseIterable, Sendable {
+        case byServer, priceMoved, rateStale
+
+        var error: any Error {
+            switch self {
+            case .byServer: ErrorSwap.fundingIntent(.invalidIntent([]))
+            case .priceMoved: WithdrawTransportError.quoteChanged
+            case .rateStale: Session.Error.verifiedStateStale
+            }
+        }
+    }
+
+    /// Submits the withdrawal of `step` with its funding signed and the answer lost, then has the server
+    /// report the swap as CREATED, as it does until it takes a funding.
+    private func submitLosingFundingAnswer(_ step: Step, in rig: WithdrawRig) async throws -> WithdrawSubmissionStore.Attempt {
+        // The funding is signed, but the server hasn't taken it by the time the swipe reads the swap.
+        if step.isSend { rig.transport.sendLands = false } else { rig.transport.sellLands = false }
+        rig.transport.unanswered = step.isSend ? [.send] : [.sell]
+        await rig.submit(try WithdrawFunds.plan(step.funds[0]))
+        #expect(rig.coordinator.state == .stillProcessing)
+        rig.transport.unanswered = []
+        let kept = try #require(rig.store.attempt)
+        let swap = try #require(try waiting(kept).ids.swap)
+        #expect(rig.transport.signed.last == swap)
+        rig.transport.serverStates[swap] = .created
+        rig.transport.pending = [try listed(kept)]
+        return kept
+    }
+
+    /// Expects that `rig` still waits on the leg `kept` waits on, under the same ids, with its call still
+    /// counted as one that may land.
+    private func expectWaiting(on kept: WithdrawSubmissionStore.Attempt, in rig: WithdrawRig, _ location: SourceLocation = #_sourceLocation) throws {
+        let now = try #require(rig.store.attempt, sourceLocation: location)
+        #expect(rig.coordinator.blocksRepeat, sourceLocation: location)
+        #expect(now.id == kept.id, sourceLocation: location)
+        #expect(now.send?.ids == kept.send?.ids, sourceLocation: location)
+        #expect(now.sells.map(\.ids) == kept.sells.map(\.ids), sourceLocation: location)
+        #expect((now.send?.mayLand ?? now.sells.last?.mayLand) == true, sourceLocation: location)
+        #expect((now.send?.fundingMaySign ?? now.sells.last?.fundingMaySign) == true, sourceLocation: location)
+    }
+
+    @Test("A signed funding whose answer was lost holds a created swap when its retry is refused",
+          arguments: [Step.send, .sendAfterSale, .firstSale], Refusal.allCases)
+    func signedFunding_retryRefused_createdSwap_staysBlocked(step: Step, refusal: Refusal) async throws {
+        for relaunches in [false, true] {
+            let rig = WithdrawRig(funds: step.funds)
+            let kept = try await submitLosingFundingAnswer(step, in: rig)
+            let started = rig.transport.moneyCalls.count
+            let funds = [try #require(step.funds.last)]
+            let plan = try WithdrawFunds.plan(step.funds[0])
+
+            // The retry funds the same swap under the same ids, and is refused.
+            let retry = relaunches ? relaunched(rig, funds: funds) : rig
+            retry.transport.fundError = refusal.error
+            await retry.submit(plan)
+            #expect(retry.transport.moneyCalls.dropFirst(relaunches ? 0 : started) == ["fund"])
+            #expect(retry.transport.funded.map(\.swapID) == [try waiting(kept).ids.swap])
+            #expect(retry.coordinator.state == .stillProcessing)
+            try expectWaiting(on: kept, in: retry)
+
+            // Check Status, the entry point and a swipe for another amount leave it waiting too.
+            await retry.coordinator.checkStatus()
+            #expect(retry.coordinator.state == .stillProcessing)
+            let last = relaunches ? relaunched(retry, funds: funds) : retry
+            let calls = last.transport.moneyCalls.count
+            await last.coordinator.reconcile()
+            try expectWaiting(on: kept, in: last)
+            await last.submit(try WithdrawFunds.plan(funds[0], 5_000_000))
+            #expect(last.coordinator.state == .stillProcessing)
+            #expect(last.transport.moneyCalls.count == calls)
+            #expect(last.transport.tracked.isEmpty)
+            try expectWaiting(on: kept, in: last)
+        }
+    }
+
+    @Test("A send read as failed by a swipe that replaced nothing still holds the withdrawal when it reads as created",
+          arguments: [Step.send, .sendAfterSale], [false, true])
+    func signedSend_readFailedOnce_createdSwap_staysBlocked(step: Step, relaunches: Bool) async throws {
+        let rig = WithdrawRig(funds: step.funds)
+        let kept = try await submitLosingFundingAnswer(step, in: rig)
+        let swap = try #require(kept.send?.ids.swap)
+        let funds = [try #require(step.funds.last)]
+        let plan = try WithdrawFunds.plan(step.funds[0])
+
+        // The swipe takes the send as ended, then can't read the balances it would plan from.
+        let first = relaunched(rig, funds: funds)
+        first.transport.pending = []
+        first.transport.stateSequence[swap] = [.failed]
+        first.transport.refreshError = Self.lostCall
+        await first.submit(plan)
+        #expect(first.transport.stateReads.first == swap)
+        #expect(first.transport.moneyCalls.isEmpty)
+        #expect(first.store.attempt?.send?.ids == kept.send?.ids)
+        #expect(first.store.attempt?.send?.mayLand == true)
+
+        let next = relaunches ? relaunched(rig, funds: funds) : first
+        next.transport.refreshError = nil
+        next.transport.pending = rig.transport.pending
+        next.transport.fundError = Refusal.byServer.error
+        await next.submit(plan)
+
+        #expect(next.coordinator.state == .stillProcessing)
+        #expect(next.transport.moneyCalls == ["fund"])
+        try expectWaiting(on: kept, in: next)
+    }
+
     @Test("A sale's signed funding is still kept as true once the run saved its later steps")
     func signedSale_survivesLaterSaves() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
