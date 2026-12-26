@@ -1542,15 +1542,17 @@ final class WithdrawSubmissionCoordinator {
             }
             guard !isStopped else { return .unknown }
 
+            // A funding that may have been signed can still pay, whatever refused the call after it.
+            let mayBeFunded = ids(of: leg, in: attempt).map { stored(attempt.id)?.mayBeFunded($0) == true } ?? false
             let mayLand = mayLand(leg, in: attempt)
-            if !mayLand, let route = failure.route { return .failed(route, error) }
+            if !mayLand, !mayBeFunded, let route = failure.route { return .failed(route, error) }
             switch await landing(of: swap, sale: sale) {
             case .finalized: return .finalized
             case .inFlight: return await wait(for: swap, sale: sale)
             case .failed: return .failed(.couldNotComplete, error)
             case .unreadable: return .unknown
-            case .none, .lost: return mayLand ? .unknown : .failed(.swipeAgain, error)
-            case .created: return mayLand ? .unknown : .failed(leg == .send ? .couldNotComplete : .swipeAgain, error)
+            case .none, .lost: return mayLand || mayBeFunded ? .unknown : .failed(.swipeAgain, error)
+            case .created: return mayLand ? .unknown : .failed(failure.route ?? (leg == .send ? .couldNotComplete : .swipeAgain), error)
             }
         }
     }
@@ -1704,9 +1706,12 @@ final class WithdrawSubmissionCoordinator {
         let sale = sale(of: leg, in: attempt)
         let landing = Self.merged(await landing(of: swap, sale: sale), of: swap, pending: pending)
         if landing == .none, attempt.isNeverFunded(ids) { return .lost }
-        guard landing == .inFlight || landing == .unreadable || (landing == .none && mayLand(leg, in: attempt)) else {
-            return landing
+        let isWaitedOn = switch landing {
+        case .inFlight, .unreadable: true
+        case .none: mayLand(leg, in: attempt) || attempt.mayBeFunded(ids)
+        case .created, .finalized, .failed, .lost: false
         }
+        guard isWaitedOn else { return landing }
         switch await wait(for: swap, sale: sale) {
         case .finalized: return .finalized
         case .failed: return .failed
@@ -1856,6 +1861,7 @@ final class WithdrawSubmissionCoordinator {
         case .finalized: return .finalized
         case .failed: return .failed
         case .none where pending != nil && attempt.isNeverFunded(ids): return .lost
+        case .none where attempt.mayBeFunded(ids): return .moving
         case .none, .created: return mayLand || pending == nil ? .moving : .neverStarted
         case .inFlight, .unreadable, .lost: return .moving
         }

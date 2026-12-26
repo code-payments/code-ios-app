@@ -224,7 +224,7 @@ final class WithdrawSubmissionStore {
 
     /// Whether something is kept that can't be read. Its swaps may still move money, so nothing
     /// replaces it.
-    var isUnreadable: Bool { kept.exists && attempt == nil }
+    var isUnreadable: Bool { kept.isUnreadable }
 
     /// The attempt this account kept, or nil.
     var attempt: Attempt? { kept.attempt }
@@ -244,7 +244,8 @@ final class WithdrawSubmissionStore {
         kept.update(id: attempt.id) { _ in attempt }
     }
 
-    /// Forgets the attempt named `id` and returns it, or returns nil when it isn't the one kept.
+    /// Forgets the attempt named `id` and returns it, or returns nil when it isn't the one kept or it can't
+    /// be cleared, which keeps it.
     @discardableResult
     func remove(id: UUID) -> Attempt? {
         guard attempt?.id == id else { return nil }

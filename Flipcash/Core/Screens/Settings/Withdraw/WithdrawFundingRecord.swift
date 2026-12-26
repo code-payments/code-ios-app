@@ -33,6 +33,9 @@ nonisolated struct WithdrawFundingRecord: Sendable {
     /// Whether something is kept, readable or not.
     var exists: Bool { defaults.object(forKey: key) != nil }
 
+    /// Whether something is kept that can't be read, both looked at under the lock.
+    var isUnreadable: Bool { Self.lock.withLock { exists && attempt == nil } }
+
     /// The kept attempt, or nil when none is kept or it can't be read.
     var attempt: Attempt? {
         guard let data = defaults.data(forKey: key) else { return nil }
@@ -76,7 +79,7 @@ nonisolated struct WithdrawFundingRecord: Sendable {
 
     /// Lets go of the attempt named `id` when the swaps named `lost` are all it still waits on and no funding
     /// of them may have been signed, and returns it. An attempt already marked let go is cleared whatever
-    /// `lost` holds.
+    /// `lost` holds. One that can't be cleared stays kept and marked, and nil is returned.
     func letGo(id: UUID, of lost: [KeptIDs]) -> Attempt? {
         Self.lock.withLock {
             guard var kept = attempt, kept.id == id else { return nil }
@@ -88,30 +91,38 @@ nonisolated struct WithdrawFundingRecord: Sendable {
             case .none:
                 guard kept.markLetGo(lost), write(kept) else { return nil }
             }
-            // The marker is kept by now, so a clear that doesn't last is finished on the next launch.
-            if !clear() {
+            // A marked attempt that couldn't be cleared is finished by the next check, without a read.
+            guard clear() else {
                 logger.warning("Failed to clear a withdrawal that was let go")
+                return nil
             }
             return kept
         }
     }
 
-    /// Forgets the attempt named `id` and returns it, or returns nil when it isn't the one kept.
+    /// Forgets the attempt named `id` and returns it, or returns nil when it isn't the one kept or it
+    /// can't be cleared, which keeps it.
     func remove(id: UUID) -> Attempt? {
         Self.lock.withLock {
             guard let kept = attempt, kept.id == id else { return nil }
-            _ = clear()
+            guard clear() else {
+                logger.warning("Failed to clear a finished withdrawal")
+                return nil
+            }
             return kept
         }
     }
 
+    /// Keeps `attempt`, or leaves what was kept as it was and returns false.
     private func write(_ attempt: Attempt) -> Bool {
         do {
             let data = try JSONEncoder().encode(attempt)
+            let prior = defaults.object(forKey: key)
             defaults.set(data, forKey: key)
             // A payment is signed on the strength of this write, so one that reports a failure refuses it.
             guard defaults.synchronize(), defaults.data(forKey: key) == data else {
                 logger.error("Failed to keep the withdrawal", metadata: ["bytes": "\(data.count)"])
+                restore(prior)
                 return false
             }
             return true
@@ -121,9 +132,25 @@ nonisolated struct WithdrawFundingRecord: Sendable {
         }
     }
 
+    /// Clears what is kept, or leaves it as it was and returns false.
     private func clear() -> Bool {
+        let prior = defaults.object(forKey: key)
         defaults.removeObject(forKey: key)
-        return defaults.synchronize() && !exists
+        guard defaults.synchronize(), !exists else {
+            restore(prior)
+            return false
+        }
+        return true
+    }
+
+    /// Puts back what was kept before a write or a clear that failed, so nothing reads the refused value.
+    private func restore(_ prior: Any?) {
+        if let prior {
+            defaults.set(prior, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+        _ = defaults.synchronize()
     }
 }
 
@@ -170,6 +197,12 @@ nonisolated extension WithdrawSubmissionStore.Attempt {
     /// let go. Nil in the record, one kept before funding was recorded, proves nothing.
     func isNeverFunded(_ ids: WithdrawSubmissionStore.KeptIDs) -> Bool {
         legs.contains { $0.ids == ids && $0.isWaitedOn && $0.isNeverFunded && !$0.released }
+    }
+
+    /// Whether funding the swap named `ids` may have been signed. A server that can't find a swap says
+    /// nothing about a payment that was, so such a swap is waited on whatever its call answered.
+    func mayBeFunded(_ ids: WithdrawSubmissionStore.KeptIDs) -> Bool {
+        legs.contains { $0.ids == ids && $0.fundingMaySign == true }
     }
 
     /// Records that the swap named `ids` may be funded, and returns false when it was let go or isn't here.
