@@ -1,16 +1,22 @@
 name: Thread Sanitizer
 
 # Runs the `Sanitizers` test plan (FlipcashTests + FlipcashCoreTests under
-# Thread Sanitizer) on every push to main that touches app/test inputs, so
-# /release can verify green CI instead of paying a cold local Variant-TSan
-# compile + run at release time.
+# Thread Sanitizer) once a night, and on demand, against main. It skips itself
+# when no app/test input changed since the last successful run of this workflow
+# on main. It no longer runs on every push to main: each run took one macOS
+# runner for the ~10 min build, then three for ~7.5 min each (~32 runner-minutes
+# at p50), which queued the next PR's build and test shards behind it.
+#
+# /release reads this workflow's result for the release SHA. If no run covers
+# that SHA, dispatch one (`gh workflow run sanitizers.yml --ref main`) and wait.
 #
 # Builds Variant-TSan once with shared `.spm` + image-pinned `.derived/tsan`,
 # then fans out across 3 balanced parallel test shards.
 
 on:
-  push:
-    branches: [main]
+  schedule:
+    # 07:17 UTC daily. Minute 17 avoids the top-of-the-hour start-up delay.
+    - cron: '17 7 * * *'
   workflow_dispatch:
 
 # Don't cancel in-progress runs on main so the DerivedData cache seed lands.
@@ -29,6 +35,9 @@ jobs:
   changes:
     name: TSan inputs changed
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       app: ${{ steps.diff.outputs.app }}
     steps:
@@ -39,17 +48,31 @@ jobs:
       - name: Diff against the base
         id: diff
         env:
-          BASE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
           IGNORED: '^(\.claude|docs|\.maestro|fastlane|TestFlight|\.well-known|CrossPlatformVectors|FlipcashCoreVectors)/|\.md$|^(LICENSE|\.gitignore)$|^\.github/workflows/(deploy|large-text|package-resolved|prep-dev|release-manifest|vectors)\.yml$|^Scripts/(build\.sh|test\.sh|audit-issues\.sh|bump-contract\.sh|generate_curve_tables\.py|prune-orphan-deriveddata|pull_secrets|pull_secrets_if_needed)$|^Scripts/(git-hooks|lib)/'
           ALWAYS: '^\.github/workflows/sanitizers\.yml$|^Scripts/(source-mtimes\.py|ci-env\.sh|ci-prune-derived-data\.sh|ci-pack-products\.sh|ci-shard-tests\.py)$'
         run: |
           set -euo pipefail
+          # A nightly run is compared against the commit of the last successful
+          # run of this workflow on main (a run that skipped for lack of changes
+          # counts: its commit differs from the tested one only in ignored files).
+          # A manual dispatch always runs. No earlier success, or a failed lookup,
+          # also runs.
+          BASE=""
+          if [ "$EVENT" = "schedule" ]; then
+            BASE=$(gh api "repos/$REPO/actions/workflows/sanitizers.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null || true)
+          fi
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(git diff --name-only "$BASE" HEAD)
-          if grep -qE "$ALWAYS" <<<"$files" || grep -vqE "$IGNORED" <<<"$files"; then
+          if [ -z "$files" ]; then
+            echo "app=false" >> "$GITHUB_OUTPUT"
+          elif grep -qE "$ALWAYS" <<<"$files" || grep -vqE "$IGNORED" <<<"$files"; then
             echo "app=true" >> "$GITHUB_OUTPUT"
           else
             echo "app=false" >> "$GITHUB_OUTPUT"
