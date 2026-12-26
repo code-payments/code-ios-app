@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import os
 import Testing
 import FlipcashAPI
 @testable import FlipcashCore
@@ -181,7 +182,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         return flags
     }
 
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?) async throws -> SwapId {
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?, mayFund: (@Sendable () -> Bool)?) async throws -> SwapId {
         log.append("sell")
         saleProofLimits.append(maxProofAge)
         recorded[swapId] = .init(
@@ -192,17 +193,26 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         sellValues.append(amount.nativeAmount.value)
         sellTerms.append((swapId, fundingIntentID))
         sellIDs.insert(swapId)
+        states[swapId] = .created
+        try sign(mayFund)
         states[swapId] = .funding
         try onSaleSigned?()
         return swapId
     }
 
-    func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId {
+    func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey, mayFund: (@Sendable () -> Bool)?) async throws -> SwapId {
         log.append("send")
         withdrawals.append((amount.onChainAmount.quarks, fee.quarks, destinationOwner, swapId))
+        states[swapId] = .created
+        try sign(mayFund)
         states[swapId] = .funding
         onSend?()
         return swapId
+    }
+
+    /// Throws what the client throws when `mayFund` refuses a created swap's funding.
+    private func sign(_ mayFund: (@Sendable () -> Bool)?) throws {
+        guard mayFund?() ?? true else { throw ErrorSwap.fundingIntent(.grpcError(CancellationError())) }
     }
 
     func everyPendingSwap() async throws -> [SwapMetadata] {
@@ -210,10 +220,11 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         return pending
     }
 
-    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws {
+    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState, mayFund: (@Sendable () -> Bool)?) async throws {
         try await session.fundCreatedWithdrawal(
-            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: funder
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, mayFund: mayFund, through: funder
         )
+        try sign(mayFund)
         if toMint == .usdf {
             sellIDs.insert(swapId)
             recorded[swapId] = .init(swapID: swapId, from: amount.mint, to: toMint, quarks: amount.onChainAmount.quarks, fundingSource: .submitIntent(id: fundingIntentID))
@@ -456,10 +467,10 @@ private final class ChangingTransport: WithdrawTransport {
         self.beforeFund = beforeFund
     }
 
-    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey, mayFund: @escaping @Sendable () -> Bool) async throws {
         sendCalls += 1
         try await beforeSend()
-        try await base.send(authorization, destination: destination, swapID: swapID, fundingIntentID: fundingIntentID)
+        try await base.send(authorization, destination: destination, swapID: swapID, fundingIntentID: fundingIntentID, mayFund: mayFund)
     }
 
     var conversions: WithdrawConversions { base.conversions }
@@ -474,18 +485,18 @@ private final class ChangingTransport: WithdrawTransport {
         try await base.prepare(terms, funds: funds)
     }
 
-    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {
+    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws {
         sellCalls += 1
         try await beforeSell(sellCalls)
-        try await base.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID, willSign: willSign)
+        try await base.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID, willSign: willSign, mayFund: mayFund)
     }
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] { try await base.pendingSwaps() }
 
-    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {
+    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws {
         fundCalls += 1
         try await beforeFund(fundCalls)
-        try await base.fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: willSign)
+        try await base.fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: willSign, mayFund: mayFund)
     }
 
     func state(of swapID: SwapId, sale: WithdrawSale?) async throws -> SwapState? { try await base.state(of: swapID, sale: sale) }
@@ -2394,12 +2405,12 @@ struct WithdrawV2TransportTests {
 
     // MARK: Logout
 
-    enum LoggedOutCall: CaseIterable, Sendable {
+    enum SigningCall: CaseIterable, Sendable {
         case sell, send, fund
     }
 
-    @Test("Logging out while a call reads what it signs with stops it before any money moves", arguments: LoggedOutCall.allCases)
-    func logoutDuringRead_callsNothing(call: LoggedOutCall) async throws {
+    @Test("Logging out while a call reads what it signs with stops it before any money moves", arguments: SigningCall.allCases)
+    func logoutDuringRead_callsNothing(call: SigningCall) async throws {
         let isMixed = call != .send
         let rig = try await Production(dollars: isMixed ? 4_000_050 : 20_000_000, tokens: isMixed ? [(.jeffy, 2_000 * token)] : [])
         let authorization = try await rig.prepared()
@@ -2434,6 +2445,39 @@ struct WithdrawV2TransportTests {
         #expect(rig.calls.sells.isEmpty)
         #expect(rig.calls.withdrawals.isEmpty)
         #expect(rig.calls.funded.isEmpty)
+    }
+
+    @Test("The transport hands the session the gate the record answers, for a sale, a send and a created swap", arguments: SigningCall.allCases)
+    func recordGate_reachesTheSession(call: SigningCall) async throws {
+        let isMixed = call != .send
+        let rig = try await Production(dollars: isMixed ? 4_000_050 : 20_000_000, tokens: isMixed ? [(.jeffy, 2_000 * token)] : [])
+        let authorization = try await rig.prepared()
+        let id = SwapId.generate()
+        let fundingID = try #require(PublicKey.generate())
+
+        await #expect(throws: ErrorSwap.self) {
+            switch call {
+            case .sell:
+                try await rig.transport.sell(
+                    try #require(authorization.sells.first), under: authorization, swapID: id, fundingIntentID: fundingID,
+                    willSign: { _, _ in }, mayFund: { false }
+                )
+            case .send:
+                try await rig.transport.send(
+                    authorization, destination: WithdrawFunds.destination, swapID: id, fundingIntentID: fundingID, mayFund: { false }
+                )
+            case .fund:
+                let sale = try #require(authorization.sells.first)
+                let created = PendingWithdrawSwap(
+                    swapID: id, state: .created, fundingIntentID: fundingID, fromMint: .jeffy, toMint: .usdf,
+                    destinationOwner: nil, amountQuarks: sale.quarks, feeQuarks: 0
+                )
+                try await rig.transport.fund(
+                    created, sell: sale, under: authorization, fundingIntentID: fundingID, willSign: { _, _ in }, mayFund: { false }
+                )
+            }
+        }
+        #expect(rig.calls.funded.allSatisfy { !$0.mayFund() })
     }
 
     @Test("A send that answers after logout leaves the balance and feed refresh alone", arguments: [false, true])
@@ -2494,6 +2538,33 @@ struct WithdrawV2TransportTests {
         #expect(mayFund())
         session.prepareForLogout()
         #expect(!mayFund())
+    }
+
+    @Test("A withdrawal's own gate is asked while signed in, and not once signed out")
+    func sessionFunding_ownGate_isAddedToSignIn() async throws {
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        let session = rig.container.session
+        let recorder = FundingRecorder()
+        let state = VerifiedState(
+            rateProto: .freshRate(currencyCode: "USD", rate: 1),
+            reserveProto: .freshReserve(supplyFromBonding: supply)
+        )
+        let sale = ExchangedFiat.compute(onChainAmount: TokenAmount(quarks: token, mint: .jeffy), rate: state.rate, supplyQuarks: supply)
+        let gate = OSAllocatedUnfairLock(initialState: (allows: true, asked: 0))
+
+        try await session.fundCreatedWithdrawal(
+            swapId: .generate(), fundingIntentID: .generate()!, amount: sale, to: .usdf, verifiedState: state,
+            mayFund: { gate.withLock { $0.asked += 1; return $0.allows } }, through: recorder
+        )
+
+        let mayFund = try #require(recorder.fundings.first).mayFund
+        #expect(mayFund())
+        gate.withLock { $0.allows = false }
+        #expect(!mayFund())
+        gate.withLock { $0.allows = true }
+        session.prepareForLogout()
+        #expect(!mayFund())
+        #expect(gate.withLock { $0.asked } == 2, "Asking records that the funding may be signed, so a signed-out account never asks")
     }
 
     /// Forced logout, switching accounts and deleting the account all go through the same `logout()`.

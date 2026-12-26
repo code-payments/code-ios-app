@@ -74,6 +74,7 @@ struct WithdrawV2RecoveryTests {
         let second = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: first, callTimeout: .seconds(5))
         first.transport.holdRefresh = true
         first.transport.sendError = URLError(.timedOut)
+        first.transport.signsLostSends = true
         let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
 
         let running = Task { await first.submit(reviewed) }
@@ -101,6 +102,7 @@ struct WithdrawV2RecoveryTests {
     func lateStatusRead_newerSwipe_isIgnored() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
         rig.transport.sendError = URLError(.timedOut)
+        rig.transport.signsLostSends = true
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
         #expect(rig.coordinator.state == .stillProcessing)
         let old = try #require(rig.store.attempt)
@@ -582,6 +584,7 @@ struct WithdrawV2RecoveryTests {
         let second = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: first, callTimeout: .seconds(5))
         second.transport.serverStates[sale] = .finalized
         second.transport.sendError = URLError(.timedOut)
+        second.transport.signsLostSends = true
         await second.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
         #expect(second.coordinator.state == .stillProcessing)
         let kept = try #require(second.store.attempt)
@@ -610,6 +613,7 @@ struct WithdrawV2RecoveryTests {
         let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
         let first = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         first.transport.sendError = URLError(.timedOut)
+        first.transport.signsLostSends = true
         await first.submit(reviewed)
         let older = try #require(first.store.attempt?.send?.ids.swap)
 
@@ -633,6 +637,7 @@ struct WithdrawV2RecoveryTests {
         switch newer {
         case .unknown:
             other.transport.sendError = URLError(.timedOut)
+            other.transport.signsLostSends = true
             run = Task { await other.submit(reviewed) }
             await run.value
             #expect(other.coordinator.state == .stillProcessing)
@@ -668,6 +673,7 @@ struct WithdrawV2RecoveryTests {
         let funds = afterSale ? WithdrawFunds.mixedDelivered : WithdrawFunds.dollarsOnly
         let rig = WithdrawRig(funds: afterSale ? [WithdrawFunds.mixed, funds] : [funds])
         rig.transport.sendError = URLError(.timedOut)
+        rig.transport.signsLostSends = true
         await rig.submit(try WithdrawFunds.plan(afterSale ? WithdrawFunds.mixed : funds))
         let lost = try #require(rig.store.attempt?.send?.ids.swap)
         #expect(rig.store.attempt?.completedSells.count == (afterSale ? 1 : 0))
@@ -796,6 +802,7 @@ struct WithdrawV2RecoveryTests {
         try await WithdrawRig.until { rig.transport.heldState != nil }
 
         rig.transport.sendError = URLError(.timedOut)
+        rig.transport.signsLostSends = true
         rig.transport.heldWait?.resume()
         await run.value
         #expect(rig.coordinator.state == .stillProcessing)
@@ -922,6 +929,7 @@ struct WithdrawV2RecoveryTests {
         let terms = try #require(WithdrawFunds.mixed.reviewedTerms(plan: try WithdrawFunds.plan(WithdrawFunds.mixed)))
         // The send goes out and its answer is lost, so the kept record stays for a recovery to read.
         rig.transport.sendError = URLError(.notConnectedToInternet)
+        rig.transport.signsLostSends = true
 
         await rig.coordinator.submit(terms: terms, address: other)
 
@@ -1100,6 +1108,7 @@ struct WithdrawV2RecoveryTests {
     func checkStatus_failedSendAfterSale_partiallyConverted() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
         rig.transport.sendError = URLError(.timedOut)
+        rig.transport.signsLostSends = true
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
         #expect(rig.coordinator.state == .stillProcessing)
 
@@ -1245,6 +1254,7 @@ struct WithdrawV2RecoveryTests {
     func sendTransportError_stillProcessing(error: ErrorSwap) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         rig.transport.sendError = error
+        rig.transport.signsLostSends = true
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 
@@ -1261,6 +1271,7 @@ struct WithdrawV2RecoveryTests {
     func sendTransportError_afterSale_stillProcessing(error: ErrorSwap) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
         rig.transport.sendError = error
+        rig.transport.signsLostSends = true
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 

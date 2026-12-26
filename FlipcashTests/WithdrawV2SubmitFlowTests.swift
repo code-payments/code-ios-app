@@ -240,6 +240,45 @@ struct Outcome {
         #expect(flow.rig.transport.sends.count == 1)
     }
 
+    @Test("A StartSwap that never got there replaces the Still Processing tray with its failure and no tap", arguments: [false, true])
+    func thirtySeconds_thenLostStart(afterSale: Bool) async throws {
+        let shown = afterSale ? WithdrawFunds.mixed : WithdrawFunds.dollarsOnly
+        let flow = FlowRig(shown, submitted: afterSale ? [shown, WithdrawFunds.mixedDelivered] : [shown], callTimeout: .milliseconds(500))
+        if afterSale { flow.rig.transport.holdNextWait = true } else { flow.rig.transport.startHold = .beforeArriving }
+        try await flow.reachReview()
+        let swipe = try await flow.startSwipe { afterSale ? flow.rig.transport.heldWait != nil : !flow.rig.transport.heldStarts.isEmpty }
+        if afterSale {
+            flow.rig.transport.startHold = .beforeArriving
+            flow.rig.transport.heldWait?.resume()
+            try await WithdrawRig.until { !flow.rig.transport.heldStarts.isEmpty }
+        }
+        flow.passThirtySeconds()
+        #expect(await swipe.value == .quiet)
+        #expect(flow.submission.tray == .stillProcessing)
+
+        try await WithdrawRig.until { flow.submission.tray != .stillProcessing }
+
+        #expect(flow.submission.tray == .failure(afterSale ? .partiallyConverted : .couldNotComplete))
+        #expect(flow.model.path == [.address, .review])
+        #expect(flow.submission.receipt == nil)
+        #expect(flow.rig.transport.sends.count == 1)
+
+        // The first swipe's task ends a step after its tray opens.
+        try await WithdrawRig.until { !flow.rig.store.isBusy }
+        try await Task.sleep(for: .milliseconds(20))
+        // Try Again goes back to Review, and only a new swipe sends.
+        flow.rig.transport.startHold = nil
+        if afterSale { flow.fresh = WithdrawFunds.mixedDelivered }
+        await flow.submission.retry()
+        #expect(flow.submission.tray == nil)
+        #expect(flow.rig.transport.sends.count == 1)
+        #expect(try await flow.swipe() == .confirmed)
+        // The $9.94 left is $0.06 short of the $10.00 reviewed, so the new swipe sells that much more.
+        #expect(flow.rig.transport.sells.count == (afterSale ? 2 : 0))
+        #expect(Set(flow.rig.transport.sends.map(\.swapID)).count == 2)
+        flow.rig.transport.heldStarts.first?.resume()
+    }
+
     @Test("The thirty seconds count the conversion, which goes on to one sale and one send")
     func thirtySeconds_duringConversion() async throws {
         let flow = FlowRig(WithdrawFunds.mixed, submitted: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered], callTimeout: .seconds(2))

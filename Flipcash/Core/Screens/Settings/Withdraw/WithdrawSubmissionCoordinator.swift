@@ -35,20 +35,20 @@ protocol WithdrawTransport: AnyObject {
     /// Starts `sell` into Dollars under the given ids. Returns once the funding intent is
     /// submitted. Throws ``WithdrawTransportError``, before signing, when it or any sale after it
     /// can no longer run as `authorization` allows. `willSign` is called once nothing else can
-    /// refuse it.
-    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale) async throws
+    /// refuse it. `mayFund` is read once the server has the swap, and nothing is signed when it is false.
+    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws
     /// Starts the authorized send of Dollars out as USDC to `destination`, less the flat fee, under
     /// the given ids. Returns once the funding intent is submitted. Throws
     /// ``WithdrawTransportError``, before signing, when the rate, the fee or the Dollars held no
-    /// longer match `authorization`.
-    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws
+    /// longer match `authorization`. `mayFund` is read as a sale's is.
+    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey, mayFund: @escaping @Sendable () -> Bool) async throws
     /// The account's swaps waiting on their funding, whichever device started them (GetPendingSwaps).
     func pendingSwaps() async throws -> [PendingWithdrawSwap]
     /// Funds `pending`, which is `sell`, or the send when `sell` is nil, under the funding intent id
     /// the server recorded for it. Throws ``WithdrawTransportError``, before signing, when a new
     /// call for the same leg of `authorization` would be refused. `willSign` is called for a sale
-    /// only.
-    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale) async throws
+    /// only, and `mayFund` is read before anything is signed.
+    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws
     /// The swap's state, or nil when the server has none under `swapID` (GetSwap). A swap that ended
     /// under other terms than `sale`'s is `.unknown`. `sale` is nil for a send.
     func state(of swapID: SwapId, sale: WithdrawSale?) async throws -> SwapState?
@@ -347,7 +347,8 @@ final class WithdrawSubmissionCoordinator {
                 return
             }
             await store.exclusively {
-                let outcome = await self.execute(swipe)
+                var outcome = await self.execute(swipe)
+                if case .unknown = outcome, let lost = await self.lostStart(of: swipe.id) { outcome = lost }
                 self.conclude(outcome, for: swipe.id, celebrate: true)
             }
         }
@@ -393,6 +394,9 @@ final class WithdrawSubmissionCoordinator {
         case nil, .unknown, .retired(nil): return
         case .sent(let settled), .retired(let settled?): finish(settled)
         case .failed(let route, let error): noteFailure(of: kept, route: route, error: error)
+        case .neverStarted(let route, let lost):
+            guard let released = store.letGo(id: kept.id, of: lost) else { return }
+            noteLetGo(of: released, route: route)
         }
         refreshProcessing()
     }
@@ -457,11 +461,28 @@ final class WithdrawSubmissionCoordinator {
         /// No read can settle it yet: 4.2.
         case unknown
         case failed(WithdrawFailureRoute, Error?)
+        /// The kept attempt waits only on `lost`, swaps the server never got, and nothing funded them. It is
+        /// a failure once the store lets go of the attempt, and unknown when it doesn't.
+        case neverStarted(WithdrawFailureRoute, lost: [WithdrawSubmissionStore.KeptIDs])
     }
 
     private func conclude(_ outcome: Outcome, for id: UUID, celebrate: Bool) {
         guard !isStopped, let swipe, swipe.id == id, !swipe.concluded else { return }
         clock?.cancel()
+        var outcome = outcome
+        var released: WithdrawSubmissionStore.Attempt?
+        if case .neverStarted(let route, let lost) = outcome {
+            released = swipe.target.flatMap { store.letGo(id: $0.id, of: lost) }
+            if released != nil {
+                outcome = .failed(route, nil)
+            } else if swipe.isContended, let target = swipe.target, stored(target.id) == nil, !store.isUnreadable {
+                // The swipe that made it already settled and reported it, so there is nothing left to wait on.
+                // Not for a swipe's own attempt, whose copy may not show a funding signed since.
+                outcome = .retired(nil)
+            } else {
+                outcome = .unknown
+            }
+        }
         if case .unknown = outcome {
             processing = keptProcessing ?? processing
             state = .stillProcessing
@@ -472,7 +493,7 @@ final class WithdrawSubmissionCoordinator {
         polling?.cancel()
         let settled: WithdrawSubmissionState
         switch outcome {
-        case .unknown:
+        case .unknown, .neverStarted:
             return
         case .sent(let sent):
             finish(sent)
@@ -482,10 +503,14 @@ final class WithdrawSubmissionCoordinator {
             if let earlier { finish(earlier) }
             settled = .superseded
         case .failed(let route, let error) where swipe.isContended:
-            if let target = swipe.target { noteFailure(of: target, route: route, error: error) }
+            if let released {
+                noteLetGo(of: released, route: route)
+            } else if let target = swipe.target {
+                noteFailure(of: target, route: route, error: error)
+            }
             settled = .superseded
         case .failed(let route, let error):
-            fail(swipe, route: route, error: error)
+            fail(swipe, route: route, error: error, released: released)
             settled = .failed(route)
         }
         // Before the state, since the screens can close on it and Money shows this.
@@ -503,6 +528,17 @@ final class WithdrawSubmissionCoordinator {
     private func noteFailure(of attempt: WithdrawSubmissionStore.Attempt, route: WithdrawFailureRoute, error: Error?) {
         store.markFailed(id: attempt.id)
         guard store.markReported(id: attempt.id) else { return }
+        reportFailure(of: attempt, route: route, error: error)
+    }
+
+    /// Reports the failure of an attempt the store just let go of, unless its event already fired. Nothing is
+    /// kept to mark by then.
+    private func noteLetGo(of released: WithdrawSubmissionStore.Attempt, route: WithdrawFailureRoute) {
+        guard !released.reported else { return }
+        reportFailure(of: released, route: route, error: nil)
+    }
+
+    private func reportFailure(of attempt: WithdrawSubmissionStore.Attempt, route: WithdrawFailureRoute, error: Error?) {
         let failure = error ?? WithdrawSubmissionFailure(route: route)
         report(failure, route: route, amountMicros: attempt.amountMicros, attempt: attempt)
         transport.trackWithdrawal(amountMicros: attempt.amountMicros, currency: currency(of: attempt), successful: false, error: failure)
@@ -522,11 +558,13 @@ final class WithdrawSubmissionCoordinator {
         transport.reportFailure(failure, metadata: metadata)
     }
 
-    private func fail(_ swipe: Swipe, route: WithdrawFailureRoute, error: Error?) {
+    /// Reports a swipe that failed. `released` is the attempt the store let go of for it, or nil.
+    private func fail(_ swipe: Swipe, route: WithdrawFailureRoute, error: Error?, released: WithdrawSubmissionStore.Attempt?) {
         let failure = error ?? WithdrawSubmissionFailure(route: route)
         let attempt = swipe.target.map { stored($0.id) ?? $0 }
         report(failure, route: route, amountMicros: swipe.terms.amountMicros, attempt: attempt)
         if let attempt { store.markFailed(id: attempt.id) }
+        if let released, released.reported, released.id == swipe.attempt?.id { return }
         let isKept = swipe.attempt != nil && store.attempt?.id == swipe.attempt?.id
         if !isKept || store.markReported(id: swipe.attempt!.id) {
             transport.trackWithdrawal(amountMicros: swipe.terms.amountMicros, currency: swipe.terms.currency, successful: false, error: failure)
@@ -625,7 +663,8 @@ final class WithdrawSubmissionCoordinator {
                     heldBefore: read.holdings[sell.source] ?? 0,
                     attemptID: attemptID,
                     approvedQuarks: terms.plan.legs.first { $0.conversion && $0.source == sell.source }?.takenQuarks,
-                    soldQuarks: sell.soldQuarks
+                    soldQuarks: sell.soldQuarks,
+                    fundingMaySign: false
                 )
             },
             earlier: carried.converted
@@ -655,8 +694,9 @@ final class WithdrawSubmissionCoordinator {
             // The attempt's copy carries the fees the sales before this one were signed at.
             let signed = attempt.authorization
             let willSign = keepSignedFee(of: sell, in: attempt)
+            let mayFund = fundingGate(for: .sell(index), in: attempt)
             let settlement = await run(.sell(index), of: &attempt, to: swipe.address) { [transport] ids in
-                try await transport.sell(sell, under: signed, swapID: ids.swap, fundingIntentID: ids.funding, willSign: willSign)
+                try await transport.sell(sell, under: signed, swapID: ids.swap, fundingIntentID: ids.funding, willSign: willSign, mayFund: mayFund)
             }
             switch settlement {
             case .finalized:
@@ -709,9 +749,10 @@ final class WithdrawSubmissionCoordinator {
         }
         // The sales this send draws on are proven or void before it is made, and the rest are dropped.
         guard applySend(fundedDollars: fundedDollars) else { return .unknown }
-        attempt.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
+        attempt.send = WithdrawSubmissionStore.KeptSend(ids: .generate(), fundingMaySign: false)
+        let mayFund = fundingGate(for: .send, in: attempt)
         let settlement = await run(.send, of: &attempt, to: swipe.address) { [transport, sending] ids in
-            try await transport.send(sending, destination: swipe.address, swapID: ids.swap, fundingIntentID: ids.funding)
+            try await transport.send(sending, destination: swipe.address, swapID: ids.swap, fundingIntentID: ids.funding, mayFund: mayFund)
         }
         switch settlement {
         case .finalized:
@@ -822,6 +863,14 @@ final class WithdrawSubmissionCoordinator {
         guard var kept = store.attempt else { return .proceed(Carried()) }
         var carried = Carried(keptID: kept.id)
 
+        // Before any read: an attempt that was let go starts, funds and waits on nothing again.
+        switch kept.letGo {
+        case .none: break
+        case .marked, .contradictory:
+            self.swipe?.awaited = kept
+            return .stop(letGoOutcome(of: kept))
+        }
+
         // A record that proves no funding was accepted under it and reads as terms has nothing to
         // settle, so an unreadable pending list can't hold the swipe for it. It is passed over, not
         // awaited. The record stays; this swipe's own pending read still decides whether it goes on,
@@ -847,6 +896,8 @@ final class WithdrawSubmissionCoordinator {
                 return .stop(isSame ? .sent(kept) : .retired(kept))
             case .inFlight, .unreadable:
                 return .stop(.unknown)
+            case .lost:
+                return .stop(.neverStarted(partial(.couldNotComplete, after: kept.converted), lost: [send.ids]))
             case .failed:
                 // The server ended it, failed or cancelled, so it can't land: nothing holds the swipe
                 // for it, and the next send is made under new ids.
@@ -898,6 +949,8 @@ final class WithdrawSubmissionCoordinator {
                 settlement = .abandoned
             case .inFlight, .unreadable:
                 settlement = .unknown
+            case .lost:
+                return .stop(.neverStarted(partial(.couldNotComplete, after: kept.converted), lost: [kept.sells[index].ids]))
             case .none:
                 settlement = kept.sells[index].mayLand ? .unknown : .abandoned
             }
@@ -1063,6 +1116,13 @@ final class WithdrawSubmissionCoordinator {
         return .proceed(carried)
     }
 
+    /// What is left of an attempt the store marked let go: the clearing of its record, which needs no read, or
+    /// nothing that can be settled when the record contradicts the marker.
+    private func letGoOutcome(of kept: WithdrawSubmissionStore.Attempt) -> Outcome {
+        guard kept.letGo == .marked else { return .unknown }
+        return .neverStarted(partial(.couldNotComplete, after: kept.converted), lost: [])
+    }
+
     /// Whether the kept attempt's record reads as terms at all (B9). Whether it carries what a sale needs
     /// is asked of ``WithdrawInterruptedSwipe`` once the swipe plans.
     private func readsAsTerms(_ kept: WithdrawSubmissionStore.Attempt) -> Bool {
@@ -1131,11 +1191,12 @@ final class WithdrawSubmissionCoordinator {
         // send that ended left behind.
         kept.authorization.keepSend(held)
         kept.destination = address.base58
-        kept.send = WithdrawSubmissionStore.KeptSend(ids: .generate())
+        kept.send = WithdrawSubmissionStore.KeptSend(ids: .generate(), fundingMaySign: false)
         swipe?.attempt = kept
         let authorization = kept.authorization
+        let mayFund = fundingGate(for: .send, in: kept)
         switch await run(.send, of: &kept, to: address) { [transport] ids in
-            try await transport.send(authorization, destination: address, swapID: ids.swap, fundingIntentID: ids.funding)
+            try await transport.send(authorization, destination: address, swapID: ids.swap, fundingIntentID: ids.funding, mayFund: mayFund)
         } {
         case .finalized: return .stop(.sent(kept))
         case .unknown: return .stop(.unknown)
@@ -1302,6 +1363,9 @@ final class WithdrawSubmissionCoordinator {
     /// What the server says about a swap right now.
     private enum Landing: Equatable {
         case none, created, inFlight, finalized, failed, unreadable
+        /// The server never got it, and no funding of it may have been signed. Only ``settle(_:of:pending:)``
+        /// says this, from the pending list too.
+        case lost
     }
 
     private struct CallIDs: Sendable {
@@ -1360,6 +1424,12 @@ final class WithdrawSubmissionCoordinator {
             kept.authorization.keepSignedDelivered([sell.source: deliveredQuarks])
             guard persist(kept) else { throw WithdrawTransportError.quoteChanged }
         }
+    }
+
+    /// Decides whether funding `leg` may be signed, from what the account keeps when it is asked.
+    private func fundingGate(for leg: Leg, in attempt: WithdrawSubmissionStore.Attempt) -> @Sendable () -> Bool {
+        guard let ids = ids(of: leg, in: attempt) else { return { false } }
+        return store.fundingGate(attemptID: attempt.id, ids: ids)
     }
 
     /// Counts the fees and priced deliveries kept with the stored copy in `attempt` too, so writing it
@@ -1481,15 +1551,17 @@ final class WithdrawSubmissionCoordinator {
             }
             guard !isStopped else { return .unknown }
 
+            // A funding that may have been signed can still pay, whatever refused the call after it.
+            let mayBeFunded = ids(of: leg, in: attempt).map { stored(attempt.id)?.mayBeFunded($0) == true } ?? false
             let mayLand = mayLand(leg, in: attempt)
-            if !mayLand, let route = failure.route { return .failed(route, error) }
+            if !mayLand, !mayBeFunded, let route = failure.route { return .failed(route, error) }
             switch await landing(of: swap, sale: sale) {
             case .finalized: return .finalized
             case .inFlight: return await wait(for: swap, sale: sale)
             case .failed: return .failed(.couldNotComplete, error)
             case .unreadable: return .unknown
-            case .none: return mayLand ? .unknown : .failed(.swipeAgain, error)
-            case .created: return mayLand ? .unknown : .failed(leg == .send ? .couldNotComplete : .swipeAgain, error)
+            case .none, .lost: return mayLand || mayBeFunded ? .unknown : .failed(.swipeAgain, error)
+            case .created: return mayLand ? .unknown : .failed(failure.route ?? (leg == .send ? .couldNotComplete : .swipeAgain), error)
             }
         }
     }
@@ -1567,8 +1639,9 @@ final class WithdrawSubmissionCoordinator {
             case .send: nil
             }
             let willSign: WillSignSale = if let sell { keepSignedFee(of: sell, in: attempt) } else { { _, _ in } }
+            let mayFund = fundingGate(for: leg, in: attempt)
             let settlement = await call(leg, of: &attempt, to: destination, swap: swap) { [transport] in
-                try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding, willSign: willSign)
+                try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding, willSign: willSign, mayFund: mayFund)
             }
             // Nothing funds it at these terms again, so the swipe is planned anew.
             switch settlement {
@@ -1580,7 +1653,7 @@ final class WithdrawSubmissionCoordinator {
         case .finalized: return .finalized
         case .inFlight: return await wait(for: swap, sale: sale)
         case .failed: return .failed(.couldNotComplete, nil)
-        case .none, .unreadable: return .unknown
+        case .none, .unreadable, .lost: return .unknown
         }
     }
 
@@ -1626,7 +1699,7 @@ final class WithdrawSubmissionCoordinator {
     /// in it.
     private static func merged(_ landing: Landing, of swap: SwapId, pending: [PendingWithdrawSwap]) -> Landing {
         switch landing {
-        case .finalized, .failed, .inFlight, .unreadable:
+        case .finalized, .failed, .inFlight, .unreadable, .lost:
             return landing
         case .none, .created:
             guard let listed = pending.first(where: { $0.swapID == swap }) else { return landing }
@@ -1634,14 +1707,20 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
-    /// A kept swap's landing, waiting for one in progress and for one a call may still create.
+    /// A kept swap's landing, waiting for one in progress and for one a call may still create. One the
+    /// server doesn't have and nothing may have funded is lost, however long is waited: a call that creates
+    /// it later can't have it funded once the store lets go.
     private func settle(_ leg: Leg, of attempt: WithdrawSubmissionStore.Attempt, pending: [PendingWithdrawSwap]) async -> Landing {
-        guard let swap = ids(of: leg, in: attempt)?.swap else { return .unreadable }
+        guard let ids = ids(of: leg, in: attempt), let swap = ids.swap else { return .unreadable }
         let sale = sale(of: leg, in: attempt)
         let landing = Self.merged(await landing(of: swap, sale: sale), of: swap, pending: pending)
-        guard landing == .inFlight || landing == .unreadable || (landing == .none && mayLand(leg, in: attempt)) else {
-            return landing
+        if landing == .none, attempt.isNeverFunded(ids) { return .lost }
+        let isWaitedOn = switch landing {
+        case .inFlight, .unreadable: true
+        case .none: mayLand(leg, in: attempt) || attempt.mayBeFunded(ids)
+        case .created, .finalized, .failed, .lost: false
         }
+        guard isWaitedOn else { return landing }
         switch await wait(for: swap, sale: sale) {
         case .finalized: return .finalized
         case .failed: return .failed
@@ -1726,7 +1805,7 @@ final class WithdrawSubmissionCoordinator {
         case .sent where isOwn:
             // The run would only read the same thing, so there is no reason to wait for it.
             conclude(outcome!, for: swipe.id, celebrate: celebrate)
-        case .sent, .retired, .unknown, .failed:
+        case .sent, .retired, .unknown, .failed, .neverStarted:
             guard isIdle else { return }
             conclude(outcome!, for: swipe.id, celebrate: celebrate)
         }
@@ -1737,22 +1816,41 @@ final class WithdrawSubmissionCoordinator {
         store.attempt.flatMap { $0.id == id ? $0 : nil }
     }
 
+    /// The failure to end the run of swipe `id` on when the server never got its last call, or nil when
+    /// that can't be shown and the run stays on 4.2. Reads what Check Status reads, once.
+    private func lostStart(of id: UUID) async -> Outcome? {
+        guard !isStopped, let swipe, swipe.id == id, !swipe.concluded,
+              let own = swipe.attempt, let kept = stored(own.id),
+              let outcome = await outcome(of: kept, isSame: true, isOwn: true),
+              case .neverStarted = outcome else { return nil }
+        return outcome
+    }
+
     /// What the server says about `attempt`'s swaps, or nil while one may still move money. A send
     /// whose ids were kept but never used says nothing about the sales before it, so those are
     /// read too.
     private func outcome(of attempt: WithdrawSubmissionStore.Attempt, isSame: Bool, isOwn: Bool) async -> Outcome? {
+        switch attempt.letGo {
+        case .none: break
+        case .marked: return letGoOutcome(of: attempt)
+        case .contradictory: return nil
+        }
         let pending = await listing(for: attempt)
         var sendFailed = false
+        var lost: [WithdrawSubmissionStore.KeptIDs] = []
         if let send = attempt.send {
-            switch await reading(of: send.ids, sale: nil, mayLand: send.mayLand, pending: pending) {
+            switch await reading(of: send.ids, sale: nil, mayLand: send.mayLand, in: attempt, pending: pending) {
             case .finalized: return isSame ? .sent(attempt) : .retired(attempt)
             case .moving: return nil
             case .failed: sendFailed = true
+            case .lost: lost.append(send.ids)
             case .neverStarted: break
             }
         }
-        guard let converted = await sellsReading(attempt, sendFailed: sendFailed, pending: pending) else { return nil }
-        if converted { return .failed(.partiallyConverted, nil) }
+        guard let sells = await sellsReading(attempt, sendEnded: sendFailed || !lost.isEmpty, pending: pending) else { return nil }
+        lost += sells.lost
+        if !lost.isEmpty { return .neverStarted(sells.converted ? .partiallyConverted : .couldNotComplete, lost: lost) }
+        if sells.converted { return .failed(.partiallyConverted, nil) }
         return .failed(isOwn || (isSame && sendFailed) ? .couldNotComplete : .swipeAgain, nil)
     }
 
@@ -1764,6 +1862,8 @@ final class WithdrawSubmissionCoordinator {
         case failed
         /// Nothing funded it and nothing will.
         case neverStarted
+        /// A call was made that the server never got, and no funding of it may have been signed.
+        case lost
     }
 
     /// What GetSwap and `pending` say about one swap. Without the list, nil, only a final answer
@@ -1772,42 +1872,48 @@ final class WithdrawSubmissionCoordinator {
         of ids: WithdrawSubmissionStore.KeptIDs,
         sale: WithdrawSale?,
         mayLand: Bool,
+        in attempt: WithdrawSubmissionStore.Attempt,
         pending: [PendingWithdrawSwap]?
     ) async -> Reading {
         guard let swap = ids.swap else { return .moving }
         switch Self.merged(await landing(of: swap, sale: sale), of: swap, pending: pending ?? []) {
         case .finalized: return .finalized
         case .failed: return .failed
+        case .none where pending != nil && attempt.isNeverFunded(ids): return .lost
+        case .none where attempt.mayBeFunded(ids): return .moving
         case .none, .created: return mayLand || pending == nil ? .moving : .neverStarted
-        case .inFlight, .unreadable: return .moving
+        case .inFlight, .unreadable, .lost: return .moving
         }
     }
 
-    /// Whether anything was converted, or nil while a sell may still move money. Also nil when a
-    /// finished sell's signed fee isn't known, unless `sendFailed` already settles the withdrawal.
+    /// Whether anything was converted and which sells the server never got, or nil while a sell may still
+    /// move money. Also nil when a finished sell's signed fee isn't known, unless `sendEnded`, a send that
+    /// failed or was lost, already settles the withdrawal.
     private func sellsReading(
         _ attempt: WithdrawSubmissionStore.Attempt,
-        sendFailed: Bool,
+        sendEnded: Bool,
         pending: [PendingWithdrawSwap]?
-    ) async -> Bool? {
+    ) async -> (converted: Bool, lost: [WithdrawSubmissionStore.KeptIDs])? {
         var converted = attempt.earlier != nil
+        var lost: [WithdrawSubmissionStore.KeptIDs] = []
         for sell in attempt.sells {
-            let isProven = sendFailed || attempt.hasSignedFee(of: sell)
+            let isProven = sendEnded || attempt.hasSignedFee(of: sell)
             if sell.completed {
                 guard isProven else { return nil }
                 converted = true
                 continue
             }
             guard let sale = sell.sale else { return nil }
-            switch await reading(of: sell.ids, sale: sale, mayLand: sell.mayLand, pending: pending) {
+            switch await reading(of: sell.ids, sale: sale, mayLand: sell.mayLand, in: attempt, pending: pending) {
             case .finalized:
                 guard isProven else { return nil }
                 converted = true
             case .moving: return nil
+            case .lost: lost.append(sell.ids)
             case .failed, .neverStarted: break
             }
         }
-        return converted
+        return (converted, lost)
     }
 }
 

@@ -23,11 +23,11 @@ protocol WithdrawSessionCalls: AnyObject {
     func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata
     func refreshUserFlags() async throws -> UserFlags
     @discardableResult
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?) async throws -> SwapId
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?, mayFund: (@Sendable () -> Bool)?) async throws -> SwapId
     @discardableResult
-    func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId
+    func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey, mayFund: (@Sendable () -> Bool)?) async throws -> SwapId
     func everyPendingSwap() async throws -> [SwapMetadata]
-    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws
+    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState, mayFund: (@Sendable () -> Bool)?) async throws
     func swapMetadata(swapId: SwapId) async throws -> SwapMetadata?
     func pollSwapState(swapId: SwapId, maxAttempts: Int, interval: Duration) async throws -> SwapMetadata
     func updatePostTransaction()
@@ -196,7 +196,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
         return fees
     }
 
-    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {
+    func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws {
         try checkConversions()
         let signed = try await signedSale(sell, under: authorization)
         try checkSignedIn()
@@ -208,11 +208,12 @@ final class SessionWithdrawTransport: WithdrawTransport {
             swapId: swapID,
             fundingIntentID: fundingIntentID,
             capsToBalance: false,
-            maxProofAge: WithdrawAuthorization.maxProofAge
+            maxProofAge: WithdrawAuthorization.maxProofAge,
+            mayFund: mayFund
         )
     }
 
-    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey, mayFund: @escaping @Sendable () -> Bool) async throws {
         if !authorization.sells.isEmpty { try checkConversions() }
         let (amount, pin) = try await signedSend(under: authorization)
         try checkSignedIn()
@@ -222,7 +223,8 @@ final class SessionWithdrawTransport: WithdrawTransport {
             destinationOwner: destination,
             fee: TokenAmount(quarks: authorization.feeQuarks, mint: .usdf),
             swapId: swapID,
-            fundingIntentID: fundingIntentID
+            fundingIntentID: fundingIntentID,
+            mayFund: mayFund
         )
         guard !session.isLoggedOut else { return }
         calls.updatePostTransaction()
@@ -276,7 +278,7 @@ final class SessionWithdrawTransport: WithdrawTransport {
         }
     }
 
-    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale) async throws {
+    func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws {
         if !authorization.sells.isEmpty { try checkConversions() }
         let signed: WithdrawAuthorization.SignedSale?
         let amount: ExchangedFiat
@@ -298,7 +300,8 @@ final class SessionWithdrawTransport: WithdrawTransport {
             fundingIntentID: fundingIntentID,
             amount: amount,
             to: pending.toMint,
-            verifiedState: pin
+            verifiedState: pin,
+            mayFund: mayFund
         )
     }
 

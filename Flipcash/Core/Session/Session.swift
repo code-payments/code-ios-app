@@ -456,8 +456,14 @@ class Session {
     /// Whether a swap may still be funded, read right before each message that funds it. Always for a
     /// payment that goes on `evenAfterLogout`; otherwise only until ``prepareForLogout()``, so an
     /// account that signed out while its swap was created pays nothing.
-    nonisolated private func fundingGate(evenAfterLogout: Bool) -> @Sendable () -> Bool {
-        { [signedOut] in evenAfterLogout || !signedOut.withLock { $0 } }
+    ///
+    /// - Parameter mayFund: What else must allow it, or nil for nothing else. Asked last, since asking
+    ///   can record that the funding may be signed.
+    nonisolated private func fundingGate(evenAfterLogout: Bool, and mayFund: (@Sendable () -> Bool)? = nil) -> @Sendable () -> Bool {
+        { [signedOut] in
+            guard evenAfterLogout || !signedOut.withLock({ $0 }) else { return false }
+            return mayFund?() ?? true
+        }
     }
 
     /// Throws once the account signed out, so a Withdraw v2 read neither goes on nor stores what it
@@ -994,19 +1000,22 @@ class Session {
     /// Pricing its quarks again here can give a value nobody checked.
     ///
     /// - Parameter amount: The recorded quarks at what they are worth under `verifiedState`.
+    /// - Parameter mayFund: What else must allow the funding, read as in ``fundingGate(evenAfterLogout:and:)``.
     func fundCreatedWithdrawal(
         swapId: SwapId,
         fundingIntentID: PublicKey,
         amount: ExchangedFiat,
         to toMint: PublicKey,
-        verifiedState: VerifiedState
+        verifiedState: VerifiedState,
+        mayFund: (@Sendable () -> Bool)? = nil
     ) async throws {
         try await fundCreatedWithdrawal(
-            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: client
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState,
+            mayFund: mayFund, through: client
         )
     }
 
-    /// ``fundCreatedWithdrawal(swapId:fundingIntentID:amount:to:verifiedState:)`` with the client
+    /// ``fundCreatedWithdrawal(swapId:fundingIntentID:amount:to:verifiedState:mayFund:)`` with the client
     /// that signs and submits it given, so a test can read what the session hands over.
     func fundCreatedWithdrawal(
         swapId: SwapId,
@@ -1014,6 +1023,7 @@ class Session {
         amount: ExchangedFiat,
         to toMint: PublicKey,
         verifiedState: VerifiedState,
+        mayFund: (@Sendable () -> Bool)? = nil,
         through funder: some CreatedSwapFunder
     ) async throws {
         try assertFresh(verifiedState, operation: "fundCreatedWithdrawal", currency: amount.currencyRate.currency, mint: amount.mint)
@@ -1027,7 +1037,7 @@ class Session {
         }
         try await fundCreated(
             swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState,
-            maxProofAge: WithdrawAuthorization.maxProofAge, through: funder
+            maxProofAge: WithdrawAuthorization.maxProofAge, mayFund: mayFund, through: funder
         )
     }
 
@@ -1035,6 +1045,7 @@ class Session {
     ///
     /// - Parameter maxProofAge: The oldest `verifiedState` may be once the mints are read, or nil to
     ///   leave that to the caller. When given, signing out also stops the funding.
+    /// - Parameter mayFund: What else must allow the funding, or nil for nothing else.
     private func fundCreated(
         swapId: SwapId,
         fundingIntentID: PublicKey,
@@ -1042,6 +1053,7 @@ class Session {
         to toMint: PublicKey,
         verifiedState: VerifiedState,
         maxProofAge: TimeInterval? = nil,
+        mayFund: (@Sendable () -> Bool)? = nil,
         through funder: some CreatedSwapFunder
     ) async throws {
         let fromMint = amount.mint
@@ -1085,7 +1097,7 @@ class Session {
             fromMint: fromToken,
             toMint: toToken,
             sourceCluster: sourceCluster,
-            mayFund: fundingGate(evenAfterLogout: maxProofAge == nil)
+            mayFund: fundingGate(evenAfterLogout: maxProofAge == nil, and: mayFund)
         )
     }
 
@@ -1377,8 +1389,9 @@ class Session {
     /// - Parameter maxProofAge: The oldest `verifiedState` may be once the mint is read, or nil for
     ///   only the usual limit, checked before the read. When given, signing out also stops the sale
     ///   from being funded.
+    /// - Parameter mayFund: What else must allow the funding, or nil for nothing else.
     @discardableResult
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, capsToBalance: Bool = true, maxProofAge: TimeInterval? = nil) async throws -> SwapId {
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, capsToBalance: Bool = true, maxProofAge: TimeInterval? = nil, mayFund: (@Sendable () -> Bool)? = nil) async throws -> SwapId {
         try assertFresh(verifiedState, operation: "sell", currency: amount.nativeAmount.currency, mint: mint)
 
         let token = try await fetchMintMetadata(mint: mint)
@@ -1420,7 +1433,7 @@ class Session {
         logger.info("selling", metadata: ["amount": "\(amountForIntent.nativeAmount.formatted())", "symbol": "\(token.symbol)"])
 
         return try await client.sell(amount: amountForIntent, verifiedState: verifiedState, in: token.metadata, owner: owner, swapId: swapId, fundingIntentID: fundingIntentID,
-                                     mayFund: fundingGate(evenAfterLogout: maxProofAge == nil))
+                                     mayFund: fundingGate(evenAfterLogout: maxProofAge == nil, and: mayFund))
     }
     
     // MARK: - Withdrawals -
@@ -1428,7 +1441,7 @@ class Session {
     /// Sends Dollars out as USDC under ids the caller kept before the call, so an
     /// interrupted send can be found again by its swap id (Withdraw v2, Q2/Q3).
     /// Returns once the funding intent is submitted; the caller polls the swap for
-    /// finality. Signing out stops the swap from being funded.
+    /// finality. Signing out stops the swap from being funded, and so does `mayFund`.
     @discardableResult
     func withdrawAsUSDC(
         amount: ExchangedFiat,
@@ -1436,7 +1449,8 @@ class Session {
         destinationOwner: PublicKey,
         fee: TokenAmount,
         swapId: SwapId,
-        fundingIntentID: PublicKey
+        fundingIntentID: PublicKey,
+        mayFund: (@Sendable () -> Bool)? = nil
     ) async throws -> SwapId {
         try assertFresh(verifiedState, operation: "withdrawAsUSDC", currency: amount.nativeAmount.currency, mint: amount.mint)
         try checkAge(of: verifiedState, within: WithdrawAuthorization.maxProofAge)
@@ -1448,7 +1462,7 @@ class Session {
             sourceCluster: owner,
             swapId: swapId,
             fundingIntentID: fundingIntentID,
-            mayFund: fundingGate(evenAfterLogout: false)
+            mayFund: fundingGate(evenAfterLogout: false, and: mayFund)
         )
     }
 
