@@ -390,7 +390,10 @@ struct WithdrawV2CrossDeviceTests {
     /// What a record that can't show no call was made keeps blocking, as it does without this: the swipe
     /// after the second read stopped is held at 4.2, the record stays as it was, and nothing is sold or sent.
     @Test("A record that may have moved money is never ignored or replaced", arguments: [
-        "a sell that may land", "a send with ids", "a send that may land", "an untagged record", "a record not marked failed",
+        "a sell that may land", "a sell that may land, marked failed", "a send with ids", "a send that may land",
+        "an untagged record", "a record not marked failed", "a record with no failure kept", "an earlier conversion",
+        "a finished sell", "an unknown tag", "a tagged record without the amount entered",
+        "a sell with no call recorded",
     ])
     func stoppedAtSecondRead_recordMayHaveMovedMoney_keepsBlocking(damage: String) async throws {
         let (rig, kept) = try await stoppedAtSecondRead(.mixed, by: .unreadable)
@@ -399,6 +402,26 @@ struct WithdrawV2CrossDeviceTests {
         case "a sell that may land":
             record.sells[0].mayLand = true
             record.failed = false
+        case "a sell that may land, marked failed":
+            // `failed` stays true, so only the sell's own flag says it may land.
+            record.sells[0].mayLand = true
+        case "an earlier conversion":
+            var finished = record.sells[0]
+            finished.finalizedAt = rig.wall.date
+            record.earlier = .init(
+                approved: .init(currency: record.currency, amountMicros: record.amountMicros, amountQuarks: record.authorization.amountQuarks),
+                sells: [finished]
+            )
+        case "a finished sell":
+            // Not landed and marked failed, so only the sell reading back finalized says it moved money.
+            record.sells[0].finalizedAt = rig.wall.date
+        case "an unknown tag":
+            record.authorization.terms = "unknown_tag"
+        case "a tagged record without the amount entered":
+            record.authorization.enteredQuarks = nil
+        case "a sell with no call recorded":
+            // A record written before `called` existed: it proves nothing, so it keeps blocking.
+            record.sells[0].called = nil
         case "a send with ids":
             record.send = .init(ids: .generate(), mayLand: false)
         case "a send that may land":
@@ -406,6 +429,8 @@ struct WithdrawV2CrossDeviceTests {
             record.failed = false
         case "an untagged record":
             record.authorization.terms = nil
+        case "a record not marked failed":
+            record.failed = false
         default:
             record.failed = nil
         }
@@ -414,7 +439,9 @@ struct WithdrawV2CrossDeviceTests {
 
         await rig.submit(try Spend.mixed.plan)
 
-        #expect(Array(rig.transport.events.dropFirst(reads)) == ["pending"], "It reads the list and goes no further")
+        // It reads the list and goes no further; a finished sell without its signed fee stops before the read.
+        let events = Array(rig.transport.events.dropFirst(reads))
+        #expect(events == ["pending"] || (damage == "a finished sell" && events.isEmpty), "events: \(events)")
         #expect(rig.transport.moneyCalls.isEmpty)
         #expect(rig.coordinator.state == .stillProcessing)
         #expect(rig.store.attempt == record, "The record stays exactly as it was")
@@ -434,6 +461,136 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.moneyCalls.isEmpty)
         #expect(rig.coordinator.state == .stillProcessing)
         #expect(rig.defaults.data(forKey: key) == garbage)
+    }
+
+    /// A sell the server accepted and the funding was refused for: its swap sits in CREATED, listed
+    /// without a destination. The refusal restores `mayLand`, but `called` stays true.
+    private func refusedSell(by error: Error = ErrorSwap.fundingIntent(.denied([], messages: []))) async throws
+        -> (rig: WithdrawRig, kept: WithdrawSubmissionStore.Attempt, swap: PendingWithdrawSwap)
+    {
+        let rig = WithdrawRig(funds: Spend.mixed.funds)
+        rig.transport.sellErrors[WithdrawFunds.jeffy] = error
+        await rig.submit(try Spend.mixed.plan)
+
+        let kept = try #require(rig.store.attempt)
+        let ids = try #require(kept.sells.first?.ids)
+        let swapID = try #require(ids.swap)
+        try #require(rig.transport.moneyCalls == ["sell jeffy"])
+        try #require(kept.sells.first?.mayLand == false, "A refused call restores mayLand")
+        try #require(kept.sells.first?.called == true, "A refused call stays recorded as made")
+        try #require(!kept.provesNoCallMade)
+        // The server holds the swap the refused funding never moved.
+        rig.transport.serverStates[swapID] = .created
+        let swap = PendingWithdrawSwap(
+            swapID: swapID,
+            state: .created,
+            fundingIntentID: try #require(ids.fundingIntent),
+            fromMint: try PublicKey(base58: WithdrawFunds.jeffy),
+            toMint: .usdf,
+            destinationOwner: nil,
+            amountQuarks: kept.sells[0].quarks,
+            feeQuarks: 0
+        )
+        return (rig, kept, swap)
+    }
+
+    @Test("A sell refused after its swap was created, and still listed, is funded under its kept ids, not sold again")
+    func refusedSell_listedCreated_isFundedOnce() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+
+        await rig.submit(try Spend.mixed.plan)
+
+        #expect(rig.transport.sells.count == 1, "Only the refused sell: the same tokens are not sold under new ids")
+        #expect(rig.transport.funded.map(\.swapID) == [swap.swapID], "events: \(rig.transport.events)")
+        #expect(rig.transport.funded.map(\.fundingIntentID) == [kept.sells[0].ids.fundingIntent])
+        #expect(rig.coordinator.state != .stillProcessing, "A normal retry or the pending dialog, never a stuck 4.2")
+        #expect(!rig.coordinator.blocksRepeat)
+    }
+
+    @Test("A sell refused after its swap was created, and funded from elsewhere since, is waited for, then sent, never sold again")
+    func refusedSell_fundedElsewhere_isNotSoldAgain() async throws {
+        let (rig, _, swap) = try await refusedSell()
+        // The swap is funding now, whoever funded it.
+        rig.transport.serverStates[swap.swapID] = .funding
+        rig.transport.pending = [PendingWithdrawSwap(
+            swapID: swap.swapID, state: .funding, fundingIntentID: swap.fundingIntentID, fromMint: swap.fromMint,
+            toMint: swap.toMint, destinationOwner: nil, amountQuarks: swap.amountQuarks, feeQuarks: 0
+        )]
+        rig.transport.funds = Spend.mixed.funds
+
+        await rig.submit(try Spend.mixed.plan)
+
+        #expect(rig.transport.sells.count == 1, "events: \(rig.transport.events)")
+        #expect(rig.transport.funded.isEmpty)
+        #expect(rig.transport.moneyCalls == ["sell jeffy", "send"], "The sale is waited for, then the send follows")
+    }
+
+    @Test("A sell refused after its swap was created, with the pending list unreadable at the next swipe, shows the pending dialog and keeps the record")
+    func refusedSell_listUnreadable_showsPendingDialog() async throws {
+        let (rig, kept, _) = try await refusedSell()
+        rig.transport.pendingUnreadable = true
+
+        await rig.submit(try Spend.mixed.plan)
+
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere), "events: \(rig.transport.events)")
+        #expect(rig.transport.moneyCalls == ["sell jeffy"])
+        #expect(rig.transport.sells.count == 1)
+        #expect(rig.store.attempt == kept, "The record stays exactly as it was")
+        #expect(!rig.coordinator.blocksRepeat)
+    }
+
+    @Test("A record written without `called` still decodes, keeps its other fields, and never proves no call was made")
+    func recordWithoutCalled_decodesAndProvesNothing() async throws {
+        let (rig, kept) = try await stoppedAtSecondRead(.mixed, by: .unreadable)
+        try #require(kept.provesNoCallMade)
+        // The stored shape before `called` (b6f32815e and 4928b6dd4 wrote the same one): the key is absent.
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(kept)) as? [String: Any])
+        let sells = try #require(object["sells"] as? [[String: Any]])
+        object["sells"] = sells.map { $0.filter { $0.key != "called" } }
+        let key = "withdrawV2.attempt.\(rig.userID.uuidString)"
+        rig.defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: key)
+
+        let decoded = try #require(rig.store.attempt, "The record on the phone stays readable")
+        var expected = kept
+        expected.sells[0].called = nil
+        #expect(decoded == expected)
+        #expect(!decoded.provesNoCallMade)
+        #expect(!rig.store.isUnreadable)
+    }
+
+    @Test("A swipe whose first sale finished and whose retry was blocked before its first call still carries that sale")
+    func twoSales_blockedRetry_stillCarriesFirstSale() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.twoSells, WithdrawFunds.twoDelivered])
+        rig.transport.pendingSequence = [[], []]
+        rig.transport.pending = [foreign()]
+        let plan = try WithdrawFunds.plan(WithdrawFunds.twoSells)
+
+        // Speck sells and finishes, then the list shows a withdrawal before Jeffy.
+        await rig.submit(plan)
+        try #require(rig.transport.moneyCalls == ["sell speck"])
+        let first = try #require(rig.store.attempt)
+        try #require(first.completedSells.map(\.source) == [WithdrawFunds.speck])
+
+        // The retry is blocked at its own read, before any call: its record holds the first sale as
+        // earlier and has no sell started.
+        rig.transport.funds = [WithdrawFunds.speckDelivered]
+        rig.transport.pending = []
+        rig.transport.pendingSequence = [[], []]
+        block(rig.transport, by: .listed)
+        await rig.submit(plan)
+        let second = try #require(rig.store.attempt)
+        try #require(rig.transport.moneyCalls == ["sell speck"], "events: \(rig.transport.events)")
+        try #require(second.earlier != nil || second.completedSells.count == 1)
+
+        // Once the list reads, the swipe goes on from the sale already made, never selling Speck again.
+        block(rig.transport, by: nil)
+        rig.transport.pendingSequence = []
+        rig.transport.funds = [WithdrawFunds.speckDelivered, WithdrawFunds.twoDelivered]
+        await rig.submit(plan)
+
+        #expect(rig.transport.sells.filter { $0.source == WithdrawFunds.speck }.count == 1, "events: \(rig.transport.events)")
     }
 
     @Test("An entry that can't be read after a sale keeps the sale and sends nothing")

@@ -46,6 +46,11 @@ final class WithdrawSubmissionStore {
         /// Whether a call for this sell can still reach the server: one was made and not known to be
         /// refused. Only the server's own answer about the swap settles it, however long that takes.
         var mayLand: Bool = false
+        /// Whether a call for this sell was ever made: false from the sell's creation, set to true in the
+        /// write that sets `mayLand` before the call goes out, and never set back, a refusal included.
+        /// Nil for a sell kept before it was recorded, which proves nothing. Optional so a record written
+        /// without it still decodes.
+        var called: Bool?
         /// When the sell read back finalized. A completed sell is never sold again.
         var finalizedAt: Date?
         /// The Dollars quarks the account held when the swipe that made this sell was authorized, or
@@ -150,14 +155,29 @@ final class WithdrawSubmissionStore {
             return authorization.hasSignedFees(for: [authorized])
         }
 
-        /// Whether this record shows no money call was ever made under it, with nothing to settle. The
-        /// attempt must be tagged and recorded as failed, hold no send and no earlier conversion, and
-        /// every sell must be unfinished with `mayLand` still false. The coordinator writes `mayLand`
-        /// before the call it guards, so a call can't have started under a record that reads false. An
-        /// untagged record, one not marked failed, or one that doesn't decode proves nothing.
-        var provesNoCallMade: Bool {
-            failed == true && authorization.terms != nil && send == nil && earlier == nil
+        /// Whether no sell here landed or is known to have: the tag the current rules write, recorded as
+        /// failed, no send and no earlier conversion, and every sell unfinished with `mayLand` false.
+        private var holdsNothingLanded: Bool {
+            failed == true && authorization.terms == WithdrawAuthorization.amountIncludesFees
+                && send == nil && earlier == nil
                 && sells.allSatisfy { !$0.mayLand && !$0.completed }
+        }
+
+        /// Whether this record shows no call was made under it, with nothing to settle: it holds nothing
+        /// landed and every sell has `called` false. `called` is written before the call it guards and
+        /// never cleared, so it tells a call that never went out from one the server refused (which
+        /// restores `mayLand`, and may leave a swap in CREATED that a later swipe has to fund). An
+        /// untagged record, one with another tag, one not marked failed, a sell kept before `called`
+        /// existed, or one that doesn't decode proves nothing.
+        var provesNoCallMade: Bool {
+            holdsNothingLanded && sells.allSatisfy { $0.called == false }
+        }
+
+        /// Whether this record holds nothing landed but a sell a call was made for and the server
+        /// refused, which can have left a swap in CREATED. It can't have moved money, so an unreadable
+        /// pending list holds the swipe for the pending-transaction dialog, not 4.2.
+        var holdsOnlyRefusedCalls: Bool {
+            holdsNothingLanded && sells.contains { $0.called == true }
         }
 
         /// Whether a sell at `index` or later may still land without having read back finalized.

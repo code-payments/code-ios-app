@@ -620,6 +620,7 @@ final class WithdrawSubmissionCoordinator {
                     quarks: sell.quarks,
                     netQuarks: sell.netQuarks,
                     ids: .generate(),
+                    called: false,
                     dollarsBefore: read.holdings[WithdrawEntryFunds.dollarsID] ?? 0,
                     heldBefore: read.holdings[sell.source] ?? 0,
                     attemptID: attemptID,
@@ -819,15 +820,24 @@ final class WithdrawSubmissionCoordinator {
     /// swipe plans anything new. A swap that may still move money stops the swipe.
     private func settleKept(for swipe: Swipe) async -> Kept {
         guard var kept = store.attempt else { return .proceed(Carried()) }
-        self.swipe?.awaited = kept
         var carried = Carried(keptID: kept.id)
 
-        // A record that proves no money call was made has nothing to settle, so an unreadable pending
-        // list can't hold the swipe for it. The record stays; this swipe's own pending read still
-        // decides whether it goes on, and a clear one replaces the record under new ids.
-        if kept.provesNoCallMade { return .proceed(carried) }
+        // A record that proves no funding was accepted under it and reads as terms has nothing to
+        // settle, so an unreadable pending list can't hold the swipe for it. It is passed over, not
+        // awaited. The record stays; this swipe's own pending read still decides whether it goes on,
+        // and a clear one replaces the record under new ids.
+        if kept.provesNoCallMade, readsAsTerms(kept) { return .proceed(carried) }
 
-        guard let pending = await listing(for: kept) else { return .stop(.unknown) }
+        self.swipe?.awaited = kept
+
+        guard let pending = await listing(for: kept) else {
+            // A call the server refused can't have landed, so a list that can't be read holds the swipe
+            // at the pending-transaction dialog, with the record kept for the swipe that can read it.
+            if kept.holdsOnlyRefusedCalls, readsAsTerms(kept) {
+                return .stop(.failed(.pendingElsewhere, WithdrawTransportError.pendingUnreadable))
+            }
+            return .stop(.unknown)
+        }
 
         var sendFailed = false
         if let send = kept.send {
@@ -1425,6 +1435,7 @@ final class WithdrawSubmissionCoordinator {
         guard !isStopped else { return .unknown }
         let sale = sale(of: leg, in: attempt)
         setMayLand(true, for: leg, in: &attempt)
+        if case .sell(let index) = leg { attempt.sells[index].called = true }
         attempt.failed = false
         if swipe?.isEarlierVisit != true { visitAttempts.insert(attempt.id) }
         guard persist(attempt) else { return .failed(.balanceChanged, nil) }
