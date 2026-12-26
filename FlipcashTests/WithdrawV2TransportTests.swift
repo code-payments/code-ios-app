@@ -1757,7 +1757,8 @@ struct WithdrawV2TransportTests {
         #expect(rig.calls.withdrawals.map(\.quarks) == [9_940_000])
         #expect(rig.calls.withdrawals.map(\.feeQuarks) == [250_000])
         // The fake never debits the send, so the balance still holds the $9.94 it moves and the 16 over.
-        #expect(rig.container.session.balance(for: .usdf)?.quarks == 9_940_000 + 16)
+        let balanceLeft: UInt64 = 9_940_000 + 16
+        #expect(rig.container.session.balance(for: .usdf)?.quarks == balanceLeft)
         #expect(rig.container.session.balance(for: .jeffy)?.quarks == held - 144_259)
         guard case .succeeded(let receipt) = rig.coordinator.state else {
             Issue.record("Expected success, got \(rig.coordinator.state)")

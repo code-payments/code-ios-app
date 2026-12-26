@@ -1390,7 +1390,8 @@ struct ScriptedWithdrawTests {
         try await run.connected { service in
             _ = try await run.sell(#require(run.seed.sales.first), through: service)
         }
-        #expect(try Run.supplies(await messages.next()) == [500_000_000_000_000 - 5_744_241_888_695])
+        let afterSale: UInt64 = 500_000_000_000_000 - 5_744_241_888_695
+        #expect(try Run.supplies(await messages.next()) == [afterSale])
     }
 
     // MARK: - Reads -
