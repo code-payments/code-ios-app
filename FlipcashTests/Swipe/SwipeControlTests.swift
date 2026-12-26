@@ -84,8 +84,8 @@ enum CheckChange: Equatable, CustomStringConvertible {
     static let departure = 0.05
     /// The check counts as reached at 0.9 of the way from the loading thumb.
     static let arrival = 0.9
-    /// How far the loading thumb may have drifted before the release. The spinner strays to about
-    /// 0.24 by itself. From a thumb that far gone, a 0.2 s ease-in-out still takes 73.6 ms to go
+    /// How far the loading thumb may have drifted before the release. The spinner strays to 0.25
+    /// by itself. From a thumb that far gone, a 0.2 s ease-in-out still takes 73.6 ms to go
     /// from the departure threshold (0.35) to 0.9, which is the shortest fade band a verdict relies on.
     static let loadingCeiling = 0.3
     /// The most a snap may take between the last frame at the loading thumb and the first at the
@@ -349,9 +349,9 @@ struct SwipeSuccessCheckTests {
         let sampler = FrameSampler { host.pixels(in: glyph) }
         sampler.start()
         defer { sampler.stop() }
-        // Frames of the loading thumb to tell the change from, long enough for the spinner to show
-        // how far it strays.
-        try await Task.sleep(for: .milliseconds(400))
+        // Frames of the loading thumb to tell the change from. The spinner turns once in about 0.8 s
+        // and strays to 0.25 of the way to the check, so this covers a whole turn.
+        try await Task.sleep(for: .milliseconds(900))
         let releasedAt = CACurrentMediaTime()
         send.succeed()
         try await waitUntil { send.succeededAt != nil }
