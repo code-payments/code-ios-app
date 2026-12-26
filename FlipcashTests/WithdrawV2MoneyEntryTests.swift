@@ -23,16 +23,22 @@ struct WithdrawV2MoneyEntryTests {
         tokenQuarks: UInt64 = 0,
         knowsFee: Bool = true
     ) async throws -> SessionContainer {
-        let container = try SessionContainer.makeTest(
-            holdings: (dollars.map { [.init(mint: .usdf, quarks: $0)] } ?? [])
-                + (tokenQuarks > 0
-                    ? [.init(mint: .makeLaunchpad(address: token, supplyFromBonding: 1_000_000 * 10_000_000_000), quarks: tokenQuarks)]
-                    : [])
-        )
-        container.ratesController.configureTestRates(balanceCurrency: .usd, rates: [.oneToOne])
+        var holdings: [SessionContainer.Holding] = []
+        if let dollars {
+            holdings.append(SessionContainer.Holding(mint: .usdf, quarks: dollars))
+        }
+        if tokenQuarks > 0 {
+            let supplyFromBonding: UInt64 = 1_000_000 * 10_000_000_000
+            holdings.append(SessionContainer.Holding(
+                mint: .makeLaunchpad(address: token, supplyFromBonding: supplyFromBonding),
+                quarks: tokenQuarks
+            ))
+        }
+        let container = try SessionContainer.makeTest(holdings: holdings)
+        container.ratesController.configureTestRates(balanceCurrency: CurrencyCode.usd, rates: [Rate.oneToOne])
         await container.ratesController.awaitPendingRateWrites()
         if knowsFee {
-            container.session.userFlags = .fixture(withdrawalFeeAmount: TokenAmount(quarks: feeQuarks, mint: .usdf))
+            container.session.userFlags = UserFlags.fixture(withdrawalFeeAmount: TokenAmount(quarks: feeQuarks, mint: .usdf))
         }
         return container
     }
