@@ -522,8 +522,6 @@ class WithdrawViewModel {
         }
     }
 
-    /// Shown when the submission-time amount is below the fee — typically when
-    /// balance < fee, so no entered amount can succeed. Unwinds the flow on OK.
     /// The dialog for a pending transaction that blocks the withdrawal: another to the same wallet
     /// is listed, or an entry of the list can't be read. Nil for any other error, including a list
     /// that couldn't be fetched, which keeps the generic dialog.
@@ -536,6 +534,8 @@ class WithdrawViewModel {
         }
     }
 
+    /// Shown when the submission-time amount is below the fee — typically when
+    /// balance < fee, so no entered amount can succeed. Unwinds the flow on OK.
     private func showBalanceBelowFeeError() {
         dialogItem = .error(
             title: "Withdrawal Amount Too Small",

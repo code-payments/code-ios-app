@@ -217,6 +217,225 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.reports.allSatisfy { $0.metadata["amountMicros"] == nil }, "Counts only for an unreadable entry")
     }
 
+    // MARK: A swipe the second read stopped
+
+    /// What a withdrawal over `funds` is swiped on: a Dollars send, or a sale first.
+    enum Spend: CaseIterable, Sendable, CustomTestStringConvertible {
+        case dollars, mixed
+
+        var testDescription: String {
+            switch self {
+            case .dollars: "Dollars"
+            case .mixed: "mixed"
+            }
+        }
+
+        var funds: [WithdrawEntryFunds] {
+            switch self {
+            case .dollars: [WithdrawFunds.dollarsOnly]
+            case .mixed: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered]
+            }
+        }
+
+        var plan: WithdrawPricedPlan {
+            get throws { try WithdrawFunds.plan(funds[0]) }
+        }
+
+        var moneyCalls: [String] {
+            switch self {
+            case .dollars: ["send"]
+            case .mixed: ["sell jeffy", "send"]
+            }
+        }
+    }
+
+    /// What stops a swipe at a pending read.
+    enum Blocker: CaseIterable, Sendable, CustomTestStringConvertible {
+        case unreadable, listed, listUnavailable
+
+        var testDescription: String {
+            switch self {
+            case .unreadable: "an unreadable entry"
+            case .listed: "a listed withdrawal"
+            case .listUnavailable: "a list that fails"
+            }
+        }
+
+        /// Where a swipe blocked by this ends: the pending-transaction dialog, or a retry.
+        var route: WithdrawFailureRoute {
+            switch self {
+            case .unreadable, .listed: .pendingElsewhere
+            case .listUnavailable: .swipeAgain
+            }
+        }
+    }
+
+    /// The block a swipe meets at the second read, and the one it meets when swiped again.
+    struct Blocks: Sendable, CustomTestStringConvertible {
+        let first: Blocker
+        let second: Blocker
+
+        var testDescription: String { "\(first.testDescription), then \(second.testDescription)" }
+
+        static let all = [Blocker.unreadable, .listed].flatMap { first in Blocker.allCases.map { Blocks(first: first, second: $0) } }
+    }
+
+    /// A relaunch after the second read stopped a swipe, with the block still there or gone.
+    struct Relaunch: Sendable, CustomTestStringConvertible {
+        let blocker: Blocker
+        let cleared: Bool
+
+        var testDescription: String { "\(blocker.testDescription), \(cleared ? "cleared" : "still there")" }
+
+        static let all = [Blocker.unreadable, .listed].flatMap { blocker in [false, true].map { Relaunch(blocker: blocker, cleared: $0) } }
+    }
+
+    private func block(_ transport: FakeWithdrawTransport, by blocker: Blocker?) {
+        transport.pendingUnreadable = blocker == .unreadable
+        transport.pendingError = blocker == .listUnavailable ? ListUnavailable() : nil
+        transport.pending = blocker == .listed ? [foreign()] : []
+    }
+
+    /// A rig whose first swipe passed the first pending read and was stopped by `blocker` at the second,
+    /// which comes after the attempt's ids are kept and before any call that moves money.
+    private func stoppedAtSecondRead(_ spend: Spend, by blocker: Blocker) async throws -> (rig: WithdrawRig, kept: WithdrawSubmissionStore.Attempt) {
+        let rig = WithdrawRig(funds: spend.funds)
+        rig.transport.pendingSequence = [[]]
+        block(rig.transport, by: blocker)
+
+        await rig.submit(try spend.plan)
+
+        #expect(rig.transport.events == ["pending", "refresh", "pending"])
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .failed(blocker.route))
+        #expect(!rig.coordinator.blocksRepeat)
+        return (rig, try #require(rig.store.attempt))
+    }
+
+    @Test(
+        "A swipe after one the second read stopped meets the same block again and sells and sends nothing",
+        arguments: Spend.allCases, Blocks.all
+    )
+    func stoppedAtSecondRead_swipeAgain_isBlockedAgain(spend: Spend, blocks: Blocks) async throws {
+        let (first, second) = (blocks.first, blocks.second)
+        let (rig, kept) = try await stoppedAtSecondRead(spend, by: first)
+        let reads = rig.transport.events.count
+        block(rig.transport, by: second)
+        rig.transport.pendingSequence = []
+
+        await rig.submit(try spend.plan)
+
+        #expect(Array(rig.transport.events.dropFirst(reads)) == ["pending"])
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .failed(second.route), "Not 4.2: no call was ever made")
+        #expect(!rig.coordinator.blocksRepeat)
+        #expect(rig.store.attempt?.id == kept.id, "The record is kept, not dropped or replaced")
+        #expect(rig.store.attempt?.send == nil)
+        #expect(rig.store.attempt?.sells.contains(where: \.mayLand) != true)
+    }
+
+    @Test(
+        "Once the block clears, a swipe after one the second read stopped goes through under new ids",
+        arguments: Spend.allCases, [.unreadable, .listed] as [Blocker]
+    )
+    func stoppedAtSecondRead_blockClears_sendsUnderNewIds(spend: Spend, blocker: Blocker) async throws {
+        let (rig, kept) = try await stoppedAtSecondRead(spend, by: blocker)
+        // Meets the block once more first, as a user who swipes again would.
+        await rig.submit(try spend.plan)
+        #expect(rig.coordinator.state == .failed(blocker.route))
+        #expect(!rig.coordinator.blocksRepeat)
+
+        block(rig.transport, by: nil)
+        rig.transport.pendingSequence = []
+        rig.transport.funds = spend.funds
+        await rig.submit(try spend.plan)
+
+        #expect(rig.transport.moneyCalls == spend.moneyCalls)
+        #expect(rig.succeeded)
+        #expect(rig.store.attempt == nil)
+        let oldSwaps = Set(kept.sells.compactMap(\.ids.swap))
+        #expect(Set(rig.transport.sells.map(\.swapID)).isDisjoint(with: oldSwaps))
+    }
+
+    @Test(
+        "A relaunch after a swipe the second read stopped makes no call until a fresh swipe",
+        arguments: Spend.allCases, Relaunch.all
+    )
+    func stoppedAtSecondRead_relaunch_makesNoCallUntilSwipe(spend: Spend, relaunch: Relaunch) async throws {
+        let (blocker, cleared) = (relaunch.blocker, relaunch.cleared)
+        let (rig, kept) = try await stoppedAtSecondRead(spend, by: blocker)
+        let next = relaunched(rig)
+        next.transport.funds = spend.funds
+        if cleared { block(next.transport, by: nil) }
+
+        await readBack(next)
+
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(next.transport.moneyCalls.isEmpty, "events: \(next.transport.events)")
+        #expect(!next.coordinator.blocksRepeat)
+        #expect(next.store.attempt?.id == kept.id)
+
+        await next.submit(try spend.plan)
+
+        if cleared {
+            #expect(next.transport.moneyCalls == spend.moneyCalls)
+            #expect(next.succeeded)
+        } else {
+            #expect(next.transport.moneyCalls.isEmpty)
+            #expect(next.coordinator.state == .failed(.pendingElsewhere), "Not 4.2: no call was ever made")
+            #expect(!next.coordinator.blocksRepeat)
+        }
+    }
+
+    /// What a record that can't show no call was made keeps blocking, as it does without this: the swipe
+    /// after the second read stopped is held at 4.2, the record stays as it was, and nothing is sold or sent.
+    @Test("A record that may have moved money is never ignored or replaced", arguments: [
+        "a sell that may land", "a send with ids", "a send that may land", "an untagged record", "a record not marked failed",
+    ])
+    func stoppedAtSecondRead_recordMayHaveMovedMoney_keepsBlocking(damage: String) async throws {
+        let (rig, kept) = try await stoppedAtSecondRead(.mixed, by: .unreadable)
+        var record = kept
+        switch damage {
+        case "a sell that may land":
+            record.sells[0].mayLand = true
+            record.failed = false
+        case "a send with ids":
+            record.send = .init(ids: .generate(), mayLand: false)
+        case "a send that may land":
+            record.send = .init(ids: .generate(), mayLand: true)
+            record.failed = false
+        case "an untagged record":
+            record.authorization.terms = nil
+        default:
+            record.failed = nil
+        }
+        try #require(rig.store.save(record))
+        let reads = rig.transport.events.count
+
+        await rig.submit(try Spend.mixed.plan)
+
+        #expect(Array(rig.transport.events.dropFirst(reads)) == ["pending"], "It reads the list and goes no further")
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.store.attempt == record, "The record stays exactly as it was")
+    }
+
+    @Test("A record that can't be decoded keeps blocking and stays as it is")
+    func stoppedAtSecondRead_recordUndecodable_keepsBlocking() async throws {
+        let (rig, _) = try await stoppedAtSecondRead(.mixed, by: .unreadable)
+        let key = "withdrawV2.attempt.\(rig.userID.uuidString)"
+        let garbage = Data("not a record".utf8)
+        rig.defaults.set(garbage, forKey: key)
+        let reads = rig.transport.events.count
+
+        await rig.submit(try Spend.mixed.plan)
+
+        #expect(rig.transport.events.count == reads)
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.defaults.data(forKey: key) == garbage)
+    }
+
     @Test("An entry that can't be read after a sale keeps the sale and sends nothing")
     func mixed_entryUnreadableBeforeSend_isPartial() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])

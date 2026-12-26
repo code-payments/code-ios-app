@@ -822,6 +822,11 @@ final class WithdrawSubmissionCoordinator {
         self.swipe?.awaited = kept
         var carried = Carried(keptID: kept.id)
 
+        // A record that proves no money call was made has nothing to settle, so an unreadable pending
+        // list can't hold the swipe for it. The record stays; this swipe's own pending read still
+        // decides whether it goes on, and a clear one replaces the record under new ids.
+        if kept.provesNoCallMade { return .proceed(carried) }
+
         guard let pending = await listing(for: kept) else { return .stop(.unknown) }
 
         var sendFailed = false

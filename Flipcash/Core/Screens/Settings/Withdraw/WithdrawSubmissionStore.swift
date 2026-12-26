@@ -150,6 +150,16 @@ final class WithdrawSubmissionStore {
             return authorization.hasSignedFees(for: [authorized])
         }
 
+        /// Whether this record shows no money call was ever made under it, with nothing to settle. The
+        /// attempt must be tagged and recorded as failed, hold no send and no earlier conversion, and
+        /// every sell must be unfinished with `mayLand` still false. The coordinator writes `mayLand`
+        /// before the call it guards, so a call can't have started under a record that reads false. An
+        /// untagged record, one not marked failed, or one that doesn't decode proves nothing.
+        var provesNoCallMade: Bool {
+            failed == true && authorization.terms != nil && send == nil && earlier == nil
+                && sells.allSatisfy { !$0.mayLand && !$0.completed }
+        }
+
         /// Whether a sell at `index` or later may still land without having read back finalized.
         func hasUncertainSell(from index: Int = 0) -> Bool {
             sells.dropFirst(index).contains { !$0.completed && $0.mayLand }
