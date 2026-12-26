@@ -148,6 +148,7 @@ struct WithdrawV2SettlementTests {
         let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
         let first = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .seconds(5))
         first.transport.sendError = URLError(.timedOut)
+        first.transport.signsLostSends = true
         await first.submit(reviewed)
         #expect(first.coordinator.state == .stillProcessing)
         let a = try #require(first.store.attempt?.send?.ids)
@@ -160,7 +161,10 @@ struct WithdrawV2SettlementTests {
         // The server settles A as failed, and B starts on the same terms.
         let second = relaunched(first, funds: [WithdrawFunds.dollarsOnly])
         second.transport.serverStates[a.swap!] = .failed
-        if !secondFinishes { second.transport.sendError = URLError(.timedOut) }
+        if !secondFinishes {
+            second.transport.sendError = URLError(.timedOut)
+            second.transport.signsLostSends = true
+        }
         await second.submit(reviewed)
         if second.transport.sends.isEmpty { await second.submit(reviewed) }
         #expect(second.transport.sends.count == 1)

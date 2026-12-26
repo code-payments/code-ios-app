@@ -17,11 +17,12 @@ struct WithdrawV2LostStartTests {
 
     /// The call whose start is lost, by the funds of the withdrawal that makes it.
     enum Step: CaseIterable, Sendable {
-        case send, firstSale, secondSale
+        case send, sendAfterSale, firstSale, secondSale
 
         @MainActor var funds: [WithdrawEntryFunds] {
             switch self {
             case .send: [WithdrawFunds.dollarsOnly]
+            case .sendAfterSale: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered]
             case .firstSale: [WithdrawFunds.mixed]
             case .secondSale: [WithdrawFunds.twoSells, WithdrawFunds.speckDelivered]
             }
@@ -30,11 +31,12 @@ struct WithdrawV2LostStartTests {
         var route: WithdrawFailureRoute {
             switch self {
             case .send, .firstSale: .couldNotComplete
-            case .secondSale: .partiallyConverted
+            case .sendAfterSale, .secondSale: .partiallyConverted
             }
         }
 
-        var completedSales: Int { self == .secondSale ? 1 : 0 }
+        var isSend: Bool { self == .send || self == .sendAfterSale }
+        var completedSales: Int { self == .sendAfterSale || self == .secondSale ? 1 : 0 }
     }
 
     /// Where the app decides what to do with a kept record.
@@ -63,14 +65,41 @@ struct WithdrawV2LostStartTests {
         return Leg(ids: sell.ids, fundingMaySign: sell.fundingMaySign, released: sell.released)
     }
 
-    /// Submits the withdrawal of `step`, whose call fails before anything reaches the server.
-    private func submitLosingStart(_ step: Step, in rig: WithdrawRig) async throws {
-        switch step {
-        case .send: rig.transport.sendError = Self.lostCall
-        case .firstSale, .secondSale: rig.transport.sellErrors[WithdrawFunds.jeffy] = Self.lostCall
+    private func loseStart(of step: Step, in rig: WithdrawRig) {
+        if step.isSend {
+            rig.transport.sendError = Self.lostCall
+        } else {
+            rig.transport.sellErrors[WithdrawFunds.jeffy] = Self.lostCall
         }
+    }
+
+    /// Submits the withdrawal of `step`, returning once its StartSwap is out and held before the server
+    /// has it.
+    private func submitHoldingStart(_ step: Step, in rig: WithdrawRig) async throws -> Task<Void, Never> {
+        let plan = try WithdrawFunds.plan(step.funds[0])
+        if step.completedSales > 0 {
+            rig.transport.holdNextWait = true
+        } else {
+            rig.transport.startHold = .beforeArriving
+        }
+        let run = Task { await rig.submit(plan) }
+        if step.completedSales > 0 {
+            try await WithdrawRig.until { rig.transport.heldWait != nil }
+            rig.transport.startHold = .beforeArriving
+            rig.transport.heldWait?.resume()
+        }
+        try await WithdrawRig.until { !rig.transport.heldStarts.isEmpty }
+        return run
+    }
+
+    /// Submits the withdrawal of `step`, whose call fails before anything reaches the server, and whose
+    /// own check can't read the server either, so its record stays kept.
+    private func submitLosingStart(_ step: Step, in rig: WithdrawRig) async throws {
+        loseStart(of: step, in: rig)
+        rig.transport.stateError = Self.lostCall
         await rig.submit(try WithdrawFunds.plan(step.funds[0]))
         rig.transport.sendError = nil
+        rig.transport.stateError = nil
         #expect(rig.coordinator.state == .stillProcessing)
         #expect(try waiting(rig.store.attempt).fundingMaySign == false)
         #expect(rig.store.attempt?.completedSells.count == step.completedSales)
@@ -188,28 +217,17 @@ struct WithdrawV2LostStartTests {
     @Test("An app killed after it kept the record and before StartSwap kept an explicit false, and lets go", arguments: Step.allCases)
     func killedBeforeStart_letsGo(step: Step) async throws {
         let rig = WithdrawRig(funds: step.funds, callTimeout: .seconds(5))
-        if step == .secondSale {
-            rig.transport.holdNextWait = true
-        } else {
-            rig.transport.startHold = .beforeArriving
-        }
-        let run = Task { await rig.submit(try WithdrawFunds.plan(step.funds[0])) }
-        if step == .secondSale {
-            try await WithdrawRig.until { rig.transport.heldWait != nil }
-            rig.transport.startHold = .beforeArriving
-            rig.transport.heldWait?.resume()
-        }
-        try await WithdrawRig.until { !rig.transport.heldStarts.isEmpty }
+        let run = try await submitHoldingStart(step, in: rig)
         // What the disk held at that moment, on a device where nothing runs any more.
         let stored = try #require(rig.defaults.data(forKey: key(rig.userID)))
         let device = WithdrawRig(funds: step.funds)
         device.defaults.set(stored, forKey: key(device.userID))
         rig.transport.startHold = nil
         rig.transport.heldStarts.first?.resume()
-        try await run.value
+        await run.value
 
         let object = try #require(JSONSerialization.jsonObject(with: stored) as? [String: Any])
-        let leg = step == .send ? object["send"] as? [String: Any] : (object["sells"] as? [[String: Any]])?.last
+        let leg = step.isSend ? object["send"] as? [String: Any] : (object["sells"] as? [[String: Any]])?.last
         #expect(try #require(leg)["fundingMaySign"] as? Bool == false)
 
         let next = relaunched(device, funds: [try #require(step.funds.last)])
@@ -277,20 +295,157 @@ struct WithdrawV2LostStartTests {
         #expect(rig.transport.tracked.isEmpty)
     }
 
+    // MARK: - The submit's own check -
+
+    /// How a submit learns that its StartSwap has no answer.
+    enum Loss: CaseIterable, Sendable { case timesOut, fails }
+
+    @Test("A submit whose StartSwap got no answer ends failed with no tap, and a new swipe pays under new ids",
+          arguments: Step.allCases, Loss.allCases)
+    func lostStart_submit_endsFailed(step: Step, loss: Loss) async throws {
+        let rig = WithdrawRig(funds: step.funds, callTimeout: .milliseconds(500))
+        switch loss {
+        case .timesOut:
+            await (try submitHoldingStart(step, in: rig)).value
+        case .fails:
+            loseStart(of: step, in: rig)
+            await rig.submit(try WithdrawFunds.plan(step.funds[0]))
+        }
+
+        #expect(rig.coordinator.state == .failed(step.route))
+        #expect(rig.store.attempt == nil)
+        #expect(!rig.coordinator.blocksRepeat)
+        // The run's own read after a lost call, then the two reads that let go.
+        #expect(rig.transport.events.suffix(4) == [step.isSend ? "send" : "sell jeffy", "state", "pending", "state"])
+        #expect(rig.transport.moneyCalls.count == step.completedSales + 1, "Nothing is sold, sent or funded again")
+        #expect(rig.transport.funded.isEmpty)
+        #expect(rig.transport.tracked.map(\.successful) == [false])
+        #expect(rig.store.sales().count == step.completedSales, "A finished sale stays counted")
+        let lost = try #require(step.isSend ? rig.transport.sends.last?.swapID : rig.transport.sells.last?.swapID)
+
+        let calls = rig.transport.moneyCalls.count
+        rig.transport.startHold = nil
+        rig.transport.sendError = nil
+        rig.transport.sendLands = false
+        rig.transport.sellLands = false
+        await rig.submit(try WithdrawFunds.plan(try #require(step.funds.last)))
+        #expect(rig.transport.moneyCalls.count == calls + 1)
+        #expect(try waiting(rig.store.attempt).ids.swap != lost)
+
+        // The first start gets there now, and its funding is refused.
+        rig.transport.heldStarts.first?.resume()
+        if loss == .timesOut { try await WithdrawRig.until { rig.transport.refused.contains(lost) || rig.transport.signed.contains(lost) } }
+        #expect(!rig.transport.signed.contains(lost))
+    }
+
+    /// What keeps a submit whose StartSwap got no answer on 4.2.
+    enum Stay: CaseIterable, Sendable {
+        case stateUnread, listUnread, found, listed, signed, oldFormat, unknownField, markerUnsaved, clearUnsaved
+
+        /// Whether there is a record to check against the server.
+        var reads: Bool { self != .unknownField }
+    }
+
+    @Test("A submit stays on 4.2 unless its own check proves the start was lost and its let-go is saved",
+          arguments: [Step.send, .secondSale], Stay.allCases)
+    func lostStart_submit_staysProcessing(step: Step, stay: Stay) async throws {
+        let defaults = try isolatedDefaults()
+        let rig = WithdrawRig(funds: step.funds, defaults: defaults, callTimeout: .milliseconds(500))
+        let run = try await submitHoldingStart(step, in: rig)
+        let kept = try #require(rig.store.attempt)
+        let ids = try waiting(kept).ids
+        let swap = try #require(ids.swap)
+        switch stay {
+        case .stateUnread: rig.transport.stateError = Self.lostCall
+        case .listUnread: rig.transport.pendingError = Self.lostCall
+        case .found: rig.transport.serverStates[swap] = .created
+        case .listed: rig.transport.pending = [try listed(kept)]
+        case .signed: #expect(rig.store.fundingGate(attemptID: kept.id, ids: ids)())
+        case .oldFormat: try setFunding(nil, step: step, in: rig)
+        case .unknownField: try setFunding("later", step: step, in: rig)
+        case .markerUnsaved: defaults.fault = .synchronizeFails
+        case .clearUnsaved: defaults.fault = .keepsRemoved
+        }
+        let calls = rig.transport.moneyCalls
+        let stored = defaults.data(forKey: key(rig.userID))
+        rig.transport.events = []
+
+        await run.value
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.coordinator.blocksRepeat)
+        #expect(rig.transport.moneyCalls.isEmpty, "Nothing follows \(calls)")
+        #expect(rig.transport.events == (stay.reads ? ["state", "pending", "state"] : ["state"]))
+        #expect(rig.transport.tracked.isEmpty)
+        if stay == .clearUnsaved {
+            #expect(rig.store.attempt?.letGo == .marked)
+        } else {
+            #expect(defaults.data(forKey: key(rig.userID)) == stored)
+        }
+    }
+
+    /// Rewrites the funding field of the leg `step` waits on, or removes it for nil.
+    private func setFunding(_ value: Any?, step: Step, in rig: WithdrawRig) throws {
+        let data = try #require(rig.defaults.data(forKey: key(rig.userID)))
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        if step.isSend {
+            var send = try #require(object["send"] as? [String: Any])
+            send["fundingMaySign"] = value
+            object["send"] = send
+        } else {
+            var sells = try #require(object["sells"] as? [[String: Any]])
+            sells[sells.count - 1]["fundingMaySign"] = value
+            object["sells"] = sells
+        }
+        rig.defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: key(rig.userID))
+    }
+
+    @Test("A refused StartSwap keeps the failure it had, and nothing is let go of", arguments: [Step.send, .secondSale])
+    func refusedStart_submit_keepsItsClass(step: Step) async throws {
+        let rig = WithdrawRig(funds: step.funds)
+        let refusal = ErrorSwap.invalidSwap(reasons: [])
+        if step.isSend { rig.transport.sendError = refusal } else { rig.transport.sellErrors[WithdrawFunds.jeffy] = refusal }
+
+        await rig.submit(try WithdrawFunds.plan(step.funds[0]))
+
+        #expect(rig.coordinator.state == .failed(step.isSend ? .swipeAgain : .partiallyConverted))
+        #expect(rig.transport.events.suffix(2) == [step.isSend ? "send" : "sell jeffy", "state"])
+        #expect(rig.store.attempt?.letGo == WithdrawSubmissionStore.Attempt.LetGo.none)
+        #expect(rig.transport.reports.last?.error is ErrorSwap)
+    }
+
+    @Test("A swipe that waited on a withdrawal whose own submit let go of it needs a fresh review", arguments: [false, true])
+    func contendedSwipe_afterSubmitLetsGo_isSuperseded(onReturn: Bool) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], callTimeout: .milliseconds(500))
+        let run = try await submitHoldingStart(.send, in: rig)
+        let other = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: rig)
+        await other.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
+        #expect(other.coordinator.state == .stillProcessing)
+        await run.value
+        #expect(rig.coordinator.state == .failed(.couldNotComplete))
+
+        if onReturn { await other.coordinator.resume() } else { await other.coordinator.checkStatus() }
+
+        #expect(other.coordinator.state == .superseded)
+        #expect(!other.coordinator.blocksRepeat)
+        #expect(other.transport.moneyCalls.isEmpty)
+        #expect((rig.transport.tracked + other.transport.tracked).map(\.successful) == [false])
+    }
+
     // MARK: - A start that lands after the let-go -
 
     @Test("A call still running after its deadline has nothing signed once its record was let go",
           arguments: [Step.send, .firstSale], [FakeWithdrawTransport.StartHold.beforeArriving, .afterCreating])
     func lateStart_afterLetGo_isNotSigned(step: Step, hold: FakeWithdrawTransport.StartHold) async throws {
-        let rig = WithdrawRig(funds: step.funds)
+        let rig = WithdrawRig(funds: step.funds, callTimeout: .milliseconds(500))
         rig.transport.startHold = hold
         // GetSwap and the pending list trail the start they raced with.
         rig.transport.stateLags = true
-        await rig.submit(try WithdrawFunds.plan(step.funds[0]))
-        #expect(rig.coordinator.state == .stillProcessing)
+        let run = Task { await rig.submit(try WithdrawFunds.plan(step.funds[0])) }
+        try await WithdrawRig.until { !rig.transport.heldStarts.isEmpty }
         let kept = try #require(rig.store.attempt)
         let lost = try #require(try waiting(kept).ids.swap)
-        await rig.coordinator.checkStatus()
+        try await run.value
         #expect(rig.coordinator.state == .failed(step.route))
         #expect(rig.store.attempt == nil)
 
@@ -322,13 +477,9 @@ struct WithdrawV2LostStartTests {
 
         let next = relaunched(rig, funds: [WithdrawFunds.mixedDelivered])
         next.transport.startHold = .beforeArriving
-        next.transport.stateLags = true
         await next.submit(reviewed)
-        #expect(next.coordinator.state == .stillProcessing)
         #expect(next.transport.moneyCalls == ["send"])
-        let lost = try #require(next.store.attempt?.send?.ids.swap)
-        next.transport.stateLags = false
-        await next.coordinator.checkStatus()
+        let lost = try #require(next.transport.sends.last?.swapID)
         #expect(next.coordinator.state == .failed(.partiallyConverted))
         #expect(next.store.attempt == nil)
 
@@ -430,6 +581,7 @@ struct WithdrawV2LostStartTests {
     func signedSale_survivesLaterSaves() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
         rig.transport.sendError = Self.lostCall
+        rig.transport.stateError = Self.lostCall
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
 
         let kept = try #require(rig.store.attempt)

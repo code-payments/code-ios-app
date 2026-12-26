@@ -347,7 +347,8 @@ final class WithdrawSubmissionCoordinator {
                 return
             }
             await store.exclusively {
-                let outcome = await self.execute(swipe)
+                var outcome = await self.execute(swipe)
+                if case .unknown = outcome, let lost = await self.lostStart(of: swipe.id) { outcome = lost }
                 self.conclude(outcome, for: swipe.id, celebrate: true)
             }
         }
@@ -472,7 +473,15 @@ final class WithdrawSubmissionCoordinator {
         var released: WithdrawSubmissionStore.Attempt?
         if case .neverStarted(let route, let lost) = outcome {
             released = swipe.target.flatMap { store.letGo(id: $0.id, of: lost) }
-            outcome = released == nil ? .unknown : .failed(route, nil)
+            if released != nil {
+                outcome = .failed(route, nil)
+            } else if swipe.isContended, let target = swipe.target, stored(target.id) == nil, !store.isUnreadable {
+                // The swipe that made it already settled and reported it, so there is nothing left to wait on.
+                // Not for a swipe's own attempt, whose copy may not show a funding signed since.
+                outcome = .retired(nil)
+            } else {
+                outcome = .unknown
+            }
         }
         if case .unknown = outcome {
             processing = keptProcessing ?? processing
@@ -1805,6 +1814,16 @@ final class WithdrawSubmissionCoordinator {
     /// The kept attempt named `id`, or nil when none or another is kept.
     private func stored(_ id: UUID) -> WithdrawSubmissionStore.Attempt? {
         store.attempt.flatMap { $0.id == id ? $0 : nil }
+    }
+
+    /// The failure to end the run of swipe `id` on when the server never got its last call, or nil when
+    /// that can't be shown and the run stays on 4.2. Reads what Check Status reads, once.
+    private func lostStart(of id: UUID) async -> Outcome? {
+        guard !isStopped, let swipe, swipe.id == id, !swipe.concluded,
+              let own = swipe.attempt, let kept = stored(own.id),
+              let outcome = await outcome(of: kept, isSame: true, isOwn: true),
+              case .neverStarted = outcome else { return nil }
+        return outcome
     }
 
     /// What the server says about `attempt`'s swaps, or nil while one may still move money. A send
