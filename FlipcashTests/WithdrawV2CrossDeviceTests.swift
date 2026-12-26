@@ -559,9 +559,10 @@ struct WithdrawV2CrossDeviceTests {
     private func expectHeldPending(
         _ rig: WithdrawRig,
         kept: WithdrawSubmissionStore.Attempt,
-        calls: [String] = ["sell jeffy"]
+        calls: [String] = ["sell jeffy"],
+        route: WithdrawFailureRoute = .pendingElsewhere
     ) {
-        #expect(rig.coordinator.state == .failed(.pendingElsewhere), "events: \(rig.transport.events), state: \(rig.coordinator.state)")
+        #expect(rig.coordinator.state == .failed(route), "events: \(rig.transport.events), state: \(rig.coordinator.state)")
         #expect(rig.transport.moneyCalls == calls, "Nothing is sold, funded or sent: \(rig.transport.moneyCalls)")
         #expect(rig.transport.sells.count == calls.count)
         #expect(rig.transport.funded.isEmpty, "The kept swap is not funded for another review")
@@ -713,6 +714,83 @@ struct WithdrawV2CrossDeviceTests {
 
         #expect(rig.transport.sells.count == 1, "events: \(rig.transport.events), state: \(rig.coordinator.state)")
         #expect(rig.transport.funded.isEmpty)
+        #expect(rig.transport.moneyCalls == ["sell jeffy", "send"], "The sale is learned finished, then the send follows: \(rig.transport.moneyCalls)")
+        #expect(rig.succeeded, "state: \(rig.coordinator.state)")
+        #expect(rig.store.attempt == nil, "A sent withdrawal keeps no record: \(String(describing: rig.store.attempt))")
+    }
+
+    @Test("A new review's swipe after a sale finished and the next one's swap is left CREATED is held at 4.3d, not funded, sold or sent")
+    func twoSales_secondCreated_newReviewIsHeldPartial() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.twoSells, WithdrawFunds.speckDelivered])
+        rig.transport.sellErrors[WithdrawFunds.jeffy] = ErrorSwap.fundingIntent(.denied([], messages: []))
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.twoSells))
+
+        let kept = try #require(rig.store.attempt)
+        try #require(rig.transport.moneyCalls == ["sell speck", "sell jeffy"], "events: \(rig.transport.events)")
+        try #require(kept.sells.map(\.completed) == [true, false])
+        let jeffy = kept.sells[1]
+        let swapID = try #require(jeffy.ids.swap)
+        rig.transport.serverStates[swapID] = .created
+        rig.transport.pending = [PendingWithdrawSwap(
+            swapID: swapID, state: .created, fundingIntentID: jeffy.ids.fundingIntent, fromMint: try PublicKey(base58: WithdrawFunds.jeffy),
+            toMint: .usdf, destinationOwner: nil, amountQuarks: jeffy.quarks, feeQuarks: 0
+        )]
+        rig.transport.funds = [WithdrawFunds.speckDelivered]
+
+        try await submitNewReview(rig, over: WithdrawFunds.speckDelivered, 12_000_000)
+
+        expectHeldPending(rig, kept: kept, calls: ["sell speck", "sell jeffy"], route: .partiallyConverted)
+    }
+
+    @Test("A review with no note, for the same or a larger sale to another wallet, does not fund the refused sell's swap")
+    func refusedSell_noNoteOtherWallet_isHeldPending() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+        // The same plan the sale was made for: only the wallet differs, and nothing names the attempt.
+        let terms = try #require(WithdrawFunds.dollarsOnly.reviewedTerms(plan: try Spend.mixed.plan))
+        try #require(terms.noted == nil)
+        let elsewhere = try #require(PublicKey.generate())
+
+        await rig.coordinator.submit(terms: terms, address: elsewhere)
+
+        expectHeldPending(rig, kept: kept)
+    }
+
+    @Test("A new review swiped while a sale may still land is waited for at 4.2, never funded, sold or sent")
+    func keptSaleMayLand_newReviewIsHeldUnknown() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
+        let own = try keepCreatedSell(in: rig, mayLand: true)
+        rig.transport.pending = [own]
+        let kept = try #require(rig.store.attempt)
+
+        try await submitNewReview(rig, 12_000_000)
+
+        #expect(rig.coordinator.state == .stillProcessing, "events: \(rig.transport.events), state: \(rig.coordinator.state)")
+        #expect(rig.transport.moneyCalls.isEmpty, "calls: \(rig.transport.moneyCalls)")
+        #expect(rig.transport.funded.isEmpty)
+        #expect(rig.store.attempt == kept, "The record stays exactly as it was")
+    }
+
+    @Test("A review refreshed after the refusal is a new review: its swipe does not fund the swap while it is CREATED (current rule)")
+    func refusedSell_refreshThenSwipe_isHeldPending() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+        let coordinator = rig.coordinator
+        // Opened before the refusal, so it carried no note.
+        let model = WithdrawReviewModel(
+            amountMicros: 10_000_000,
+            address: WithdrawFunds.destination,
+            funds: WithdrawFunds.mixed,
+            keptNote: { coordinator.keptNote },
+            onSubmit: { terms, address in await coordinator.submit(terms: terms, address: address) }
+        )
+
+        await model.refresh { WithdrawFunds.mixed }
+        try await model.commitSwipe(arm: model.swipeArm)
+
+        expectHeldPending(rig, kept: kept)
     }
 
     @Test("A record written without `called` still decodes, keeps its other fields, and never proves no call was made")
