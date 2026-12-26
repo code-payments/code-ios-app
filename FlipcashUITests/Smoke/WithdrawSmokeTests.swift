@@ -3,32 +3,21 @@
 //  FlipcashUITests
 //
 
+#if DEBUG
 import XCTest
 
-final class WithdrawSmokeTests: BaseUITestCase {
+/// Money's Withdraw on an account holding Dollars and another currency.
+final class WithdrawSmokeTests: ScriptedWithdrawTestCase {
 
-    override var requiresAuthentication: Bool { true }
+    override var scenario: String { "withdraw-mixed" }
 
-    /// The Wallet tab's "Withdraw Dollars" tile lands directly on the "Select
-    /// Currency" picker, which lists every balance (Dollars included). USDF no
-    /// longer gets a dedicated intro-first entry; the "Withdraw as USDC" screen
-    /// is reached by picking Dollars.
-    func testWithdraw_landsOnCurrencyPicker() {
-        let wallet = WalletScreen(app: app)
+    /// Withdraw opens amount entry, not the currency picker, and closing it returns to Money.
+    func testWithdraw_landsOnAmountEntry() throws {
+        try openMoney()
+        openAmount()
 
-        assertMainScreenReached()
-
-        wallet.open(from: self)
-        wallet.tapWithdraw(from: self)
-
-        XCTAssertTrue(
-            app.staticTexts["Select Currency"].waitForExistence(timeout: 10),
-            "Expected the 'Select Currency' picker as the withdraw entry point"
-        )
-        // The old USDF-first intro and its escape hatch are gone.
-        XCTAssertFalse(
-            app.buttons["Withdraw Other Flipcash Currencies"].exists,
-            "The 'other currencies' escape hatch should no longer exist — the picker is the entry"
-        )
+        waitUntilHittableAndTap(app.buttons["Close"])
+        assertOnMoney()
     }
 }
+#endif

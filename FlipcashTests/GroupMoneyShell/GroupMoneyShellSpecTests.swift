@@ -294,16 +294,6 @@ struct GroupMoneyShellSpecTests {
         #expect(routed == 2)
     }
 
-    @Test("6.2 Withdraw pushes the withdraw flow the wallet's Withdraw tile pushes today")
-    func withdraw_matchesToday() {
-        let router = AppRouter()
-        router.activeTabStack = .balance
-        MoneyAction.withdraw.perform(on: router)
-
-        #expect(router[.balance] == Self.path(.withdrawCurrency(nil)))
-        #expect(router.presentedSheet == nil)
-    }
-
     @Test("6.3 the avatar pushes You onto the Money stack")
     func avatar_opensYou() {
         let router = AppRouter()

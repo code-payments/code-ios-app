@@ -33,13 +33,13 @@ class Container {
     
     // MARK: - Init -
     
-    init() {
+    init(network: Network = Container.network) {
         Self.configureFirebase()
         
         // v2 transport construction is throwing, but it cannot fail for our fixed
         // DNS + TLS config (mirrors the v1 ClientConnection which never threw).
-        self.client                 = try! Client(network: Self.network)
-        self.flipClient             = try! FlipClient(network: Self.network)
+        self.client                 = try! Client(network: network)
+        self.flipClient             = try! FlipClient(network: network)
         self.accountManager         = AccountManager()
         self.betaFlags              = BetaFlags.shared
         self.preferences            = Preferences()
@@ -71,10 +71,28 @@ class Container {
     }
     
     static func configureFirebase() {
-        let isRunningPreviews = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
-        if !isRunningPreviews && !isRunningUnitTests {
+        if shouldConfigureFirebase() {
             FirebaseApp.configure()
         }
+    }
+
+    /// False in previews, in the unit-test host and in every Withdraw v2 sandbox launch, none of which should reach Firebase.
+    nonisolated static func shouldConfigureFirebase(
+        arguments: [String] = CommandLine.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1"
+            && environment["XCTestConfigurationFilePath"] == nil
+            && !isWithdrawSandbox(arguments: arguments)
+    }
+
+    /// True when a DEBUG launch asked for any ``WithdrawV2Sandbox`` variant, and always false in a release build.
+    nonisolated static func isWithdrawSandbox(arguments: [String] = CommandLine.arguments) -> Bool {
+        #if DEBUG
+        WithdrawV2Sandbox.isRequested(in: arguments)
+        #else
+        false
+        #endif
     }
 
     /// Unit tests run the app inside the test runner process where
@@ -84,8 +102,8 @@ class Container {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
 
-    /// The network the app's clients talk to: offline in the unit-test host, so no test reaches a server,
-    /// a ``ScriptedServer`` in a scripted UI-test launch, and mainnet everywhere else.
+    /// The network the app's clients talk to: a ``ScriptedServer`` in a scripted UI-test launch, and
+    /// ``network(arguments:isUnitTestHost:)`` otherwise.
     static var network: Network {
         #if DEBUG
         if let server = ScriptedMode.server {
@@ -96,7 +114,13 @@ class Container {
             return .scripted(port: server.port)
         }
         #endif
-        return isRunningUnitTests ? .offline : .mainNet
+        return network(arguments: CommandLine.arguments, isUnitTestHost: isRunningUnitTests)
+    }
+
+    /// The network for a launch with no scripted server: offline in the unit-test host and in every
+    /// Withdraw v2 sandbox, so neither reaches a server, and mainnet everywhere else.
+    nonisolated static func network(arguments: [String], isUnitTestHost: Bool) -> Network {
+        isUnitTestHost || isWithdrawSandbox(arguments: arguments) ? .offline : .mainNet
     }
 
     /// UI tests launch the app with `--ui-testing` so the host process can

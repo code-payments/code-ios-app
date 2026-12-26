@@ -30,11 +30,13 @@ public final class ScriptedServer: Sendable {
     public let responder: ScriptedResponder
 
     private let serving: Task<Void, any Error>
+    private let releasing: Task<Void, Never>?
 
     private init(port: Int, responder: ScriptedResponder, serving: Task<Void, any Error>) {
         self.port = port
         self.responder = responder
         self.serving = serving
+        releasing = responder.releaseOnSignal()
     }
 
     /// Starts serving `responder`'s methods and returns once the server listens.
@@ -101,8 +103,15 @@ public final class ScriptedServer: Sendable {
             return
         }
 
-        let reply = responder.respond(method: method, request: first)
-        ScriptedCallLog.append(method: method, outcome: reply.outcome)
+        if let alias = ScriptedWithdrawConversation.alias(method: method, first: first, responder: responder) {
+            try await ScriptedWithdrawConversation.serve(alias: alias, method: method, first: first, iterator: &iterator,
+                                                         writer: writer, responder: responder, cancellation: cancellation)
+            return
+        }
+
+        let reply = responder.respond(method: method, request: first) {
+            ScriptedCallLog.append(method: method, outcome: $0.outcome)
+        }
 
         switch reply {
         case .response(let bytes):
@@ -113,11 +122,7 @@ public final class ScriptedServer: Sendable {
             if let bytes = try responder.firstMessage(for: method) {
                 try await writer.write(bytes)
             }
-            // Open until the client cancels: drain what it sends, then wait.
-            while try await iterator.next() != nil {}
-            while true {
-                try await Task.sleep(for: .seconds(3600))
-            }
+            try await hold(iterator, writer: writer, pushes: responder.pushes(for: method), cancellation: cancellation)
         case .unimplemented, .unscripted:
             throw RPCError(code: .unimplemented, message: "not scripted")
         case .refused:
@@ -129,9 +134,57 @@ public final class ScriptedServer: Sendable {
         }
     }
 
+    /// Keeps a held stream open until the client cancels, then ends every task it started.
+    private static func hold(
+        _ iterator: RPCAsyncSequence<[UInt8], any Error>.AsyncIterator,
+        writer: RPCWriter<[UInt8]>,
+        pushes: ScriptedPushes?,
+        cancellation: ServerContext.RPCCancellationHandle
+    ) async throws {
+        defer { pushes?.close() }
+        // Only the draining child touches the box from here on. Xcode 26.3 rejects a closure that
+        // captures the iterator as a mutable var in a `sending` closure, so the box carries it.
+        let inbound = InboundDrain(iterator)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            // The transport reports a client cancel here only. It neither cancels this task nor
+            // promises to end the inbound messages.
+            group.addTask {
+                try await cancellation.cancelled
+                throw CancellationError()
+            }
+            // The client's pongs and mint updates need no answer, and a half-close leaves the stream open.
+            group.addTask { try await inbound.run() }
+            if let pushes {
+                group.addTask { for await bytes in pushes.messages { try await writer.write(bytes) } }
+                group.addTask {
+                    while true {
+                        try pushes.ping()
+                        try await Task.sleep(for: .seconds(ScriptedPushes.pingSeconds))
+                    }
+                }
+            }
+            // The first child to throw ends the stream; the group then cancels and awaits the rest.
+            while try await group.next() != nil {}
+        }
+    }
+
     /// Stops the server.
     public func stop() {
         serving.cancel()
+        releasing?.cancel()
+    }
+}
+
+/// Holds the inbound iterator for the one child task that drains it.
+private final class InboundDrain: @unchecked Sendable {
+    private var iterator: RPCAsyncSequence<[UInt8], any Error>.AsyncIterator
+
+    init(_ iterator: RPCAsyncSequence<[UInt8], any Error>.AsyncIterator) {
+        self.iterator = iterator
+    }
+
+    func run() async throws {
+        while try await iterator.next() != nil {}
     }
 }
 

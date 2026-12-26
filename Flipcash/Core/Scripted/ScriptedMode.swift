@@ -50,6 +50,10 @@ enum ScriptedMode {
     /// The running server, or nil when the app was not launched in scripted mode.
     nonisolated(unsafe) private(set) static var server: ScriptedServer?
 
+    /// The scenario the running server holds the app to, or nil when nothing is served or the
+    /// launch only records.
+    nonisolated(unsafe) private(set) static var strictScenarioID: String?
+
     /// The URL a scripted UI test opens to sign in. It carries no key: the app makes a fresh
     /// throwaway one and signs in with it through the access-key login a login link uses.
     static let loginTriggerURL = URL(string: "flipcash://e2e-scripted-login")!
@@ -129,10 +133,16 @@ enum ScriptedMode {
     ///
     /// A scripted launch first moves the keychain into process memory, so the throwaway account
     /// it signs in with is never written to the device keychain or synced, and is gone when the
-    /// process exits. It shows balances in USD for the process without touching the device's
-    /// stored currency choice. It then starts the server and waits until it listens, so
-    /// ``Container/network`` can read its port. A normal launch changes nothing.
-    static func prepareLaunch(arguments: [String] = CommandLine.arguments, bundle: Bundle = .main) {
+    /// process exits. It shows balances in the scenario's currency, USD unless a withdrawal
+    /// names another, without touching the device's stored choice. It then starts the server and waits until it listens, so
+    /// ``Container/network`` can read its port. A Withdraw v2 sandbox
+    /// with no scenario also moves the keychain, so the account stored on the device never signs in
+    /// behind it. A normal launch changes nothing.
+    static func prepareLaunch(
+        arguments: [String] = CommandLine.arguments,
+        bundle: Bundle = .main,
+        useProcessMemoryKeychain: () -> Void = Keychain.useProcessMemory
+    ) {
         let launch: ScriptedLaunch
         do {
             launch = try parse(arguments: arguments)
@@ -142,20 +152,23 @@ enum ScriptedMode {
 
         switch launch {
         case .off:
-            break
+            if WithdrawV2Sandbox.isRequested(in: arguments) {
+                useProcessMemoryKeychain()
+            }
 
         case .scenario(let id, let recording):
-            Keychain.useProcessMemory()
-            Defaults<CurrencyCode>.shadowForProcess(.balanceCurrency, with: .usd)
+            useProcessMemoryKeychain()
             let responder: ScriptedResponder
             do {
                 try ScriptedCallLog.reset(recording: recording)
                 let (scenario, allowlist) = try load(id: id, from: bundle)
+                Defaults<CurrencyCode>.shadowForProcess(.balanceCurrency, with: scenario.balanceCurrency)
                 responder = try ScriptedResponder(scenario: scenario, allowlist: allowlist, isRecording: recording)
             } catch {
                 fatalError("Scripted launch refused: \(error)")
             }
             server = startServer(responder: responder)
+            strictScenarioID = recording ? nil : id
             logger.info("Scripted mode on", metadata: [
                 "scenario": "\(id)",
                 "recording": "\(recording)",

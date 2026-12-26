@@ -22,6 +22,14 @@ extension Client {
         }
     }
 
+    /// Reads every primary account the server lists for `owner`, and throws `.parseFailed` rather
+    /// than leave one out.
+    public func fetchEveryPrimaryAccount(owner: KeyPair) async throws -> [AccountInfo] {
+        try await withCheckedThrowingContinuation { c in
+            accountService.fetchEveryPrimaryAccount(owner: owner) { c.resume(with: $0) }
+        }
+    }
+
     /// Fetches the user's plain SPL associated token account for the given
     /// mint. Returns `nil` when the user has no ATA for that mint yet — the
     /// caller should treat that as a zero balance.

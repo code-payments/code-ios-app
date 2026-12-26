@@ -40,6 +40,26 @@ public enum ScriptedReply: Sendable, Equatable {
     }
 }
 
+/// One held stream's subscription to the session's changes.
+struct ScriptedPushes: Sendable {
+    /// How often the stream pings. The app reconnects after two missed pings, or 15 s without one.
+    static let pingSeconds: Int64 = 5
+
+    /// What the stream sends, in order, until ``close``.
+    let messages: AsyncStream<[UInt8]>
+    fileprivate let sink: AsyncStream<[UInt8]>.Continuation
+    /// Removes the subscription, so later changes reach only the streams still open.
+    let close: @Sendable () -> Void
+
+    /// Queues a keepalive behind the messages already waiting.
+    func ping() throws {
+        sink.yield(try Ocp_Currency_V1_StreamLiveMintDataResponse.with {
+            $0.ping.timestamp = .init(date: .now)
+            $0.ping.pingDelay.seconds = Self.pingSeconds
+        }.serializedBytes())
+    }
+}
+
 /// Serializes admission, script advancement and reply construction for one session.
 public final class ScriptedResponder: @unchecked Sendable {
 
@@ -82,7 +102,7 @@ public final class ScriptedResponder: @unchecked Sendable {
             }
             var calls = ScriptedCalls(seed: seed, state: state)
             try feature.register(&calls)
-            try calls.validate(methods: scenario.featureMethods)
+            try calls.validate(methods: scenario.featureMethods, scripts: scenario.rpc.mapValues { $0.script?.count })
             registered.merge(calls.handlers) { _, replacement in replacement }
         }
         guard Set(registered.keys) == Set(scenario.rpc.keys) else {
@@ -109,12 +129,19 @@ public final class ScriptedResponder: @unchecked Sendable {
 
     /// Every method the server registers, including the allowlists.
     public var registeredMethods: [String] {
-        Array(handlers.keys) + allowlisted.sorted()
+        Array(handlers.keys) + allowlisted.sorted() + (servesSwaps ? [ScriptedWithdrawConversation.swapMethod] : [])
     }
 
     /// Whether the server answers this method itself.
     public func isRegistered(_ method: String) -> Bool {
         handlers[method] != nil || allowlisted.contains(method)
+            || (servesSwaps && method == ScriptedWithdrawConversation.swapMethod)
+    }
+
+    /// Whether the scenario scripts a sale or a send. The app calls `StatefulSwap`, which no
+    /// scenario names, so the server registers it for them.
+    private var servesSwaps: Bool {
+        handlers[ScriptedWithdrawConversation.sale] != nil || handlers[ScriptedWithdrawConversation.send] != nil
     }
 
     /// Runs `body` on the session state under the lock that serializes every handler.
@@ -128,41 +155,79 @@ public final class ScriptedResponder: @unchecked Sendable {
         return try first?(self)
     }
 
-    /// Checks the request even when the script will fail or refuse this call.
-    public func respond(method: String, request: [UInt8]) -> ScriptedReply {
+    /// The messages a held stream sends as the session changes, for a feature that sends them.
+    func pushes(for method: String) throws -> ScriptedPushes? {
+        guard method == "ocp.currency.v1.Currency/StreamLiveMintData",
+              let (id, messages, sink) = try withState({ try $0.withdraw?.subscribe() }) else { return nil }
+        return ScriptedPushes(messages: messages, sink: sink) { [self] in
+            withState { $0.withdraw?.unsubscribe(id) }
+        }
+    }
+
+    /// Applies a withdrawal's release when the test signals it, or returns nil when there is none.
+    func releaseOnSignal() -> Task<Void, Never>? {
+        guard let signal = withState({ $0.withdraw?.awaitRelease }) else { return nil }
+        return Task { [weak self] in
+            while !Task.isCancelled {
+                guard await signal() else { continue }
+                do {
+                    try self?.withState { try $0.withdraw?.release() }
+                } catch {
+                    fatalError("Scripted release failed: \(error)")
+                }
+                return
+            }
+        }
+    }
+
+    /// Checks the request even when the script will fail or refuse this call. `log` runs once with
+    /// the reply; for an answered call it runs under the session lock, so the log keeps the order
+    /// in which calls and releases took effect.
+    public func respond(method: String, request: [UInt8], log: (ScriptedReply) -> Void = { _ in }) -> ScriptedReply {
         guard let handler = handlers[method] else {
-            if allowlisted.contains(method) { return .unimplemented }
-            return isRecording ? .unscripted : .violation("\(method) is neither scripted nor allowlisted")
+            let reply: ScriptedReply = allowlisted.contains(method) ? .unimplemented
+                : isRecording ? .unscripted : .violation("\(method) is neither scripted nor allowlisted")
+            log(reply)
+            return reply
         }
         switch handler {
         case .hold:
+            log(.hold)
             return .hold
         case .answer(let failure, let admit, let build):
             return lock.withLock {
-                let number = counts[method, default: 0] + 1
-                let call = ScriptedCall(request: request, number: number, state: state)
-                do {
-                    try admit(call)
-                    if let script = scenario.rpc[method]?.script, number > script.count {
-                        return .violation("\(method) call \(number) is past its script of \(script.count)")
-                    }
-                    counts[method] = number
-                    if let failure, number == 1 {
-                        return .failure(failure)
-                    }
-                    return .response(try build(call))
-                } catch let refusal as ScriptedRefusal {
-                    return .refused(refusal.reason)
-                } catch let violation as ScriptedViolation {
-                    return .violation(violation.reason)
-                } catch is BinaryDecodingError where method == ScriptedCalls.submitIntent
-                            && handlers[ScriptedPaymentConversation.method] != nil {
-                    // A payment scenario refuses a garbled intent like any other bad payment.
-                    return .refused("SubmitIntent did not decode")
-                } catch {
-                    return .violation("\(method) request or response does not decode")
-                }
+                let reply = answer(method: method, request: request, failure: failure, admit: admit, build: build)
+                log(reply)
+                return reply
             }
+        }
+    }
+
+    /// Runs one answered call. The caller holds the lock.
+    private func answer(method: String, request: [UInt8], failure: RPCError.Code?,
+                        admit: ScriptedCalls.Admission, build: ScriptedCalls.Builder) -> ScriptedReply {
+        let number = counts[method, default: 0] + 1
+        let call = ScriptedCall(request: request, number: number, state: state)
+        do {
+            try admit(call)
+            if let script = scenario.rpc[method]?.script, number > script.count {
+                return .violation("\(method) call \(number) is past its script of \(script.count)")
+            }
+            counts[method] = number
+            if let failure, number == 1 {
+                return .failure(failure)
+            }
+            return .response(try build(call))
+        } catch let refusal as ScriptedRefusal {
+            return .refused(refusal.reason)
+        } catch let violation as ScriptedViolation {
+            return .violation(violation.reason)
+        } catch is BinaryDecodingError where method == ScriptedCalls.submitIntent
+                    && (handlers[ScriptedPaymentConversation.method] != nil || state.withdraw != nil) {
+            // A payment scenario refuses a garbled intent like any other bad payment.
+            return .refused("SubmitIntent did not decode")
+        } catch {
+            return .violation("\(method) request or response does not decode")
         }
     }
 }

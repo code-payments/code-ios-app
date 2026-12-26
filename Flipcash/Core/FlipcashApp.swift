@@ -27,6 +27,8 @@ struct FlipcashApp: App {
                 DialogSandbox()
             } else if TraySandbox.isRequested {
                 TraySandbox()
+            } else if WithdrawV2Sandbox.isRequested {
+                WithdrawV2Sandbox(container: appDelegate.container)
             } else if SwipeSandbox.isRequested {
                 SwipeShowcaseHost()
             } else if let benchmark = ScrollBenchmark.requested {

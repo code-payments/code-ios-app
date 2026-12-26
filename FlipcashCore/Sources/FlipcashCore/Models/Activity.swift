@@ -47,17 +47,24 @@ public struct Activity: Identifiable, Sendable, Equatable, Hashable {
                 return cashLinkMetadata
             }
 
-        case .completed, .unknown:
+        case .completed, .failed, .unknown:
             break
         }
 
         return nil
     }
 
-    /// The swap legs + fee when this is a swap activity, else `nil`.
+    /// The swap legs + fee when the feed entry carries them: always on a conversion, and on a
+    /// withdrawal once the server reports its swap. Else `nil`.
     public var swapMetadata: SwapMetadata? {
         if case .swap(let swapMetadata) = metadata { return swapMetadata }
         return nil
+    }
+
+    /// The swap legs when this activity is a conversion between two currencies, else `nil`. A
+    /// withdrawal carries legs too, but shows as money leaving rather than as a conversion.
+    public var conversionMetadata: SwapMetadata? {
+        kind == .withdrew ? nil : swapMetadata
     }
 
     public init(id: PublicKey, state: State, kind: Kind, title: String, exchangedFiat: ExchangedFiat, date: Date, metadata: Metadata?, textSubstitutions: [TextSubstitution] = [], counterparty: Counterparty? = nil, boostedReaction: BoostedReaction? = nil, requestedPayment: RequestedPayment? = nil, returnedPayment: ReturnedPayment? = nil) {
@@ -147,12 +154,16 @@ extension Activity {
         case unknown   = 0
         case pending   = 1
         case completed = 2
+        /// A withdrawal the server reports failed without a swap to carry that. Local only: the feed
+        /// has no failed entry state, and any other failure is read from the entry's swap.
+        case failed    = 3
         
         public var description: String {
             switch self {
             case .unknown:   "Unknown"
             case .pending:   "Pending"
             case .completed: "Completed"
+            case .failed:    "Failed"
             }
         }
         
@@ -217,9 +228,10 @@ extension Activity.TextSubstitution {
 extension Activity {
     init(_ proto: Flipcash_Activity_V1_Notification) throws {
         let substitutions = proto.textSubstitutions.map(TextSubstitution.init)
+        let metadata = Metadata(proto.additionalMetadata)
         self.init(
             id: try PublicKey(proto.id.value),
-            state: .init(rawValue: proto.state.rawValue) ?? .unknown,
+            state: .init(proto, metadata: metadata),
             kind: .init(proto.additionalMetadata),
             // Render placeholders with each substitution's fallback so the title
             // never shows raw `{0}` markers. `textSubstitutions` is retained for
@@ -230,7 +242,7 @@ extension Activity {
             ),
             exchangedFiat: try ExchangedFiat(Self.displayAmount(of: proto)),
             date: proto.ts.date,
-            metadata: .init(proto.additionalMetadata),
+            metadata: metadata,
             textSubstitutions: substitutions,
             counterparty: .init(proto.additionalMetadata),
             boostedReaction: .init(proto.additionalMetadata),
@@ -255,6 +267,44 @@ extension Activity {
         case .directlySentCrypto, .receivedCrypto, .withdrewCrypto, .indirectlySentCrypto,
              .depositedCrypto, .boughtCrypto, .soldCrypto, .none:
             return proto.paymentAmount
+        }
+    }
+}
+
+extension Activity.State {
+    init(_ proto: Flipcash_Activity_V1_NotificationState) {
+        switch proto {
+        case .pending:                self = .pending
+        case .completed:              self = .completed
+        case .unknown, .UNRECOGNIZED: self = .unknown
+        }
+    }
+
+    /// The entry's own state, except for a withdrawal whose swap didn't come through as `metadata`.
+    ///
+    /// The entry completes as soon as the money leaves the account, so without the swap a pending or
+    /// failed withdrawal would read as completed. Its state then comes from what is left of the swap,
+    /// or from the deprecated `swap_state`. A withdrawal with neither predates both and keeps its own.
+    init(_ proto: Flipcash_Activity_V1_Notification, metadata: Activity.Metadata?) {
+        let entryState = Self(proto.state)
+        guard
+            metadata == nil,
+            case .withdrewCrypto(let withdrawal) = proto.additionalMetadata,
+            withdrawal.hasSwapMetadata || withdrawal.swapState != .unknown
+        else {
+            self = entryState
+            return
+        }
+
+        switch Activity.SwapMetadata.State(withdrawal) {
+        case .pending:
+            self = .pending
+        case .failed:
+            self = .failed
+        case .succeeded, .none:
+            self = entryState
+        case .unknown:
+            self = entryState == .completed ? .unknown : entryState
         }
     }
 }
@@ -292,8 +342,15 @@ extension Activity.Metadata {
         guard let proto else { return nil }
 
         switch proto {
-        case .directlySentCrypto, .receivedCrypto, .withdrewCrypto, .depositedCrypto, .boughtCrypto, .soldCrypto:
+        case .directlySentCrypto, .receivedCrypto, .depositedCrypto, .boughtCrypto, .soldCrypto:
             return nil
+        case .withdrewCrypto(let metadata):
+            guard metadata.hasSwapMetadata else { return nil }
+            do {
+                self = try .swap(.init(metadata.swapMetadata, state: .init(metadata)))
+            } catch {
+                return nil
+            }
         case .indirectlySentCrypto(let metadata):
             do {
                 self = try .cashLink(.init(metadata))

@@ -13,12 +13,13 @@ nonisolated extension Database {
     
     // MARK: - Get -
     
+    /// The newest settled activity, completed or failed, which the next sync pages from.
     public func getLatestActivityID() throws -> PublicKey? {
         let statement = try reader.prepareRowIterator("""
         SELECT
             a.id
         FROM activity a
-        WHERE a.state = 2
+        WHERE a.state IN (2, 3)
         ORDER BY a.date DESC
         LIMIT 1;
         """)
@@ -32,12 +33,15 @@ nonisolated extension Database {
         return ids.first
     }
     
+    /// The activities to ask the server about again: every pending entry, and a withdrawal whose own
+    /// entry completed while its swap is still pending.
     public func getPendingActivityIDs() throws -> [PublicKey] {
         let statement = try reader.prepareRowIterator("""
         SELECT
             a.id
         FROM activity a
-        WHERE a.state = 1
+        LEFT JOIN swapMetadata s ON s.id = a.id
+        WHERE a.state = 1 OR (a.kind = 3 AND s.state = 1)
         ORDER BY a.date DESC;
         """)
         
@@ -183,8 +187,66 @@ nonisolated extension Database {
         return try statement.map(makeActivity)
     }
 
-    /// Maps a joined activity row into an ``Activity``. Shared by the per-mint
-    /// and cross-mint queries, which select the same columns.
+    /// The stored activity with this `id`, or `nil` when the store has none. An open details screen
+    /// re-reads its entry through this as the feed settles it.
+    public func getActivity(id: PublicKey) throws -> Activity? {
+        let statement = try reader.prepareRowIterator("""
+        SELECT
+            a.id,
+            a.kind,
+            a.state,
+            a.title,
+            a.quarks,
+            a.nativeAmount,
+            a.currency,
+            a.mint,
+            a.date,
+            a.counterpartyUserID,
+            a.counterpartyPhone,
+
+            c.vault,
+            c.canCancel,
+
+            s.fromMint,
+            s.fromQuarks,
+            s.fromNativeAmount,
+            s.fromCurrency,
+            s.toMint,
+            s.toQuarks,
+            s.toNativeAmount,
+            s.toCurrency,
+            s.feeNativeAmount,
+            s.feeCurrency,
+            s.state AS swapState,
+
+            b.conversationID AS boostConversationID,
+            b.messageID AS boostMessageID,
+            b.emoji AS boostEmoji,
+
+            r.conversationID AS requestConversationID,
+            r.paymentRequestID AS requestPaymentRequestID,
+
+            rp.conversationID AS returnConversationID,
+            rp.messageID AS returnMessageID
+
+        FROM activity a
+
+        LEFT JOIN cashLinkMetadata c ON c.id = a.id
+        LEFT JOIN swapMetadata s ON s.id = a.id
+        LEFT JOIN boostedReaction b ON b.id = a.id
+        LEFT JOIN requestedPayment r ON r.id = a.id
+        LEFT JOIN returnedPayment rp ON rp.id = a.id
+
+        WHERE a.id = ?
+
+        LIMIT 1;
+        """, bindings: Blob(bytes: id.bytes))
+
+        return try statement.map(makeActivity).first
+    }
+
+    /// Maps a joined activity row into an ``Activity``. Shared by the per-mint,
+    /// cross-mint and by-id queries, which select the same columns.
     private func makeActivity(_ row: RowIterator.Element) -> Activity {
         let a = ActivityTable()
         let kind = Activity.Kind(rawValue: row[a.kind])!
@@ -273,7 +335,7 @@ nonisolated extension Database {
 
     private func metadata(for kind: Activity.Kind, row: RowIterator.Element) -> Activity.Metadata? {
         switch kind {
-        case .gave, .received, .withdrew, .deposited, .paid, .distributed, .bought, .sold, .unknown:
+        case .gave, .received, .deposited, .paid, .distributed, .bought, .sold, .unknown:
             return nil
         case .cashLink:
             let table = CashLinkMetadataTable()
@@ -283,14 +345,15 @@ nonisolated extension Database {
                     canCancel: row[table.canCancel]
                 )
             )
-        case .swapped:
+        case .swapped, .withdrew:
             return swapMetadata(from: row)
         }
     }
 
     /// Reads the joined `swapMetadata` columns. A `.swapped` row should always
-    /// have a match, but the reads are optional so a legacy/un-persisted swap
-    /// degrades to no metadata instead of trapping on a NULL column. `s.state` is
+    /// have a match, but the reads are optional so a withdrawal the server sent
+    /// without a swap, or a legacy/un-persisted swap, degrades to no metadata
+    /// instead of trapping on a NULL column. `s.state` is
     /// aliased to `swapState` in the SELECT to avoid colliding with `a.state`.
     private func swapMetadata(from row: RowIterator.Element) -> Activity.Metadata? {
         guard
@@ -357,7 +420,7 @@ nonisolated extension Database {
             )
         
             switch activity.kind {
-            case .gave, .received, .withdrew, .deposited, .paid, .distributed, .bought, .sold, .unknown:
+            case .gave, .received, .deposited, .paid, .distributed, .bought, .sold, .unknown:
                 break
             case .cashLink:
                 if case .cashLink(let metadata) = activity.metadata {
@@ -366,6 +429,14 @@ nonisolated extension Database {
             case .swapped:
                 if case .swap(let metadata) = activity.metadata {
                     try insertSwapMetadata(id: activity.id, metadata: metadata)
+                }
+            case .withdrew:
+                if case .swap(let metadata) = activity.metadata {
+                    try insertSwapMetadata(id: activity.id, metadata: metadata)
+                } else {
+                    // A re-sync whose withdrawal no longer carries a swap must not keep the old fee or state.
+                    let swapTable = SwapMetadataTable()
+                    try writer.run(swapTable.table.filter(swapTable.id == activity.id).delete())
                 }
             }
 

@@ -20,6 +20,8 @@ public final class ScriptedState {
     public let account: ScriptedScenario.Account
     /// The one payment this session may take, and what it has served toward it.
     public let payment = ScriptedPaymentLedger()
+    /// The one withdrawal this session may make; nil unless the scenario is a withdrawal.
+    var withdraw: ScriptedWithdrawLedger?
 
     init(scenario: ScriptedScenario) {
         account = scenario.account
@@ -57,6 +59,7 @@ public struct ScriptedCalls {
 
     private(set) var handlers = [String: Handler]()
     private var duplicate: String?
+    private var scriptCounts = [String: Int]()
 
     init(seed: Data, state: ScriptedState) {
         self.seed = seed
@@ -66,6 +69,12 @@ public struct ScriptedCalls {
     /// Answers each admitted call.
     public mutating func reply(_ method: String, admit: @escaping Admission = { _ in }, _ build: @escaping Builder) {
         add(method, .answer(nil, admit, build))
+    }
+
+    /// Answers each admitted call, and requires the scenario to script exactly `count` of them.
+    mutating func reply(_ method: String, count: Int, _ build: @escaping Builder) {
+        scriptCounts[method] = count
+        reply(method, build)
     }
 
     /// Fails the first admitted call and builds the reply to the retry.
@@ -90,10 +99,17 @@ public struct ScriptedCalls {
         }
     }
 
-    /// Refuses duplicate, missing or extra registrations before the server starts.
-    func validate(methods: Set<String>) throws {
+    /// Refuses duplicate, missing or extra registrations, and a script whose length differs from the
+    /// count its method was registered with, before the server starts.
+    func validate(methods: Set<String>, scripts: [String: Int?]) throws {
         guard duplicate == nil, Set(handlers.keys) == methods else {
             throw ScriptedScenarioError.invalid("duplicate or mismatched registrations: \(duplicate ?? methods.symmetricDifference(handlers.keys).sorted().joined(separator: ", "))")
+        }
+        for (method, count) in scriptCounts {
+            let scripted = scripts[method] ?? nil
+            guard scripted == count else {
+                throw ScriptedScenarioError.invalid("\(method) scripts \(scripted ?? 0) calls, but the seed makes \(count)")
+            }
         }
     }
 }

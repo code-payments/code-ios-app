@@ -176,10 +176,14 @@ extension Client {
         }
     }
 
+    /// Sells `amount` of `token` for USDF: creates the swap, then funds it.
+    ///
+    /// - Parameter mayFund: Read off the main actor right before each funding message. Once it's
+    ///   false the created swap stays unfunded and this throws ``ErrorSwap/fundingIntent(_:)``.
     @discardableResult
-    public func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in token: MintMetadata, owner: AccountCluster, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey) async throws -> SwapId {
+    public func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in token: MintMetadata, owner: AccountCluster, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, mayFund: @Sendable @escaping () -> Bool = { true }) async throws -> SwapId {
         try await withCheckedThrowingContinuation { c in
-            transactionService.sell(amount: amount, verifiedState: verifiedState, in: token, owner: owner, swapId: swapId, fundingIntentID: fundingIntentID) { c.resume(with: $0) }
+            transactionService.sell(amount: amount, verifiedState: verifiedState, in: token, owner: owner, swapId: swapId, fundingIntentID: fundingIntentID, mayFund: mayFund) { c.resume(with: $0) }
         }
     }
 
@@ -204,13 +208,19 @@ extension Client {
 
     /// Withdraws USDF to a Solana wallet as USDC via Coinbase Stable Swapper.
     /// Phase 1 + Phase 2 mirroring `buy()` — stateful swap stream → IntentFundSwap.
+    /// Pass `swapId` and `fundingIntentID` when the caller keeps them before
+    /// the call, so a retry after an ambiguous outcome can find the same swap.
+    /// `mayFund` is as in ``sell(amount:verifiedState:in:owner:swapId:fundingIntentID:mayFund:)``.
     @discardableResult
     public func withdrawAsUSDC(
         amount: ExchangedFiat,
         verifiedState: VerifiedState,
         destinationOwner: PublicKey,
         fee: TokenAmount,
-        sourceCluster: AccountCluster
+        sourceCluster: AccountCluster,
+        swapId: SwapId = .generate(),
+        fundingIntentID: PublicKey = KeyPair.generate()!.publicKey,
+        mayFund: @Sendable @escaping () -> Bool = { true }
     ) async throws -> SwapId {
         try await withCheckedThrowingContinuation { continuation in
             transactionService.withdrawAsUSDC(
@@ -218,7 +228,10 @@ extension Client {
                 verifiedState: verifiedState,
                 destinationOwner: destinationOwner,
                 fee: fee,
-                sourceCluster: sourceCluster
+                sourceCluster: sourceCluster,
+                swapId: swapId,
+                fundingIntentID: fundingIntentID,
+                mayFund: mayFund
             ) { result in
                 continuation.resume(with: result)
             }
@@ -303,11 +316,11 @@ extension Client {
     }
 
     /// Funds a swap the server holds in CREATED under the funding intent id it recorded. See
-    /// `TransactionService.fundSwap`.
+    /// `TransactionService.fundSwap`. `mayFund` is as in ``sell(amount:verifiedState:in:owner:swapId:fundingIntentID:mayFund:)``.
     @discardableResult
-    public func fundSwap(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, verifiedState: VerifiedState, fromMint: MintMetadata, toMint: MintMetadata, sourceCluster: AccountCluster) async throws -> SwapId {
+    public func fundSwap(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, verifiedState: VerifiedState, fromMint: MintMetadata, toMint: MintMetadata, sourceCluster: AccountCluster, mayFund: @Sendable @escaping () -> Bool = { true }) async throws -> SwapId {
         try await withCheckedThrowingContinuation { c in
-            transactionService.fundSwap(swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, verifiedState: verifiedState, fromMint: fromMint, toMint: toMint, sourceCluster: sourceCluster) { c.resume(with: $0) }
+            transactionService.fundSwap(swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, verifiedState: verifiedState, fromMint: fromMint, toMint: toMint, sourceCluster: sourceCluster, mayFund: mayFund) { c.resume(with: $0) }
         }
     }
 
@@ -317,6 +330,14 @@ extension Client {
     public func fetchPendingSwaps(owner: KeyPair) async throws -> [SwapMetadata] {
         try await withCheckedThrowingContinuation { c in
             transactionService.swapService.getPendingSwaps(owner: owner) { c.resume(with: $0) }
+        }
+    }
+
+    /// Fetches every swap of the owner's that waits on a client action, failing when any of them can't be
+    /// read, where ``fetchPendingSwaps(owner:)`` leaves those out. Empty when there are none.
+    public func fetchEveryPendingSwap(owner: KeyPair) async throws -> [SwapMetadata] {
+        try await withCheckedThrowingContinuation { c in
+            transactionService.swapService.getEveryPendingSwap(owner: owner) { c.resume(with: $0) }
         }
     }
 
@@ -380,6 +401,12 @@ extension Client {
         await withCheckedContinuation { c in
             transactionService.fetchDestinationMetadata(destination: destination, mint: mint) { c.resume(with: $0) }
         }
+    }
+
+    /// Asks the server whether `destination` can receive `mint`, throwing when the check itself
+    /// fails, so a caller can tell an unreachable server from an address the server refused.
+    public func checkWithdrawalDestination(destination: PublicKey, mint: PublicKey) async throws -> DestinationMetadata {
+        try await transactionService.checkWithdrawalDestination(destination: destination, mint: mint)
     }
 }
 

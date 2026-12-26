@@ -55,8 +55,8 @@ extension AppRouter {
         /// Withdraw flow on the Wallet's stack (pops back to the wallet on
         /// finish). `nil` starts on the currency picker; a mint skips the picker
         /// pre-selected — Dollars (USDF) lands on the "Withdraw as USDC" intro,
-        /// any other currency on the amount screen. Pushed from the Wallet
-        /// "Withdraw Dollars" tile (`nil`) and Currency Info (a mint).
+        /// any other currency on the amount screen. Pushed from Currency
+        /// Info (a mint); Money's Withdraw opens `WithdrawV2Screen` instead.
         case withdrawCurrency(PublicKey?)
         /// The deposit address for one currency, from Currency Info's More sheet.
         case depositCurrency(PublicKey)

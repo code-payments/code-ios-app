@@ -70,6 +70,67 @@ struct AccountInfoServiceTests {
         #expect(account.claimState == .notClaimed)
     }
 
+    // MARK: - Every primary account
+
+    /// Keys each of `infos` by the address it reports.
+    private func response(_ infos: [Ocp_Account_V1_TokenAccountInfo]) throws -> Ocp_Account_V1_GetTokenAccountInfosResponse {
+        var response = Ocp_Account_V1_GetTokenAccountInfosResponse()
+        for info in infos {
+            response.tokenAccountInfos[try PublicKey(info.address.value).base58] = info
+        }
+        return response
+    }
+
+    @Test("Every primary account is returned, two of one mint included, and other types are left out")
+    func everyPrimaryAccount_keepsDuplicateMints() throws {
+        let addresses = try (1...3).map { try PublicKey(Data(repeating: $0, count: 32)) }
+        let answer = try response([
+            makeTokenAccountInfo(accountType: .primary, address: addresses[0]),
+            makeTokenAccountInfo(accountType: .primary, address: addresses[1]),
+            makeTokenAccountInfo(accountType: .remoteSendGiftCard, address: addresses[2]),
+        ])
+
+        let accounts = try AccountInfoService.everyPrimaryAccount(in: answer).get()
+
+        #expect(Set(accounts.map(\.address)) == Set(addresses.prefix(2)))
+    }
+
+    @Test("One primary account that can't be read fails the whole read")
+    func everyPrimaryAccount_unparseableRow_fails() throws {
+        var broken = makeTokenAccountInfo(accountType: .primary, address: try PublicKey(Data(repeating: 2, count: 32)))
+        broken.owner.value = Data(repeating: 1, count: 5)
+        let answer = try response([
+            makeTokenAccountInfo(accountType: .primary, address: try PublicKey(Data(repeating: 1, count: 32))),
+            broken,
+        ])
+
+        #expect(throws: ErrorFetchBalance.parseFailed) {
+            try AccountInfoService.everyPrimaryAccount(in: answer).get()
+        }
+    }
+
+    @Test("A primary account listed under another address fails the whole read")
+    func everyPrimaryAccount_otherKey_fails() throws {
+        var answer = Ocp_Account_V1_GetTokenAccountInfosResponse()
+        answer.tokenAccountInfos = [
+            try PublicKey(Data(repeating: 9, count: 32)).base58: makeTokenAccountInfo(accountType: .primary),
+        ]
+
+        #expect(throws: ErrorFetchBalance.parseFailed) {
+            try AccountInfoService.everyPrimaryAccount(in: answer).get()
+        }
+    }
+
+    @Test("A refused read returns its error, not an empty list")
+    func everyPrimaryAccount_refused_fails() {
+        var answer = Ocp_Account_V1_GetTokenAccountInfosResponse()
+        answer.result = .notFound
+
+        #expect(throws: ErrorFetchBalance.notFound) {
+            try AccountInfoService.everyPrimaryAccount(in: answer).get()
+        }
+    }
+
     // MARK: - Fixture helpers
 
     private func makeTokenAccountInfo(

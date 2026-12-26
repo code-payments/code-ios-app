@@ -276,7 +276,7 @@ func fundingLegs(
 private let basisPointsPerWhole: Int64 = 10_000
 
 /// The sell fee in basis points a source pays, clamped to 0...10⁴; Dollars always sell at none.
-private func sellFeeBps(_ balance: CollectionFundingBalance, dollars: String) -> Int64 {
+func sellFeeBps(_ balance: CollectionFundingBalance, dollars: String) -> Int64 {
     guard balance.id != dollars else { return 0 }
     return min(max(balance.sellFeeBps, 0), basisPointsPerWhole)
 }
@@ -286,7 +286,7 @@ private func sellFeeBps(_ balance: CollectionFundingBalance, dollars: String) ->
 ///
 /// Computed as `b − fee(b)` rather than `round(b × (1 − bps/10⁴))`, which differs by a micro when
 /// the fee is a half-micro tie.
-private func spendableMicros(_ balance: CollectionFundingBalance, paying: String, dollars: String) -> Int64 {
+func spendableMicros(_ balance: CollectionFundingBalance, paying: String, dollars: String) -> Int64 {
     guard balance.id != paying else { return balance.fiatMicros }
     let bps = sellFeeBps(balance, dollars: dollars)
     return balance.fiatMicros - sellFeeMicros(balance.fiatMicros, bps: bps)

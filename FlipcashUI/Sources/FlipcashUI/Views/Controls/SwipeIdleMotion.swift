@@ -29,6 +29,30 @@ nonisolated enum SwipeIdleMotion: Equatable {
     }
 }
 
+/// What a ``SwipeControl``'s thumb shows while its action runs.
+nonisolated enum SwipeLoadingLook: Equatable {
+
+    /// The spinner turns.
+    case spinner
+
+    /// A glyph that doesn't move.
+    case still
+
+    /// The look for Reduce Motion, which only a control inside
+    /// ``SwiftUICore/View/swipeLoadsStill()`` follows.
+    static func resolve(loadsStill: Bool, reduceMotion: Bool) -> SwipeLoadingLook {
+        loadsStill && reduceMotion ? .still : .spinner
+    }
+
+    /// How the thumb changes to the success check: the still glyph fades to it, the spinner snaps.
+    @MainActor var checkFade: Animation? {
+        switch self {
+        case .spinner: nil
+        case .still: .easeInOut(duration: SwipeMetrics.reduceMotionFade)
+        }
+    }
+}
+
 extension EnvironmentValues {
     /// Holds a ``SwipeControl``'s idle effects still as Low Power Mode does, which the simulator
     /// can't turn on, so the showcase can show that look.
@@ -38,9 +62,28 @@ extension EnvironmentValues {
     /// ``SwipeMetrics/seat`` and its completion runs with no check hold. Set by
     /// ``SwiftUICore/View/swipeLeavesOnSuccess()``.
     @Entry var swipeLeavesOnSuccess = false
+
+    /// The color of a ``SwipeControl``'s success check. Set by
+    /// ``SwiftUICore/View/swipeSuccessTint(_:)``.
+    @Entry var swipeSuccessTint = Color.textMain
+
+    /// Whether a ``SwipeControl``'s thumb stops spinning under Reduce Motion while its action runs.
+    /// Set by ``SwiftUICore/View/swipeLoadsStill()``.
+    @Entry var swipeLoadsStill = false
 }
 
 extension View {
+    /// Draws the success check of every ``SwipeControl`` below in `color`.
+    public func swipeSuccessTint(_ color: Color) -> some View {
+        environment(\.swipeSuccessTint, color)
+    }
+
+    /// Makes every ``SwipeControl`` below show a glyph that doesn't move in place of the spinner
+    /// while its action runs, when Reduce Motion is on.
+    public func swipeLoadsStill() -> some View {
+        environment(\.swipeLoadsStill, true)
+    }
+
     /// Makes every ``SwipeControl`` below leave on success: the thumb seats at the end in 0.2 s and
     /// the completion runs as soon as the action succeeds, for a completion that carries the control
     /// off screen on its own motion.

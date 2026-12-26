@@ -291,6 +291,68 @@ nonisolated public enum StoreBaseline {
                 on id desc=0 coll=BINARY
               foreign-key id->id references activity on_update=NO ACTION on_delete=CASCADE match=NONE
             """),
+        // Same tables as version 1: the bump drops rows cached before a withdrawal kept its swap metadata.
+        Entry(.activity, version: 2, """
+            table activity type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column kind type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column state type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column title type=TEXT notnull=1 pk=0 hidden=0 default=<null>
+              column quarks type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column nativeAmount type=REAL notnull=1 pk=0 hidden=0 default=<null>
+              column currency type=TEXT notnull=1 pk=0 hidden=0 default=<null>
+              column mint type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column date type=TEXT notnull=1 pk=0 hidden=0 default=<null>
+              column counterpartyUserID type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column counterpartyPhone type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_activity_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+            table boostedReaction type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column conversationID type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column messageID type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column emoji type=TEXT notnull=1 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_boostedReaction_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+              foreign-key id->id references activity on_update=NO ACTION on_delete=CASCADE match=NONE
+            table cashLinkMetadata type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column vault type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column canCancel type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_cashLinkMetadata_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+              foreign-key id->id references activity on_update=NO ACTION on_delete=CASCADE match=NONE
+            table requestedPayment type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column conversationID type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column paymentRequestID type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_requestedPayment_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+              foreign-key id->id references activity on_update=NO ACTION on_delete=CASCADE match=NONE
+            table returnedPayment type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column conversationID type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column messageID type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_returnedPayment_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+              foreign-key id->id references activity on_update=NO ACTION on_delete=CASCADE match=NONE
+            table swapMetadata type=table wr=1 strict=0
+              column id type=BLOB notnull=1 pk=1 hidden=0 default=<null>
+              column fromMint type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column fromQuarks type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              column fromNativeAmount type=REAL notnull=1 pk=0 hidden=0 default=<null>
+              column fromCurrency type=TEXT notnull=1 pk=0 hidden=0 default=<null>
+              column toMint type=BLOB notnull=1 pk=0 hidden=0 default=<null>
+              column toQuarks type=INTEGER notnull=0 pk=0 hidden=0 default=<null>
+              column toNativeAmount type=REAL notnull=0 pk=0 hidden=0 default=<null>
+              column toCurrency type=TEXT notnull=0 pk=0 hidden=0 default=<null>
+              column feeNativeAmount type=REAL notnull=1 pk=0 hidden=0 default=<null>
+              column feeCurrency type=TEXT notnull=1 pk=0 hidden=0 default=<null>
+              column state type=INTEGER notnull=1 pk=0 hidden=0 default=<null>
+              index sqlite_autoindex_swapMetadata_1 unique=1 origin=pk partial=0
+                on id desc=0 coll=BINARY
+              foreign-key id->id references activity on_update=NO ACTION on_delete=CASCADE match=NONE
+            """),
         Entry(.rates, version: 1, """
             table rate type=table wr=1 strict=0
               column currency type=TEXT notnull=1 pk=1 hidden=0 default=<null>

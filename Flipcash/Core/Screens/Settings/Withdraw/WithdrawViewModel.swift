@@ -379,6 +379,8 @@ class WithdrawViewModel {
 
     private func completeWithdrawal() {
         guard let kind, let destinationMetadata else { return }
+        // The wallet the user just confirmed, whatever the address field holds by the time it is paid.
+        let confirmedDestination = enteredDestination
 
         withdrawButtonState = .loading
         Task {
@@ -405,17 +407,16 @@ class WithdrawViewModel {
                         to: destinationMetadata
                     )
                 case .usdfToUsdc:
-                    guard let destinationOwner = enteredDestination else {
+                    guard let destinationOwner = confirmedDestination else {
                         withdrawButtonState = .normal
                         dialogItem = .error(title: "Something Went Wrong", subtitle: "Please try again later")
                         return
                     }
-                    _ = try await client.withdrawAsUSDC(
+                    try await session.withdrawAsUSDCUnlessPending(
                         amount: amountToWithdraw,
                         verifiedState: verifiedState,
                         destinationOwner: destinationOwner,
-                        fee: fee,
-                        sourceCluster: session.owner
+                        fee: fee
                     )
                     session.updatePostTransaction()
                     Analytics.withdrawal(exchangedFiat: amountToWithdraw, successful: true, error: nil)
@@ -430,8 +431,13 @@ class WithdrawViewModel {
             } catch IntentWithdrawError.feeExceedsAmount {
                 withdrawButtonState = .normal
                 showBalanceBelowFeeError()
+            } catch let error where Self.pendingDialog(for: error) != nil {
+                // Expected and user-facing, so not reported as a failure of the withdrawal.
+                Analytics.withdrawal(exchangedFiat: amountToWithdraw, successful: false, error: error)
+                withdrawButtonState = .normal
+                dialogItem = Self.pendingDialog(for: error)
             } catch {
-                // .usdfToUsdc bypasses Session and reports/emits analytics here;
+                // .usdfToUsdc reports and emits analytics here;
                 // .sameMint flows through Session.withdraw, which owns both.
                 switch kind {
                 case .usdfToUsdc:
@@ -513,6 +519,18 @@ class WithdrawViewModel {
             subtitle: "Your withdrawal amount is too small to cover the fee. Please try a different amount"
         ) {
             .okay(kind: .standard)
+        }
+    }
+
+    /// The dialog for a pending transaction that blocks the withdrawal: another to the same wallet
+    /// is listed, or an entry of the list can't be read. Nil for any other error, including a list
+    /// that couldn't be fetched, which keeps the generic dialog.
+    static func pendingDialog(for error: Error) -> DialogItem? {
+        switch error {
+        case WithdrawTransportError.otherWithdrawalPending, WithdrawTransportError.pendingUnreadable:
+            .anotherTransactionIsPending
+        default:
+            nil
         }
     }
 

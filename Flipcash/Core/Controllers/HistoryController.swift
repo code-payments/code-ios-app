@@ -21,7 +21,8 @@ private let logger = Logger(label: "flipcash.history-controller")
 ///
 /// `sync()` is the single entry point for refreshing from the server: it
 /// fetches new activities (delta + pending), writes them to the local DB,
-/// then reloads the active slice so observers see the new state.
+/// then reloads the active slice so observers see the new state. Only one sync
+/// runs at a time, so a slow response never lands on top of a newer one.
 ///
 /// Inject via `@Environment(HistoryController.self)`.
 @Observable
@@ -44,24 +45,43 @@ class HistoryController {
         case unavailable
     }
 
+    /// The two server reads a sync makes, replaceable so tests can hold and count them offline.
+    struct Feed {
+        /// One page of entries after a cursor, given the page size.
+        let entries: (_ pageSize: Int, _ since: PublicKey?) async throws -> [Activity]
+        /// The current version of the entries with these ids.
+        let entriesByID: (_ ids: [PublicKey]) async throws -> [Activity]
+    }
+
     private(set) var loadingState: LoadingState = .loading
     private(set) var syncState: SyncState = .unknown
 
-    @ObservationIgnored private let client: FlipClient
+    @ObservationIgnored private let feed: Feed
     @ObservationIgnored private let database: Database
-    @ObservationIgnored private let owner: AccountCluster
     @ObservationIgnored private var activeMint: PublicKey?
 
-    private var ownerKeyPair: KeyPair {
-        owner.authority.keyPair
-    }
+    /// The sync in flight, or nil when none is.
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    /// Whether ``sync()`` was called while one was in flight, which may already have read past the change that caller wants.
+    @ObservationIgnored private var needsAnotherSync = false
 
     // MARK: - Init -
 
-    init(container: Container, database: Database, owner: AccountCluster) {
-        self.client   = container.flipClient
+    convenience init(container: Container, database: Database, owner: AccountCluster) {
+        let client = container.flipClient
+        let keyPair = owner.authority.keyPair
+        self.init(
+            database: database,
+            feed: Feed(
+                entries: { try await client.fetchTransactionHistory(owner: keyPair, pageSize: $0, since: $1) },
+                entriesByID: { try await client.fetchTransactionHistoryItemsByID(owner: keyPair, ids: $0) }
+            )
+        )
+    }
+
+    init(database: Database, feed: Feed) {
         self.database = database
-        self.owner    = owner
+        self.feed     = feed
     }
 
     // MARK: - Observe -
@@ -103,22 +123,54 @@ class HistoryController {
 
     // MARK: - Fetch -
 
+    /// Refreshes from the server without waiting. A call while a sync is in flight runs one more after it.
     func sync() {
-        Task {
-            do {
-                let didDelta = try await syncDeltaHistory()
-                let didPending = try await syncPendingActivities()
-                syncState = .synced
-                if didDelta || didPending {
-                    await reload()
-                }
-            } catch {
-                logger.error("Sync failed", metadata: ["error": "\(error)"])
-                // A failure after a good sync leaves the state alone: the local
-                // history is still reconciled, just not freshly.
-                if syncState == .unknown {
-                    syncState = .unavailable
-                }
+        guard syncTask == nil else {
+            needsAnotherSync = true
+            return
+        }
+        startSync()
+    }
+
+    /// Syncs, waits `interval` and repeats while `isPending`, until the calling task is cancelled.
+    ///
+    /// Each pass waits for its sync to finish, sharing one already in flight, so a slow server is
+    /// never asked twice at once. Cancelling stops the repeats and leaves a sync in flight to finish.
+    func sync(every interval: Duration, while isPending: () -> Bool) async {
+        while isPending(), !Task.isCancelled {
+            await (syncTask ?? startSync()).value
+            guard isPending() else { return }
+            try? await Task.sleep(for: interval)
+        }
+    }
+
+    @discardableResult
+    private func startSync() -> Task<Void, Never> {
+        let task = Task {
+            repeat {
+                needsAnotherSync = false
+                await syncOnce()
+            } while needsAnotherSync
+            syncTask = nil
+        }
+        syncTask = task
+        return task
+    }
+
+    private func syncOnce() async {
+        do {
+            let didDelta = try await syncDeltaHistory()
+            let didPending = try await syncPendingActivities()
+            syncState = .synced
+            if didDelta || didPending {
+                await reload()
+            }
+        } catch {
+            logger.error("Sync failed", metadata: ["error": "\(error)"])
+            // A failure after a good sync leaves the state alone: the local
+            // history is still reconciled, just not freshly.
+            if syncState == .unknown {
+                syncState = .unavailable
             }
         }
     }
@@ -129,7 +181,7 @@ class HistoryController {
             logger.debug("No pending activities")
             return false
         }
-        let activities = try await client.fetchTransactionHistoryItemsByID(owner: ownerKeyPair, ids: pendingIDs)
+        let activities = try await feed.entriesByID(pendingIDs)
         try database.transaction {
             try $0.insertActivities(activities: activities)
         }
@@ -167,11 +219,7 @@ class HistoryController {
 
         var hasMore = true
         while hasMore {
-            let activities = try await client.fetchTransactionHistory(
-                owner: ownerKeyPair,
-                pageSize: pageSize,
-                since: cursor
-            )
+            let activities = try await feed.entries(pageSize, cursor)
 
             if !activities.isEmpty {
                 container.append(contentsOf: activities)

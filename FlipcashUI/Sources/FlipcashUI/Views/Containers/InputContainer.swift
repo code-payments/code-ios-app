@@ -12,13 +12,22 @@ public struct InputContainer<T>: View where T: View {
     
     public let size: Size
     public let highlighted: Bool
+    public let growsWithContent: Bool
     public let content: () -> T
     
     // MARK: - Init -
     
-    public init(size: Size = .regular, highlighted: Bool = false, @ViewBuilder content: @escaping () -> T) {
+    /// - Parameter growsWithContent: Whether `size` is only the least height, so content taller than
+    ///   it, such as text at an accessibility size, makes the container taller.
+    public init(
+        size: Size = .regular,
+        highlighted: Bool = false,
+        growsWithContent: Bool = false,
+        @ViewBuilder content: @escaping () -> T
+    ) {
         self.size = size
         self.highlighted = highlighted
+        self.growsWithContent = growsWithContent
         self.content = content
     }
     
@@ -28,7 +37,8 @@ public struct InputContainer<T>: View where T: View {
         VStack {
             content()
         }
-        .frame(height: size.height)
+        .frame(height: growsWithContent ? nil : size.height)
+        .frame(minHeight: size.height)
         .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: Metrics.buttonRadius)

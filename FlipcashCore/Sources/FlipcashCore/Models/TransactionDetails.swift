@@ -118,10 +118,10 @@ public struct TransactionDetails: Sendable, Equatable, Hashable {
     public let date: Date
     public let status: TransactionStatus
 
-    /// What the movement cost. Conversions only.
+    /// What the movement cost, for a conversion or a withdrawal whose entry carries it.
     public let fee: FiatAmount?
 
-    /// A conversion's destination amount, `nil` while the swap is still pending —
+    /// A conversion's or withdrawal's destination amount, `nil` while the swap is still pending —
     /// which is exactly when the receipt row is left out rather than shown as zero.
     public let received: FiatAmount?
 
@@ -206,9 +206,11 @@ extension TransactionDetails {
         self.signPrefix = activity.kind.signPrefix
         self.amount = activity.exchangedFiat
         self.date = activity.date
-        self.status = TransactionStatus(activity: activity)
+        let status = TransactionStatus(activity: activity)
+        self.status = status
         self.fee = swap?.fee
-        self.received = swap?.toFiat
+        // The amount sent is a withdrawal's result, so one still processing or failed has none to show.
+        self.received = activity.kind == .withdrew && status != .completed ? nil : swap?.toFiat
         self.canCancel = activity.cancellableCashLinkMetadata != nil
         // Opening the person needs somebody to open, and only a user id
         // identifies one — a phone-number counterparty has no chat or profile.
@@ -308,10 +310,11 @@ extension TransactionStatus {
 
     /// The settlement state the Status row reads out.
     ///
-    /// A conversion is settled by its swap, not by the notification: the entry
-    /// itself completes as soon as the source side is debited, so a failed swap
-    /// would otherwise read "Completed".
-    init(activity: Activity) {
+    /// A conversion or withdrawal is settled by its swap, not by the notification:
+    /// the entry itself completes as soon as the source side is debited, so a
+    /// failed swap would otherwise read "Completed". A completed withdrawal whose swap
+    /// doesn't say how it went reads as unknown.
+    public init(activity: Activity) {
         if let swap = activity.swapMetadata {
             switch swap.state {
             case .failed:
@@ -319,6 +322,9 @@ extension TransactionStatus {
                 return
             case .pending:
                 self = .pending
+                return
+            case .unknown where activity.kind == .withdrew && activity.state == .completed:
+                self = .unknown
                 return
             case .unknown, .succeeded, .none:
                 break
@@ -328,6 +334,7 @@ extension TransactionStatus {
         switch activity.state {
         case .pending:   self = .pending
         case .completed: self = .completed
+        case .failed:    self = .failed
         case .unknown:   self = .unknown
         }
     }

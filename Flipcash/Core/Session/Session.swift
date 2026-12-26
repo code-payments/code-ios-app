@@ -9,6 +9,7 @@ import UIKit
 import FlipcashUI
 import FlipcashCore
 import FlipcashStore
+import os
 
 private let logger = Logger(label: "flipcash.session")
 
@@ -281,6 +282,11 @@ class Session {
         (try? database.getRecentActivities(limit: limit)) ?? []
     }
 
+    /// The stored activity with this `id` as the feed last reported it, or `nil` when the store has none.
+    func storedActivity(id: PublicKey) -> Activity? {
+        try? database.getActivity(id: id)
+    }
+
     /// Whether the caller has ever received money from outside their own
     /// holdings — a completed buy, deposit, tip received, or distribution. This
     /// is the wallet onboarding "add money" milestone.
@@ -441,11 +447,47 @@ class Session {
     
     /// Whether ``prepareForLogout()`` has run, so work still holding this session must not send
     /// on its behalf.
-    @ObservationIgnored private(set) var isLoggedOut = false
+    nonisolated var isLoggedOut: Bool { signedOut.withLock { $0 } }
+
+    /// Never goes back to false: the same account signing in again gets another session. Behind a
+    /// lock because a payment's callbacks read it off the main actor.
+    @ObservationIgnored nonisolated private let signedOut = OSAllocatedUnfairLock(initialState: false)
+
+    /// Whether a swap may still be funded, read right before each message that funds it. Always for a
+    /// payment that goes on `evenAfterLogout`; otherwise only until ``prepareForLogout()``, so an
+    /// account that signed out while its swap was created pays nothing.
+    nonisolated private func fundingGate(evenAfterLogout: Bool) -> @Sendable () -> Bool {
+        { [signedOut] in evenAfterLogout || !signedOut.withLock { $0 } }
+    }
+
+    /// Throws once the account signed out, so a Withdraw v2 read neither goes on nor stores what it
+    /// read. `evenAfterLogout` keeps a refresh every screen shares as it was.
+    nonisolated private func checkSignedIn(evenAfterLogout: Bool) throws {
+        guard evenAfterLogout || !isLoggedOut else { throw WithdrawTransportError.signedOut }
+    }
 
     func prepareForLogout() {
-        isLoggedOut = true
+        signedOut.withLock { $0 = true }
+        keptWithdrawal?.stop()
+        keptWithdrawal = nil
         ratesController.prepareForLogout()
+    }
+
+    // MARK: - Withdraw v2 -
+
+    @ObservationIgnored private var keptWithdrawal: WithdrawSubmissionCoordinator?
+
+    /// The account's one Withdraw v2 coordinator. Kept here, not by its screens, so a withdrawal
+    /// keeps running after they close, until ``prepareForLogout()``.
+    var withdrawal: WithdrawSubmissionCoordinator {
+        if let keptWithdrawal { return keptWithdrawal }
+        let coordinator = SessionWithdrawTransport.coordinator(session: self, ratesController: ratesController, calls: withdrawCalls)
+        if isLoggedOut {
+            coordinator.stop()
+        } else {
+            keptWithdrawal = coordinator
+        }
+        return coordinator
     }
     
     // MARK: - Token Selection -
@@ -552,18 +594,33 @@ class Session {
     }
     
     func updateUserFlags() async throws {
+        try await refreshUserFlags(evenAfterLogout: true)
+        hasFetchedUserFlags = true
+        Task { await linkPhoneForPaymentIfNeeded() }
+    }
+
+    /// Fetches and stores the user flags, and returns them. Unlike ``updateUserFlags()`` it links no
+    /// phone, so a payment can read the current fees without side effects.
+    @discardableResult
+    func refreshUserFlags() async throws -> UserFlags {
+        try await refreshUserFlags(evenAfterLogout: false)
+    }
+
+    @discardableResult
+    private func refreshUserFlags(evenAfterLogout: Bool) async throws -> UserFlags {
         let fetched = try await Task.retry(
             maxAttempts: 3,
             delay: .milliseconds(500),
             shouldRetry: { (error: any Swift.Error) in (error as? ErrorFetchUserFlags)?.isRetryable == true }
         ) {
-            try await flipClient.fetchUserFlags(userID: userID, owner: ownerKeyPair)
+            try checkSignedIn(evenAfterLogout: evenAfterLogout)
+            return try await flipClient.fetchUserFlags(userID: userID, owner: ownerKeyPair)
         }
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
 
-        hasFetchedUserFlags = true
         userFlags = fetched
         try? database.insertUserFlags(fetched)
-        Task { await linkPhoneForPaymentIfNeeded() }
+        return fetched
     }
 
     /// Links an already-verified phone for payment once per session. Best-effort; server-idempotent.
@@ -785,11 +842,41 @@ class Session {
     
     /// Reads the primary accounts and their mints from the server and stores the balances.
     func fetchBalance() async throws {
+        _ = try await fetchHoldings(evenAfterLogout: true)
+    }
+
+    /// Fetches and stores the balances as ``fetchBalance()`` does, and returns the quarks the server
+    /// answered for each mint, so a caller can tell whether `balances` shows that same answer.
+    /// Throws without storing them once the account signed out.
+    func fetchHoldings() async throws -> [PublicKey: UInt64] {
+        try await fetchHoldings(evenAfterLogout: false)
+    }
+
+    private func fetchHoldings(evenAfterLogout: Bool) async throws -> [PublicKey: UInt64] {
         let now = Date.now
         
-        let accounts     = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
+        let accounts = try await client.fetchPrimaryAccounts(owner: ownerKeyPair)
+        return try await storeHoldings(accounts, at: now, evenAfterLogout: evenAfterLogout)
+    }
+
+    /// Reads every primary account from the server without storing it, and throws when the server
+    /// lists one that can't be read.
+    func fetchEveryPrimaryAccount() async throws -> [AccountInfo] {
+        try await client.fetchEveryPrimaryAccount(owner: ownerKeyPair)
+    }
+
+    /// Stores the mints and balances of `accounts`, which a read started at `now` answered, and
+    /// returns the quarks answered for each mint. Throws without storing them once the account
+    /// signed out.
+    func storeHoldings(_ accounts: [AccountInfo], at now: Date) async throws -> [PublicKey: UInt64] {
+        try await storeHoldings(accounts, at: now, evenAfterLogout: false)
+    }
+
+    private func storeHoldings(_ accounts: [AccountInfo], at now: Date, evenAfterLogout: Bool) async throws -> [PublicKey: UInt64] {
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
         let mints        = Set(accounts.map { $0.mint })
         let mintMetadata = try await client.fetchMints(mints: Array(mints))
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
         
         // Insert mints before balances, while the
         // insertion itself isn't order dependant,
@@ -803,6 +890,7 @@ class Session {
 
         storeBalances(accounts, at: now)
         serverBalanceObserver?(now, accounts.map { (mint: $0.mint, quarks: $0.quarks) })
+        return Dictionary(accounts.map { ($0.mint, $0.quarks) }, uniquingKeysWith: { $1 })
     }
 
     /// Writes `accounts`' balances and reads them back, so `balances` shows them as soon as this
@@ -849,16 +937,28 @@ class Session {
 
     /// The state of a swap this session submitted, or nil when the server has no swap under `swapId`.
     func swapState(swapId: SwapId) async throws -> SwapState? {
+        try await swapMetadata(swapId: swapId)?.state
+    }
+
+    /// The server's record of a swap this session submitted, or nil when it has none under `swapId`.
+    func swapMetadata(swapId: SwapId) async throws -> SwapMetadata? {
         do {
-            return try await client.fetchSwapMetadata(swapId: swapId, owner: ownerKeyPair).state
+            return try await client.fetchSwapMetadata(swapId: swapId, owner: ownerKeyPair)
         } catch ErrorGetSwap.notFound {
             return nil
         }
     }
 
-    /// The swaps this session's owner started that wait on their funding (GetPendingSwaps).
+    /// The swaps this session's owner started that wait on their funding (GetPendingSwaps), without
+    /// any that can't be read.
     func pendingSwaps() async throws -> [SwapMetadata] {
         try await client.fetchPendingSwaps(owner: ownerKeyPair)
+    }
+
+    /// Every swap this session's owner started that waits on its funding. Throws when any can't be
+    /// read, so a caller never takes the list as clear of a swap it couldn't tell.
+    func everyPendingSwap() async throws -> [SwapMetadata] {
+        try await client.fetchEveryPendingSwap(owner: ownerKeyPair)
     }
 
     /// Funds a swap the server holds in CREATED, under the funding intent id the server recorded and
@@ -874,9 +974,87 @@ class Session {
     ) async throws {
         try assertFresh(verifiedState, operation: "fundCreatedSwap", currency: verifiedState.rate.currency, mint: fromMint)
 
-        // Dollars sides use the built-in USDF metadata, as `buy` and `sell` do.
+        guard fromMint == .usdf || verifiedState.supplyFromBonding != nil else {
+            throw Error.missingSupply
+        }
+
+        // Priced from the recorded quarks, so the intent moves exactly what the swap expects.
+        let amount = ExchangedFiat.compute(
+            onChainAmount: TokenAmount(quarks: quarks, mint: fromMint),
+            rate: verifiedState.rate,
+            supplyQuarks: verifiedState.supplyFromBonding
+        )
+        try await fundCreated(
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: client
+        )
+    }
+
+    /// Funds a swap a Withdraw v2 attempt left in CREATED, as ``fundCreatedSwap(swapId:fundingIntentID:quarks:from:to:verifiedState:)``
+    /// does, but at exactly `amount`: the one the withdrawal checked against what was approved.
+    /// Pricing its quarks again here can give a value nobody checked.
+    ///
+    /// - Parameter amount: The recorded quarks at what they are worth under `verifiedState`.
+    func fundCreatedWithdrawal(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        to toMint: PublicKey,
+        verifiedState: VerifiedState
+    ) async throws {
+        try await fundCreatedWithdrawal(
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState, through: client
+        )
+    }
+
+    /// ``fundCreatedWithdrawal(swapId:fundingIntentID:amount:to:verifiedState:)`` with the client
+    /// that signs and submits it given, so a test can read what the session hands over.
+    func fundCreatedWithdrawal(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        to toMint: PublicKey,
+        verifiedState: VerifiedState,
+        through funder: some CreatedSwapFunder
+    ) async throws {
+        try assertFresh(verifiedState, operation: "fundCreatedWithdrawal", currency: amount.currencyRate.currency, mint: amount.mint)
+
+        guard amount.mint == .usdf || verifiedState.supplyFromBonding != nil else {
+            throw Error.missingSupply
+        }
+        // The amount and the proof sent with it must state the same rate.
+        guard amount.currencyRate == verifiedState.rate, amount.onChainAmount.quarks > 0, amount.nativeAmount.value > 0 else {
+            throw Error.invalidAmount
+        }
+        try await fundCreated(
+            swapId: swapId, fundingIntentID: fundingIntentID, amount: amount, to: toMint, verifiedState: verifiedState,
+            maxProofAge: WithdrawAuthorization.maxProofAge, through: funder
+        )
+    }
+
+    /// Hands `funder` the funding of a created swap, at `amount` as given.
+    ///
+    /// - Parameter maxProofAge: The oldest `verifiedState` may be once the mints are read, or nil to
+    ///   leave that to the caller. When given, signing out also stops the funding.
+    private func fundCreated(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        to toMint: PublicKey,
+        verifiedState: VerifiedState,
+        maxProofAge: TimeInterval? = nil,
+        through funder: some CreatedSwapFunder
+    ) async throws {
+        let fromMint = amount.mint
+
+        // Dollars sides use the built-in USDF metadata, as `buy` and `sell` do. A
+        // Withdraw v2 send swaps USDF to USDC, which also has built-in metadata.
         let fromToken: MintMetadata = fromMint == .usdf ? .usdf : try await fetchMintMetadata(mint: fromMint).metadata
-        let toToken: MintMetadata = toMint == .usdf ? .usdf : try await fetchMintMetadata(mint: toMint).metadata
+        let toToken: MintMetadata
+        switch toMint {
+        case .usdf: toToken = .usdf
+        case .usdc: toToken = .usdc
+        default:    toToken = try await fetchMintMetadata(mint: toMint).metadata
+        }
 
         let sourceCluster: AccountCluster
         if fromMint == .usdf {
@@ -887,13 +1065,11 @@ class Session {
             }
             sourceCluster = owner.use(mint: fromMint, timeAuthority: vmAuthority)
         }
-
-        // Priced from the recorded quarks, so the intent moves exactly what the swap expects.
-        let amount = ExchangedFiat.compute(
-            onChainAmount: TokenAmount(quarks: quarks, mint: fromMint),
-            rate: verifiedState.rate,
-            supplyQuarks: verifiedState.supplyFromBonding
-        )
+        if let maxProofAge {
+            try checkAge(of: verifiedState, within: maxProofAge)
+            // The account can sign out while the mint is read.
+            guard !isLoggedOut else { throw WithdrawTransportError.signedOut }
+        }
 
         logger.info("funding created swap", metadata: [
             "swapId": "\(swapId.publicKey.base58)",
@@ -901,14 +1077,15 @@ class Session {
             "toSymbol": "\(toToken.symbol)"
         ])
 
-        try await client.fundSwap(
+        try await funder.fundSwap(
             swapId: swapId,
             fundingIntentID: fundingIntentID,
             amount: amount,
             verifiedState: verifiedState,
             fromMint: fromToken,
             toMint: toToken,
-            sourceCluster: sourceCluster
+            sourceCluster: sourceCluster,
+            mayFund: fundingGate(evenAfterLogout: maxProofAge == nil)
         )
     }
 
@@ -916,14 +1093,28 @@ class Session {
         if let metadata = try database.getMintMetadata(mint: mint) {
             return metadata
         } else {
-            let mints = try await client.fetchMints(mints: [mint])
-            guard let mintMetadata = mints[mint] else {
-                throw Error.mintNotFound
-            }
-
-            try database.insert(mints: [mintMetadata], date: .now)
-            return try await fetchMintMetadata(mint: mint)
+            return try await refreshMintMetadata(mint: mint, evenAfterLogout: true)
         }
+    }
+
+    /// Fetches and stores `mint`'s metadata even when it is already stored, for terms a payment must
+    /// not take from the cache. Throws without storing it once the account signed out.
+    func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata {
+        try await refreshMintMetadata(mint: mint, evenAfterLogout: false)
+    }
+
+    private func refreshMintMetadata(mint: PublicKey, evenAfterLogout: Bool) async throws -> StoredMintMetadata {
+        let mints = try await client.fetchMints(mints: [mint])
+        try checkSignedIn(evenAfterLogout: evenAfterLogout)
+        guard let mintMetadata = mints[mint] else {
+            throw Error.mintNotFound
+        }
+
+        try database.insert(mints: [mintMetadata], date: .now)
+        guard let stored = try database.getMintMetadata(mint: mint) else {
+            throw Error.mintNotFound
+        }
+        return stored
     }
     
     // MARK: - Toast -
@@ -1179,11 +1370,23 @@ class Session {
         return metadata.swapId
     }
 
+    /// Sells `amount` of `mint` for Dollars.
+    ///
+    /// - Parameter capsToBalance: Whether an amount above the balance sells the balance instead.
+    ///   When false it throws ``Error/insufficientBalance``.
+    /// - Parameter maxProofAge: The oldest `verifiedState` may be once the mint is read, or nil for
+    ///   only the usual limit, checked before the read. When given, signing out also stops the sale
+    ///   from being funded.
     @discardableResult
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey) async throws -> SwapId {
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, capsToBalance: Bool = true, maxProofAge: TimeInterval? = nil) async throws -> SwapId {
         try assertFresh(verifiedState, operation: "sell", currency: amount.nativeAmount.currency, mint: mint)
 
         let token = try await fetchMintMetadata(mint: mint)
+        if let maxProofAge {
+            try checkAge(of: verifiedState, within: maxProofAge)
+            // The account can sign out while the mint is read.
+            guard !isLoggedOut else { throw WithdrawTransportError.signedOut }
+        }
 
         guard let supply = verifiedState.supplyFromBonding else {
             throw Error.missingSupply
@@ -1196,6 +1399,7 @@ class Session {
         if let balance = balance(for: mint),
            amount.onChainAmount.quarks > balance.quarks,
            mint != .usdf {
+            guard capsToBalance else { throw Error.insufficientBalance }
             logger.error("Sell workaround branch fired — pinning should have prevented this", metadata: [
                 "currency": "\(amount.nativeAmount.currency.rawValue)",
                 "mint": "\(mint.base58)",
@@ -1215,11 +1419,80 @@ class Session {
 
         logger.info("selling", metadata: ["amount": "\(amountForIntent.nativeAmount.formatted())", "symbol": "\(token.symbol)"])
 
-        return try await client.sell(amount: amountForIntent, verifiedState: verifiedState, in: token.metadata, owner: owner, swapId: swapId, fundingIntentID: fundingIntentID)
+        return try await client.sell(amount: amountForIntent, verifiedState: verifiedState, in: token.metadata, owner: owner, swapId: swapId, fundingIntentID: fundingIntentID,
+                                     mayFund: fundingGate(evenAfterLogout: maxProofAge == nil))
     }
     
     // MARK: - Withdrawals -
-    
+
+    /// Sends Dollars out as USDC under ids the caller kept before the call, so an
+    /// interrupted send can be found again by its swap id (Withdraw v2, Q2/Q3).
+    /// Returns once the funding intent is submitted; the caller polls the swap for
+    /// finality. Signing out stops the swap from being funded.
+    @discardableResult
+    func withdrawAsUSDC(
+        amount: ExchangedFiat,
+        verifiedState: VerifiedState,
+        destinationOwner: PublicKey,
+        fee: TokenAmount,
+        swapId: SwapId,
+        fundingIntentID: PublicKey
+    ) async throws -> SwapId {
+        try assertFresh(verifiedState, operation: "withdrawAsUSDC", currency: amount.nativeAmount.currency, mint: amount.mint)
+        try checkAge(of: verifiedState, within: WithdrawAuthorization.maxProofAge)
+        return try await client.withdrawAsUSDC(
+            amount: amount,
+            verifiedState: verifiedState,
+            destinationOwner: destinationOwner,
+            fee: fee,
+            sourceCluster: owner,
+            swapId: swapId,
+            fundingIntentID: fundingIntentID,
+            mayFund: fundingGate(evenAfterLogout: false)
+        )
+    }
+
+    /// Sends Dollars out as USDC for Dollars → More → Withdraw, under new ids, unless the server lists
+    /// a withdrawal to `destinationOwner` as pending. Any amount and any swap id counts, one this
+    /// device started included: a listed swap is neither funded nor taken over here, and nothing is
+    /// sent once it clears until the user confirms again.
+    ///
+    /// The list isn't proof that nothing is on its way. It holds only swaps that wait on their client,
+    /// so one already funded has left it, and it is read before the swap is created, so another device
+    /// can start one in between.
+    ///
+    /// Throws before any swap is created when the list can't be read whole, or the account signed out.
+    /// Signing out later stops the swap from being funded.
+    func withdrawAsUSDCUnlessPending(
+        amount: ExchangedFiat,
+        verifiedState: VerifiedState,
+        destinationOwner: PublicKey,
+        fee: TokenAmount
+    ) async throws {
+        try checkSignedIn(evenAfterLogout: false)
+        let pending: [PendingWithdrawSwap]
+        do {
+            pending = try await everyPendingSwap().map(PendingWithdrawSwap.init)
+        } catch ErrorGetSwap.failedToParse {
+            // Counts only: the entry can't be read, and nothing of it belongs in a log.
+            logger.warning("A pending withdrawal entry can't be read")
+            throw WithdrawTransportError.pendingUnreadable
+        }
+        try checkSignedIn(evenAfterLogout: false)
+        if let other = pending.first(where: { $0.destinationOwner == destinationOwner }) {
+            logger.warning("Another withdrawal to the same wallet is pending", metadata: ["swapId": "\(other.swapID)"])
+            throw WithdrawTransportError.otherWithdrawalPending
+        }
+        try await client.withdrawAsUSDC(
+            amount: amount,
+            verifiedState: verifiedState,
+            destinationOwner: destinationOwner,
+            fee: fee,
+            sourceCluster: owner,
+            mayFund: fundingGate(evenAfterLogout: false)
+        )
+    }
+
     func withdraw(exchangedFiat: ExchangedFiat, verifiedState: VerifiedState, fee: TokenAmount, to destinationMetadata: DestinationMetadata) async throws {
         try assertFresh(verifiedState, operation: "withdraw", currency: exchangedFiat.nativeAmount.currency, mint: exchangedFiat.mint)
 
@@ -2224,7 +2497,36 @@ class Session {
         ])
         throw Error.verifiedStateStale
     }
+
+    /// Throws `Error.verifiedStateStale` if the proof is older than `limit`.
+    private func checkAge(of verifiedState: VerifiedState, within limit: TimeInterval) throws {
+        guard verifiedState.age > limit else { return }
+        logger.warning("Rejected a proof past the withdrawal's limit", metadata: [
+            "ageSeconds": "\(verifiedState.age)",
+            "limit": "\(limit)"
+        ])
+        throw Error.verifiedStateStale
+    }
 }
+
+// MARK: - CreatedSwapFunder -
+
+/// Signs and submits the funding of a swap the server holds in CREATED, while `mayFund` allows it.
+protocol CreatedSwapFunder {
+    @discardableResult
+    func fundSwap(
+        swapId: SwapId,
+        fundingIntentID: PublicKey,
+        amount: ExchangedFiat,
+        verifiedState: VerifiedState,
+        fromMint: MintMetadata,
+        toMint: MintMetadata,
+        sourceCluster: AccountCluster,
+        mayFund: @Sendable @escaping () -> Bool
+    ) async throws -> SwapId
+}
+
+extension Client: CreatedSwapFunder {}
 
 // MARK: - Errors -
 

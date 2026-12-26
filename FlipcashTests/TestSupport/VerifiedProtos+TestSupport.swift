@@ -21,12 +21,12 @@ extension Ocp_Currency_V1_VerifiedCoreMintFiatExchangeRate {
     /// `currencyCode` matches `CurrencyCode.rawValue`; the service indexes rates by
     /// this value, not by mint.
     ///
-    /// A rate whose server-signed timestamp is well inside the 13-minute freshness window.
-    static func freshRate(currencyCode: String = "USD", rate: Double = 1.0) -> Self {
+    /// A rate the server signed `age` seconds ago.
+    static func freshRate(currencyCode: String = "USD", rate: Double = 1.0, age: TimeInterval = 0) -> Self {
         var proto = Self()
         proto.exchangeRate.currencyCode = currencyCode
         proto.exchangeRate.exchangeRate = rate
-        proto.exchangeRate.timestamp = Google_Protobuf_Timestamp(date: Date())
+        proto.exchangeRate.timestamp = Google_Protobuf_Timestamp(date: Date().addingTimeInterval(-age))
         return proto
     }
 
@@ -51,12 +51,12 @@ extension Ocp_Currency_V1_VerifiedLaunchpadCurrencyReserveState {
         return proto
     }
 
-    /// A reserve state whose server-signed timestamp is well inside the freshness window.
-    static func freshReserve(mint: PublicKey = .jeffy, supplyFromBonding: UInt64 = 0) -> Self {
+    /// A reserve state the server signed `age` seconds ago.
+    static func freshReserve(mint: PublicKey = .jeffy, supplyFromBonding: UInt64 = 0, age: TimeInterval = 0) -> Self {
         var proto = Self()
         proto.reserveState.mint = mint.solanaAccountID
         proto.reserveState.supplyFromBonding = supplyFromBonding
-        proto.reserveState.timestamp = Google_Protobuf_Timestamp(date: Date())
+        proto.reserveState.timestamp = Google_Protobuf_Timestamp(date: Date().addingTimeInterval(-age))
         return proto
     }
 

@@ -12,7 +12,8 @@ extension MintMetadata {
         name: String = "Test Token",
         supplyFromBonding: UInt64 = 50_000 * 10_000_000_000,
         coreMintFees: PublicKey? = nil,
-        createdAt: Date? = nil
+        createdAt: Date? = nil,
+        imageURL: URL? = nil
     ) -> MintMetadata {
         MintMetadata(
             address: address,
@@ -20,7 +21,7 @@ extension MintMetadata {
             name: name,
             symbol: "TEST",
             description: "A test token",
-            imageURL: nil,
+            imageURL: imageURL,
             vmMetadata: VMMetadata(
                 vm: .usdc,
                 authority: .usdcAuthority,

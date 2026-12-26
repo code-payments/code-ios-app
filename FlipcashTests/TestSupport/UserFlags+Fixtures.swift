@@ -11,7 +11,8 @@ extension UserFlags {
     /// Baseline flags fixture — override only what the test cares about.
     static func fixture(
         requireCoinbaseEmailVerification: Bool = false,
-        tipPresets: [UserFlags.TipPresets] = []
+        tipPresets: [UserFlags.TipPresets] = [],
+        withdrawalFeeAmount: TokenAmount = .zero(mint: .usdf)
     ) -> UserFlags {
         UserFlags(
             isRegistered: true,
@@ -24,7 +25,7 @@ extension UserFlags {
             newCurrencyFeeAmount: .zero(mint: .usdf),
             newCurrencyV2PurchaseAmount: .zero(mint: .usdf),
             newCurrencyV2FeeAmount: .zero(mint: .usdf),
-            withdrawalFeeAmount: .zero(mint: .usdf),
+            withdrawalFeeAmount: withdrawalFeeAmount,
             minimumHolderValue: .zero(mint: .usdf),
             usernameMinBalance: .zero(mint: .usdf),
             enablePhoneNumberSend: false,

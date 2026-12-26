@@ -31,7 +31,8 @@ extension Activity.CashLinkMetadata {
 
 extension Activity {
     /// The two legs of a swap plus its fee, carried on a `.swapped` activity so a
-    /// row can render "<from> → <to>" and the fee without a second lookup. The
+    /// row can render "<from> → <to>" and the fee without a second lookup, and on a
+    /// `.withdrew` activity for its fee, sent amount and settlement state. The
     /// destination amount is only known once the swap executes; until then only
     /// `toMint` is set (`toQuarks`/`toFiat` are `nil`).
     public struct SwapMetadata: Sendable, Equatable, Hashable {
@@ -89,6 +90,13 @@ extension Activity.SwapMetadata.State {
     init(_ proto: Flipcash_Activity_V1_SwapState) {
         self = Activity.SwapMetadata.State(rawValue: proto.rawValue) ?? .unknown
     }
+
+    /// A withdrawal's swap state: the one in its `swap_metadata`, or the deprecated `swap_state`
+    /// beside it when that is missing or unknown.
+    init(_ proto: Flipcash_Activity_V1_WithdrewCryptoNotificationMetadata) {
+        let current = Self(proto.swapMetadata.swapState)
+        self = current == .unknown ? Self(proto.swapState) : current
+    }
 }
 
 extension Activity.SwapMetadata {
@@ -98,6 +106,11 @@ extension Activity.SwapMetadata {
     }
 
     init(_ proto: Flipcash_Activity_V1_SwappedCryptoNotificationMetadata) throws {
+        try self.init(proto, state: .init(proto.swapState))
+    }
+
+    /// Reads the legs and fee from `proto` and takes `state` from the caller.
+    init(_ proto: Flipcash_Activity_V1_SwappedCryptoNotificationMetadata, state: State) throws {
         let fromFiat = FiatAmount(
             value: Decimal(proto.from.nativeAmount),
             currency: try CurrencyCode(currencyCode: proto.from.currency)
@@ -134,7 +147,7 @@ extension Activity.SwapMetadata {
                 value: Decimal(proto.fee.nativeAmount),
                 currency: try CurrencyCode(currencyCode: proto.fee.currency)
             ),
-            state: .init(proto.swapState)
+            state: state
         )
     }
 }

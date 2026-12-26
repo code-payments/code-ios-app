@@ -30,6 +30,9 @@ public struct EnterAmountView: View {
     /// The left-aligned flows pass an `EnterAmountHeader`; when set, the amount
     /// sits at the top rather than centered in the upper area.
     private let header: AnyView?
+    /// Withdraw v2's opt-in to draw the amount and the limit in its own currency and symbol. Nil
+    /// everywhere else.
+    private let displayOverride: DisplayOverride?
 
     /// The hosted swipe's travel, which dims the rest of the screen.
     @State private var swipeProgress: CGFloat = 0
@@ -39,7 +42,7 @@ public struct EnterAmountView: View {
     private var calculator: EnterAmountCalculator {
         EnterAmountCalculator(
             mode: mode,
-            selectedCurrency: rateController.balanceCurrency,
+            selectedCurrency: displayOverride?.currency ?? rateController.balanceCurrency,
             sendLimitProvider: session.sendLimitFor(currency:)
         )
     }
@@ -55,8 +58,10 @@ public struct EnterAmountView: View {
         action: @escaping () -> Void,
         actionTitle: String? = nil,
         accessory: AnyView? = nil,
-        header: AnyView? = nil
+        header: AnyView? = nil,
+        displayOverride: DisplayOverride? = nil
     ) {
+        self.displayOverride         = displayOverride
         self.mode                    = mode
         self.subtitle                = subtitle
         self._enteredAmount          = enteredAmount
@@ -80,6 +85,7 @@ public struct EnterAmountView: View {
         header: AnyView? = nil,
         @ViewBuilder actionContent: () -> ActionContent
     ) {
+        self.displayOverride         = nil
         self.mode                    = mode
         self.subtitle                = subtitle
         self._enteredAmount          = enteredAmount
@@ -99,6 +105,18 @@ public struct EnterAmountView: View {
             return false
         }
         return !actionEnabled(enteredAmount)
+    }
+
+    /// The amount's formatter. With a symbol override it is a copy of the shared cached one carrying
+    /// the symbol, so the cache is never mutated.
+    private var amountFormatter: NumberFormatter {
+        let shared = mode.formatter(with: calculator.currency)
+        return displayOverride?.formatter(from: shared) ?? shared
+    }
+
+    /// `amount` as the "Enter up to" line prints it: the shared text, or the override's symbol.
+    private func limitText(_ amount: FiatAmount) -> String {
+        displayOverride?.text(for: amount) ?? amount.formatted()
     }
 
     /// The action takes taps only while it isn't already running or showing its result.
@@ -146,7 +164,7 @@ public struct EnterAmountView: View {
                             content: $enteredAmount,
                             defaultValue: mode.defaultValue,
                             prefix: .none,
-                            formatter: mode.formatter(with: calculator.currency),
+                            formatter: amountFormatter,
                             suffix: nil
                         )
                         .foregroundStyle(.textMain)
@@ -163,7 +181,7 @@ public struct EnterAmountView: View {
                             }
 
                         case .balanceWithLimit(let maxBalance):
-                            Text("Enter up to \(calculator.maxEnterAmount(maxBalance: maxBalance).formatted())")
+                            Text("Enter up to \(limitText(calculator.maxEnterAmount(maxBalance: maxBalance)))")
                                 .fixedSize()
                                 .foregroundStyle(subtitleColor)
                                 .font(.appTextMedium)
@@ -313,6 +331,34 @@ extension EnterAmountView {
         /// Nothing under the amount — for screens that pass a `header`, which
         /// replaces this block outright.
         case hidden
+    }
+}
+
+// MARK: - Display override -
+
+extension EnterAmountView {
+    /// How Withdraw v2 draws the amount when the display currency's symbol would read as US dollars.
+    struct DisplayOverride: Equatable {
+        /// The currency the amount is entered and drawn in.
+        let currency: CurrencyCode
+        /// The symbol drawn before the amount, as "CA$". Nil keeps the shared formatter's.
+        let symbol: String?
+
+        /// `amount` in the shared fiat formatter's shape, with ``symbol`` in place of its symbol.
+        func text(for amount: FiatAmount) -> String {
+            let digits = amount.currency.maximumFractionDigits
+            let shared = NumberFormatter.fiat(currency: amount.currency, minimumFractionDigits: digits, maximumFractionDigits: digits)
+            return formatter(from: shared).string(from: amount.value as NSDecimalNumber) ?? amount.formatted()
+        }
+
+        /// A copy of `shared` carrying ``symbol``, or `shared` itself with none. `shared` comes from a
+        /// cache and is never mutated.
+        func formatter(from shared: NumberFormatter) -> NumberFormatter {
+            guard let symbol, let copy = shared.copy() as? NumberFormatter else { return shared }
+            copy.positivePrefix = symbol
+            copy.negativePrefix = "-\(symbol)"
+            return copy
+        }
     }
 }
 

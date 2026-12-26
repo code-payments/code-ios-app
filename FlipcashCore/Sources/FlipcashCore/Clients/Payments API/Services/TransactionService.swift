@@ -348,16 +348,19 @@ final class TransactionService: Sendable {
 
     /// Withdraws USDF to a Solana wallet as USDC via Coinbase Stable Swapper.
     /// Phase 1 + Phase 2 mirroring `buy()`: stateful swap stream → IntentFundSwap submission.
+    ///
+    /// - Parameter mayFund: Whether the created swap may still be funded, as `submit`'s `maySend`.
     func withdrawAsUSDC(
         amount: ExchangedFiat,
         verifiedState: VerifiedState,
         destinationOwner: PublicKey,
         fee: TokenAmount,
         sourceCluster: AccountCluster,
+        swapId: SwapId = .generate(),
+        fundingIntentID: PublicKey = KeyPair.generate()!.publicKey,
+        mayFund: @Sendable @escaping () -> Bool = { true },
         completion: @Sendable @escaping (Result<SwapId, ErrorSwap>) -> Void
     ) {
-        let swapId = SwapId.generate()
-        let fundingIntentID = KeyPair.generate()!.publicKey
         let ownerKeyPair = sourceCluster.authority.keyPair
 
         logger.info("Starting USDF withdrawal", metadata: [
@@ -398,7 +401,7 @@ final class TransactionService: Sendable {
                     toMint: .usdc
                 )
 
-                self.submit(intent: fundingIntent, owner: ownerKeyPair) { fundingResult in
+                self.submit(intent: fundingIntent, owner: ownerKeyPair, maySend: mayFund) { fundingResult in
                     switch fundingResult {
                     case .success:
                         logger.info("USDF withdrawal completed", metadata: [
@@ -614,7 +617,9 @@ final class TransactionService: Sendable {
     }
 
     /// A sell is a swap from token to USDF
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in token: MintMetadata, owner: AccountCluster, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, completion: @Sendable @escaping (Result<SwapId, ErrorSwap>) -> Void) {
+    ///
+    /// - Parameter mayFund: Whether the created swap may still be funded, as `submit`'s `maySend`.
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in token: MintMetadata, owner: AccountCluster, swapId: SwapId = .generate(), fundingIntentID: PublicKey = KeyPair.generate()!.publicKey, mayFund: @Sendable @escaping () -> Bool = { true }, completion: @Sendable @escaping (Result<SwapId, ErrorSwap>) -> Void) {
         logger.info("Starting sell", metadata: [
             "symbol": "\(token.symbol)",
             "amount": "\(amount.nativeAmount.formatted())"
@@ -655,7 +660,7 @@ final class TransactionService: Sendable {
                     toMint: .usdf
                 )
 
-                self.submit(intent: fundingIntent, owner: owner.authority.keyPair) { fundingResult in
+                self.submit(intent: fundingIntent, owner: owner.authority.keyPair, maySend: mayFund) { fundingResult in
                     switch fundingResult {
                     case .success:
                         logger.info("Sell swap completed", metadata: ["intentId": "\(fundingIntentID.base58)"])
@@ -677,8 +682,8 @@ final class TransactionService: Sendable {
     /// Funds a swap the server already holds in CREATED, under the funding intent id the server
     /// recorded for it. StartSwap is not called, so the swap has one funding intent however often
     /// this runs. `amount` carries the swap's recorded `amount + feeAmount` quarks of `fromMint`, and
-    /// `sourceCluster` is the owner's cluster for `fromMint`.
-    func fundSwap(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, verifiedState: VerifiedState, fromMint: MintMetadata, toMint: MintMetadata, sourceCluster: AccountCluster, completion: @Sendable @escaping (Result<SwapId, ErrorSwap>) -> Void) {
+    /// `sourceCluster` is the owner's cluster for `fromMint`. `mayFund` is `submit`'s `maySend`.
+    func fundSwap(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, verifiedState: VerifiedState, fromMint: MintMetadata, toMint: MintMetadata, sourceCluster: AccountCluster, mayFund: @Sendable @escaping () -> Bool = { true }, completion: @Sendable @escaping (Result<SwapId, ErrorSwap>) -> Void) {
         logger.info("Funding a created swap", metadata: [
             "swapId": "\(swapId.publicKey.base58)",
             "intentId": "\(fundingIntentID.base58)",
@@ -696,7 +701,7 @@ final class TransactionService: Sendable {
             toMint: toMint
         )
 
-        submit(intent: fundingIntent, owner: sourceCluster.authority.keyPair) { result in
+        submit(intent: fundingIntent, owner: sourceCluster.authority.keyPair, maySend: mayFund) { result in
             switch result {
             case .success:
                 logger.info("Created swap funded", metadata: ["intentId": "\(fundingIntentID.base58)"])
@@ -710,8 +715,18 @@ final class TransactionService: Sendable {
 
     // MARK: - Submit -
 
-    private func submit<T>(intent: T, owner: KeyPair, deviceToken: Data? = nil, intentIDIsSensitive: Bool = false, completion: @Sendable @escaping (Result<T, ErrorSubmitIntent>) -> Void) where T: IntentType {
+    /// Submits `intent`: its actions, then the signatures over what the server answers.
+    ///
+    /// - Parameter maySend: Read on whichever executor sends, right before each of those messages.
+    ///   Once it's false nothing more is sent, and `completion` gets an error that doesn't say
+    ///   whether the intent landed.
+    private func submit<T>(intent: T, owner: KeyPair, deviceToken: Data? = nil, intentIDIsSensitive: Bool = false, maySend: @Sendable @escaping () -> Bool = { true }, completion: @Sendable @escaping (Result<T, ErrorSubmitIntent>) -> Void) where T: IntentType {
         let logID = IntentLogID(id: intent.id, isSensitive: intentIDIsSensitive)
+        guard maySend() else {
+            logger.info("Intent not submitted, its caller no longer allows it", metadata: ["type": "\(T.self)", "intentId": "\(logID.pending)"])
+            completion(.failure(.grpcError(CancellationError())))
+            return
+        }
         logger.info("Submitting intent", metadata: ["type": "\(T.self)", "intentId": "\(logID.pending)"])
 
         // `IntentType` is a reference type that is not `Sendable`; the response
@@ -822,6 +837,8 @@ final class TransactionService: Sendable {
             try await self.service.submitIntent(
                 requestProducer: { writer in
                     for await request in requests {
+                        // The producer waits for a connection, and the signatures for an answer.
+                        guard maySend() else { throw CancellationError() }
                         try await writer.write(request)
                     }
                 },
@@ -990,6 +1007,29 @@ final class TransactionService: Sendable {
                 await MainActor.run { completion(.success(metadata)) }
             }
         }
+    }
+
+    func checkWithdrawalDestination(destination: PublicKey, mint: PublicKey) async throws -> DestinationMetadata {
+        logger.info("Checking withdrawal destination", metadata: ["destination": "\(destination.base58)"])
+
+        let request = Ocp_Transaction_V1_CanWithdrawToAccountRequest.with {
+            $0.account = destination.solanaAccountID
+            $0.mint    = mint.solanaAccountID
+        }
+
+        let response = try await service.canWithdrawToAccount(request, options: .unaryDefault)
+
+        return DestinationMetadata(
+            kind: .init(rawValue: response.accountType.rawValue) ?? .unknown,
+            destination: destination,
+            mint: mint,
+            isValid: response.isValidPaymentDestination,
+            requiresInitialization: response.requiresInitialization,
+            fee: response.requiresInitialization ? TokenAmount(
+                wholeTokens: Decimal(response.feeAmount.nativeAmount),
+                mint: mint,
+            ) : .zero(mint: mint)
+        )
     }
 }
 
