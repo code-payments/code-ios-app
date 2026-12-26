@@ -541,6 +541,180 @@ struct WithdrawV2CrossDeviceTests {
         #expect(!rig.coordinator.blocksRepeat)
     }
 
+    // MARK: A refused sell and a new review (M1)
+
+    /// A review opened after the refused sell's attempt was kept, for `amountMicros` over `funds`: it
+    /// carries the note the kept attempt gives (B10), so a swipe on it is a swipe on a new review.
+    private func submitNewReview(
+        _ rig: WithdrawRig,
+        over funds: WithdrawEntryFunds = WithdrawFunds.mixed,
+        _ amountMicros: Int64
+    ) async throws {
+        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(funds, amountMicros))
+    }
+
+    /// What a swipe that must not fund the kept swap leaves: the pending dialog, no money call but
+    /// the refused sell, and the record exactly as it was.
+    /// `calls` is what this rig's own transport saw: the refused sell, unless the rig is a relaunch of it.
+    private func expectHeldPending(
+        _ rig: WithdrawRig,
+        kept: WithdrawSubmissionStore.Attempt,
+        calls: [String] = ["sell jeffy"]
+    ) {
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere), "events: \(rig.transport.events), state: \(rig.coordinator.state)")
+        #expect(rig.transport.moneyCalls == calls, "Nothing is sold, funded or sent: \(rig.transport.moneyCalls)")
+        #expect(rig.transport.sells.count == calls.count)
+        #expect(rig.transport.funded.isEmpty, "The kept swap is not funded for another review")
+        #expect(rig.store.attempt == kept, "The record stays exactly as it was")
+        #expect(!rig.coordinator.blocksRepeat)
+    }
+
+    @Test("A new review for a different amount, swiped while the refused sell's swap is still CREATED, does not fund that swap")
+    func refusedSell_newReviewOtherAmount_isHeldPending() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+
+        try await submitNewReview(rig, 12_000_000)
+
+        expectHeldPending(rig, kept: kept)
+    }
+
+    @Test("A new review for another wallet, swiped while the refused sell's swap is still CREATED, does not fund that swap")
+    func refusedSell_newReviewOtherWallet_isHeldPending() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+        // The balances still read as the review's, so only the terms the swipe carries differ.
+        var terms = try #require(WithdrawFunds.dollarsOnly.reviewedTerms(plan: try Spend.mixed.plan))
+        terms.noted = rig.store.attempt?.interruptedNote
+        let elsewhere = try #require(PublicKey.generate())
+
+        await rig.coordinator.submit(terms: terms, address: elsewhere)
+
+        expectHeldPending(rig, kept: kept)
+    }
+
+    @Test("The review that made the refused sell, swiped again, funds the swap once under its kept ids")
+    func refusedSell_sameReview_fundsKeptSwapOnce() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+
+        await rig.submit(try Spend.mixed.plan)
+
+        #expect(rig.transport.sells.count == 1, "events: \(rig.transport.events)")
+        #expect(rig.transport.funded.map(\.swapID) == [swap.swapID])
+        #expect(rig.transport.funded.map(\.fundingIntentID) == [kept.sells[0].ids.fundingIntent])
+    }
+
+    @Test("A swipe on the untouched review, again, funds the kept swap under the kept ids, whatever older attempt its note names")
+    func refusedSell_untouchedReviewSwipedAgain_fundsKeptSwap() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+        // The review was opened over an earlier attempt, never over the refused one.
+        var terms = try #require(WithdrawFunds.dollarsOnly.reviewedTerms(plan: try Spend.mixed.plan))
+        terms.noted = WithdrawInterruptedSwipe.Noted(attemptID: UUID().uuidString, sales: [])
+
+        await rig.submit(terms: terms)
+
+        #expect(rig.transport.sells.count == 1, "events: \(rig.transport.events)")
+        #expect(rig.transport.funded.map(\.swapID) == [swap.swapID])
+        #expect(rig.transport.funded.map(\.fundingIntentID) == [kept.sells[0].ids.fundingIntent])
+    }
+
+    @Test("A review with no note, for a smaller quantity than the refused sell, does not fund that swap")
+    func refusedSell_noNoteSmallerQuantity_isHeldPending() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        // Nothing but the amount differs, and a $9.00 review sells less Jeffy than the kept sell holds.
+        let smaller = try WithdrawFunds.plan(WithdrawFunds.mixed, 9_000_000)
+        let sold = try #require(smaller.legs.first { $0.source == WithdrawFunds.jeffy }).tokenQuarks
+        try #require(sold < kept.sells[0].quarks)
+        rig.transport.funds = Spend.mixed.funds
+
+        await rig.submit(smaller)
+
+        expectHeldPending(rig, kept: kept)
+    }
+
+    @Test("A new review swiped after a relaunch does not fund the refused sell's swap either")
+    func refusedSell_newReviewAfterRelaunch_isHeldPending() async throws {
+        let (first, kept, swap) = try await refusedSell()
+        first.transport.pending = [swap]
+        let rig = relaunched(first)
+        rig.transport.funds = Spend.mixed.funds
+        try #require(rig.store.attempt == kept, "The record survives the restart")
+
+        try await submitNewReview(rig, 12_000_000)
+
+        expectHeldPending(rig, kept: kept, calls: [])
+    }
+
+    @Test("A requote after the refusal makes a new review: its swipe does not fund the swap while it is CREATED")
+    func refusedSell_tryAgainThenSwipe_isHeldPending() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.pending = [swap]
+        rig.transport.funds = Spend.mixed.funds
+        let coordinator = rig.coordinator
+        let model = WithdrawReviewModel(
+            amountMicros: 10_000_000,
+            address: WithdrawFunds.destination,
+            funds: WithdrawFunds.mixed,
+            keptNote: { coordinator.keptNote },
+            onSubmit: { terms, address in await coordinator.submit(terms: terms, address: address) }
+        )
+
+        await model.requote { WithdrawFunds.mixed }
+        try await model.commitSwipe(arm: model.swipeArm)
+
+        expectHeldPending(rig, kept: kept)
+    }
+
+    @Test("A new review's swipe goes on to one new sale and the send once the refused sell's swap was cancelled")
+    func refusedSell_swapCancelled_newReviewSellsOnce() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.serverStates[swap.swapID] = .cancelled
+        rig.transport.pending = []
+        rig.transport.funds = Spend.mixed.funds
+
+        try await submitNewReview(rig, 10_000_000)
+
+        #expect(rig.transport.sells.count == 2, "The kept sale plus exactly one new one; events: \(rig.transport.events)")
+        #expect(rig.transport.sells.last?.swapID != kept.sells[0].ids.swap)
+        #expect(rig.transport.funded.isEmpty, "The cancelled swap is never funded")
+        #expect(rig.transport.moneyCalls == ["sell jeffy", "sell jeffy", "send"], "calls: \(rig.transport.moneyCalls)")
+    }
+
+    @Test("A new review's swipe goes on to one new sale and the send once the refused sell's swap failed")
+    func refusedSell_swapFailed_newReviewSellsOnce() async throws {
+        let (rig, kept, swap) = try await refusedSell()
+        rig.transport.serverStates[swap.swapID] = .failed
+        rig.transport.pending = []
+        rig.transport.funds = Spend.mixed.funds
+
+        try await submitNewReview(rig, 10_000_000)
+
+        #expect(rig.transport.sells.count == 2, "The kept sale plus exactly one new one; events: \(rig.transport.events)")
+        #expect(rig.transport.sells.last?.swapID != kept.sells[0].ids.swap)
+        #expect(rig.transport.funded.isEmpty, "The failed swap is never funded")
+        #expect(rig.transport.moneyCalls == ["sell jeffy", "sell jeffy", "send"], "calls: \(rig.transport.moneyCalls)")
+    }
+
+    @Test("A new review's swipe, once the refused sell's swap finalized elsewhere, never sells or funds again")
+    func refusedSell_swapFinalizedLate_newReviewIsNotSoldAgain() async throws {
+        let (rig, _, swap) = try await refusedSell()
+        rig.transport.serverStates[swap.swapID] = .finalized
+        rig.transport.pending = []
+        rig.transport.funds = Spend.mixed.funds
+
+        try await submitNewReview(rig, 10_000_000)
+
+        #expect(rig.transport.sells.count == 1, "events: \(rig.transport.events), state: \(rig.coordinator.state)")
+        #expect(rig.transport.funded.isEmpty)
+    }
+
     @Test("A record written without `called` still decodes, keeps its other fields, and never proves no call was made")
     func recordWithoutCalled_decodesAndProvesNothing() async throws {
         let (rig, kept) = try await stoppedAtSecondRead(.mixed, by: .unreadable)
