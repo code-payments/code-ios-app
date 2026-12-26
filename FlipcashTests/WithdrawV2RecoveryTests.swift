@@ -192,6 +192,8 @@ struct WithdrawV2RecoveryTests {
         return (swapID, fundingIntentID)
     }
 
+    /// A new swipe is what funds here. Only a new swipe or the one that started the swap does; a relaunch
+    /// and Check Status never do.
     @Test("A created send that matches its authorization is funded once under its kept ids")
     func createdSend_matching_isFundedOnce() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])

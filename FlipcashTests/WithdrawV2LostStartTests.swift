@@ -73,19 +73,23 @@ struct WithdrawV2LostStartTests {
         }
     }
 
-    /// Submits the withdrawal of `step`, returning once its StartSwap is out and held before the server
-    /// has it.
-    private func submitHoldingStart(_ step: Step, in rig: WithdrawRig) async throws -> Task<Void, Never> {
+    /// Submits the withdrawal of `step`, returning once its StartSwap is out and held, by default before
+    /// the server has it.
+    private func submitHoldingStart(
+        _ step: Step,
+        at hold: FakeWithdrawTransport.StartHold = .beforeArriving,
+        in rig: WithdrawRig
+    ) async throws -> Task<Void, Never> {
         let plan = try WithdrawFunds.plan(step.funds[0])
         if step.completedSales > 0 {
             rig.transport.holdNextWait = true
         } else {
-            rig.transport.startHold = .beforeArriving
+            rig.transport.startHold = hold
         }
         let run = Task { await rig.submit(plan) }
         if step.completedSales > 0 {
             try await WithdrawRig.until { rig.transport.heldWait != nil }
-            rig.transport.startHold = .beforeArriving
+            rig.transport.startHold = hold
             rig.transport.heldWait?.resume()
         }
         try await WithdrawRig.until { !rig.transport.heldStarts.isEmpty }
@@ -341,9 +345,6 @@ struct WithdrawV2LostStartTests {
     /// What keeps a submit whose StartSwap got no answer on 4.2.
     enum Stay: CaseIterable, Sendable {
         case stateUnread, listUnread, found, listed, signed, oldFormat, unknownField, markerUnsaved, clearUnsaved
-
-        /// Whether there is a record to check against the server.
-        var reads: Bool { self != .unknownField }
     }
 
     @Test("A submit stays on 4.2 unless its own check proves the start was lost and its let-go is saved",
@@ -375,7 +376,12 @@ struct WithdrawV2LostStartTests {
         #expect(rig.coordinator.state == .stillProcessing)
         #expect(rig.coordinator.blocksRepeat)
         #expect(rig.transport.moneyCalls.isEmpty, "Nothing follows \(calls)")
-        #expect(rig.transport.events == (stay.reads ? ["state", "pending", "state"] : ["state"]))
+        switch stay {
+        case .unknownField: #expect(rig.transport.events == ["state"])
+        // The pending list says what the swap found would be funded for, and here it isn't listed.
+        case .found: #expect(rig.transport.events == ["state", "pending", "pending", "state"])
+        default: #expect(rig.transport.events == ["state", "pending", "state"])
+        }
         #expect(rig.transport.tracked.isEmpty)
         if stay == .clearUnsaved {
             #expect(rig.store.attempt?.letGo == .marked)
@@ -430,6 +436,299 @@ struct WithdrawV2LostStartTests {
         #expect(!other.coordinator.blocksRepeat)
         #expect(other.transport.moneyCalls.isEmpty)
         #expect((rig.transport.tracked + other.transport.tracked).map(\.successful) == [false])
+    }
+
+    // MARK: - A start whose swap was created -
+
+    /// A withdrawal whose StartSwap created its swap and never answered.
+    private struct Dropped {
+        let rig: WithdrawRig
+        let run: Task<Void, Never>
+        let kept: WithdrawSubmissionStore.Attempt
+        let ids: WithdrawSubmissionStore.KeptIDs
+        let swap: SwapId
+    }
+
+    /// Submits the withdrawal of `step`, returning while its StartSwap is held after the server created
+    /// the swap. The server lists that swap, and no later call is held.
+    private func submitDroppingAnswer(_ step: Step, defaults: UserDefaults? = nil) async throws -> Dropped {
+        let funds = switch step {
+        case .send, .sendAfterSale: step.funds
+        // The sale's funding reads the balances again before the sale has delivered.
+        case .firstSale: [WithdrawFunds.mixed, WithdrawFunds.mixed, WithdrawFunds.mixedDelivered]
+        case .secondSale: [WithdrawFunds.twoSells, WithdrawFunds.speckDelivered, WithdrawFunds.twoDelivered]
+        }
+        let rig = WithdrawRig(funds: funds, defaults: defaults, callTimeout: .milliseconds(500))
+        let run = try await submitHoldingStart(step, at: .afterCreating, in: rig)
+        rig.transport.startHold = nil
+        let kept = try #require(rig.store.attempt)
+        let ids = try waiting(kept).ids
+        let swap = try #require(ids.swap)
+        rig.transport.pending = [try listed(kept)]
+        #expect(rig.transport.serverStates[swap] == .created)
+        #expect(try waiting(kept).fundingMaySign == false)
+        return Dropped(rig: rig, run: run, kept: kept, ids: ids, swap: swap)
+    }
+
+    /// Lets the StartSwap call that never answered go on, and returns once it asked to sign its funding.
+    private func answerLate(_ dropped: Dropped) async throws {
+        let transport = dropped.rig.transport
+        let asked = transport.signed.count + transport.refused.count
+        try #require(transport.heldStarts.first).resume()
+        try await WithdrawRig.until { transport.signed.count + transport.refused.count > asked }
+    }
+
+    private func signings(of dropped: Dropped) -> Int {
+        dropped.rig.transport.signed.count { $0 == dropped.swap }
+    }
+
+    @Test("A swap whose StartSwap answer was lost is funded once under its own ids, and the withdrawal ends sent", arguments: Step.allCases)
+    func droppedStart_createdSwap_isFundedAndSent(step: Step) async throws {
+        let dropped = try await submitDroppingAnswer(step)
+        let transport = dropped.rig.transport
+
+        await dropped.run.value
+
+        let calls = switch step {
+        case .send: ["send", "fund"]
+        case .sendAfterSale: ["sell jeffy", "send", "fund"]
+        case .firstSale: ["sell jeffy", "fund", "send"]
+        case .secondSale: ["sell speck", "sell jeffy", "fund", "send"]
+        }
+        #expect(dropped.rig.succeeded)
+        #expect(transport.moneyCalls == calls)
+        #expect(transport.funded.map(\.swapID) == [dropped.swap])
+        #expect(transport.funded.map(\.fundingIntentID) == [dropped.ids.fundingIntent])
+        #expect(signings(of: dropped) == 1)
+        #expect(transport.tracked.map(\.successful) == [true])
+
+        // The first call gets its answer now, and can't sign a second funding.
+        try await answerLate(dropped)
+        #expect(transport.refused == [dropped.swap])
+        #expect(signings(of: dropped) == 1)
+    }
+
+    @Test("The funding of a created swap is kept as one that may be signed before it is signed", arguments: [Step.send, .firstSale])
+    func droppedStart_marksBeforeSigning(step: Step) async throws {
+        let dropped = try await submitDroppingAnswer(step)
+        var fieldBefore: Bool?
+        dropped.rig.transport.beforeFunding = {
+            fieldBefore = try? waiting(dropped.rig.store.attempt).fundingMaySign
+            // Nothing is taken by the server, so the record stays to be read.
+            dropped.rig.transport.unanswered = [.wait, .fund]
+        }
+
+        await dropped.run.value
+
+        #expect(fieldBefore == false)
+        let leg = try waiting(dropped.rig.store.attempt)
+        #expect(leg.ids == dropped.ids)
+        #expect(leg.fundingMaySign == true)
+        #expect(signings(of: dropped) == 1)
+    }
+
+    /// What keeps a created swap from being funded.
+    enum Unfunded: CaseIterable, Sendable {
+        case stateUnread, stateUnreadAgain, listUnread, notListed
+        case otherFundingID, otherAmount, otherFee, otherMint, otherDestination
+        case rateMoved, balanceGone
+    }
+
+    @Test("A created swap that can't be read, doesn't match or can't be paid for is not funded, then or later",
+          arguments: Step.allCases, Unfunded.allCases)
+    func droppedStart_staysProcessing(step: Step, reason: Unfunded) async throws {
+        let dropped = try await submitDroppingAnswer(step)
+        let rig = dropped.rig
+        let transport = rig.transport
+        let match = try listed(dropped.kept)
+        func altered(funding: PublicKey? = nil, amount: UInt64? = nil, fee: UInt64? = nil, from: PublicKey? = nil, owner: PublicKey? = nil) -> PendingWithdrawSwap {
+            PendingWithdrawSwap(
+                swapID: match.swapID,
+                state: match.state,
+                fundingIntentID: funding ?? match.fundingIntentID,
+                fromMint: from ?? match.fromMint,
+                toMint: match.toMint,
+                destinationOwner: owner ?? match.destinationOwner,
+                amountQuarks: amount ?? match.amountQuarks,
+                feeQuarks: fee ?? match.feeQuarks
+            )
+        }
+        switch reason {
+        case .stateUnread: transport.stateError = Self.lostCall
+        case .stateUnreadAgain:
+            transport.holdPending = true
+            try await WithdrawRig.until { transport.heldPending != nil }
+            transport.stateError = Self.lostCall
+            transport.heldPending?.resume()
+        case .listUnread: transport.pendingError = Self.lostCall
+        case .notListed: transport.pending = []
+        case .otherFundingID: transport.pending = [altered(funding: .generate())]
+        case .otherAmount: transport.pending = [altered(amount: match.amountQuarks - 1)]
+        case .otherFee: transport.pending = [altered(fee: match.feeQuarks + 1)]
+        case .otherMint: transport.pending = [altered(from: .generate())]
+        case .otherDestination: transport.pending = [altered(owner: .generate())]
+        case .rateMoved: transport.funds = [WithdrawFunds.cad(fx: 1.4, feeMicros: 350_000)]
+        case .balanceGone: transport.funds = [WithdrawFunds.usd(dollars: 0)]
+        }
+        let calls = transport.moneyCalls
+
+        await dropped.run.value
+
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.coordinator.blocksRepeat)
+        #expect(transport.moneyCalls == calls)
+        #expect(try waiting(rig.store.attempt) == Leg(ids: dropped.ids, fundingMaySign: false, released: nil))
+
+        // With everything readable again, only a swipe's own submit may fund it.
+        transport.stateError = nil
+        transport.pendingError = nil
+        transport.pending = [match]
+        transport.funds = [try #require(step.funds.last)]
+        await rig.coordinator.checkStatus()
+        await rig.coordinator.resume()
+        let next = relaunched(rig, funds: [try #require(step.funds.last)])
+        await next.coordinator.reconcile()
+        await next.coordinator.checkStatus()
+        #expect(transport.moneyCalls == calls)
+        #expect(next.transport.moneyCalls.isEmpty)
+        #expect(signings(of: dropped) == 0)
+        #expect(try waiting(next.store.attempt).fundingMaySign == false)
+        try await answerLate(dropped)
+    }
+
+    @Test("A sale whose swap was created is not funded once conversions are paused", arguments: [Step.firstSale, .secondSale])
+    func droppedStart_conversionsPaused_isNotFunded(step: Step) async throws {
+        let dropped = try await submitDroppingAnswer(step)
+        dropped.rig.transport.conversions = .paused
+
+        await dropped.run.value
+
+        #expect(dropped.rig.coordinator.state == .stillProcessing)
+        #expect(dropped.rig.transport.funded.isEmpty)
+        #expect(signings(of: dropped) == 0)
+        try await answerLate(dropped)
+    }
+
+    @Test("A created swap has nothing signed when its funding can't be kept first", arguments: Step.allCases)
+    func droppedStart_gateRefuses_signsNothing(step: Step) async throws {
+        let defaults = try isolatedDefaults()
+        let dropped = try await submitDroppingAnswer(step, defaults: defaults)
+        let transport = dropped.rig.transport
+        transport.beforeFunding = { defaults.fault = .synchronizeFails }
+
+        await dropped.run.value
+
+        #expect(transport.funded.map(\.swapID) == [dropped.swap])
+        #expect(transport.refused == [dropped.swap])
+        #expect(signings(of: dropped) == 0)
+        #expect(dropped.rig.coordinator.state == .stillProcessing)
+        #expect(dropped.rig.coordinator.blocksRepeat)
+    }
+
+    @Test("A start whose own funding was refused is not funded again", arguments: Step.allCases)
+    func droppedStart_ownGateRefused_isNotRetried(step: Step) async throws {
+        let defaults = try isolatedDefaults()
+        let dropped = try await submitDroppingAnswer(step, defaults: defaults)
+        let transport = dropped.rig.transport
+        defaults.fault = .synchronizeFails
+        try await answerLate(dropped)
+        defaults.fault = nil
+
+        await dropped.run.value
+
+        #expect(transport.refused == [dropped.swap])
+        #expect(transport.funded.isEmpty)
+        #expect(signings(of: dropped) == 0)
+        #expect(dropped.rig.coordinator.state == .stillProcessing)
+    }
+
+    @Test("A start that signs its own funding while the swap is looked up is not funded again", arguments: Step.allCases)
+    func droppedStart_answersDuringLookup_isFundedOnce(step: Step) async throws {
+        let dropped = try await submitDroppingAnswer(step)
+        let transport = dropped.rig.transport
+        // GetSwap keeps answering CREATED after the start's own funding was signed.
+        transport.stateSequence[dropped.swap] = Array(repeating: .created, count: 8)
+        transport.holdPending = true
+        try await WithdrawRig.until { transport.heldPending != nil }
+        try await answerLate(dropped)
+        transport.heldPending?.resume()
+
+        await dropped.run.value
+
+        #expect(signings(of: dropped) == 1)
+        #expect(transport.funded.isEmpty)
+        #expect(transport.refused.isEmpty)
+        #expect(dropped.rig.coordinator.state == .stillProcessing)
+        #expect(try waiting(dropped.rig.store.attempt).fundingMaySign == true)
+    }
+
+    @Test("A funding of a created swap whose own answer is lost is not made again", arguments: Step.allCases)
+    func droppedStart_fundingAnswerLost_isNotRepeated(step: Step) async throws {
+        let dropped = try await submitDroppingAnswer(step)
+        let transport = dropped.rig.transport
+        transport.stateSequence[dropped.swap] = Array(repeating: .created, count: 32)
+        transport.unanswered = [.fund]
+
+        await dropped.run.value
+
+        #expect(dropped.rig.coordinator.state == .stillProcessing)
+        #expect(try waiting(dropped.rig.store.attempt) == Leg(ids: dropped.ids, fundingMaySign: true, released: nil))
+        await dropped.rig.coordinator.checkStatus()
+        let next = relaunched(dropped.rig, funds: [try #require(step.funds.last)])
+        next.transport.serverStates[dropped.swap] = .created
+        await next.coordinator.reconcile()
+        #expect(next.transport.moneyCalls.isEmpty)
+        #expect(transport.funded.map(\.swapID) == [dropped.swap])
+        #expect(signings(of: dropped) == 1)
+        try await answerLate(dropped)
+        #expect(signings(of: dropped) == 1)
+    }
+
+    @Test("A swap the server cancels before its funding ends the withdrawal as a failure", arguments: Step.allCases, [false, true])
+    func droppedStart_cancelledBeforeFunding_endsFailed(step: Step, afterLastRead: Bool) async throws {
+        let dropped = try await submitDroppingAnswer(step)
+        let transport = dropped.rig.transport
+        transport.stateSequence[dropped.swap] = Array(repeating: .created, count: afterLastRead ? 2 : 1)
+        transport.serverStates[dropped.swap] = .cancelled
+        transport.fundError = ErrorSwap.fundingIntent(.invalidIntent([]))
+
+        await dropped.run.value
+
+        #expect(dropped.rig.coordinator.state == .failed(step.route))
+        #expect(transport.funded.count == (afterLastRead ? 1 : 0))
+        #expect(signings(of: dropped) == 0)
+        #expect(transport.tracked.map(\.successful) == [false])
+        #expect(dropped.rig.store.sales().count == step.completedSales)
+        if afterLastRead {
+            try await answerLate(dropped)
+            #expect(signings(of: dropped) == 0)
+        }
+    }
+
+    @Test("The send of a swipe that finishes an earlier one is funded once when its answer is lost")
+    func droppedStart_finishingSend_isFundedAndSent() async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
+        rig.transport.unprovenChecks = .max
+        let reviewed = try WithdrawFunds.plan(WithdrawFunds.mixed)
+        await rig.submit(reviewed)
+        #expect(rig.coordinator.state == .failed(.partiallyConverted))
+
+        let next = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: rig, callTimeout: .milliseconds(500))
+        next.transport.serverStates = rig.transport.serverStates
+        next.transport.startHold = .afterCreating
+        let run = Task { await next.submit(reviewed) }
+        try await WithdrawRig.until { !next.transport.heldStarts.isEmpty }
+        let kept = try #require(next.store.attempt)
+        let swap = try #require(kept.send?.ids.swap)
+        next.transport.pending = [try listed(kept)]
+        await run.value
+
+        #expect(next.succeeded)
+        #expect(next.transport.moneyCalls == ["send", "fund"])
+        #expect(next.transport.funded.map(\.swapID) == [swap])
+        next.transport.heldStarts.first?.resume()
+        try await WithdrawRig.until { !next.transport.refused.isEmpty || next.transport.signed.count > 1 }
+        #expect(next.transport.signed == [swap])
     }
 
     // MARK: - A start that lands after the let-go -
