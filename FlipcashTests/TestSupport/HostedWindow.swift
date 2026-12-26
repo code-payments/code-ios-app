@@ -7,17 +7,17 @@ import SwiftUI
 import UIKit
 @testable import Flipcash
 
-/// A view in an iPhone-sized window, read through its accessibility elements and its drawn frames.
+/// A view in an iPhone-sized window (or a shorter one, to draw less per frame), read through its accessibility elements and its drawn frames.
 @MainActor
 final class HostedWindow {
 
     let window: UIWindow
 
-    init(_ view: some View) {
+    init(_ view: some View, height: CGFloat = 874) {
         UIAccessibility.enableForHostedTests()
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = scene.map(UIWindow.init(windowScene:)) ?? UIWindow()
-        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: height)
         window.rootViewController = UIHostingController(
             // A bare hosting controller reads `.background`, unlike the app's own scene.
             rootView: view.environment(\.scenePhase, .active)
