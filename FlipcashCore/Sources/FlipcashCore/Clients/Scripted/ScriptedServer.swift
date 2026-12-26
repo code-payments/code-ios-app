@@ -142,8 +142,9 @@ public final class ScriptedServer: Sendable {
         cancellation: ServerContext.RPCCancellationHandle
     ) async throws {
         defer { pushes?.close() }
-        // Safe: only the draining child touches it from here on.
-        nonisolated(unsafe) var inbound = iterator
+        // Only the draining child touches the box from here on. Xcode 26.3 rejects a closure that
+        // captures the iterator as a mutable var in a `sending` closure, so the box carries it.
+        let inbound = InboundDrain(iterator)
         try await withThrowingTaskGroup(of: Void.self) { group in
             // The transport reports a client cancel here only. It neither cancels this task nor
             // promises to end the inbound messages.
@@ -152,7 +153,7 @@ public final class ScriptedServer: Sendable {
                 throw CancellationError()
             }
             // The client's pongs and mint updates need no answer, and a half-close leaves the stream open.
-            group.addTask { while try await inbound.next() != nil {} }
+            group.addTask { try await inbound.run() }
             if let pushes {
                 group.addTask { for await bytes in pushes.messages { try await writer.write(bytes) } }
                 group.addTask {
@@ -171,6 +172,19 @@ public final class ScriptedServer: Sendable {
     public func stop() {
         serving.cancel()
         releasing?.cancel()
+    }
+}
+
+/// Holds the inbound iterator for the one child task that drains it.
+private final class InboundDrain: @unchecked Sendable {
+    private var iterator: RPCAsyncSequence<[UInt8], any Error>.AsyncIterator
+
+    init(_ iterator: RPCAsyncSequence<[UInt8], any Error>.AsyncIterator) {
+        self.iterator = iterator
+    }
+
+    func run() async throws {
+        while try await iterator.next() != nil {}
     }
 }
 
