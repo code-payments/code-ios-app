@@ -610,6 +610,7 @@ struct WithdrawV2RecoveryTests {
         let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
         let first = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         first.transport.sendError = URLError(.timedOut)
+        first.transport.signsLostSends = true
         await first.submit(reviewed)
         let older = try #require(first.store.attempt?.send?.ids.swap)
 
@@ -633,6 +634,7 @@ struct WithdrawV2RecoveryTests {
         switch newer {
         case .unknown:
             other.transport.sendError = URLError(.timedOut)
+            other.transport.signsLostSends = true
             run = Task { await other.submit(reviewed) }
             await run.value
             #expect(other.coordinator.state == .stillProcessing)
@@ -668,6 +670,7 @@ struct WithdrawV2RecoveryTests {
         let funds = afterSale ? WithdrawFunds.mixedDelivered : WithdrawFunds.dollarsOnly
         let rig = WithdrawRig(funds: afterSale ? [WithdrawFunds.mixed, funds] : [funds])
         rig.transport.sendError = URLError(.timedOut)
+        rig.transport.signsLostSends = true
         await rig.submit(try WithdrawFunds.plan(afterSale ? WithdrawFunds.mixed : funds))
         let lost = try #require(rig.store.attempt?.send?.ids.swap)
         #expect(rig.store.attempt?.completedSells.count == (afterSale ? 1 : 0))
@@ -796,6 +799,7 @@ struct WithdrawV2RecoveryTests {
         try await WithdrawRig.until { rig.transport.heldState != nil }
 
         rig.transport.sendError = URLError(.timedOut)
+        rig.transport.signsLostSends = true
         rig.transport.heldWait?.resume()
         await run.value
         #expect(rig.coordinator.state == .stillProcessing)
@@ -1245,6 +1249,7 @@ struct WithdrawV2RecoveryTests {
     func sendTransportError_stillProcessing(error: ErrorSwap) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         rig.transport.sendError = error
+        rig.transport.signsLostSends = true
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
 

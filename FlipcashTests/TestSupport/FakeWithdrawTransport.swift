@@ -180,12 +180,17 @@ extension WithdrawTransport {
 
     /// Sells without keeping the fee it is signed at, for a call no attempt was kept for.
     func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey) async throws {
-        try await self.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID, willSign: { _, _ in })
+        try await self.sell(sell, under: authorization, swapID: swapID, fundingIntentID: fundingIntentID, willSign: { _, _ in }, mayFund: { true })
+    }
+
+    /// Sends with nothing to refuse the funding, for a call no attempt was kept for.
+    func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey) async throws {
+        try await send(authorization, destination: destination, swapID: swapID, fundingIntentID: fundingIntentID, mayFund: { true })
     }
 
     /// Funds without keeping the fee it is signed at, for a call no attempt was kept for.
     func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey) async throws {
-        try await fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: { _, _ in })
+        try await fund(pending, sell: sell, under: authorization, fundingIntentID: fundingIntentID, willSign: { _, _ in }, mayFund: { true })
     }
 }
 
@@ -203,6 +208,12 @@ final class FakeWithdrawTransport: WithdrawTransport {
 
     enum Call: Hashable { case send, sell, wait, refresh, fund }
     enum FailWaits { case none, sends, all }
+    enum StartHold {
+        /// Nothing reached the server yet.
+        case beforeArriving
+        /// The server created the swap and nothing funds it yet.
+        case afterCreating
+    }
 
     var events: [String] = []
     /// Each refresh answers the first entry and drops it while more than one remains.
@@ -226,6 +237,15 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var sentApprovedQuarks: [UInt64] = []
     var keptSendAtCall: [UInt64?] = []
     var funded: [(swapID: SwapId, fundingIntentID: PublicKey)] = []
+    /// The swaps whose funding was signed, in order.
+    private(set) var signed: [SwapId] = []
+    /// The swaps whose funding `mayFund` refused, in order.
+    private(set) var refused: [SwapId] = []
+    /// Whether a send that throws `sendError` had its funding signed first, so only the answer was lost.
+    var signsLostSends = false
+    /// Where each call that starts a swap stops, whatever its deadline, until ``heldStarts`` resumes it.
+    var startHold: StartHold?
+    private(set) var heldStarts: [CheckedContinuation<Void, Never>] = []
     /// What `state(of:)` answers per swap id; missing means the server has no such swap.
     var serverStates: [SwapId: SwapState] = [:]
     /// Answers `state(of:)` gives per swap id before it falls back to `serverStates`.
@@ -233,6 +253,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// The swaps `state(of:)` was asked about, in order.
     var stateReads: [SwapId] = []
     var stateError: Error?
+    /// Makes `state(of:)` answer that the server has no such swap, as a read that trails the server does.
+    var stateLags = false
     var pending: [PendingWithdrawSwap] = []
     /// Lists `pendingSwaps()` answers, in order, before it falls back to `pending`.
     var pendingSequence: [[PendingWithdrawSwap]] = []
@@ -257,6 +279,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var signedDeliveries: [String: [UInt64]] = [:]
     var sendError: Error?
     var fundError: Error?
+    /// Runs between a funding call and its signing.
+    var beforeFunding: (() -> Void)?
     var sentFees: [UInt64] = []
     /// Whether a send call records its swap on the server before it answers or hangs.
     var sendLands = true
@@ -350,7 +374,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
         under authorization: WithdrawAuthorization,
         swapID: SwapId,
         fundingIntentID: PublicKey,
-        willSign: WillSignSale
+        willSign: WillSignSale,
+        mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("sell \(name(sell.source))")
         if store?.attempt?.sells.contains(where: { $0.ids.swap == swapID && $0.ids.fundingIntent == fundingIntentID }) != true {
@@ -359,7 +384,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if reportsSignedFees { try signWillSell(sell, willSign) }
         sells.append((sell.source, sell.quarks, swapID, fundingIntentID))
         if let error = sellErrors.removeValue(forKey: sell.source) { throw error }
-        if sellLands { serverStates[swapID] = .funding }
+        try await startAndFund(swapID, lands: sellLands, mayFund: mayFund)
         await hangIfUnanswered(.sell)
     }
 
@@ -367,7 +392,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
         _ authorization: WithdrawAuthorization,
         destination: PublicKey,
         swapID: SwapId,
-        fundingIntentID: PublicKey
+        fundingIntentID: PublicKey,
+        mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("send")
         // The real transport signs the send through this check before it calls the server, so a record
@@ -386,13 +412,35 @@ final class FakeWithdrawTransport: WithdrawTransport {
         sentQuarks.append(authorization.sendQuarks)
         sentApprovedQuarks.append(authorization.amountQuarks)
         keptSendAtCall.append(store?.attempt?.authorization.signedSendQuarks)
-        if let sendError { throw sendError }
-        if sendLands { serverStates[swapID] = .funding }
+        if let sendError {
+            if signsLostSends { try sign(swapID, mayFund: mayFund) }
+            throw sendError
+        }
+        try await startAndFund(swapID, lands: sendLands, mayFund: mayFund)
         if holdSend {
             await withCheckedContinuation { heldSend = $0 }
             if let sendError { throw sendError }
         }
         await hangIfUnanswered(.send)
+    }
+
+    /// Runs a call as the client does: the server creates the swap, and its funding is signed only when
+    /// `mayFund` allows it then. A swap that doesn't land has its funding signed all the same.
+    private func startAndFund(_ swapID: SwapId, lands: Bool, mayFund: @Sendable () -> Bool) async throws {
+        if startHold == .beforeArriving { await withCheckedContinuation { heldStarts.append($0) } }
+        if lands { serverStates[swapID] = .created }
+        if startHold == .afterCreating { await withCheckedContinuation { heldStarts.append($0) } }
+        try sign(swapID, mayFund: mayFund)
+        if lands { serverStates[swapID] = .funding }
+    }
+
+    /// Records a signed funding, or throws what the client throws when `mayFund` refuses it.
+    private func sign(_ swapID: SwapId, mayFund: @Sendable () -> Bool) throws {
+        guard mayFund() else {
+            refused.append(swapID)
+            throw ErrorSwap.fundingIntent(.grpcError(CancellationError()))
+        }
+        signed.append(swapID)
     }
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] {
@@ -412,12 +460,15 @@ final class FakeWithdrawTransport: WithdrawTransport {
         sell: WithdrawAuthorization.Sell?,
         under authorization: WithdrawAuthorization,
         fundingIntentID: PublicKey,
-        willSign: WillSignSale
+        willSign: WillSignSale,
+        mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("fund")
         if let sell { try signWillSell(sell, willSign) }
         funded.append((pending.swapID, fundingIntentID))
         if let fundError { throw fundError }
+        beforeFunding?()
+        try sign(pending.swapID, mayFund: mayFund)
         serverStates[pending.swapID] = .funding
         await hangIfUnanswered(.fund)
     }
@@ -426,6 +477,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         events.append("state")
         stateReads.append(swapID)
         if let stateError { throw stateError }
+        if stateLags { return nil }
         let answer: SwapState?
         if var queued = stateSequence[swapID], !queued.isEmpty {
             answer = queued.removeFirst()
@@ -524,6 +576,7 @@ struct WithdrawRig {
     init(
         funds: [WithdrawEntryFunds],
         sharing other: WithdrawRig? = nil,
+        defaults ownDefaults: UserDefaults? = nil,
         callTimeout: Duration = .milliseconds(150),
         balanceChecks: Int = 4,
         balanceInterval: Duration = .zero,
@@ -531,7 +584,7 @@ struct WithdrawRig {
         wake: (@MainActor @Sendable (WithdrawWall) async throws -> Void)? = nil
     ) {
         let userID = other?.userID ?? UserID()
-        let defaults = other?.defaults ?? UserDefaults(suiteName: "WithdrawV2SubmissionTests.\(UUID().uuidString)")!
+        let defaults = ownDefaults ?? other?.defaults ?? UserDefaults(suiteName: "WithdrawV2SubmissionTests.\(UUID().uuidString)")!
         let wall = other?.wall ?? WithdrawWall()
         self.userID = userID
         self.defaults = defaults

@@ -939,6 +939,94 @@ struct ScriptedWithdrawTests {
         app.coordinator.stop()
     }
 
+    @Test("A swap answered as created after its record was let go is never funded", arguments: Swapping.allCases)
+    func createdAfterLetGo_isNotFunded(_ swapping: Swapping) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(swapping.rawValue), holding: .creation)
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        let kept = try #require(app.store.attempt)
+        #expect(kept.waitedFunding == [false], "The record says so before the swap is started")
+        let ids = try #require(kept.send?.ids ?? kept.sells.last?.ids)
+        #expect(app.store.letGo(id: kept.id, of: [ids]) != nil)
+
+        app.server.release()
+        await submitting.value
+
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 0)
+        #expect(try app.run.state(of: #require(ids.swap)) == .created)
+        #expect(app.run.responder.withState { $0.balance } == app.run.seed.dollarsUsdfQuarks)
+        #expect(app.store.attempt == nil)
+        app.coordinator.stop()
+    }
+
+    @Test("A funding asked for is kept as one that may be signed, so its record can't be let go", arguments: Swapping.allCases)
+    func fundingTerms_keepTheRecord(_ swapping: Swapping) async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(swapping.rawValue), holding: .fundingTerms)
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        let kept = try #require(app.store.attempt)
+
+        #expect(kept.waitedFunding == [true])
+        #expect(app.store.letGo(id: kept.id, of: [try #require(kept.send?.ids ?? kept.sells.last?.ids)]) == nil)
+
+        app.server.release()
+        await submitting.value
+        #expect(app.server.fundings == app.server.creations)
+        guard case .succeeded = app.coordinator.state else {
+            Issue.record("Expected success, got \(app.coordinator.state)")
+            return
+        }
+        app.coordinator.stop()
+    }
+
+    @Test("A swap left created before its funding is funded by the next swipe, and kept as signed first")
+    func createdThenRecovered_keepsTheRecord() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation)
+        defer { app.close() }
+        let submitting = try app.submit()
+        try #require(try await Run.eventually { app.server.isHolding })
+        app.signOut()
+        app.server.release()
+        await submitting.value
+        #expect(app.store.attempt?.waitedFunding == [false])
+        #expect(app.server.fundings == 0)
+
+        let returned = try await app.signInAgain()
+        await returned.session.withdrawal.submit(terms: try SignedInApp.terms(in: returned), address: app.run.ledger.destination)
+
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 1)
+        #expect(app.run.responder.withState { $0.balance } == 15_000_000)
+        returned.session.withdrawal.stop()
+    }
+
+    @Test("A sale from outside a withdrawal has no such record to ask, and is funded even after logout")
+    func saleOutsideWithdrawal_isFunded() async throws {
+        try ScriptedCallLog.reset(recording: false)
+        let app = try await SignedInApp(Run(Swapping.sale.rawValue), holding: .creation)
+        defer { app.close() }
+        let sale = try #require(app.run.seed.sales.first), token = try app.run.token(sale.source), proofs = try app.run.proofs()
+        let state = VerifiedState(rateProto: proofs.rate, reserveProto: proofs.reserves[token.address.data])
+        let amount = try app.run.saleAmount(quarks: sale.tokenQuarks, token: token, state: state)
+        let session = app.container.session
+        let selling = Task { try await session.sell(amount: amount, verifiedState: state, in: token.address) }
+        try #require(try await Run.eventually { app.server.isHolding })
+
+        app.signOut()
+        app.server.release()
+        _ = try await selling.value
+
+        #expect(app.server.fundings == 1)
+        #expect(app.server.fundingMessages == 2)
+        #expect(app.store.attempt == nil)
+    }
+
     @Test("A funding already asked for when the session ends is never signed, and stays unresolved", arguments: Swapping.allCases)
     func fundingTermsAfterSignOut_areNotSigned(_ swapping: Swapping) async throws {
         try ScriptedCallLog.reset(recording: false)
@@ -1886,7 +1974,7 @@ private final class Run {
     }
 
     /// The amount `WithdrawAuthorization.signedSale` signs.
-    private func saleAmount(quarks: UInt64, token: MintMetadata, state: VerifiedState) throws -> ExchangedFiat {
+    func saleAmount(quarks: UInt64, token: MintMetadata, state: VerifiedState) throws -> ExchangedFiat {
         let onChain = TokenAmount(quarks: quarks, mint: token.address)
         let gross = ExchangedFiat.compute(onChainAmount: onChain, rate: state.rate, supplyQuarks: state.supplyFromBonding).nativeAmount
         var micros = gross.value * 1_000_000, rounded = Decimal()
@@ -2001,6 +2089,14 @@ private final class Run {
     func commitFunding(_ request: IntentRequest) throws {
         let admission = try admitFunding(request)
         try responder.withState { try ledger.commit(admission, state: $0) }
+    }
+}
+
+private extension WithdrawSubmissionStore.Attempt {
+
+    /// What each swap still waited on keeps about its funding.
+    var waitedFunding: [Bool?] {
+        sells.filter { !$0.completed && $0.mayLand }.map(\.fundingMaySign) + (send.map { [$0.fundingMaySign] } ?? [])
     }
 }
 

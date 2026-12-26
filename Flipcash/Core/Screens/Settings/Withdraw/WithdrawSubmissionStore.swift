@@ -67,6 +67,12 @@ final class WithdrawSubmissionStore {
         /// What the sell was priced to sell for, in Dollars quarks, or nil for a sell kept before it was
         /// recorded.
         var soldQuarks: UInt64?
+        /// Whether funding this sell may have been signed. False from the write that creates the sell, and
+        /// set to true, for good, by the gate that allows the signing. Nil for a sell kept before it was
+        /// recorded, which proves nothing.
+        var fundingMaySign: Bool?
+        /// Whether this sell was let go because it never started. Its ids are never used again.
+        var released: Bool?
 
         var completed: Bool { finalizedAt != nil }
 
@@ -86,6 +92,11 @@ final class WithdrawSubmissionStore {
         /// Whether a call for this send can still reach the server: one was made and not known to be
         /// refused. Only the server's own answer about the swap settles it, however long that takes.
         var mayLand: Bool = false
+        /// Whether funding this send may have been signed, with the same meaning as
+        /// ``KeptSell/fundingMaySign``.
+        var fundingMaySign: Bool?
+        /// Whether this send was let go because it never started. Its ids are never used again.
+        var released: Bool?
     }
 
     /// The sells that finished, and what they were approved for. Balances count for a later sale or
@@ -142,8 +153,9 @@ final class WithdrawSubmissionStore {
         var priorApprovalSells: Int?
 
         /// Whether no swap of this attempt can still move money because it settled as a failure. An
-        /// attempt kept before ``failed`` was recorded fired its event only then.
-        var isKnownFailure: Bool { failed ?? reported }
+        /// attempt kept before ``failed`` was recorded fired its event only then. One that contradicts itself
+        /// about being let go is never known to have failed.
+        var isKnownFailure: Bool { letGo != .contradictory && (failed ?? reported) }
 
         /// The sells that read back finalized.
         var completedSells: [KeptSell] { sells.filter(\.completed) }
@@ -199,80 +211,82 @@ final class WithdrawSubmissionStore {
     private let defaults: UserDefaults
     private let key: String
     private let salesKey: String
+    private let kept: WithdrawFundingRecord
 
     init(userID: UserID, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.key = "withdrawV2.attempt.\(userID.uuidString)"
         self.salesKey = "withdrawV2.sales.\(userID.uuidString)"
+        self.kept = WithdrawFundingRecord(defaults: defaults, key: key)
     }
 
     // MARK: - Attempt -
 
     /// Whether something is kept that can't be read. Its swaps may still move money, so nothing
     /// replaces it.
-    var isUnreadable: Bool { defaults.object(forKey: key) != nil && attempt == nil }
+    var isUnreadable: Bool { kept.exists && attempt == nil }
 
     /// The attempt this account kept, or nil.
-    var attempt: Attempt? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        do {
-            return try JSONDecoder().decode(Attempt.self, from: data)
-        } catch {
-            logger.error("Failed to decode the kept withdrawal", metadata: [
-                "bytes": "\(data.count)",
-                "error": "\(error)",
-            ])
-            return nil
-        }
-    }
+    var attempt: Attempt? { kept.attempt }
 
     /// Keeps `attempt` in place of the attempt named `replaced`, where nil means none is kept, and
-    /// returns false without writing when a different one is or the kept one can't be read.
+    /// returns false when a different one is or the kept one can't be read.
     func begin(_ attempt: Attempt, replacing replaced: UUID?) -> Bool {
         guard !isUnreadable, self.attempt?.id == replaced else { return false }
-        materializeSales()
-        return write(attempt)
+        _ = materializeSales()
+        return kept.begin(attempt, replacing: replaced)
     }
 
-    /// Updates the kept attempt, and returns false without writing when a different one is kept.
+    /// Updates the kept attempt, and returns false when a different one is kept.
     /// Callers write before each call that can move money, so the ids survive the app being
-    /// killed mid-call.
+    /// killed mid-call. What the gate or a let-go recorded since `attempt` was read stays.
     func save(_ attempt: Attempt) -> Bool {
-        guard self.attempt?.id == attempt.id else { return false }
-        return write(attempt)
+        kept.update(id: attempt.id) { _ in attempt }
     }
 
     /// Forgets the attempt named `id` and returns it, or returns nil when it isn't the one kept.
     @discardableResult
     func remove(id: UUID) -> Attempt? {
-        guard let attempt, attempt.id == id else { return nil }
-        materializeSales()
-        defaults.removeObject(forKey: key)
-        return attempt
+        guard attempt?.id == id else { return nil }
+        _ = materializeSales()
+        return kept.remove(id: id)
     }
 
     /// Marks the attempt's Withdrawal event as fired, and returns true only to the first caller.
     func markReported(id: UUID) -> Bool {
-        guard var attempt, attempt.id == id, !attempt.reported else { return false }
-        attempt.reported = true
-        return write(attempt)
+        kept.update(id: id) { kept in
+            guard !kept.reported else { return nil }
+            var kept = kept
+            kept.reported = true
+            return kept
+        }
     }
 
     /// Records that the attempt named `id` settled as a failure. Does nothing when another is kept.
     func markFailed(id: UUID) {
-        guard var attempt, attempt.id == id, attempt.failed != true else { return }
-        attempt.failed = true
-        _ = write(attempt)
+        _ = kept.update(id: id) { kept in
+            guard kept.failed != true else { return nil }
+            var kept = kept
+            kept.failed = true
+            return kept
+        }
     }
 
-    private func write(_ attempt: Attempt) -> Bool {
-        do {
-            defaults.set(try JSONEncoder().encode(attempt), forKey: key)
-            return true
-        } catch {
-            logger.error("Failed to encode the withdrawal to keep", metadata: ["error": "\(error)"])
-            return false
-        }
+    // MARK: - Funding -
+
+    /// Decides whether funding the swap named `ids` may be signed, from the record as it is at each call: it
+    /// may while that attempt is kept and the swap wasn't let go, and the record says so before it returns.
+    /// Safe to call off the main actor, and more than once for one funding.
+    func fundingGate(attemptID: UUID, ids: KeptIDs) -> @Sendable () -> Bool {
+        { [kept] in kept.allowFunding(attemptID: attemptID, ids: ids) }
+    }
+
+    /// Lets go of the attempt named `id`, whose swaps named `lost` never started, and returns it, or returns
+    /// nil and keeps it when one of them may have been funded or it waits on another. Its finished sales
+    /// stay counted.
+    func letGo(id: UUID, of lost: [KeptIDs]) -> Attempt? {
+        guard attempt?.id == id, materializeSales() else { return nil }
+        return kept.letGo(id: id, of: lost)
     }
 
     // MARK: - Sales -
@@ -319,8 +333,9 @@ final class WithdrawSubmissionStore {
 
     /// Keeps the sales an account that never kept them reads from its attempt, before that attempt is
     /// replaced or removed, so they outlive it.
-    private func materializeSales() {
-        if !hasSales, attempt != nil { _ = write(sales()) }
+    private func materializeSales() -> Bool {
+        guard !hasSales, attempt != nil else { return true }
+        return write(sales())
     }
 
     /// Replaces the kept sales, and returns false without writing when they can't be read.

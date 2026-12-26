@@ -71,7 +71,7 @@ final class ScriptedWithdrawCalls: WithdrawSessionCalls {
         try await session.refreshUserFlags()
     }
 
-    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?) async throws -> SwapId {
+    func sell(amount: ExchangedFiat, verifiedState: VerifiedState, in mint: PublicKey, swapId: SwapId, fundingIntentID: PublicKey, capsToBalance: Bool, maxProofAge: TimeInterval?, mayFund: (@Sendable () -> Bool)?) async throws -> SwapId {
         try await session.sell(
             amount: amount,
             verifiedState: verifiedState,
@@ -79,18 +79,20 @@ final class ScriptedWithdrawCalls: WithdrawSessionCalls {
             swapId: swapId,
             fundingIntentID: fundingIntentID,
             capsToBalance: capsToBalance,
-            maxProofAge: maxProofAge
+            maxProofAge: maxProofAge,
+            mayFund: mayFund
         )
     }
 
-    func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey) async throws -> SwapId {
+    func withdrawAsUSDC(amount: ExchangedFiat, verifiedState: VerifiedState, destinationOwner: PublicKey, fee: TokenAmount, swapId: SwapId, fundingIntentID: PublicKey, mayFund: (@Sendable () -> Bool)?) async throws -> SwapId {
         try await session.withdrawAsUSDC(
             amount: amount,
             verifiedState: verifiedState,
             destinationOwner: destinationOwner,
             fee: fee,
             swapId: swapId,
-            fundingIntentID: fundingIntentID
+            fundingIntentID: fundingIntentID,
+            mayFund: mayFund
         )
     }
 
@@ -98,13 +100,14 @@ final class ScriptedWithdrawCalls: WithdrawSessionCalls {
         try await session.everyPendingSwap()
     }
 
-    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState) async throws {
+    func fundCreatedWithdrawal(swapId: SwapId, fundingIntentID: PublicKey, amount: ExchangedFiat, to toMint: PublicKey, verifiedState: VerifiedState, mayFund: (@Sendable () -> Bool)?) async throws {
         try await session.fundCreatedWithdrawal(
             swapId: swapId,
             fundingIntentID: fundingIntentID,
             amount: amount,
             to: toMint,
-            verifiedState: verifiedState
+            verifiedState: verifiedState,
+            mayFund: mayFund
         )
     }
 
