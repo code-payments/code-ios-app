@@ -1824,8 +1824,10 @@ final class WithdrawSubmissionCoordinator {
         // A task of its own, so settling the swipe or signing out ends the wait early.
         let poll = Task { @MainActor [transport, timing] in
             try await withDeadline(.now + timing.waitTimeout) { @MainActor in
-                // This starts a step later, and may have been cancelled by then.
+                // This starts a step later, and a cancel can land before the deadline holds the
+                // task to cancel, so check both the task and `isStopped`.
                 try Task.checkCancellation()
+                guard !self.isStopped else { throw CancellationError() }
                 return try await transport.waitForTerminalState(of: swap, sale: sale)
             }
         }
