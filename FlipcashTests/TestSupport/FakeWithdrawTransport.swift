@@ -252,6 +252,10 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// resumes it.
     var holdsFunds = false
     private(set) var heldFunds: [CheckedContinuation<Void, Never>] = []
+    /// Whether each call that may fund stops between being allowed to and signing, whatever its deadline, as
+    /// the client does for the server's parameters. ``heldSignings`` resumes it.
+    var holdsSignings = false
+    private(set) var heldSignings: [CheckedContinuation<Void, Never>] = []
     /// How many funding calls have answered or thrown.
     private(set) var endedFunds = 0
     /// What `state(of:)` answers per swap id; missing means the server has no such swap.
@@ -430,7 +434,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         sentApprovedQuarks.append(authorization.amountQuarks)
         keptSendAtCall.append(store?.attempt?.authorization.signedSendQuarks)
         if let sendError {
-            if signsLostSends { try sign(swapID, mayFund: mayFund) }
+            if signsLostSends { try await sign(swapID, mayFund: mayFund) }
             throw sendError
         }
         try await startAndFund(swapID, lands: sendLands, mayFund: mayFund)
@@ -448,17 +452,24 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if lands { serverStates[swapID] = .created }
         if startHold == .afterCreating { await withCheckedContinuation { heldStarts.append($0) } }
         if let startRefusal { throw startRefusal }
-        try sign(swapID, mayFund: mayFund)
+        try await sign(swapID, mayFund: mayFund)
         if lands { serverStates[swapID] = .funding }
     }
 
-    /// Records a signed funding, or throws what the client throws when `mayFund` refuses it.
-    private func sign(_ swapID: SwapId, mayFund: @Sendable () -> Bool) throws {
+    /// Records a signed funding, or throws what the client throws when `mayFund` refuses it. Asks twice as
+    /// the client does: to open the intent, and once the server's parameters are in, right before signing.
+    private func sign(_ swapID: SwapId, mayFund: @Sendable () -> Bool) async throws {
+        try ask(swapID, mayFund: mayFund)
+        if holdsSignings { await withCheckedContinuation { heldSignings.append($0) } }
+        try ask(swapID, mayFund: mayFund)
+        signed.append(swapID)
+    }
+
+    private func ask(_ swapID: SwapId, mayFund: @Sendable () -> Bool) throws {
         guard mayFund() else {
             refused.append(swapID)
             throw ErrorSwap.fundingIntent(.grpcError(CancellationError()))
         }
-        signed.append(swapID)
     }
 
     func pendingSwaps() async throws -> [PendingWithdrawSwap] {
@@ -489,7 +500,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         funded.append((pending.swapID, fundingIntentID))
         if let fundError = fundError as? WithdrawTransportError { throw fundError }
         beforeFunding?()
-        try sign(pending.swapID, mayFund: mayFund)
+        try await sign(pending.swapID, mayFund: mayFund)
         if let fundError { throw fundError }
         serverStates[pending.swapID] = .funding
         await hangIfUnanswered(.fund)
