@@ -437,6 +437,64 @@ import Testing
         #expect(!WithdrawPricing.isAtLeastOneUnit(sale.soldQuarks, at: pricing.rate))
     }
 
+    // MARK: - Money -
+
+    /// What Money offers for `tokens` token quarks of one currency and `dollarsQuarks` Dollars, in
+    /// USD against a $0.25 flat fee.
+    private static func moneyPlan(tokens: UInt64 = 0, dollarsQuarks: UInt64 = 0) throws -> WithdrawPricedPlan {
+        let pricing = WithdrawPricing(
+            dollars: dollars,
+            dollarsQuarks: dollarsQuarks,
+            sources: [WithdrawSource(id: "token", tokenQuarks: tokens, supplyQuarks: moneySupply, sellFeeBps: 100)],
+            fee: TokenAmount(quarks: 250_000, mint: .usdf),
+            rate: .oneToOne
+        )
+        return try #require(pricing.plan(amountMicros: 100_000))
+    }
+
+    private static let moneySupply: UInt64 = 50_000 * 10_000_000_000
+
+    private static let moneySource = WithdrawSource(id: "token", tokenQuarks: 1_000 * 10_000_000_000, supplyQuarks: moneySupply, sellFeeBps: 100)
+
+    /// `money-state-tokens-send-equals-fee` and `money-state-tokens-send-one-micro-over-fee` name a
+    /// holding worth $0.252525 and $0.252526. Both deliver no more than the fee once the delivery is
+    /// floored to a quark.
+    @Test("A holding whose sale doesn't clear the flat fee is at or below it", arguments: [
+        (worth: UInt64(252_525), delivered: UInt64(249_999)),
+        (worth: UInt64(252_526), delivered: UInt64(250_000)),
+    ])
+    func moneyState_saleAtTheFee(worth: UInt64, delivered: UInt64) throws {
+        let sale = try #require(Self.moneySource.smallestSale(worth: worth))
+        let plan = try Self.moneyPlan(tokens: sale.tokenQuarks)
+
+        #expect(sale.deliveredQuarks == delivered)
+        #expect(plan.ceilingQuarks == worth)
+        #expect(plan.moneyState == .atOrBelowFee)
+        #expect(plan.minAmountMicros == nil)
+        #expect(plan.status == .belowMinimum)
+    }
+
+    @Test("Money is spendable from the first token quark that delivers one quark over the flat fee")
+    func moneyState_firstSaleOverTheFee() throws {
+        let sale = try #require(Self.moneySource.smallestSale(delivering: 250_001))
+
+        #expect(try Self.moneyPlan(tokens: sale.tokenQuarks).moneyState == .spendable)
+        #expect(try Self.moneyPlan(tokens: sale.tokenQuarks - 1).moneyState == .atOrBelowFee)
+    }
+
+    @Test("Dollars of exactly half a cent count, and one quark less doesn't")
+    func dollarsOfHalfAUnit_count() throws {
+        let half = try Self.moneyPlan(dollarsQuarks: 5_000)
+        #expect(half.ceilingQuarks == 5_000)
+        #expect(half.moneyState == .atOrBelowFee)
+        #expect(half.excludedSources.isEmpty)
+
+        let under = try Self.moneyPlan(dollarsQuarks: 4_999)
+        #expect(under.ceilingQuarks == 0)
+        #expect(under.moneyState == .zero)
+        #expect(under.excludedSources == [Self.dollars])
+    }
+
     // MARK: - Rounding -
 
     /// An entered CAD amount, the rate, and the USDF quarks it takes before and after the flat fee.
