@@ -52,7 +52,7 @@ enum MoneyAction {
     }
 }
 
-/// What Money's Withdraw does with the balance a withdrawal may spend now.
+/// What Withdraw does with the account balance, from Money or Dollars.
 enum MoneyWithdraw: Equatable {
     /// Nothing to spend, so the button is disabled (1.1a).
     case disabled
@@ -60,6 +60,11 @@ enum MoneyWithdraw: Equatable {
     case belowFee(feeText: String)
     /// A tap opens amount entry (1.2).
     case amount
+
+    /// Both Dollar mints share the account's Withdraw v2 flow, including restored routes.
+    static func handles(_ mint: PublicKey?) -> Bool {
+        mint == .usdf || mint == .usdc
+    }
 
     /// - Parameter conversions: While paused, only Dollars count, as in the flow itself.
     @MainActor

@@ -215,12 +215,6 @@ struct DestinationView: View {
                 .navigationTitle("Access Key")
                 .toolbarTitleDisplayMode(.inline)
 
-        case .withdraw:
-            // No preselected mint — the flow starts on the currency picker.
-            WithdrawFlowRoot(
-                onComplete: { sessionContainer.appRouter.popToRoot() }
-            )
-
         case .withdrawCurrency(let mint):
             WithdrawFlowRoot(
                 preselectedMint: mint,
@@ -229,6 +223,7 @@ struct DestinationView: View {
                 // user isn't stranded on the finished withdraw screen when it ran over a chat.
                 onComplete: { sessionContainer.appRouter.popToRoot() }
             )
+            .id(mint)
 
         case .depositCurrency(let mint):
             if let screen = DepositScreen.currencyDeposit(mint: mint, session: sessionContainer.session) {

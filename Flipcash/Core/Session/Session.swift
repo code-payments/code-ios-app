@@ -474,12 +474,19 @@ class Session {
 
     func prepareForLogout() {
         signedOut.withLock { $0 = true }
+        withdrawalPresenter = nil
+        withdrawalPages.removeAll()
         keptWithdrawal?.stop()
         keptWithdrawal = nil
         ratesController.prepareForLogout()
     }
 
     // MARK: - Withdraw v2 -
+
+    /// Money can stay mounted under Dollars. Only the cover, or the last visible page in its
+    /// absence, follows the account's withdrawal. Neither should keep an opening page alive.
+    weak var withdrawalPresenter: WithdrawPresentation?
+    var withdrawalPages: [ObjectIdentifier] = []
 
     @ObservationIgnored private var keptWithdrawal: WithdrawSubmissionCoordinator?
 
@@ -1463,47 +1470,6 @@ class Session {
             swapId: swapId,
             fundingIntentID: fundingIntentID,
             mayFund: fundingGate(evenAfterLogout: false, and: mayFund)
-        )
-    }
-
-    /// Sends Dollars out as USDC for Dollars → More → Withdraw, under new ids, unless the server lists
-    /// a withdrawal to `destinationOwner` as pending. Any amount and any swap id counts, one this
-    /// device started included: a listed swap is neither funded nor taken over here, and nothing is
-    /// sent once it clears until the user confirms again.
-    ///
-    /// The list isn't proof that nothing is on its way. It holds only swaps that wait on their client,
-    /// so one already funded has left it, and it is read before the swap is created, so another device
-    /// can start one in between.
-    ///
-    /// Throws before any swap is created when the list can't be read whole, or the account signed out.
-    /// Signing out later stops the swap from being funded.
-    func withdrawAsUSDCUnlessPending(
-        amount: ExchangedFiat,
-        verifiedState: VerifiedState,
-        destinationOwner: PublicKey,
-        fee: TokenAmount
-    ) async throws {
-        try checkSignedIn(evenAfterLogout: false)
-        let pending: [PendingWithdrawSwap]
-        do {
-            pending = try await everyPendingSwap().map(PendingWithdrawSwap.init)
-        } catch ErrorGetSwap.failedToParse {
-            // Counts only: the entry can't be read, and nothing of it belongs in a log.
-            logger.warning("A pending withdrawal entry can't be read")
-            throw WithdrawTransportError.pendingUnreadable
-        }
-        try checkSignedIn(evenAfterLogout: false)
-        if let other = pending.first(where: { $0.destinationOwner == destinationOwner }) {
-            logger.warning("Another withdrawal to the same wallet is pending", metadata: ["swapId": "\(other.swapID)"])
-            throw WithdrawTransportError.otherWithdrawalPending
-        }
-        try await client.withdrawAsUSDC(
-            amount: amount,
-            verifiedState: verifiedState,
-            destinationOwner: destinationOwner,
-            fee: fee,
-            sourceCluster: owner,
-            mayFund: fundingGate(evenAfterLogout: false)
         )
     }
 

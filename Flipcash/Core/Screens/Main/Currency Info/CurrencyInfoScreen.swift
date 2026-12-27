@@ -92,6 +92,7 @@ private struct CurrencyInfoScreenContent: View {
     /// feed `titleOffset`, which walks a centred principal item back to the
     /// leading edge; portrait-only, so the screen's width is the bar's width.
     @State private var barWidth: CGFloat = 0
+    @State private var withdrawal: WithdrawPresentation
     @State private var isShowingMore = false
     @State private var pendingMoreRow: CurrencyInfoActions.MoreRow?
     @State private var isShowingShare = false
@@ -207,6 +208,7 @@ private struct CurrencyInfoScreenContent: View {
         self.mint                = mint
         self.ratesController     = sessionContainer.ratesController
         self.session             = sessionContainer.session
+        _withdrawal = State(initialValue: WithdrawPresentation(sessionContainer))
         self.showBuyOnAppear = showBuyOnAppear
         self.viewModel           = viewModel
 
@@ -384,11 +386,13 @@ private struct CurrencyInfoScreenContent: View {
                 }
             }
         }
+        .withdrawPresentation(withdrawal, followsWithdrawal: MoneyWithdraw.handles(mint))
         .sheet(isPresented: $isShowingMore, onDismiss: runPendingMoreRow) {
             CurrencyMoreSheet(
                 name: mintMetadata?.name ?? "",
                 rows: CurrencyInfoActions.moreRows(isUSDF: isUSDF),
                 canConvert: !isUSDF || viewModel.canConvert,
+                canWithdraw: !MoneyWithdraw.handles(mint) || withdrawal.action != .disabled,
                 isUSDF: isUSDF,
                 onSelect: { pendingMoreRow = $0 }
             )
@@ -423,7 +427,12 @@ private struct CurrencyInfoScreenContent: View {
         Analytics.tokenInfoMoreOptionPicked(row: row, mint: mint)
         switch row {
         case .convert:  router.push(.convertCurrency(mint))
-        case .withdraw: router.push(.withdrawCurrency(mint))
+        case .withdraw:
+            if MoneyWithdraw.handles(mint) {
+                withdrawal.open()
+            } else {
+                router.push(.withdrawCurrency(mint))
+            }
         case .deposit:
             // Dollars have no address of their own: the Add Dollars choice is how they come in.
             if mint == .usdf {

@@ -38,9 +38,9 @@ extension Array where Element == ExchangedBalance {
         giveable().excludingUSDF()
     }
 
-    /// Balances eligible to withdraw.
+    /// Only same-mint withdrawals belong in the legacy picker.
     func withdrawable() -> [ExchangedBalance] {
-        fundable()
+        filter { !MoneyWithdraw.handles($0.stored.mint) }
     }
 
     /// Balances that can fund an outgoing amount. Dollars appears only when it

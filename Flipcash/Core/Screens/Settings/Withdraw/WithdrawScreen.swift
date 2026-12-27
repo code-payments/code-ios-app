@@ -9,11 +9,7 @@ import SwiftUI
 import FlipcashUI
 import FlipcashCore
 
-/// The withdraw flow's first screen: a currency picker listing every balance
-/// that carries a displayable value, Dollars included — a balance rounding to
-/// zero can't fund a withdrawal, so it's left out. Selecting Dollars detours
-/// through the "Withdraw as USDC" intro; any other currency goes straight to
-/// the amount screen.
+/// The picker for withdrawals that send the selected token unchanged.
 struct WithdrawScreen: View {
 
     @Environment(Session.self) private var session
@@ -69,7 +65,7 @@ extension View {
 
     /// Registers the `WithdrawNavigationPath` substeps on the enclosing
     /// `NavigationStack`. Applied at the root of every withdraw flow
-    /// (`WithdrawFlowRoot`), so every substep — picker, intro, amount,
+    /// (`WithdrawFlowRoot`), so every substep — picker, amount,
     /// address, confirmation — resolves against the same view model.
     func withdrawSubstepDestinations(viewModel: WithdrawViewModel) -> some View {
         navigationDestination(for: WithdrawNavigationPath.self) { path in
@@ -88,9 +84,6 @@ struct WithdrawSubstepDestination: View {
         case .picker:
             WithdrawScreen(onSelect: viewModel.selectCurrency)
                 .dialog(item: $viewModel.dialogItem)
-        case .intro:
-            WithdrawIntroScreen(onNext: viewModel.continueFromIntro)
-                .dialog(item: $viewModel.dialogItem)
         case .enterAmount:
             WithdrawAmountScreen(
                 title: "Amount to Withdraw",
@@ -102,10 +95,9 @@ struct WithdrawSubstepDestination: View {
             .dialog(item: $viewModel.dialogItem)
         case .enterAddress:
             WithdrawAddressScreen(
-                promptCurrencyName: viewModel.kind?.destinationCurrencyName ?? "funds",
+                promptCurrencyName: viewModel.balance?.stored.name ?? "funds",
                 enteredAddress: $viewModel.enteredAddress,
                 destinationMetadata: viewModel.destinationMetadata,
-                acceptsTokenAccount: viewModel.kind?.acceptsTokenAccount ?? true,
                 canCompleteWithdrawal: viewModel.canCompleteWithdrawal,
                 onPasteFromClipboard: viewModel.pasteFromClipboardAction,
                 onNext: viewModel.addressEnteredAction

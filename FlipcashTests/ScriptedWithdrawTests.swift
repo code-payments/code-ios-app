@@ -3,6 +3,7 @@ import Foundation
 import notify
 import os
 import Testing
+import SwiftUI
 import FlipcashAPI
 import FlipcashStore
 import GRPCCore
@@ -529,9 +530,9 @@ struct ScriptedWithdrawTests {
         #expect(app.server.fundings == 2)
     }
 
-    // MARK: - More → Withdraw -
+    // MARK: - Shared Money and Dollars entry -
 
-    @Test("A listed withdrawal to the same wallet ends More's confirmation, whatever either amount",
+    @Test("A listed withdrawal to the same wallet blocks confirmation, whatever either amount",
           arguments: ["10", "5", "12.34"])
     func more_samePendingWallet_sendsNothing(_ amount: String) async throws {
         try ScriptedCallLog.reset(recording: false)
@@ -541,12 +542,8 @@ struct ScriptedWithdrawTests {
         app.server.release()
         let elsewhere = ChangedAnswers.withdrawal(to: app.run.ledger.destination)
         answers.changePending { $0 = .with { $0.swaps = [ChangedAnswers.buy, elsewhere] } }
-        let more = try await MoreWithdraw.summary(app, amount: amount)
-
-        try more.confirm()
-        try await more.settle()
-
-        #expect(more.showsPendingBlock)
+        try await Money.withdraw(app.container, amount: amount, to: app.run.ledger.destination, client: app.client)
+        #expect(app.container.session.withdrawal.state == .failed(.pendingElsewhere))
         #expect(app.server.pendingReads == 1)
         #expect(app.server.creations == 0)
         #expect(app.server.fundings == 0)
@@ -562,24 +559,16 @@ struct ScriptedWithdrawTests {
         app.server.release()
         let elsewhere = ChangedAnswers.withdrawal(to: app.run.ledger.destination)
         answers.changePending { $0 = .with { $0.swaps = [elsewhere] } }
-        let more = try await MoreWithdraw.summary(app)
-        try more.confirm()
-        try await more.settle()
-        #expect(more.showsPendingBlock)
+        try await Money.withdraw(app.container, to: app.run.ledger.destination, client: app.client)
+        #expect(app.container.session.withdrawal.state == .failed(.pendingElsewhere))
 
         answers.changePending(nil)
-        let calls = app.server.calls
-        try await Task.sleep(for: .milliseconds(500))
-        // Asking again isn't confirming.
-        more.model.completeWithdrawalAction()
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(app.server.calls == calls)
-        #expect(more.model.withdrawButtonState == .normal)
+        await app.container.session.withdrawal.reconcile()
+        #expect(app.server.creations == 0)
+        #expect(app.server.fundings == 0)
 
-        try more.confirm()
-        try await more.settle()
-        #expect(more.model.withdrawButtonState == .success)
-        #expect(app.server.pendingReads == 2)
+        try await Money.withdraw(app.container, to: app.run.ledger.destination, client: app.client)
+        #expect(app.server.pendingReads == 3)
         #expect(app.server.creations == 1)
         #expect(app.server.fundings == 1)
         #expect(app.server.fundingMessages == 2)
@@ -595,7 +584,7 @@ struct ScriptedWithdrawTests {
         case unrelated
     }
 
-    @Test("More sends once when no listed swap pays the same wallet", arguments: Clear.allCases)
+    @Test("The shared flow sends once when no listed swap pays the same wallet", arguments: Clear.allCases)
     func more_noPendingToWallet_sendsOnce(_ clear: Clear) async throws {
         try ScriptedCallLog.reset(recording: false)
         let answers = ChangedAnswers()
@@ -610,41 +599,15 @@ struct ScriptedWithdrawTests {
             case .unrelated: $0 = .with { $0.swaps = [ChangedAnswers.buy, other] }
             }
         }
-        let more = try await MoreWithdraw.summary(app)
-
-        try more.confirm()
-        try await more.settle()
-
-        #expect(more.model.withdrawButtonState == .success)
-        #expect(more.model.dialogItem == nil)
-        #expect(app.server.pendingReads == 1)
+        try await Money.withdraw(app.container, to: app.run.ledger.destination, client: app.client)
+        #expect(app.server.pendingReads == 2)
         #expect(app.server.creations == 1)
         #expect(app.server.fundings == 1)
         #expect(app.server.fundingMessages == 2)
         #expect(app.run.responder.withState { $0.balance } == 15_000_000)
     }
 
-    @Test("More sends nothing while a listed swap can't be read", arguments: ChangedAnswers.Fault.allCases)
-    func more_unreadablePending_sendsNothing(_ fault: ChangedAnswers.Fault) async throws {
-        try ScriptedCallLog.reset(recording: false)
-        let answers = ChangedAnswers()
-        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation, rewriting: answers.rewrite)
-        defer { app.close() }
-        app.server.release()
-        let elsewhere = fault.applied(to: ChangedAnswers.withdrawal(to: app.run.ledger.destination))
-        answers.changePending { $0 = .with { $0.swaps = [ChangedAnswers.buy, elsewhere] } }
-        let more = try await MoreWithdraw.summary(app)
-
-        try more.confirm()
-        try await more.settle()
-
-        #expect(more.showsPendingBlock)
-        #expect(app.server.pendingReads == 1)
-        #expect(app.server.creations == 0)
-        #expect(app.server.fundings == 0)
-    }
-
-    @Test("More sends nothing when the list of pending swaps doesn't arrive")
+    @Test("The shared flow sends nothing when the list of pending swaps doesn't arrive")
     func more_unavailablePending_sendsNothing() async throws {
         try ScriptedCallLog.reset(recording: false)
         let answers = ChangedAnswers()
@@ -652,182 +615,64 @@ struct ScriptedWithdrawTests {
         defer { app.close() }
         app.server.release()
         answers.failPending()
-        let more = try await MoreWithdraw.summary(app)
-
-        try more.confirm()
-        try await more.settle()
-
-        #expect(more.showsError)
+        try await Money.withdraw(app.container, to: app.run.ledger.destination, client: app.client)
+        #expect(app.container.session.withdrawal.state == .failed(.swipeAgain))
         #expect(app.server.pendingReads >= 1)
         #expect(app.server.creations == 0)
         #expect(app.server.fundings == 0)
     }
 
-    @Test("A swap More created and never funded blocks Money and More, at the same amount and another", arguments: ["10", "5"])
-    func more_ownCreatedSwap_blocksMoney(_ amount: String) async throws {
-        try ScriptedCallLog.reset(recording: false)
-        let answers = ChangedAnswers()
-        answers.refuseNextFunding()
-        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation, rewriting: answers.rewrite)
-        defer { app.close() }
-        app.server.release()
-        let first = try await MoreWithdraw.summary(app)
-        try first.confirm()
-        try await first.settle()
-        #expect(first.showsError)
-        try #require(app.server.creations == 1 && app.server.fundings == 1)
-
-        #expect(Money.offersWithdraw(app.container), "This device keeps nothing of a send from More")
-        try await Money.withdraw(app.container, amount: amount, to: app.run.ledger.destination, client: app.client)
-        #expect(try await Run.eventually { app.container.session.withdrawal.state == .failed(.pendingElsewhere) })
-        #expect(app.store.attempt == nil)
-
-        let second = try await MoreWithdraw.summary(app, amount: amount)
-        try second.confirm()
-        try await second.settle()
-        #expect(second.showsPendingBlock)
-
-        #expect(app.server.creations == 1, "Only More's first")
-        #expect(app.server.fundings == 1, "Only the one the server refused")
-        #expect(app.run.responder.withState { $0.balance } == app.run.seed.dollarsUsdfQuarks)
-    }
-
-    @Test("A swap Money created and never funded blocks More, which leaves it as it was", arguments: ["10", "5"])
-    func money_createdSwap_blocksMore(_ amount: String) async throws {
+    @Test("A Dollars page without Money follows a kept withdrawal until entry is available")
+    func dollarsFollowsWithdrawal() async throws {
         let app = try await SignedInApp.refusedAfterSignOut(ChangedAnswers())
         defer { app.close() }
-        let kept = try #require(app.store.attempt)
-        let swap = try #require(kept.send?.ids.swap)
         let returned = try await app.signInAgain()
-        defer { returned.session.withdrawal.stop() }
-        let more = try await MoreWithdraw.summary(app, in: returned, amount: amount)
-
-        try more.confirm()
-        try await more.settle()
-
-        #expect(more.showsPendingBlock)
+        defer { returned.session.prepareForLogout() }
+        let dollars = WithdrawPresentation(returned)
+        try #require(dollars.action == .disabled)
+        let host = HostedWindow(
+            Text("Dollars")
+                .withdrawPresentation(dollars)
+                .injectingEnvironment(from: returned)
+                .injectingEnvironment(from: app.network)
+        )
+        defer { host.close() }
+        #expect(try await Run.eventually { dollars.action == .amount })
         #expect(app.server.creations == 1)
-        #expect(app.server.fundings == 1, "Only the one the server refused")
-        #expect(try app.run.state(of: swap) == .created)
-        #expect(app.store.attempt == kept, "Money's hold on the account stays")
-        #expect(!Money.offersWithdraw(returned))
+        #expect(app.server.fundings == 1)
     }
 
-    @Test("A session that ended before the list was asked for reads and sends nothing, then or when confirmed again",
-          arguments: Departure.allCases)
-    func more_signOutBeforeList_sendsNothing(_ departure: Departure) async throws {
-        try ScriptedCallLog.reset(recording: false)
-        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation)
-        defer { app.close() }
-        app.server.release()
-        let more = try await MoreWithdraw.summary(app)
-
-        // Nothing the confirmation started has run yet.
-        try more.confirm()
-        app.signOut()
-        let next = try await app.arrive(by: departure, keeping: false)
-        defer { next?.withdrawal.stop() }
-        try await more.settle()
-        #expect(more.showsError)
-
-        // Signing out forgot the rate too, which alone would end the next one. With a rate, the ended
-        // session itself has to.
-        try await SignedInApp.saveProofs(app.run, in: app.container)
-        try more.confirm()
-        try await more.settle()
-        #expect(more.showsError)
-        #expect(app.server.pendingReads == 0)
-        #expect(app.server.creations == 0)
-        #expect(app.server.fundings == 0)
-    }
-
-    @Test("A list that arrives after its session ended creates nothing", arguments: Departure.allCases)
-    func more_signOutDuringList_createsNothing(_ departure: Departure) async throws {
-        try ScriptedCallLog.reset(recording: false)
-        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .pendingSwaps)
-        defer { app.close() }
-        let more = try await MoreWithdraw.summary(app)
-        try more.confirm()
-        try #require(try await Run.eventually { app.server.isHolding })
-
-        app.signOut()
-        let next = try await app.arrive(by: departure, keeping: false)
-        defer { next?.withdrawal.stop() }
-        app.server.release()
-        try await more.settle()
-
-        #expect(more.showsError)
-        #expect(app.server.pendingReads == 1)
-        #expect(app.server.creations == 0)
-        #expect(app.server.fundings == 0)
-    }
-
-    @Test("A swap More was creating when its session ended is never funded, and blocks the account's next session",
-          arguments: Departure.allCases)
-    func more_signOutDuringCreation_isNotFunded(_ departure: Departure) async throws {
-        try ScriptedCallLog.reset(recording: false)
-        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation)
-        defer { app.close() }
-        let more = try await MoreWithdraw.summary(app)
-        try more.confirm()
-        try #require(try await Run.eventually { app.server.isHolding })
-
-        app.signOut()
-        let next = try await app.arrive(by: departure, keeping: false)
-        defer { next?.withdrawal.stop() }
-        app.server.release()
-        try await more.settle()
-        #expect(more.showsError)
-        #expect(app.server.creations == 1)
-        #expect(app.server.fundings == 0)
-
-        let returned = try await app.signInAgain()
-        defer { returned.session.withdrawal.stop() }
-        let again = try await MoreWithdraw.summary(app, in: returned)
-        try again.confirm()
-        try await again.settle()
-        #expect(again.showsPendingBlock)
-        #expect(app.server.creations == 1)
-        #expect(app.server.fundings == 0)
-        #expect(app.run.responder.withState { $0.balance } == app.run.seed.dollarsUsdfQuarks)
-    }
-
-    @Test("Funding terms that arrive after More's session ended are never signed", arguments: Departure.allCases)
-    func more_signOutDuringFunding_signsNothing(_ departure: Departure) async throws {
+    @Test("Leaving a send in progress blocks both openers, including after signing back in")
+    func dollarsAndMoneyShareOneAttempt() async throws {
         try ScriptedCallLog.reset(recording: false)
         let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .fundingTerms)
         defer { app.close() }
-        let more = try await MoreWithdraw.summary(app)
-        try more.confirm()
+        let money = WithdrawPresentation(app.container)
+        let dollars = WithdrawPresentation(app.container)
+        money.appeared()
+        try #require(dollars.open())
+        let sending = try app.submit()
         try #require(try await Run.eventually { app.server.isHolding })
-
+        let kept = try #require(app.store.attempt)
+        #expect(!money.followsWithdrawal)
+        dollars.close()
+        #expect(money.followsWithdrawal)
+        dollars.appeared()
+        #expect(!money.followsWithdrawal)
+        #expect(dollars.followsWithdrawal)
+        dollars.disappeared()
+        #expect(money.followsWithdrawal)
+        #expect(!Money.offersWithdraw(app.container))
+        #expect(!dollars.open())
         app.signOut()
-        let next = try await app.arrive(by: departure, keeping: false)
-        defer { next?.withdrawal.stop() }
         app.server.release()
-        try await more.settle()
+        await sending.value
 
-        #expect(more.showsError)
-        #expect(app.server.creations == 1)
-        #expect(app.server.fundings == 1)
-        #expect(app.server.fundingMessages == 1, "The request alone, without signatures")
-        #expect(app.run.responder.withState { $0.balance } == app.run.seed.dollarsUsdfQuarks)
-    }
-
-    @Test("More pays the wallet that was confirmed, though the address changes before the send")
-    func more_addressChangesAfterConfirmation_paysConfirmed() async throws {
-        try ScriptedCallLog.reset(recording: false)
-        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation)
-        defer { app.close() }
-        app.server.release()
-        let more = try await MoreWithdraw.summary(app)
-
-        try more.confirm()
-        // Not an address, so it is looked up nowhere.
-        more.model.enteredAddress = ""
-        try await more.settle()
-
-        #expect(more.model.withdrawButtonState == .success)
+        let returned = try await app.signInAgain()
+        defer { returned.session.withdrawal.stop() }
+        #expect(!Money.offersWithdraw(returned))
+        #expect(!WithdrawPresentation(returned).open())
+        #expect(app.store.attempt == kept)
         #expect(app.server.creations == 1)
         #expect(app.server.fundings == 1)
     }
@@ -846,7 +691,7 @@ struct ScriptedWithdrawTests {
         let model = WithdrawViewModel(container: app.network, sessionContainer: app.container)
         // Set before the currency, since the scripted server only looks this wallet up for Dollars.
         model.enteredAddress = destination.base58
-        model.kind = .sameMint(try #require(app.container.session.balances(for: .oneToOne).first { $0.stored.mint == mint }))
+        model.setBalance(try #require(app.container.session.balances(for: .oneToOne).first { $0.stored.mint == mint }))
         model.enteredAmount = "1"
         model.destinationMetadata = DestinationMetadata(
             kind: .owner, destination: destination, mint: mint, isValid: true, requiresInitialization: false, fee: .zero(mint: mint)
@@ -2240,9 +2085,8 @@ private final class SignedInApp {
         coordinator.stop()
     }
 
-    /// The session signed in to after ``signOut()``, if any. `keeping` is whether the account kept a
-    /// withdrawal its next session shows.
-    func arrive(by departure: ScriptedWithdrawTests.Departure, keeping: Bool = true) async throws -> Session? {
+    /// The session signed in to after ``signOut()``, if any.
+    func arrive(by departure: ScriptedWithdrawTests.Departure) async throws -> Session? {
         switch departure {
         case .logout:
             return nil
@@ -2254,7 +2098,7 @@ private final class SignedInApp {
             return session
         case .signInAgain:
             let session = try await signIn()
-            #expect(session.withdrawal.blocksRepeat == keeping, "The account still shows what it kept")
+            #expect(session.withdrawal.blocksRepeat, "The account still shows what it kept")
             return session
         }
     }
@@ -2295,13 +2139,13 @@ private enum Money {
 
     /// Whether the button is enabled and opens the amount screen, as `WalletScreen` decides it.
     static func offersWithdraw(_ container: SessionContainer) -> Bool {
-        kind(container) == .amount && !container.session.withdrawal.blocksRepeat
+        WithdrawPresentation(container).action == .amount
     }
 
     /// Opens the withdraw screens, enters `amount`, the scenario's unless given, and `destination`,
     /// and swipes Review.
     static func withdraw(_ container: SessionContainer, amount: String = "10", to destination: PublicKey, client: Client) async throws {
-        try #require(offersWithdraw(container))
+        try #require(WithdrawPresentation(container).open())
         let session = container.session
         let opening = WithdrawV2OpeningModel(
             session: session,
@@ -2327,24 +2171,12 @@ private enum Money {
     }
 }
 
-/// Dollars → More → Withdraw, driven through the model its screens draw.
+/// A same-mint withdrawal from More, driven through its summary.
 @MainActor
 private struct MoreWithdraw {
     private static let confirm = "Yes, Withdraw"
 
     let model: WithdrawViewModel
-
-    /// The summary for `amount` Dollars, the scenario's unless given, to the wallet the scenario pays.
-    static func summary(_ app: SignedInApp, in container: SessionContainer? = nil, amount: String = "10") async throws -> MoreWithdraw {
-        let container = container ?? app.container
-        let model = WithdrawViewModel(container: app.network, sessionContainer: container)
-        let dollars = try #require(container.session.balances(for: .oneToOne).first { $0.stored.mint == .usdf })
-        model.setKind(for: dollars)
-        model.enteredAmount = amount
-        model.enteredAddress = app.run.ledger.destination.base58
-        try #require(try await Run.eventually { model.canCompleteWithdrawal })
-        return MoreWithdraw(model: model)
-    }
 
     /// Taps Withdraw and the dialog's own confirmation, and doesn't wait for what that starts.
     func confirm() throws {
@@ -2359,14 +2191,6 @@ private struct MoreWithdraw {
     /// Waits for a confirmation to end.
     func settle() async throws {
         try #require(try await Run.eventually { model.withdrawButtonState != .loading })
-    }
-
-    /// Whether the last confirmation ended in the pending-transaction dialog, ready for another.
-    var showsPendingBlock: Bool {
-        model.withdrawButtonState == .normal
-            && model.dialogItem?.title == "Another Transaction Is Pending"
-            && model.dialogItem?.subtitle == "A pending transaction has to finish before you can make this withdrawal. Try again later."
-            && model.dialogItem?.actions.map(\.title) == ["OK"]
     }
 
     /// Whether the last confirmation ended in the screen's own error, ready for another.

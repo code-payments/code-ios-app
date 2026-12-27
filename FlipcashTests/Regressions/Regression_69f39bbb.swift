@@ -23,7 +23,7 @@ struct Regression_69f39bbb {
     /// currency unit:
     ///   - 99_995_000 quarks → 99.995 USDF → "$100.00"
     ///   - 99_999_999 quarks → 99.999999 USD → 136.9999... CAD → "$137.00"
-    @Test("USDF withdraw: displayed max rounds up — submission clamps to balance",
+    @Test("USDF withdraw: displayed max rounds up — cannot exceed balance",
           arguments: [
               (quarks: UInt64(99_995_000), currency: CurrencyCode.usd, fx: 1.0, enteredAmount: "100.00"),
               (quarks: UInt64(99_999_999), currency: CurrencyCode.cad, fx: 1.37, enteredAmount: "137.00"),
@@ -34,25 +34,18 @@ struct Regression_69f39bbb {
         fx: Double,
         enteredAmount: String
     ) async throws {
-        let (sessionContainer, balance) = try WithdrawViewModelTestHelpers.makeUSDFFixture(
-            quarks: quarks
+        let funds = WithdrawEntryFunds(
+            currency: currency, rate: Rate(exchangeRate: fx, currency: currency), dollarsQuarks: quarks,
+            sources: [], feeMicros: 0, fee: .zero(mint: .usdf)
         )
-        let rate = Rate(fx: Decimal(fx), currency: currency)
-        sessionContainer.ratesController.configureTestRates(
-            balanceCurrency: currency,
-            rates: [rate]
-        )
-        await sessionContainer.ratesController.verifiedProtoService.saveRates([
-            .freshRate(currencyCode: currency.rawValue.uppercased(), rate: fx)
-        ])
-
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: sessionContainer)
-        viewModel.kind = .sameMint(balance)
-        viewModel.enteredAmount = enteredAmount
-
-        let submission = try #require(await viewModel.prepareSubmission())
-
-        #expect(submission.amount.onChainAmount.quarks <= balance.stored.quarks)
+        let model = WithdrawAmountEntryModel(funds: funds) { _ in }
+        model.enteredAmount = enteredAmount
+        let plan = try #require(model.plan)
+        if model.canProceed {
+            #expect(try #require(funds.reviewedTerms(plan: plan)).amountQuarks <= quarks)
+        } else {
+            #expect(plan.status == .overCeiling)
+        }
     }
 
     @Test("Bonded withdraw: rounding overshoot clamps to on-chain balance")
@@ -85,7 +78,7 @@ struct Regression_69f39bbb {
         )
 
         let viewModel = WithdrawViewModel(container: .mock, sessionContainer: sessionContainer)
-        viewModel.kind = .sameMint(balance)
+        viewModel.setBalance(balance)
         viewModel.enteredAmount = balance.exchangedFiat.nativeAmount.value.formatted()
 
         let submission = try #require(await viewModel.prepareSubmission())

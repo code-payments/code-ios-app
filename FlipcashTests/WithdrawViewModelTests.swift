@@ -15,51 +15,53 @@ import FlipcashCore
 @Suite("WithdrawViewModel")
 struct WithdrawViewModelTests {
 
-    @Test("Non-USD rate computes correct on-chain amount from entered amount")
-    func enteredFiat_cadRate() {
-        let cadRate = Rate(fx: 1.4, currency: .cad)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(balanceCurrency: .cad, rates: [cadRate])
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-        viewModel.enteredAmount = "7.00" // $7 CAD
-
-        let fiat = viewModel.enteredFiat
-        #expect(fiat?.currencyRate.currency == .cad)
-        // $7 CAD / 1.4 = $5 USDF → 5_000_000 quarks (6 decimals)
-        #expect(fiat?.onChainAmount.quarks == 5_000_000)
-    }
-
-    @Test("Subtracts fee from on-chain amount on every withdrawal")
-    func withdrawableAmount_withFee() {
-        // Fee comes from userFlags (500_000 quarks = $0.50)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 500_000)
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-        viewModel.enteredAmount = "5.00"
-        viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
-
-        // $5.00 - $0.50 = $4.50
-        #expect(viewModel.withdrawableAmount?.onChainAmount.quarks == 4_500_000)
-    }
-
-    @Test("Regression: returns nil (no crash) when fee exceeds entered amount")
-    func withdrawableAmount_feeExceedsEntered_returnsNil() {
-        // Fee comes from userFlags (1_000_000 quarks = $1.00)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 1_000_000)
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-        viewModel.enteredAmount = "0.50"
-        viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
-
-        #expect(viewModel.withdrawableAmount == nil)
-    }
-
     @Test("Bonded mint below the fee gates the amount-entry screen")
     func isBelowMinimumWithdraw_bondedMint_belowFee_isTrue() throws {
         // Fee comes from userFlags (1_000_000 quarks = $1.00)
         let viewModel = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 1_000_000)
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createBondedBalance())
+        viewModel.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
         viewModel.enteredAmount = "0.50"
         viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
 
         #expect(viewModel.isBelowMinimumWithdraw == true)
+    }
+
+    @Test("The bonded fee rounds in the display currency before adding one unit for the minimum", arguments: [
+        (CurrencyCode.usd, 1.0, "0.50", "0.51"),
+        (.cad, 1.36, "0.68", "0.69"),
+        (.jpy, 158.6, "79", "80"),
+        (.jpy, 159.4, "80", "81"),
+        (.jpy, 157, "79", "80"),
+    ] as [(CurrencyCode, Decimal, String, String)])
+    func bondedMinimum(currency: CurrencyCode, fx: Decimal, fee: String, minimum: String) throws {
+        let model = WithdrawViewModelTestHelpers.createViewModel(
+            balanceCurrency: currency, rates: [Rate(fx: fx, currency: currency)], withdrawalFeeQuarks: 500_000
+        )
+        model.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
+        model.enteredAmount = fee
+        let displayed = try #require(model.displayFee)
+        #expect(displayed.currency == currency)
+        #expect(displayed.value == Decimal(string: fee))
+        let floor = try #require(model.minimumWithdrawAmount)
+        #expect(floor.currency == currency)
+        #expect(floor.value == Decimal(string: minimum))
+        #expect(model.isBelowMinimumWithdraw)
+        model.enteredAmount = minimum
+        #expect(!model.isBelowMinimumWithdraw)
+    }
+
+    @Test("Withdrawable tokens exclude the fee at the same bonding curve supply")
+    func bondedWithdrawableAmount() throws {
+        let model = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 500_000)
+        model.setBalance(WithdrawViewModelTestHelpers.createBondedBalance(quarks: 2_000 * 10_000_000_000))
+        model.enteredAmount = "0.50"
+        let fee = try #require(model.enteredFiat).onChainAmount
+        #expect(fee.quarks > 0)
+        model.enteredAmount = "5.00"
+        let gross = try #require(model.enteredFiat).onChainAmount
+        let net = try #require(model.withdrawableAmount).onChainAmount
+        #expect(net.mint == .jeffy)
+        #expect(net.quarks + fee.quarks == gross.quarks)
     }
 
     // MARK: - canProceedToAddress
@@ -77,32 +79,6 @@ struct WithdrawViewModelTests {
         #expect(viewModel.canProceedToAddress == false)
     }
 
-    @Test("Below-fee entry keeps Next enabled for USDF kind so the dialog can fire")
-    func canProceedToAddress_usdfBelowFee_isTrue() throws {
-        let (container, usdf) = try WithdrawViewModelTestHelpers.makeUSDFFixture(
-            quarks: 100_000_000,
-            withdrawalFeeQuarks: 500_000 // $0.50
-        )
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "0.10"
-
-        #expect(viewModel.canProceedToAddress == true)
-    }
-
-    @Test("Above-fee entry allows Next for USDF kind")
-    func canProceedToAddress_usdfAboveFee_isTrue() throws {
-        let (container, usdf) = try WithdrawViewModelTestHelpers.makeUSDFFixture(
-            quarks: 100_000_000,
-            withdrawalFeeQuarks: 500_000
-        )
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "5.00"
-
-        #expect(viewModel.canProceedToAddress == true)
-    }
-
     @Test("Below-fee entry keeps Next enabled for sameMint (bonded) kind")
     func canProceedToAddress_bondedBelowFee_isTrue() throws {
         let (viewModel, _) = try makeBondedSetup(withdrawalFeeQuarks: 500_000)
@@ -111,130 +87,25 @@ struct WithdrawViewModelTests {
         #expect(viewModel.canProceedToAddress == true)
     }
 
-    // MARK: - amountEnteredAction below-fee gate
-
-    @Test("amountEnteredAction below the fee surfaces the too-small dialog instead of advancing")
+    @Test("A below-fee token withdrawal shows the dialog without advancing")
     func amountEnteredAction_belowFee_showsTooSmallDialog() throws {
-        let (container, usdf) = try WithdrawViewModelTestHelpers.makeUSDFFixture(
-            quarks: 100_000_000,
-            withdrawalFeeQuarks: 500_000 // $0.50
-        )
-        var pushed: [WithdrawNavigationPath] = []
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.pushSubstep = { pushed.append($0) }
-        viewModel.kind = .usdfToUsdc(usdf)
+        let (viewModel, _) = try makeBondedSetup(withdrawalFeeQuarks: 500_000)
+        viewModel.pushSubstep = { _ in Issue.record("Advanced below the fee") }
         viewModel.enteredAmount = "0.10"
-
         viewModel.amountEnteredAction()
-
         #expect(viewModel.dialogItem?.title == "Withdrawal Amount Too Small")
-        #expect(pushed.isEmpty)
+        #expect(viewModel.withdrawableAmount == nil)
     }
 
-    @Test("amountEnteredAction at-or-above fee pushes the address screen")
+    @Test("A funded token withdrawal pushes the address screen")
     func amountEnteredAction_aboveFee_pushesAddressScreen() throws {
-        let (container, usdf) = try WithdrawViewModelTestHelpers.makeUSDFFixture(
-            quarks: 100_000_000,
-            withdrawalFeeQuarks: 500_000
-        )
+        let (viewModel, balance) = try makeBondedSetup()
         var pushed: [WithdrawNavigationPath] = []
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
         viewModel.pushSubstep = { pushed.append($0) }
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "5.00"
-
+        viewModel.enteredAmount = "\(balance.exchangedFiat.nativeAmount.value / 10)"
         viewModel.amountEnteredAction()
-
         #expect(viewModel.dialogItem == nil)
         #expect(pushed == [.enterAddress])
-    }
-
-    // MARK: - minimumWithdrawAmount
-
-    @Test("minimumWithdrawAmount: USD = fee + $0.01")
-    func minimumWithdrawAmount_USD_returnsFeePlusOneCent() throws {
-        let (container, usdf) = try WithdrawViewModelTestHelpers.makeUSDFFixture(
-            quarks: 100_000_000,
-            withdrawalFeeQuarks: 500_000 // $0.50
-        )
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "0.10"
-
-        let minimum = try #require(viewModel.minimumWithdrawAmount)
-        #expect(minimum.currency == .usd)
-        #expect(minimum.value == Decimal(string: "0.51"))
-    }
-
-    @Test("minimumWithdrawAmount: JPY 158.6 → displayed fee ¥79 + ¥1 = ¥80")
-    func minimumWithdrawAmount_JPY_158_6() {
-        let jpyRate = Rate(fx: 158.6, currency: .jpy)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(
-            balanceCurrency: .jpy,
-            rates: [jpyRate],
-            withdrawalFeeQuarks: 500_000 // $0.50
-        )
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-        viewModel.enteredAmount = "10"
-
-        // 0.50 × 158.6 = 79.3 → half-up to 0dp = ¥79; + ¥1 = ¥80
-        #expect(viewModel.minimumWithdrawAmount?.currency == .jpy)
-        #expect(viewModel.minimumWithdrawAmount?.value == Decimal(80))
-    }
-
-    @Test("minimumWithdrawAmount: JPY 159.4 → displayed fee ¥80 + ¥1 = ¥81")
-    func minimumWithdrawAmount_JPY_159_4_displayedFeeRoundsUp() {
-        let jpyRate = Rate(fx: 159.4, currency: .jpy)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(
-            balanceCurrency: .jpy,
-            rates: [jpyRate],
-            withdrawalFeeQuarks: 500_000
-        )
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-        viewModel.enteredAmount = "10"
-
-        // 0.50 × 159.4 = 79.7 → half-up to 0dp = ¥80; + ¥1 = ¥81
-        #expect(viewModel.minimumWithdrawAmount?.value == Decimal(81))
-    }
-
-    @Test("isBelowMinimumWithdraw: entering exactly the displayed minimum passes (CAD)")
-    func isBelowMinimumWithdraw_CAD_displayedMinimumPasses() {
-        // Rate 1.36 → fee in CAD = 0.68 → minimum = $0.69. Entering "$0.69"
-        // (keypad emits "0.69" with a "." separator regardless of device locale)
-        // must not fire the gate, even when the device locale uses ",".
-        let cadRate = Rate(fx: 1.36, currency: .cad)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(
-            balanceCurrency: .cad,
-            rates: [cadRate],
-            withdrawalFeeQuarks: 500_000 // $0.50
-        )
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-
-        viewModel.enteredAmount = "0.68"
-        #expect(viewModel.isBelowMinimumWithdraw == true)
-
-        viewModel.enteredAmount = "0.69"
-        #expect(viewModel.isBelowMinimumWithdraw == false)
-    }
-
-    @Test("isBelowMinimumWithdraw: blocks amounts where displayed net would be ¥0")
-    func isBelowMinimumWithdraw_JPY_blocksZeroNet() {
-        // Rate 157 → displayed fee ¥79 (0.5 × 157 = 78.5, half-up to ¥79).
-        // ¥79 entered yields displayed net ¥0 (entered − fee = ¥79 − ¥79 = ¥0)
-        // — useless, so the gate must block it.
-        let jpyRate = Rate(fx: 157, currency: .jpy)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(
-            balanceCurrency: .jpy,
-            rates: [jpyRate],
-            withdrawalFeeQuarks: 500_000
-        )
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-
-        viewModel.enteredAmount = "79"
-        #expect(viewModel.isBelowMinimumWithdraw == true)
-
-        viewModel.enteredAmount = "80"
-        #expect(viewModel.isBelowMinimumWithdraw == false)
     }
 
     @Test("At-or-below balance leaves canProceedToAddress enabled")
@@ -249,30 +120,11 @@ struct WithdrawViewModelTests {
 
     // MARK: - canCompleteWithdrawal
 
-    @Test("canCompleteWithdrawal blocks .token for usdfToUsdc kind",
-          arguments: [(DestinationMetadata.Kind.owner, true),
-                      (DestinationMetadata.Kind.token, false)])
-    func canCompleteWithdrawal_usdfToUsdc_acceptsOnlyOwner(args: (kind: DestinationMetadata.Kind, expected: Bool)) throws {
-        let (container, usdf) = try WithdrawViewModelTestHelpers.makeUSDFFixture()
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "5.00"
-        viewModel.enteredAddress = "11111111111111111111111111111111"
-        viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata(
-            kind: args.kind,
-            isValid: true
-        )
-
-        #expect(viewModel.canCompleteWithdrawal == args.expected)
-    }
-
     @Test("canCompleteWithdrawal accepts every kind for sameMint when isValid=true",
           arguments: [DestinationMetadata.Kind.owner, .token, .unknown])
     func canCompleteWithdrawal_sameMint_permissiveForValidKinds(kind: DestinationMetadata.Kind) throws {
-        let (container, balance) = try WithdrawViewModelTestHelpers.makeUSDFFixture()
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.kind = .sameMint(balance)
-        viewModel.enteredAmount = "5.00"
+        let (viewModel, balance) = try makeBondedSetup()
+        viewModel.enteredAmount = "\(balance.exchangedFiat.nativeAmount.value / 10)"
         viewModel.enteredAddress = "11111111111111111111111111111111"
         viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata(kind: kind, isValid: true)
 
@@ -282,7 +134,7 @@ struct WithdrawViewModelTests {
     @Test("canCompleteWithdrawal is false without a destination")
     func canCompleteWithdrawal_noDestination_returnsFalse() {
         let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance(quarks: 10_000_000))
+        viewModel.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
         viewModel.enteredAmount = "5.00"
 
         #expect(viewModel.canCompleteWithdrawal == false)
@@ -290,10 +142,8 @@ struct WithdrawViewModelTests {
 
     @Test("canCompleteWithdrawal is true when all required fields are valid")
     func canCompleteWithdrawal_allValid_returnsTrue() throws {
-        let (container, balance) = try WithdrawViewModelTestHelpers.makeUSDFFixture()
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.kind = .sameMint(balance)
-        viewModel.enteredAmount = "5.00"
+        let (viewModel, balance) = try makeBondedSetup()
+        viewModel.enteredAmount = "\(balance.exchangedFiat.nativeAmount.value / 10)"
         viewModel.enteredAddress = "11111111111111111111111111111111"
         viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
 
@@ -349,66 +199,26 @@ struct WithdrawViewModelTests {
             container: .mock,
             sessionContainer: container
         )
-        viewModel.kind = .sameMint(balance)
+        viewModel.setBalance(balance)
         return (viewModel, balance)
     }
 
-    @Test("selectCurrency assigns .sameMint kind for non-USDF balance")
-    func selectCurrency_bondedBalance_setsSameMintKind() {
+    @Test("selectCurrency selects a bonded balance")
+    func selectCurrency_bondedBalance_setsBalance() {
         let viewModel = WithdrawViewModelTestHelpers.createViewModel()
         let balance = WithdrawViewModelTestHelpers.createBondedBalance(mint: .jeffy)
 
         viewModel.selectCurrency(balance)
 
-        #expect(viewModel.kind == .sameMint(balance))
+        #expect(viewModel.balance == balance)
     }
 
-    @Test("selectCurrency assigns .usdfToUsdc kind for USDF balance")
-    func selectCurrency_usdfBalance_setsUsdfToUsdcKind() {
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        let balance = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf)
-
-        viewModel.selectCurrency(balance)
-
-        #expect(viewModel.kind == .usdfToUsdc(balance))
-    }
-
-    @Test("Non-USD rate: subtracts fee in USD and recomputes native amount")
-    func withdrawableAmount_withFeeAndCADRate() {
-        let cadRate = Rate(fx: 1.4, currency: .cad)
-        // Fee comes from userFlags (500_000 quarks = $0.50)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(
-            balanceCurrency: .cad,
-            rates: [cadRate],
-            withdrawalFeeQuarks: 500_000
-        )
-        viewModel.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance())
-        viewModel.enteredAmount = "7.00" // $7 CAD = $5 USD
-        viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
-
-        let result = viewModel.withdrawableAmount
-
-        // $5 USD - $0.50 USD = $4.50 USD on-chain
-        #expect(result?.onChainAmount.quarks == 4_500_000)
-        // $4.50 USD * 1.4 = $6.30 CAD native
-        #expect(result?.currencyRate.currency == .cad)
-        #expect(result?.nativeAmount.value == Decimal(string: "6.30"))
-
-        // Display fee: $7.00 CAD − $6.30 CAD = $0.70 CAD
-        #expect(viewModel.displayFee?.value == Decimal(string: "0.70"))
-    }
-
-    @Test("selectCurrency pushes .intro substep for USDF balance")
-    func selectCurrency_usdfBalance_pushesIntroSubstep() {
-        var pushed: [WithdrawNavigationPath] = []
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        viewModel.pushSubstep = { pushed.append($0) }
-
-        let balance = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf)
-        viewModel.selectCurrency(balance)
-
-        // Dollars detours through the "Withdraw as USDC" intro before the amount screen.
-        #expect(pushed == [.intro])
+    @Test("A stale picker selection cannot start a same-mint withdrawal of Dollars", arguments: [PublicKey.usdf, .usdc])
+    func dollarSelectionRefused(mint: PublicKey) {
+        let model = WithdrawViewModelTestHelpers.createViewModel()
+        model.pushSubstep = { _ in Issue.record("Advanced the old flow for Dollars") }
+        model.selectCurrency(WithdrawViewModelTestHelpers.createExchangedBalance(mint: mint))
+        #expect(model.balance == nil)
     }
 
     @Test("selectCurrency pushes .enterAmount substep for non-USDF balance")
@@ -423,44 +233,13 @@ struct WithdrawViewModelTests {
         #expect(pushed == [.enterAmount])
     }
 
-    @Test("selectCurrency before pushSubstep is wired sets kind without pushing — WithdrawFlowRoot contract")
-    func selectCurrency_withoutPushSubstepWired_setsKindWithoutPushing() {
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        // Intentionally do NOT wire pushSubstep — mirrors WithdrawFlowRoot.init
-        // configuring the kind before .onAppear wires the closure.
-        let balance = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf)
-
-        viewModel.selectCurrency(balance)
-
-        #expect(viewModel.kind == .usdfToUsdc(balance))
-    }
-
-    // MARK: - prepareSubmission pin-at-compute
-
-    @Test("prepareSubmission (USDF→USDC) computes quarks from the PINNED rate, not the live cache")
-    func prepareSubmission_usdfToUsdc_usesPinnedRate() async throws {
-        // Pinned: 1 USD = 1.35 CAD. Live cache drifted to 1.37 after the pin was captured.
-        let sessionContainer = SessionContainer.mock
-        sessionContainer.ratesController.configureTestRates(
-            balanceCurrency: .cad,
-            rates: [Rate(fx: 1.37, currency: .cad)]
-        )
-        await sessionContainer.ratesController.verifiedProtoService.saveRates([
-            .freshRate(currencyCode: "CAD", rate: 1.35)
-        ])
-
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf, quarks: 100_000_000)
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: sessionContainer)
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "1"
-
-        let submission = try #require(await viewModel.prepareSubmission())
-
-        // $1 CAD / 1.35 × 10^6 = 740_741 USDF quarks (HALF_UP rounded).
-        // The live path (1.37) would yield 729_927 — the bug surface.
-        #expect(submission.amount.onChainAmount.quarks == 740_741)
-        #expect(submission.amount.currencyRate.fx == Decimal(1.35))
-        #expect(submission.pinnedState.exchangeRate == 1.35)
+    @Test("Preselecting a token sets its balance without pushing")
+    func preselection() {
+        let model = WithdrawViewModelTestHelpers.createViewModel()
+        model.pushSubstep = { _ in Issue.record("Pushed on preselection") }
+        let balance = WithdrawViewModelTestHelpers.createBondedBalance()
+        model.setBalance(balance)
+        #expect(model.balance == balance)
     }
 
     @Test("prepareSubmission (sameMint bonded) computes quarks from PINNED rate AND pinned supply")
@@ -485,7 +264,7 @@ struct WithdrawViewModelTests {
             supplyFromBonding: liveSupply
         )
         let viewModel = WithdrawViewModel(container: .mock, sessionContainer: sessionContainer)
-        viewModel.kind = .sameMint(bonded)
+        viewModel.setBalance(bonded)
         viewModel.enteredAmount = "1"
 
         let submission = try #require(await viewModel.prepareSubmission())
@@ -499,61 +278,6 @@ struct WithdrawViewModelTests {
         #expect(submission.pinnedState.supplyFromBonding == pinnedSupply)
     }
 
-    // MARK: Pending transaction
-
-    @Test("A listed or unreadable pending withdrawal shows the Another Transaction Is Pending dialog",
-          arguments: [WithdrawTransportError.otherWithdrawalPending, .pendingUnreadable])
-    func pendingBlock_showsDialog(error: WithdrawTransportError) throws {
-        let dialog = try #require(WithdrawViewModel.pendingDialog(for: error))
-
-        #expect(dialog.title == "Another Transaction Is Pending")
-        #expect(dialog.subtitle == "A pending transaction has to finish before you can make this withdrawal. Try again later.")
-        #expect(dialog.actions.map(\.title) == ["OK"])
-    }
-
-    @Test("A pending list that failed to load keeps the generic dialog",
-          arguments: [URLError(.timedOut) as Error, ErrorGetSwap.denied, WithdrawTransportError.signedOut])
-    func pendingFetchFailure_keepsGenericDialog(error: Error) {
-        #expect(WithdrawViewModel.pendingDialog(for: error) == nil)
-    }
-}
-
-@MainActor
-@Suite("WithdrawKind")
-struct WithdrawKindTests {
-
-    @Test("sameMint exposes source mint as both source and destination")
-    func sameMint_destinationMintMatchesSource() {
-        let balance = WithdrawViewModelTestHelpers.createBondedBalance(mint: .jeffy)
-        let kind: WithdrawKind = .sameMint(balance)
-        #expect(kind.sourceMint == .jeffy)
-        #expect(kind.destinationMint == .jeffy)
-    }
-
-    @Test("usdfToUsdc routes USDF source to USDC destination")
-    func usdfToUsdc_destinationMintIsUsdc() {
-        let balance = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf)
-        let kind: WithdrawKind = .usdfToUsdc(balance)
-        #expect(kind.sourceMint == .usdf)
-        #expect(kind.destinationMint == .usdc)
-    }
-
-    @Test("destinationCurrencyName uses balance name for sameMint, USDC for usdfToUsdc")
-    func destinationCurrencyName() {
-        let bonded = WithdrawViewModelTestHelpers.createBondedBalance(mint: .jeffy)
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf)
-        #expect(WithdrawKind.sameMint(bonded).destinationCurrencyName == "Test Token")
-        #expect(WithdrawKind.usdfToUsdc(usdf).destinationCurrencyName == "USDC")
-    }
-
-    @Test("acceptsTokenAccount: true for sameMint, false for usdfToUsdc")
-    func acceptsTokenAccount() {
-        let bonded = WithdrawViewModelTestHelpers.createBondedBalance()
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf)
-        #expect(WithdrawKind.sameMint(bonded).acceptsTokenAccount == true)
-        #expect(WithdrawKind.usdfToUsdc(usdf).acceptsTokenAccount == false)
-    }
-
 }
 
 // MARK: - WithdrawViewModel summary helpers
@@ -562,79 +286,28 @@ struct WithdrawKindTests {
 @Suite("WithdrawViewModel summary helpers")
 struct WithdrawViewModelSummaryHelpersTests {
 
-    @Test("youReceiveDisplayValue: USDF returns post-fee on-chain token amount, 2 fraction digits")
-    func youReceiveDisplayValue_usdf_returnsTokenAmount() throws {
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf, quarks: 100_000_000)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 500_000) // $0.50
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "50.00"
-        viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
-
-        // $50.00 - $0.50 fee = $49.50 → 49_500_000 quarks (6 decimals) → "49.50"
-        let withdrawable = try #require(viewModel.withdrawableAmount)
-        #expect(withdrawable.onChainAmount.quarks == 49_500_000)
-        #expect(viewModel.youReceiveDisplayValue == "49.50")
-    }
-
-    @Test("youReceiveDisplayValue: whole-number amount pads to 2 fraction digits")
-    func youReceiveDisplayValue_wholeNumber_padsToTwoFractionDigits() throws {
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf, quarks: 100_000_000)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 0)
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "5"
-        viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
-
-        #expect(viewModel.youReceiveDisplayValue == "5.00")
-    }
-
-    /// Regression: WithdrawSummaryScreen wraps the entire amount/fee/net/You-Receive
-    /// card in `if let entered, let net, let display`. When any one of those goes
-    /// nil the user sees a near-empty screen with just the address and Withdraw
-    /// button. Locks the three values together for the USDF→USDC flow with and
-    /// without destination metadata, so any future regression to the underlying
-    /// computations fails here instead of silently hiding the card.
-    @Test("summary card values are all non-nil for usdfToUsdc at 1 CAD")
-    func summaryCard_usdfToUsdc_oneCAD_allValuesNonNil() {
-        let viewModel = makeUsdfToUsdcCadViewModel()
-        viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
-
-        #expect(viewModel.enteredFiat != nil)
-        #expect(viewModel.displayNet != nil)
-        #expect(viewModel.youReceiveDisplayValue != nil)
-    }
-
-    /// Regression: youReceiveDisplayValue and withdrawableAmount must NOT depend on
-    /// destinationMetadata. They feed the summary card; if they vanish whenever
-    /// metadata is briefly nil (initial render before async fetch settles, stale
-    /// state on re-entry, server-failed validation), the user sees a half-blank
-    /// summary. The fee-subtracted token amount is purely a function of the
-    /// entered amount and the static fee — keep it that way.
-    @Test("youReceiveDisplayValue does not depend on destinationMetadata")
-    func youReceiveDisplayValue_noMetadata_stillRenders() {
-        let viewModel = makeUsdfToUsdcCadViewModel()
-
-        #expect(viewModel.destinationMetadata == nil)
-        #expect(viewModel.withdrawableAmount != nil)
-        #expect(viewModel.youReceiveDisplayValue != nil)
-    }
-
-    private func makeUsdfToUsdcCadViewModel() -> WithdrawViewModel {
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf, quarks: 100_000_000)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel(
+    @Test("A token summary keeps its amount, net and receive value without metadata", arguments: [false, true])
+    func summaryCard(hasMetadata: Bool) {
+        let model = WithdrawViewModelTestHelpers.createViewModel(
             balanceCurrency: .cad,
             rates: [Rate(fx: 1.4, currency: .cad)],
-            withdrawalFeeQuarks: 500_000 // $0.50
+            withdrawalFeeQuarks: 500_000
         )
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "1"
-        return viewModel
+        model.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
+        model.enteredAmount = "1"
+        if hasMetadata {
+            model.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
+        }
+        #expect(model.enteredFiat != nil)
+        #expect(model.displayNet != nil)
+        #expect(model.youReceiveDisplayValue != nil)
     }
 
     @Test("youReceiveDisplayValue: bonded returns post-fee on-chain token amount, rounded to 2 fraction digits")
     func youReceiveDisplayValue_bonded_returnsTokenCount() throws {
         let bonded = WithdrawViewModelTestHelpers.createBondedBalance()
         let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        viewModel.kind = .sameMint(bonded)
+        viewModel.setBalance(bonded)
         viewModel.enteredAmount = "10.00"
         viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
 
@@ -644,29 +317,19 @@ struct WithdrawViewModelSummaryHelpersTests {
             .formatted(.number.precision(.fractionLength(2))))
     }
 
-    @Test("destinationLogoURL: usdfToUsdc returns MintMetadata.usdc.imageURL")
-    func destinationLogoURL_usdfToUsdc_matchesUSDCMetadata() {
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf)
-        let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        viewModel.kind = .usdfToUsdc(usdf)
-
-        #expect(viewModel.destinationLogoURL == MintMetadata.usdc.imageURL)
-    }
-
     @Test("destinationLogoURL: sameMint returns the source balance's imageURL")
     func destinationLogoURL_sameMint_matchesBalanceImageURL() {
         let bonded = WithdrawViewModelTestHelpers.createBondedBalance()
         let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        viewModel.kind = .sameMint(bonded)
+        viewModel.setBalance(bonded)
 
         #expect(viewModel.destinationLogoURL == bonded.stored.imageURL)
     }
 
     @Test("amountSubtitle returns balanceWithLimit when within bounds")
     func amountSubtitle_withinBounds_returnsBalanceWithLimit() {
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf, quarks: 100_000_000)
         let viewModel = WithdrawViewModelTestHelpers.createViewModel()
-        viewModel.kind = .usdfToUsdc(usdf)
+        viewModel.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
         viewModel.enteredAmount = "5.00"
         viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
 
@@ -680,16 +343,15 @@ struct WithdrawViewModelSummaryHelpersTests {
 
     @Test("amountSubtitle returns 'Minimum withdrawal' error copy when entered amount is at or below the fee")
     func amountSubtitle_belowFee_returnsMinimumWithdrawalErrorCopy() {
-        let usdf = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdf, quarks: 100_000_000)
         let viewModel = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 500_000) // $0.50
-        viewModel.kind = .usdfToUsdc(usdf)
+        viewModel.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
         viewModel.enteredAmount = "0.10"
         viewModel.destinationMetadata = WithdrawViewModelTestHelpers.createDestinationMetadata()
 
         switch viewModel.amountSubtitle {
         case .error(let copy):
             #expect(copy.contains("Minimum withdrawal"))
-            #expect(copy.contains("0.51"))
+            #expect(copy == "Minimum withdrawal \(viewModel.minimumWithdrawAmount?.formatted() ?? "")")
         case .balanceWithLimit, .singleTransactionLimit, .hidden:
             Issue.record("Expected .error subtitle for amount below fee")
         }

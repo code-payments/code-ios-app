@@ -112,54 +112,6 @@ enum WithdrawViewModelTestHelpers {
         )
     }
 
-    /// Builds a `SessionContainer` seeded with a USDF holding and returns a
-    /// matching `ExchangedBalance` ready to drop into `viewModel.kind`. Use
-    /// when a test needs `session.balance(for:)` populated so
-    /// `hasSufficientFunds` returns `.sufficient` and the kind gate (not the
-    /// funds gate) is the deciding factor.
-    ///
-    /// Pass `withdrawalFeeQuarks` > 0 when the test depends on
-    /// `userFlags.withdrawalFeeAmount` (e.g. fee-gating via
-    /// `isBelowMinimumWithdraw`).
-    static func makeUSDFFixture(
-        quarks: UInt64 = 10_000_000,
-        withdrawalFeeQuarks: UInt64 = 0
-    ) throws -> (container: SessionContainer, balance: ExchangedBalance) {
-        let container = try SessionContainer.makeTest(holdings: [
-            SessionContainer.Holding(mint: MintMetadata.usdf, quarks: quarks)
-        ])
-        if withdrawalFeeQuarks > 0 {
-            container.session.userFlags = UserFlags(
-                isRegistered: true,
-                isStaff: false,
-                onrampProviders: [],
-                preferredOnrampProvider: .unknown,
-                minBuildNumber: 0,
-                billExchangeDataTimeout: nil,
-                newCurrencyPurchaseAmount: .zero(mint: .usdf),
-                newCurrencyFeeAmount: .zero(mint: .usdf),
-                newCurrencyV2PurchaseAmount: .zero(mint: .usdf),
-                newCurrencyV2FeeAmount: .zero(mint: .usdf),
-                withdrawalFeeAmount: TokenAmount(quarks: withdrawalFeeQuarks, mint: .usdf),
-                minimumHolderValue: .zero(mint: .usdf),
-                usernameMinBalance: .zero(mint: .usdf),
-                enablePhoneNumberSend: false,
-                requireCoinbaseEmailVerification: false,
-                preferredOnrampUsdcLiquidityPool: .unknown,
-                tipPresets: [],
-                messageEditWindow: nil,
-                messageDeleteWindow: nil
-            )
-        }
-        let stored = try #require(container.session.balance(for: .usdf))
-        let rate = container.ratesController.rateForBalanceCurrency()
-        let balance = ExchangedBalance(
-            stored: stored,
-            exchangedFiat: stored.computeExchangedValue(with: rate)
-        )
-        return (container, balance)
-    }
-
     static func createDestinationMetadata(
         kind: DestinationMetadata.Kind = .owner,
         isValid: Bool = true,

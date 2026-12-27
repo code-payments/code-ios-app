@@ -52,11 +52,7 @@ extension AppRouter {
         /// — the currency-info "Convert" tile. Sells this currency into a
         /// chosen destination (Dollars or another launchpad token).
         case convertCurrency(PublicKey)
-        /// Withdraw flow on the Wallet's stack (pops back to the wallet on
-        /// finish). `nil` starts on the currency picker; a mint skips the picker
-        /// pre-selected — Dollars (USDF) lands on the "Withdraw as USDC" intro,
-        /// any other currency on the amount screen. Pushed from Currency
-        /// Info (a mint); Money's Withdraw opens `WithdrawV2Screen` instead.
+        /// A same-mint withdrawal, or its picker when nil. Restored Dollar mints open v2.
         case withdrawCurrency(PublicKey?)
         /// The deposit address for one currency, from Currency Info's More sheet.
         case depositCurrency(PublicKey)
@@ -123,7 +119,6 @@ extension AppRouter {
         case blockedUsers
         case trustedWebsites
         case accessKey
-        case withdraw
 
         // Tips flow
         case profileName
@@ -212,7 +207,7 @@ extension AppRouter {
                  .changeDisplayName, .changeProfilePicture, .username,
                  .setMinimumTip,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
-                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw:
+                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey:
                 return .you
             #if DEBUG
             case .settingsDesignPlayground:
@@ -282,7 +277,6 @@ extension AppRouter {
             case .blockedUsers:                 "blockedUsers"
             case .trustedWebsites:              "trustedWebsites"
             case .accessKey:                    "accessKey"
-            case .withdraw:                     "withdraw"
             case .profileName:                  "profileName"
             case .profilePhoto:                 "profilePhoto"
             case .tipcard:                      "tipcard"
@@ -365,7 +359,7 @@ extension AppRouter {
                  .settings, .accountInfo, .editProfile, .editBio, .editFeaturedGroups, .changeCoverPicture,
                  .changeDisplayName, .changeProfilePicture,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
-                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw,
+                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey,
                  .ownProfile, .settingsAccount, .settingsPrivacy, .settingsNotifications, .settingsHelp, .settingsAdvanced,
                  .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
                  .archivedChats, .chatSearch, .requests, .groupInvite:

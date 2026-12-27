@@ -621,14 +621,16 @@ struct FundableBalanceFilterTests {
         #expect(container.session.balances(for: .oneToOne).withdrawable().isEmpty)
     }
 
-    @Test("Funded USDF is kept")
-    func withdrawable_keepsFundedUSDF() throws {
+    @Test("The same-mint picker leaves funded Dollars to Withdraw v2")
+    func withdrawable_excludesDollars() throws {
         let container = try SessionContainer.makeTest(holdings: [
             SessionContainer.Holding(mint: .usdf, quarks: 5 * 10_000_000_000),
         ])
 
         let mints = container.session.balances(for: .oneToOne).withdrawable().map(\.stored.mint)
-        #expect(mints == [.usdf])
+        #expect(mints.isEmpty)
+        let usdc = WithdrawViewModelTestHelpers.createExchangedBalance(mint: .usdc)
+        #expect([usdc].withdrawable().isEmpty)
     }
 }
 

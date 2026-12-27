@@ -38,7 +38,7 @@ final class WithdrawV2FlowModel {
     ///   - refresh: How fresh funds are loaded, or nil to plan from `funds` throughout.
     ///   - submission: Runs the swipe and says what shows after it.
     ///   - onSubmit: Gets a completed swipe in place of `submission`, for the sandbox.
-    ///   - onExit: Leaves the flow for Money.
+    ///   - onExit: Returns to the page that opened the flow.
     init(
         funds: WithdrawEntryFunds,
         checker: @escaping WithdrawAddressChecker,
