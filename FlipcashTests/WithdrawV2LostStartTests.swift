@@ -534,7 +534,8 @@ struct WithdrawV2LostStartTests {
         #expect(dropped.rig.succeeded)
         #expect(transport.moneyCalls == calls)
         #expect(transport.funded.map(\.swapID) == [dropped.swap])
-        #expect(transport.funded.map(\.fundingIntentID) == [dropped.ids.fundingIntent])
+        let fundingIntent = try #require(dropped.ids.fundingIntent)
+        #expect(transport.funded.map(\.fundingIntentID) == [fundingIntent])
         #expect(signings(of: dropped) == 1)
         #expect(transport.tracked.map(\.successful) == [true])
 
@@ -1024,7 +1025,8 @@ struct WithdrawV2LostStartTests {
         #expect(rig.succeeded)
         #expect(Array(transport.moneyCalls.dropFirst(calls)) == (step.isSend ? ["fund"] : ["fund", "send"]))
         #expect(Set(transport.funded.map(\.swapID)) == [dropped.swap])
-        #expect(Set(transport.funded.map(\.fundingIntentID)) == [dropped.ids.fundingIntent])
+        let fundingIntent = try #require(dropped.ids.fundingIntent)
+        #expect(Set(transport.funded.map(\.fundingIntentID)) == [fundingIntent])
         #expect(signings(of: dropped) == 1)
     }
 
