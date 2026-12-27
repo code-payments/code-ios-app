@@ -73,6 +73,10 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     var sellValues: [Decimal] = []
     /// The ids each sell was made under.
     var sellTerms: [(swapID: SwapId, fundingIntentID: PublicKey)] = []
+    /// The proof limit each sell was made with.
+    var saleProofLimits: [TimeInterval?] = []
+    /// What a balance fetch answers, when it isn't what the session stored.
+    var holdings: [PublicKey: UInt64]?
     /// The flags the server answers, when they aren't what the session stored.
     var serverFlags: UserFlags?
     /// Makes every live flags read fail.
@@ -111,7 +115,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     }
 
     private var served: [PublicKey: UInt64] {
-        Dictionary(uniqueKeysWithValues: session.balances.map { ($0.mint, $0.quarks) })
+        holdings ?? Dictionary(uniqueKeysWithValues: session.balances.map { ($0.mint, $0.quarks) })
     }
 
     /// Answers a locked, tracked row at the owner's vault for each balance served, through the parser
@@ -171,6 +175,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
         sellCaps.append(capsToBalance)
         sellValues.append(amount.nativeAmount.value)
         sellTerms.append((swapId, fundingIntentID))
+        saleProofLimits.append(maxProofAge)
         sellIDs.insert(swapId)
         states[swapId] = .created
         try sign(mayFund)
@@ -543,7 +548,8 @@ struct WithdrawV2TransportTests {
     }
 
     enum BadRow: CaseIterable, Sendable {
-        case otherOwner, otherAuthority, unlocked
+        case otherOwner, otherAuthority, otherAddress
+        case unknownBalance, chainBalance, unlocked
 
         fileprivate func change(_ rows: inout [Ocp_Account_V1_TokenAccountInfo], of mint: PublicKey) {
             guard let index = rows.firstIndex(where: { $0.mint == mint.solanaAccountID }) else { return }
@@ -551,6 +557,9 @@ struct WithdrawV2TransportTests {
             switch self {
             case .otherOwner: rows[index].owner = other
             case .otherAuthority: rows[index].authority = other
+            case .otherAddress: rows[index].address = other
+            case .unknownBalance: rows[index].balanceSource = .unknown
+            case .chainBalance: rows[index].balanceSource = .blockchain
             case .unlocked: rows[index].managementState = .unlocked
             }
         }
@@ -576,6 +585,49 @@ struct WithdrawV2TransportTests {
                 continue
             }
             #expect((route == .partiallyConverted) == afterSale)
+        }
+    }
+
+    @Test("A held currency the withdrawal doesn't sell stops it when the server can't say what it holds", arguments: [
+        (nil, true),
+        (.unknownBalance, false),
+    ] as [(BadRow?, Bool)])
+    func unsoldRow(row: BadRow?, isTrusted: Bool) async throws {
+        for afterSale in [false, true] {
+            let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token), (.second, 5_000 * token)])
+            let terms = try rig.terms()
+            try #require(terms.plan.legs.filter(\.conversion).map(\.source) == [PublicKey.jeffy.base58])
+            deliver(on: rig)
+            rig.calls.changeRows = { rows in
+                guard !afterSale || !rig.calls.sells.isEmpty else { return }
+                row?.change(&rows, of: .second)
+            }
+
+            await rig.submit(terms)
+
+            #expect(rig.calls.sells.count == (isTrusted || afterSale ? 1 : 0))
+            #expect(rig.calls.withdrawals.count == (isTrusted ? 1 : 0))
+            #expect((rig.coordinator.state == .failed(.partiallyConverted)) == (!isTrusted && afterSale))
+        }
+    }
+
+    @Test("Stored balances that differ from the ones just fetched are refused as a mixed snapshot")
+    func refreshedFunds_incoherent_quoteChanged() async throws {
+        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
+        rig.calls.holdings = [.usdf: 10_000_000, .jeffy: 2_000 * token]
+
+        await #expect(throws: WithdrawTransportError.quoteChanged) {
+            _ = try await rig.transport.refreshedFunds()
+        }
+    }
+
+    @Test("A positive stored balance the server left out is refused")
+    func refreshedFunds_rowLeftOut_quoteChanged() async throws {
+        let rig = try await Production(dollars: 10_000_000, tokens: [(.jeffy, 5)])
+        rig.calls.holdings = [.usdf: 10_000_000]
+
+        await #expect(throws: WithdrawTransportError.quoteChanged) {
+            _ = try await rig.transport.refreshedFunds()
         }
     }
 
@@ -833,6 +885,77 @@ struct WithdrawV2TransportTests {
         #expect(rig.calls.sellTerms.map(\.fundingIntentID) == [kept.fundingIntent])
         #expect(rig.calls.funded.isEmpty)
         #expect(rig.calls.withdrawals.map(\.quarks) == [HalfCent.sendQuarks])
+    }
+
+    @Test("The session funds nothing when the amount and its proof disagree, or the proof is unusable")
+    func fundCreatedWithdrawal_unusableProof_refused() async throws {
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        let recorder = FundingRecorder()
+        func fund(_ amount: ExchangedFiat, _ proof: VerifiedState) async throws {
+            try await rig.container.session.fundCreatedWithdrawal(
+                swapId: .generate(), fundingIntentID: .generate()!, amount: amount, to: .usdf, verifiedState: proof, through: recorder
+            )
+        }
+        func amount(quarks: UInt64 = token, fx: Double = 1.2, native: Decimal = 1) -> ExchangedFiat {
+            ExchangedFiat(
+                onChainAmount: TokenAmount(quarks: quarks, mint: .jeffy),
+                nativeAmount: FiatAmount(value: native, currency: .cad),
+                currencyRate: Rate(exchangeRate: fx, currency: .cad)
+            )
+        }
+        func proof(bonded: Bool = true) -> VerifiedState {
+            .fresh(bonded: bonded, currencyCode: "CAD", exchangeRate: 1.2, supplyFromBonding: supply)
+        }
+
+        await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(fx: 1.3), proof()) }
+        await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(quarks: 0), proof()) }
+        await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(native: 0), proof()) }
+        await #expect(throws: Session.Error.missingSupply) { try await fund(amount(), proof(bonded: false)) }
+        #expect(recorder.fundings.isEmpty)
+
+        try await fund(amount(), proof())
+        #expect(recorder.fundings.map(\.amount) == [amount()])
+    }
+
+    /// 780 seconds is the limit every other payment keeps, so this age still passes it.
+    @Test("The session signs nothing for a withdrawal on a proof past ten minutes old")
+    func withdrawalCalls_proofPastTenMinutes_refused() async throws {
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        let session = rig.container.session
+        let recorder = FundingRecorder()
+        let old = VerifiedState(
+            rateProto: .freshRate(currencyCode: "USD", rate: 1, age: 601),
+            reserveProto: .freshReserve(supplyFromBonding: supply, age: 601)
+        )
+        #expect(!old.isStale)
+        let sale = ExchangedFiat.compute(onChainAmount: TokenAmount(quarks: token, mint: .jeffy), rate: old.rate, supplyQuarks: supply)
+        let send = ExchangedFiat(nativeAmount: FiatAmount(value: 2, currency: .usd), rate: old.rate)
+
+        await #expect(throws: Session.Error.verifiedStateStale) {
+            try await session.sell(
+                amount: sale, verifiedState: old, in: .jeffy, capsToBalance: false, maxProofAge: WithdrawAuthorization.maxProofAge
+            )
+        }
+        await #expect(throws: Session.Error.verifiedStateStale) {
+            try await session.fundCreatedWithdrawal(
+                swapId: .generate(), fundingIntentID: .generate()!, amount: sale, to: .usdf, verifiedState: old, through: recorder
+            )
+        }
+        await #expect(throws: Session.Error.verifiedStateStale) {
+            try await session.withdrawAsUSDC(
+                amount: send, verifiedState: old, destinationOwner: WithdrawFunds.destination, fee: TokenAmount(quarks: 250_000, mint: .usdf),
+                swapId: .generate(), fundingIntentID: .generate()!
+            )
+        }
+        #expect(recorder.fundings.isEmpty)
+    }
+
+    @Test("A sale carries the withdrawal's own proof limit past the session's reads")
+    func sale_carriesTenMinuteLimit() async throws {
+        let rig = try await Production(dollars: 4_000_000, tokens: [(.jeffy, 2_000 * token)])
+        await rig.submit(try rig.terms())
+        #expect(!rig.calls.sells.isEmpty)
+        #expect(rig.calls.saleProofLimits == rig.calls.sells.map { _ in 600 })
     }
 
     // MARK: Logout
