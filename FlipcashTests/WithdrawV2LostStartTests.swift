@@ -1186,6 +1186,30 @@ struct WithdrawV2LostStartTests {
         #expect(rig.transport.serverStates[lost] == .created)
     }
 
+    @Test("The send that finishes an earlier swipe is let go when its start is lost, and funded once when only its answer is",
+          arguments: [FakeWithdrawTransport.StartHold.beforeArriving, .afterCreating])
+    func finishingSend_heldStart(hold: FakeWithdrawTransport.StartHold) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.mixed], callTimeout: .milliseconds(500))
+        rig.transport.waitAnswer = .unknown
+        let plan = try WithdrawFunds.plan(WithdrawFunds.mixed)
+        await rig.submit(plan)
+        rig.transport.waitAnswer = nil
+        rig.transport.funds = [WithdrawFunds.mixedDelivered]
+        rig.transport.startHold = hold
+        let run = Task { await rig.submit(plan) }
+        try await WithdrawRig.until { !rig.transport.heldStarts.isEmpty }
+        let kept = try #require(rig.store.attempt)
+        let swap = try #require(kept.send?.ids.swap)
+        if hold == .afterCreating { rig.transport.pending = [try listed(kept)] }
+        await run.value
+
+        #expect(hold == .afterCreating ? rig.succeeded : rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(rig.store.attempt == nil)
+        rig.transport.heldStarts.first?.resume()
+        try await WithdrawRig.until { rig.transport.refused == [swap] }
+        #expect(rig.transport.signed.count { $0 == swap } == (hold == .afterCreating ? 1 : 0))
+    }
+
     @Test("A funding is not signed once another withdrawal is kept", arguments: [Step.send, .firstSale])
     func otherAttemptKept_isNotSigned(step: Step) async throws {
         let rig = WithdrawRig(funds: step.funds, callTimeout: .seconds(5))
@@ -1754,6 +1778,26 @@ struct WithdrawV2LostStartTests {
         #expect(next.store.attempt == nil)
         #expect(next.transport.tracked.map(\.successful) == [true])
     }
+
+    @Test("A finished sale that isn't saved keeps its withdrawal until it is")
+    func droppedSalesWrite_keepsTheAttempt() async throws {
+        let defaults = try isolatedDefaults()
+        let closed = WithdrawRig(funds: [WithdrawFunds.mixed], defaults: defaults)
+        closed.transport.waitAnswer = .unknown
+        await closed.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        let rig = relaunched(closed, funds: [WithdrawFunds.mixedDelivered], defaults: defaults)
+        let kept = try #require(rig.store.attempt)
+        rig.transport.serverStates[try #require(kept.sells.first?.ids.swap)] = .finalized
+        defaults.fault = .dropsSales
+        await rig.coordinator.reconcile()
+        #expect(rig.store.attempt?.id == kept.id)
+
+        defaults.fault = nil
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.store.attempt == nil)
+        #expect(rig.store.sales().count == 1)
+    }
 }
 
 /// Defaults that can fail the way a disk or a killed process leaves them.
@@ -1790,25 +1834,5 @@ final class FaultyDefaults: UserDefaults, @unchecked Sendable {
         super.removeObject(forKey: defaultName)
         // After the removal, which goes through `set`.
         hasUnsavedRemoval = true
-    }
-
-    @Test("A finished sale that isn't saved keeps its withdrawal until it is")
-    func droppedSalesWrite_keepsTheAttempt() async throws {
-        let defaults = try isolatedDefaults()
-        let closed = WithdrawRig(funds: [WithdrawFunds.mixed], defaults: defaults)
-        closed.transport.waitAnswer = .unknown
-        await closed.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-        let rig = relaunched(closed, funds: [WithdrawFunds.mixedDelivered], defaults: defaults)
-        let kept = try #require(rig.store.attempt)
-        rig.transport.serverStates[try #require(kept.sells.first?.ids.swap)] = .finalized
-        defaults.fault = .dropsSales
-        await rig.coordinator.reconcile()
-        #expect(rig.store.attempt?.id == kept.id)
-
-        defaults.fault = nil
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
-        #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.store.attempt == nil)
-        #expect(rig.store.sales().count == 1)
     }
 }
