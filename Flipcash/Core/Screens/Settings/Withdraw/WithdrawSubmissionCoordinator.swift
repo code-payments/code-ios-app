@@ -1550,6 +1550,8 @@ final class WithdrawSubmissionCoordinator {
         starting gate: StartGate? = nil,
         _ body: @escaping @MainActor @Sendable () async throws -> Void
     ) async -> Settlement {
+        // A start answered after this returns can't sign for a withdrawal its swipe has already ended.
+        defer { _ = gate?.close() }
         guard !isStopped else { return .unknown }
         let earlier = mayLand(leg, in: attempt)
         let owned: SwapId? = switch leg {
@@ -1565,7 +1567,7 @@ final class WithdrawSubmissionCoordinator {
         if case .sell(let index) = leg { attempt.sells[index].called = true }
         attempt.failed = false
         if swipe?.isEarlierVisit != true { visitAttempts.insert(attempt.id) }
-        guard persist(attempt) else { return .failed(.balanceChanged, nil) }
+        guard persist(attempt) else { return earlier ? .unknown : .failed(.balanceChanged, nil) }
 
         do {
             // A task of its own, so signing out doesn't cancel it. Its answer tells a call that never
@@ -1633,8 +1635,12 @@ final class WithdrawSubmissionCoordinator {
             return mayLand(leg, in: attempt) ? .unknown : .abandoned
         }
 
+        // The list can be ahead of GetSwap, and shows the swap already funded.
+        guard match.state == .created else { return .unknown }
+
         let sale = sale(of: leg, in: attempt)
-        if sale != nil, conversions == .paused {
+        // While conversions are paused, only a send that no sale paid for is funded.
+        if conversions == .paused, !attempt.sells.isEmpty || attempt.earlier != nil {
             return mayLand(leg, in: attempt) ? .unknown : .abandoned
         }
 

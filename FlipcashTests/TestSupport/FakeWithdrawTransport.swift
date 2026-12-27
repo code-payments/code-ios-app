@@ -243,6 +243,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     private(set) var refused: [SwapId] = []
     /// Whether a send that throws `sendError` had its funding signed first, so only the answer was lost.
     var signsLostSends = false
+    /// Thrown by a call that starts a swap once the swap exists, before its funding is signed.
+    var startRefusal: Error?
     /// Where each call that starts a swap stops, whatever its deadline, until ``heldStarts`` resumes it.
     var startHold: StartHold?
     private(set) var heldStarts: [CheckedContinuation<Void, Never>] = []
@@ -278,6 +280,8 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// none left signs the delivered figure of its sell. Lets a test sign one sale at two prices.
     var signedDeliveries: [String: [UInt64]] = [:]
     var sendError: Error?
+    /// Thrown by a funding call: before it signs for an error of the transport's own checks, and after for
+    /// one the server answers with.
     var fundError: Error?
     /// Runs between a funding call and its signing.
     var beforeFunding: (() -> Void)?
@@ -360,6 +364,11 @@ final class FakeWithdrawTransport: WithdrawTransport {
         return WithdrawFunds.authorization(terms)
     }
 
+    /// Refuses a call for an approval with sales while conversions are paused, as the real transport does.
+    private func checkConversions() throws {
+        guard conversions == .available else { throw WithdrawTransportError.conversionsPaused }
+    }
+
     private func signWillSell(_ sell: WithdrawAuthorization.Sell, _ willSign: WillSignSale) throws {
         var delivered = sell.netQuarks
         if var queue = signedDeliveries[sell.source], !queue.isEmpty {
@@ -378,6 +387,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("sell \(name(sell.source))")
+        try checkConversions()
         if store?.attempt?.sells.contains(where: { $0.ids.swap == swapID && $0.ids.fundingIntent == fundingIntentID }) != true {
             idsKeptBeforeCalls = false
         }
@@ -396,6 +406,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("send")
+        if !authorization.sells.isEmpty { try checkConversions() }
         // The real transport signs the send through this check before it calls the server, so a record
         // it refuses fails here too, and a swipe can't pass on a record that could never sign.
         _ = try authorization.signedSend(
@@ -430,6 +441,7 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if startHold == .beforeArriving { await withCheckedContinuation { heldStarts.append($0) } }
         if lands { serverStates[swapID] = .created }
         if startHold == .afterCreating { await withCheckedContinuation { heldStarts.append($0) } }
+        if let startRefusal { throw startRefusal }
         try sign(swapID, mayFund: mayFund)
         if lands { serverStates[swapID] = .funding }
     }
@@ -464,11 +476,13 @@ final class FakeWithdrawTransport: WithdrawTransport {
         mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("fund")
+        if !authorization.sells.isEmpty { try checkConversions() }
         if let sell { try signWillSell(sell, willSign) }
         funded.append((pending.swapID, fundingIntentID))
-        if let fundError { throw fundError }
+        if let fundError = fundError as? WithdrawTransportError { throw fundError }
         beforeFunding?()
         try sign(pending.swapID, mayFund: mayFund)
+        if let fundError { throw fundError }
         serverStates[pending.swapID] = .funding
         await hangIfUnanswered(.fund)
     }
