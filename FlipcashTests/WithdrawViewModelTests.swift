@@ -26,6 +26,44 @@ struct WithdrawViewModelTests {
         #expect(viewModel.isBelowMinimumWithdraw == true)
     }
 
+    @Test("The bonded fee rounds in the display currency before adding one unit for the minimum", arguments: [
+        (CurrencyCode.usd, 1.0, "0.50", "0.51"),
+        (.cad, 1.36, "0.68", "0.69"),
+        (.jpy, 158.6, "79", "80"),
+        (.jpy, 159.4, "80", "81"),
+        (.jpy, 157, "79", "80"),
+    ] as [(CurrencyCode, Decimal, String, String)])
+    func bondedMinimum(currency: CurrencyCode, fx: Decimal, fee: String, minimum: String) throws {
+        let model = WithdrawViewModelTestHelpers.createViewModel(
+            balanceCurrency: currency, rates: [Rate(fx: fx, currency: currency)], withdrawalFeeQuarks: 500_000
+        )
+        model.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
+        model.enteredAmount = fee
+        let displayed = try #require(model.displayFee)
+        #expect(displayed.currency == currency)
+        #expect(displayed.value == Decimal(string: fee))
+        let floor = try #require(model.minimumWithdrawAmount)
+        #expect(floor.currency == currency)
+        #expect(floor.value == Decimal(string: minimum))
+        #expect(model.isBelowMinimumWithdraw)
+        model.enteredAmount = minimum
+        #expect(!model.isBelowMinimumWithdraw)
+    }
+
+    @Test("Withdrawable tokens exclude the fee at the same bonding curve supply")
+    func bondedWithdrawableAmount() throws {
+        let model = WithdrawViewModelTestHelpers.createViewModel(withdrawalFeeQuarks: 500_000)
+        model.setBalance(WithdrawViewModelTestHelpers.createBondedBalance(quarks: 2_000 * 10_000_000_000))
+        model.enteredAmount = "0.50"
+        let fee = try #require(model.enteredFiat).onChainAmount
+        #expect(fee.quarks > 0)
+        model.enteredAmount = "5.00"
+        let gross = try #require(model.enteredFiat).onChainAmount
+        let net = try #require(model.withdrawableAmount).onChainAmount
+        #expect(net.mint == .jeffy)
+        #expect(net.quarks + fee.quarks == gross.quarks)
+    }
+
     // MARK: - canProceedToAddress
 
     @Test("Over-balance bonded entry disables Next via canProceedToAddress")
