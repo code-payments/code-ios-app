@@ -149,7 +149,7 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
 
     func storeHoldings(_ accounts: [AccountInfo], at now: Date) async throws -> [PublicKey: UInt64] {
         session.storeBalances(accounts, at: now)
-        return Dictionary(uniqueKeysWithValues: accounts.map { ($0.mint, $0.quarks) })
+        return Dictionary(accounts.map { ($0.mint, $0.quarks) }, uniquingKeysWith: { $1 })
     }
 
     func refreshMintMetadata(mint: PublicKey) async throws -> StoredMintMetadata {
@@ -548,13 +548,17 @@ struct WithdrawV2TransportTests {
     }
 
     enum BadRow: CaseIterable, Sendable {
-        case otherOwner, otherAuthority, otherAddress
+        case duplicate, otherOwner, otherAuthority, otherAddress
         case unknownBalance, chainBalance, unlocked
 
         fileprivate func change(_ rows: inout [Ocp_Account_V1_TokenAccountInfo], of mint: PublicKey) {
             guard let index = rows.firstIndex(where: { $0.mint == mint.solanaAccountID }) else { return }
             let other = PublicKey.generate()!.solanaAccountID
             switch self {
+            case .duplicate:
+                var copy = rows[index]
+                copy.address = other
+                rows.append(copy)
             case .otherOwner: rows[index].owner = other
             case .otherAuthority: rows[index].authority = other
             case .otherAddress: rows[index].address = other
@@ -590,6 +594,7 @@ struct WithdrawV2TransportTests {
 
     @Test("A held currency the withdrawal doesn't sell stops it when the server can't say what it holds", arguments: [
         (nil, true),
+        (.duplicate, false),
         (.unknownBalance, false),
     ] as [(BadRow?, Bool)])
     func unsoldRow(row: BadRow?, isTrusted: Bool) async throws {
@@ -621,13 +626,19 @@ struct WithdrawV2TransportTests {
         }
     }
 
-    @Test("A positive stored balance the server left out is refused")
-    func refreshedFunds_rowLeftOut_quoteChanged() async throws {
-        let rig = try await Production(dollars: 10_000_000, tokens: [(.jeffy, 5)])
+    @Test("A stored row the server left out is refused when positive, and proves nothing when zero", arguments: [0, 5])
+    func refreshedFunds_rowLeftOut(stored: UInt64) async throws {
+        let rig = try await Production(dollars: 10_000_000, tokens: [(.jeffy, stored)])
         rig.calls.holdings = [.usdf: 10_000_000]
 
-        await #expect(throws: WithdrawTransportError.quoteChanged) {
-            _ = try await rig.transport.refreshedFunds()
+        if stored == 0 {
+            #expect(try await rig.transport.refreshedFunds().holdings == [WithdrawEntryFunds.dollarsID: 10_000_000])
+            rig.calls.holdings = [.usdf: 10_000_000, .jeffy: 0]
+            #expect(try await rig.transport.refreshedFunds().holdings == [WithdrawEntryFunds.dollarsID: 10_000_000, PublicKey.jeffy.base58: 0])
+        } else {
+            await #expect(throws: WithdrawTransportError.quoteChanged) {
+                _ = try await rig.transport.refreshedFunds()
+            }
         }
     }
 
