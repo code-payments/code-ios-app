@@ -364,8 +364,10 @@ final class WithdrawSubmissionStore {
 
     private func write(_ sales: [Sale]) -> Bool {
         do {
-            defaults.set(try JSONEncoder().encode(sales), forKey: salesKey)
-            return true
+            let data = try JSONEncoder().encode(sales)
+            defaults.set(data, forKey: salesKey)
+            // A write that didn't stick loses the sale, and with it the hold on its Dollars.
+            return defaults.data(forKey: salesKey) == data
         } catch {
             logger.error("Failed to encode the sales to keep", metadata: ["error": "\(error)"])
             return false

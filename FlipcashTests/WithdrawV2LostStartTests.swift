@@ -1764,6 +1764,8 @@ final class FaultyDefaults: UserDefaults, @unchecked Sendable {
         case synchronizeFails
         /// The write changes nothing, though it is reported as saved.
         case dropsWrites
+        /// The same, for the finished sales alone.
+        case dropsSales
         /// Nothing is removed, as when the process dies first.
         case keepsRemoved
         /// What was removed is gone from memory, and its removal is reported as not saved.
@@ -1778,7 +1780,7 @@ final class FaultyDefaults: UserDefaults, @unchecked Sendable {
     }
 
     override func set(_ value: Any?, forKey defaultName: String) {
-        guard fault != .dropsWrites else { return }
+        guard fault != .dropsWrites, fault != .dropsSales || !defaultName.hasPrefix("withdrawV2.sales") else { return }
         hasUnsavedRemoval = false
         super.set(value, forKey: defaultName)
     }
@@ -1788,5 +1790,25 @@ final class FaultyDefaults: UserDefaults, @unchecked Sendable {
         super.removeObject(forKey: defaultName)
         // After the removal, which goes through `set`.
         hasUnsavedRemoval = true
+    }
+
+    @Test("A finished sale that isn't saved keeps its withdrawal until it is")
+    func droppedSalesWrite_keepsTheAttempt() async throws {
+        let defaults = try isolatedDefaults()
+        let closed = WithdrawRig(funds: [WithdrawFunds.mixed], defaults: defaults)
+        closed.transport.waitAnswer = .unknown
+        await closed.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        let rig = relaunched(closed, funds: [WithdrawFunds.mixedDelivered], defaults: defaults)
+        let kept = try #require(rig.store.attempt)
+        rig.transport.serverStates[try #require(kept.sells.first?.ids.swap)] = .finalized
+        defaults.fault = .dropsSales
+        await rig.coordinator.reconcile()
+        #expect(rig.store.attempt?.id == kept.id)
+
+        defaults.fault = nil
+        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.store.attempt == nil)
+        #expect(rig.store.sales().count == 1)
     }
 }
