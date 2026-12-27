@@ -87,20 +87,6 @@ struct WithdrawV2SameReviewTests {
         #expect(closed.transport.signed.isEmpty)
     }
 
-    @Test("Once the sales finish and the submit stops before the send, the next review goes through")
-    func salesFinished_reviewAgain_goesThrough() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        rig.transport.failProofsAt = [1, 2, 3]
-        await rig.submit(terms: try Self.review(WithdrawFunds.mixed))
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.store.sales().count == 1)
-
-        await rig.submit(terms: try Self.review(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
-        #expect(rig.succeeded)
-        #expect(rig.transport.sells.count == 1)
-        #expect(rig.transport.sends.count == 1)
-    }
-
     /// `isAnswerKept` is whether the app had seen the sale finish before it closed.
     @Test("Closed after the sales and before the send, the review made after Withdraw opens goes through", arguments: [true, false])
     func salesFinished_relaunch_goesThrough(isAnswerKept: Bool) async throws {

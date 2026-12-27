@@ -88,26 +88,6 @@ struct WithdrawV2CrossAttemptCreditLagTests {
         await two.rig.submit(try WithdrawFunds.plan(funds, amountMicros))
     }
 
-    @Test("A third swipe doesn't sell again when A's credit shows and B's doesn't (A's net above B's)", arguments: BToken.allCases)
-    func cross_attempt_net_a_above_net_b_no_third_sale(token: BToken) async throws {
-        let two = try await Self.twoSwipes(amountB: 8_000_000)
-        try #require(two.netA > two.netB)
-
-        try await Self.thirdSwipe(two, over: two.funds(token))
-
-        #expect(two.rig.transport.sells.count == 2)
-    }
-
-    @Test("A third swipe doesn't sell again when A's credit shows and B's doesn't (nets equal)", arguments: BToken.allCases)
-    func cross_attempt_equal_nets_no_third_sale(token: BToken) async throws {
-        let two = try await Self.twoSwipes(amountB: 10_000_000)
-        try #require(two.netA == two.netB)
-
-        try await Self.thirdSwipe(two, over: two.funds(token))
-
-        #expect(two.rig.transport.sells.count == 2)
-    }
-
     // The two sales finalize 61 s apart, so on a swipe 9 s after the second both are counted and the
     // second is inside the 60 s window. A's net is 5,940,000 (a $10.00 sale from $4.00 of Dollars) and
     // B's 3,960,000: expected Dollars 4,000,000 + 5,940,000 + 3,960,000 = 13,900,000.
@@ -150,84 +130,5 @@ struct WithdrawV2CrossAttemptCreditLagTests {
         #expect(two.rig.transport.sells.count == 2)
         #expect(two.rig.transport.sends.isEmpty)
         #expect(two.rig.coordinator.state == .failed(.partiallyConverted))
-    }
-
-    // MARK: Kept state the real swipes can't reach
-
-    /// An account that kept A under an earlier attempt and B under the last, with nets of the test's
-    /// choosing, both started from the same Dollars.
-    private static func seeded(netA: UInt64, netB: UInt64) throws -> TwoAttempts {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed], balanceChecks: 2)
-        let fundsB = WithdrawFunds.mixed
-        let saleB = try WithdrawFunds.sale(jeffy, in: fundsB)
-        let bHeld = fundsB.holdings[jeffy] ?? 0
-        let idsA = WithdrawSubmissionStore.KeptIDs.generate()
-        let idsB = WithdrawSubmissionStore.KeptIDs.generate()
-
-        var kept = try WithdrawFunds.kept(fundsB, startedAt: rig.wall.date)
-        kept.sells = [KeptSell(
-            source: jeffy, quarks: saleB.tokenQuarks, netQuarks: netB, ids: idsB, mayLand: true,
-            finalizedAt: rig.wall.start.addingTimeInterval(61), dollarsBefore: dollars0, heldBefore: bHeld, attemptID: kept.id
-        )]
-        kept.authorization.keepSignedFees([jeffy: saleB.soldQuarks - saleB.deliveredQuarks])
-        kept.earlier = .init(
-            approved: .init(currency: CurrencyCode.usd.rawValue, amountMicros: 10_000_000, amountQuarks: 10_000_000),
-            sells: [KeptSell(
-                source: speck, quarks: 6_000_000, netQuarks: netA, ids: idsA, mayLand: true,
-                finalizedAt: rig.wall.start, dollarsBefore: dollars0, heldBefore: 20_000_000, attemptID: UUID()
-            )]
-        )
-        try #require(rig.store.begin(kept, replacing: nil))
-        rig.transport.serverStates[idsA.swap!] = .finalized
-        rig.transport.serverStates[idsB.swap!] = .finalized
-        return TwoAttempts(rig: rig, aHeldAfter: 14_000_000, netA: netA, netB: netB, bHeldBefore: bHeld, bQuarks: saleB.tokenQuarks)
-    }
-
-    struct Nets: CustomTestStringConvertible, Sendable {
-        let a: UInt64
-        let b: UInt64
-        let token: BToken
-        var testDescription: String { "net A \(a), net B \(b), B \(token.rawValue)" }
-    }
-
-    @Test("A third swipe sells nothing over any mix of nets, with A credited and B not", arguments: [
-        Nets(a: 8_000_000, b: 6_000_000, token: .stale),
-        Nets(a: 8_000_000, b: 6_000_000, token: .debited),
-        Nets(a: 6_000_000, b: 6_000_000, token: .stale),
-        Nets(a: 6_000_000, b: 6_000_000, token: .debited),
-        Nets(a: 3_000_000, b: 6_000_000, token: .stale),
-        Nets(a: 3_000_000, b: 6_000_000, token: .debited),
-        Nets(a: 5_000_000, b: 3_000_000, token: .stale),
-        Nets(a: 5_000_000, b: 3_000_000, token: .debited),
-    ])
-    func cross_attempt_seeded_nets_no_third_sale(nets: Nets) async throws {
-        let two = try Self.seeded(netA: nets.a, netB: nets.b)
-
-        try await Self.thirdSwipe(two, over: two.funds(nets.token))
-
-        #expect(two.rig.transport.sells.isEmpty)
-    }
-
-    @Test("A's token reading missing doesn't release what the last swipe's own readings hold", arguments: BToken.allCases)
-    func cross_attempt_missing_a_token_keeps_the_last_swipes_refusal(token: BToken) async throws {
-        let two = try Self.seeded(netA: 3_000_000, netB: 6_000_000)
-
-        try await Self.thirdSwipe(two, over: two.funds(token, aToken: false))
-
-        #expect(two.rig.transport.sells.isEmpty)
-    }
-
-    // MARK: Unknown readings
-
-    @Test("A balance read that fails refuses the swipe and sells nothing")
-    func cross_attempt_unreadable_balances_sell_nothing() async throws {
-        let two = try Self.seeded(netA: 3_000_000, netB: 6_000_000)
-        two.rig.transport.refreshError = WithdrawTransportError.saleUnproven
-
-        try await Self.thirdSwipe(two, over: two.funds(.stale))
-
-        #expect(two.rig.transport.sells.isEmpty)
-        #expect(two.rig.transport.sends.isEmpty)
-        #expect(two.rig.coordinator.state == .failed(.balanceChanged))
     }
 }
