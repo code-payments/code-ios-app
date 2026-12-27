@@ -203,6 +203,22 @@ struct WithdrawV2ReceiptScreen: View {
 
 // MARK: - Live flow -
 
+/// Also gives a restored navigation entry a way back if its cover cannot appear.
+struct WithdrawV2LoadingScreen: View {
+    let onExit: @MainActor () -> Void
+
+    var body: some View {
+        Background(color: .backgroundMain) {
+            LoadingView(color: .textMain)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                CloseButton(action: onExit)
+            }
+        }
+    }
+}
+
 /// Withdraw v2 on the signed-in account, as Money's Withdraw opens it.
 struct WithdrawV2Screen: View {
 
@@ -218,14 +234,7 @@ struct WithdrawV2Screen: View {
                 WithdrawV2EntryFlow(model: flow)
             } else {
                 NavigationStack {
-                    Background(color: .backgroundMain) {
-                        LoadingView(color: .textMain)
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            CloseButton(action: onExit)
-                        }
-                    }
+                    WithdrawV2LoadingScreen(onExit: onExit)
                 }
                 .tray(isPresented: .constant(opening?.isUnavailable == true), isDismissable: false) {
                     Tray(

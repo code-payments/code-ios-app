@@ -48,6 +48,34 @@ struct WithdrawV2MoneyEntryTests {
         MoneyWithdraw(session: container.session, ratesController: container.ratesController, conversions: conversions)
     }
 
+    @Test("Only the opening page owns the cover, and logout clears it")
+    func coverIsShared() async throws {
+        let container = try await Self.account(dollars: 25_000_000)
+        let money = WithdrawPresentation(container)
+        let dollars = WithdrawPresentation(container)
+        try #require(dollars.open())
+        #expect(money.action == .disabled)
+        #expect(!money.open())
+        money.close()
+        #expect(dollars.isPresented)
+        dollars.isPresented = false
+        #expect(money.open())
+        container.session.prepareForLogout()
+        #expect(!money.isPresented)
+        #expect(!dollars.open())
+    }
+
+    @Test("The restored page behind the fee tray has the same Close control as v2 while loading")
+    func restoredFeeTrayHasExit() async throws {
+        let container = try await Self.account(dollars: 100_000)
+        let host = restoredWithdrawal(.usdf, in: container)
+        defer { host.close() }
+        try await WithdrawRig.until { host.element("Not Now") != nil }
+        #expect(host.element("Close") != nil)
+        _ = host.element("Not Now")?.accessibilityActivate()
+        try await WithdrawRig.until { container.appRouter[.balance].isEmpty }
+    }
+
     @Test("Restoring either Dollar mint opens the v2 cover on its stored balance", arguments: [PublicKey.usdf, .usdc])
     func restoredDollars(mint: PublicKey) async throws {
         let container = try await Self.account(dollars: 25_000_000)

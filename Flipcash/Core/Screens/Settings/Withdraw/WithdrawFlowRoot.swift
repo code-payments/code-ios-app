@@ -15,7 +15,7 @@ struct WithdrawFlowRoot: View {
     @Environment(Container.self) private var container
     @Environment(SessionContainer.self) private var sessionContainer
 
-    var preselectedMint: PublicKey? = nil
+    let preselectedMint: PublicKey?
     let onComplete: () -> Void
 
     var body: some View {
@@ -43,13 +43,19 @@ private struct RestoredDollarWithdrawal: View {
     }
 
     var body: some View {
-        Color.backgroundMain
-            .withdrawPresentation(withdrawal, onDismiss: { dismiss() })
+        WithdrawV2LoadingScreen(onExit: close)
+            .navigationBarBackButtonHidden()
+            .withdrawPresentation(withdrawal, followsWithdrawal: false, onDismiss: { dismiss() })
             .onAppear {
                 guard !attempted else { return }
                 attempted = true
                 if !withdrawal.open() { dismiss() }
             }
+    }
+
+    private func close() {
+        withdrawal.close()
+        dismiss()
     }
 }
 
@@ -102,7 +108,40 @@ final class WithdrawPresentation {
     private let addMoneyTap = AddMoneyTap()
 
     /// Whether the flow covers the opening page.
-    var isPresented = false
+    var isPresented: Bool {
+        get { session.withdrawalPresenter === self }
+        set {
+            if newValue {
+                session.withdrawalPresenter = self
+            } else if isPresented {
+                session.withdrawalPresenter = nil
+            }
+        }
+    }
+
+    /// A pushed Dollars page may be the only observer, or it may cover a mounted Money page.
+    func appeared() {
+        let id = ObjectIdentifier(self)
+        if !session.withdrawalPages.contains(id) { session.withdrawalPages.append(id) }
+    }
+
+    func disappeared() {
+        session.withdrawalPages.removeAll { $0 == ObjectIdentifier(self) }
+    }
+
+    var followsWithdrawal: Bool {
+        session.withdrawalPages.last == ObjectIdentifier(self)
+            && session.withdrawalPresenter == nil
+            && session.withdrawal.blocksRepeat
+    }
+
+    func followWithdrawal() async {
+        while followsWithdrawal, !Task.isCancelled {
+            await session.withdrawal.reconcile()
+            try? await Task.sleep(for: .seconds(10))
+        }
+    }
+
     /// The fee explanation, while visible.
     var belowFeeTray: WithdrawAmountEntryModel.BelowFeeTrayCopy?
     /// Whether to open Add Money once the fee tray is gone.
@@ -115,7 +154,7 @@ final class WithdrawPresentation {
 
     /// The current decision, checked again after the More sheet has dismissed.
     var action: MoneyWithdraw {
-        guard !session.withdrawal.blocksRepeat else { return .disabled }
+        guard !session.isLoggedOut, session.withdrawalPresenter == nil, !session.withdrawal.blocksRepeat else { return .disabled }
         return MoneyWithdraw(session: session, ratesController: ratesController, conversions: session.withdrawCalls.withdrawConversions)
     }
 
@@ -152,8 +191,12 @@ final class WithdrawPresentation {
 
 extension View {
     /// Presents the same fee tray and full-screen withdrawal from each opening page.
-    func withdrawPresentation(_ entry: WithdrawPresentation, onDismiss: @escaping () -> Void = {}) -> some View {
-        modifier(WithdrawPresenter(entry: entry, onDismiss: onDismiss))
+    func withdrawPresentation(
+        _ entry: WithdrawPresentation,
+        followsWithdrawal: Bool = true,
+        onDismiss: @escaping () -> Void = {}
+    ) -> some View {
+        modifier(WithdrawPresenter(entry: entry, followsWithdrawal: followsWithdrawal, onDismiss: onDismiss))
     }
 }
 
@@ -161,10 +204,19 @@ private struct WithdrawPresenter: ViewModifier {
     @Environment(AppRouter.self) private var router
     @Environment(HistoryController.self) private var historyController
     @Bindable var entry: WithdrawPresentation
+    let followsWithdrawal: Bool
     let onDismiss: () -> Void
 
     func body(content: Content) -> some View {
+        // Registration can change the task ID before the first task runs. Only start a read
+        // from the task that owns the page, so SwiftUI doesn't cancel it mid-request.
+        let follow = followsWithdrawal && entry.followsWithdrawal
         content
+            .onAppear { if followsWithdrawal { entry.appeared() } }
+            .onDisappear { if followsWithdrawal { entry.disappeared() } }
+            .task(id: follow) {
+                if follow { await entry.followWithdrawal() }
+            }
             .tray(item: $entry.belowFeeTray, onDismiss: trayDismissed) { copy in
                 Tray(
                     title: copy.title,
@@ -179,6 +231,7 @@ private struct WithdrawPresenter: ViewModifier {
                 )
             }
             .fullScreenCover(isPresented: $entry.isPresented, onDismiss: {
+                entry.close()
                 historyController.sync()
                 onDismiss()
             }) {

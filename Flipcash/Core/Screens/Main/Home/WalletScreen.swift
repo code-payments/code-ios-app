@@ -215,12 +215,6 @@ private struct WalletScreenContent: View {
             // It settled, so the feed has a new state for its row.
             if processing == nil { historyController.sync() }
         }
-        .task(id: followsWithdrawal) {
-            while followsWithdrawal, !Task.isCancelled {
-                await session.withdrawal.reconcile()
-                try? await Task.sleep(for: Self.withdrawalCheckInterval)
-            }
-        }
     }
 
     /// Opens the card the router asked for, if any, and clears the request.
@@ -429,16 +423,6 @@ private struct WalletScreenContent: View {
             .disabled(withdrawal.action == .disabled)
             .accessibilityIdentifier("money-withdraw-button")
         }
-    }
-
-    // MARK: - Withdraw
-
-    /// How often Money asks the server about a withdrawal nothing else is following.
-    private static let withdrawalCheckInterval: Duration = .seconds(10)
-
-    /// Whether Money follows a withdrawal itself. The withdraw screens do it while they are open.
-    private var followsWithdrawal: Bool {
-        session.withdrawal.blocksRepeat && !withdrawal.isPresented
     }
 
     // MARK: - Deposit

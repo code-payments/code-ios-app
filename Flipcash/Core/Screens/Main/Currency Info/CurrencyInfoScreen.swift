@@ -386,7 +386,7 @@ private struct CurrencyInfoScreenContent: View {
                 }
             }
         }
-        .withdrawPresentation(withdrawal)
+        .withdrawPresentation(withdrawal, followsWithdrawal: MoneyWithdraw.handles(mint))
         .sheet(isPresented: $isShowingMore, onDismiss: runPendingMoreRow) {
             CurrencyMoreSheet(
                 name: mintMetadata?.name ?? "",

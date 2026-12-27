@@ -3,6 +3,7 @@ import Foundation
 import notify
 import os
 import Testing
+import SwiftUI
 import FlipcashAPI
 import FlipcashStore
 import GRPCCore
@@ -621,17 +622,46 @@ struct ScriptedWithdrawTests {
         #expect(app.server.fundings == 0)
     }
 
+    @Test("A Dollars page without Money follows a kept withdrawal until entry is available")
+    func dollarsFollowsWithdrawal() async throws {
+        let app = try await SignedInApp.refusedAfterSignOut(ChangedAnswers())
+        defer { app.close() }
+        let returned = try await app.signInAgain()
+        defer { returned.session.prepareForLogout() }
+        let dollars = WithdrawPresentation(returned)
+        try #require(dollars.action == .disabled)
+        let host = HostedWindow(
+            Text("Dollars")
+                .withdrawPresentation(dollars)
+                .injectingEnvironment(from: returned)
+                .injectingEnvironment(from: app.network)
+        )
+        defer { host.close() }
+        #expect(try await Run.eventually { dollars.action == .amount })
+        #expect(app.server.creations == 1)
+        #expect(app.server.fundings == 1)
+    }
+
     @Test("Leaving a send in progress blocks both openers, including after signing back in")
     func dollarsAndMoneyShareOneAttempt() async throws {
         try ScriptedCallLog.reset(recording: false)
         let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .fundingTerms)
         defer { app.close() }
+        let money = WithdrawPresentation(app.container)
         let dollars = WithdrawPresentation(app.container)
+        money.appeared()
         try #require(dollars.open())
         let sending = try app.submit()
         try #require(try await Run.eventually { app.server.isHolding })
         let kept = try #require(app.store.attempt)
+        #expect(!money.followsWithdrawal)
         dollars.close()
+        #expect(money.followsWithdrawal)
+        dollars.appeared()
+        #expect(!money.followsWithdrawal)
+        #expect(dollars.followsWithdrawal)
+        dollars.disappeared()
+        #expect(money.followsWithdrawal)
         #expect(!Money.offersWithdraw(app.container))
         #expect(!dollars.open())
         app.signOut()

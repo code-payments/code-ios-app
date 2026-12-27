@@ -474,12 +474,19 @@ class Session {
 
     func prepareForLogout() {
         signedOut.withLock { $0 = true }
+        withdrawalPresenter = nil
+        withdrawalPages.removeAll()
         keptWithdrawal?.stop()
         keptWithdrawal = nil
         ratesController.prepareForLogout()
     }
 
     // MARK: - Withdraw v2 -
+
+    /// Money can stay mounted under Dollars. Only the cover, or the last visible page in its
+    /// absence, follows the account's withdrawal. Neither should keep an opening page alive.
+    weak var withdrawalPresenter: WithdrawPresentation?
+    var withdrawalPages: [ObjectIdentifier] = []
 
     @ObservationIgnored private var keptWithdrawal: WithdrawSubmissionCoordinator?
 
