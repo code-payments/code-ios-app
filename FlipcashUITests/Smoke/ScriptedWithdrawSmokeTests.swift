@@ -119,8 +119,8 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
         XCTAssertEqual(notify_post("com.flipcash.scripted.release"), UInt32(NOTIFY_STATUS_OK))
     }
 
-    /// Asserts the receipt for `amount` to the scenario's address, then leaves for Money.
-    func assertReceiptAndFinish(amount: String) {
+    /// Checks the scripted amount and destination before closing the receipt.
+    func assertReceiptAndTapDone(amount: String) {
         XCTAssertTrue(receiptTitle.waitForExistence(timeout: 30), visibleText())
         XCTAssertEqual(receiptTitle.label, "Withdrawal Sent")
         XCTAssertEqual(app.staticTexts["withdraw-receipt-amount"].label, amount)
@@ -128,8 +128,13 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
         XCTAssertFalse(swipe.exists)
         capture("receipt")
         waitUntilHittableAndTap(app.buttons["withdraw-receipt-done"])
+        XCTAssertTrue(receiptTitle.waitForNonExistence(timeout: 10))
+    }
+
+    /// Finishes a withdrawal opened from Money.
+    func assertReceiptAndFinish(amount: String) {
+        assertReceiptAndTapDone(amount: amount)
         assertOnMoney()
-        XCTAssertFalse(receiptTitle.exists)
         capture("money-done")
     }
 

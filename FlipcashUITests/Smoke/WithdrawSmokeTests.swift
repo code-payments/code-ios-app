@@ -11,7 +11,7 @@ final class WithdrawSmokeTests: ScriptedWithdrawTestCase {
 
     override var scenario: String { "withdraw-mixed" }
 
-    func testDollarsWithdrawReachesReviewAndClosesToDollars() throws {
+    private func openDollarsReview() throws -> CurrencyInfoUIScreen {
         try openMoney()
         money.openCurrencies(from: self)
         waitUntilHittableAndTap(money.usdfRow)
@@ -19,10 +19,23 @@ final class WithdrawSmokeTests: ScriptedWithdrawTestCase {
         info.assertDollarsReached()
         waitUntilHittableAndTap(info.moreButton)
         waitUntilHittableAndTap(info.withdrawRow)
-        guard AmountEntryScreen(app: app).keypadZero.waitForExistence(timeout: 10) else {
-            return XCTFail(visibleText())
-        }
+        XCTAssertTrue(AmountEntryScreen(app: app).keypadZero.waitForExistence(timeout: 10), visibleText())
         enterWithdrawal(digits: "10")
+        return info
+    }
+
+    func testDollarsWithdrawReceiptDoneReturnsToDollars() throws {
+        let info = try openDollarsReview()
+        swipeToWithdraw()
+        assertReceiptAndTapDone(amount: "$9.69 USDC")
+        // This withdrawal spends all $4 in Dollars before selling the rest from Jeffy.
+        info.assertUnheldCurrencyReached()
+        XCTAssertTrue(app.staticTexts["USDF"].firstMatch.exists, visibleText())
+        capture("dollars-done")
+    }
+
+    func testDollarsWithdrawReachesReviewAndClosesToDollars() throws {
+        let info = try openDollarsReview()
         waitUntilHittableAndTap(app.navigationBars["Review Withdrawal"].buttons.firstMatch)
         waitUntilHittableAndTap(app.navigationBars["Withdraw to Wallet"].buttons.firstMatch)
         waitUntilHittableAndTap(app.navigationBars["Amount to Withdraw"].buttons["Close"].firstMatch)
