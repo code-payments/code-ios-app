@@ -13,7 +13,6 @@ struct WithdrawAddressScreen: View {
     let promptCurrencyName: String
     @Binding var enteredAddress: String
     let destinationMetadata: DestinationMetadata?
-    let acceptsTokenAccount: Bool
     let canCompleteWithdrawal: Bool
     let onPasteFromClipboard: () -> Void
     let onNext: () -> Void
@@ -58,11 +57,8 @@ struct WithdrawAddressScreen: View {
                             }
                     }
                     if let destinationMetadata {
-                        WithdrawAddressValidityRow(
-                            metadata: destinationMetadata,
-                            acceptsTokenAccount: acceptsTokenAccount
-                        )
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        WithdrawAddressValidityRow(metadata: destinationMetadata)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
 

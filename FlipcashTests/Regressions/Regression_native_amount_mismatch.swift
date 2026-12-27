@@ -109,32 +109,18 @@ struct Regression_native_amount_mismatch {
 
     // MARK: - Scenario D (withdraw)
 
-    @Test("Scenario D (withdraw, USDF): prepareSubmission computes quarks from the PINNED rate")
+    @Test("Scenario D (withdraw, USDF): Review prices Dollars at the pinned rate")
     func scenarioD_withdrawPrepareSubmissionUsesPinnedRate() async throws {
-        // Pinned CAD rate 1.35; live cache drifted to 1.37.
-        let sessionContainer = SessionContainer.mock
-        sessionContainer.ratesController.configureTestRates(
-            balanceCurrency: .cad,
-            rates: [Rate(fx: 1.37, currency: .cad)]
-        )
-        await sessionContainer.ratesController.verifiedProtoService.saveRates([
-            .freshRate(currencyCode: "CAD", rate: 1.35)
-        ])
-
-        let vm = WithdrawViewModel(
-            container: .mock,
-            sessionContainer: sessionContainer
-        )
-        vm.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance(quarks: 10_000_000))
-        vm.enteredAmount = "1"
-
-        let submission = try #require(await vm.prepareSubmission())
-
-        // $1 CAD / 1.35 × 10^6 → 740_741 USDF quarks.
-        #expect(submission.amount.onChainAmount.quarks == 740_741)
-        #expect(submission.amount.currencyRate.fx == Decimal(1.35))
-        #expect(submission.amount.currencyRate.fx != Decimal(1.37))
-        #expect(submission.pinnedState.exchangeRate == 1.35)
+        let container = try SessionContainer.makeTest(holdings: [.init(mint: .usdf, quarks: 10_000_000)])
+        container.session.userFlags = UserFlags.fixture(withdrawalFeeAmount: .zero(mint: .usdf))
+        let rates = container.ratesController
+        rates.configureTestRates(balanceCurrency: .cad, rates: [Rate(fx: 1.37, currency: .cad)])
+        await rates.awaitPendingRateWrites()
+        await rates.verifiedProtoService.saveRates([.freshRate(currencyCode: "CAD", rate: 1.35)])
+        let pin = try #require(await rates.currentPinnedState(for: .cad, mint: .usdf))
+        let funds = try #require(WithdrawEntryFunds.current(session: container.session, ratesController: rates, pins: [.usdf: pin]))
+        #expect(funds.amountQuarks(1_000_000) == 740_741)
+        #expect(funds.rate.fx == Decimal(1.35))
     }
 
     // MARK: - Scenario E (buy)
@@ -221,7 +207,7 @@ struct Regression_native_amount_mismatch {
             container: .mock,
             sessionContainer: sessionContainer
         )
-        vm.kind = .sameMint(WithdrawViewModelTestHelpers.createExchangedBalance(quarks: 10_000_000))
+        vm.setBalance(WithdrawViewModelTestHelpers.createBondedBalance())
         vm.enteredAmount = "1"
 
         let submission = await vm.prepareSubmission()

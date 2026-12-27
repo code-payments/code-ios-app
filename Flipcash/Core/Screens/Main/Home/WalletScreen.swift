@@ -33,14 +33,7 @@ private struct WalletScreenContent: View {
 
     let session: Session
 
-    @State private var addMoneyTap = AddMoneyTap()
-
-    /// Whether Withdraw v2 covers Money.
-    @State private var isWithdrawing = false
-    /// The 1.1b tray, while it shows.
-    @State private var belowFeeTray: WithdrawAmountEntryModel.BelowFeeTrayCopy?
-    /// Whether the 1.1b tray left through "Add Money".
-    @State private var addsMoneyAfterTray = false
+    @State private var withdrawal: WithdrawPresentation
     @State private var cards: [TokenCardData] = []
     @State private var total: ExchangedFiat
     @State private var hasAddedMoney: Bool
@@ -120,6 +113,7 @@ private struct WalletScreenContent: View {
 
     init(sessionContainer: SessionContainer) {
         self.session = sessionContainer.session
+        _withdrawal = State(initialValue: WithdrawPresentation(sessionContainer))
         let rate = sessionContainer.ratesController.rateForBalanceCurrency()
         // Seed synchronously so the first render shows real balances, not an
         // empty-state flash.
@@ -216,24 +210,7 @@ private struct WalletScreenContent: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { statusBarInset = $0 }
         .environment(\.walletCardNamespace, cardNamespace)
-        .tray(item: $belowFeeTray, onDismiss: belowFeeTrayDismissed) { copy in
-            Tray(
-                title: copy.title,
-                message: copy.message,
-                actions: [
-                    TrayAction(copy.secondary, role: .secondary) { belowFeeTray = nil },
-                    TrayAction(copy.primary) {
-                        addsMoneyAfterTray = true
-                        belowFeeTray = nil
-                    },
-                ]
-            )
-        }
-        // A cover, not a push: the flow owns its own navigation stack. A withdrawal left running
-        // shows in Recent Activity once synced.
-        .fullScreenCover(isPresented: $isWithdrawing, onDismiss: historyController.sync) {
-            WithdrawV2Screen(onExit: { isWithdrawing = false })
-        }
+        .withdrawPresentation(withdrawal)
         .onChange(of: session.withdrawal.processing) { _, processing in
             // It settled, so the feed has a new state for its row.
             if processing == nil { historyController.sync() }
@@ -437,32 +414,20 @@ private struct WalletScreenContent: View {
     private var moneyActions: some View {
         HStack(spacing: Metrics.buttonGap) {
             Button {
-                addMoney()
+                withdrawal.addMoney(on: router)
             } label: {
                 ButtonStateLabel(MoneyHeaderContent.addMoneyTitle, state: .normal)
             }
             .buttonStyle(.filled)
             .accessibilityIdentifier("money-add-money-button")
             Button {
-                withdraw()
+                withdrawal.open()
             } label: {
                 ButtonStateLabel(MoneyHeaderContent.withdrawTitle, state: .normal)
             }
             .buttonStyle(.subtle)
-            .disabled(moneyWithdraw == .disabled || session.withdrawal.blocksRepeat)
+            .disabled(withdrawal.action == .disabled)
             .accessibilityIdentifier("money-withdraw-button")
-        }
-    }
-
-    private func addMoney() {
-        // Waits out a still-loading onramp, so a US account's first tap isn't read as "off".
-        // A tap while it waits is ignored.
-        Task {
-            await addMoneyTap.tap(
-                settle: { await session.settleOnrampEligibility() },
-                onrampOffered: { session.hasCoinbaseOnramp },
-                route: { $0.perform(on: router) }
-            )
         }
     }
 
@@ -473,34 +438,7 @@ private struct WalletScreenContent: View {
 
     /// Whether Money follows a withdrawal itself. The withdraw screens do it while they are open.
     private var followsWithdrawal: Bool {
-        session.withdrawal.blocksRepeat && !isWithdrawing
-    }
-
-    private var moneyWithdraw: MoneyWithdraw {
-        MoneyWithdraw(
-            session: session,
-            ratesController: ratesController,
-            conversions: session.withdrawCalls.withdrawConversions
-        )
-    }
-
-    private func withdraw() {
-        guard !session.withdrawal.blocksRepeat else { return }
-        switch moneyWithdraw {
-        case .disabled:
-            break
-        case .belowFee(let feeText):
-            belowFeeTray = WithdrawAmountEntryModel.belowFeeTray(feeText: feeText)
-        case .amount:
-            isWithdrawing = true
-        }
-    }
-
-    /// Runs the tray's Add Money once the tray is gone, so its sheet has nothing to present over.
-    private func belowFeeTrayDismissed() {
-        guard addsMoneyAfterTray else { return }
-        addsMoneyAfterTray = false
-        addMoney()
+        session.withdrawal.blocksRepeat && !withdrawal.isPresented
     }
 
     // MARK: - Deposit

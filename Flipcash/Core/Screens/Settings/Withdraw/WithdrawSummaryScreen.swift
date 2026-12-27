@@ -32,9 +32,9 @@ struct WithdrawSummaryScreen: View {
                                     title: "Net amount",
                                     value: net.formatted()
                                 )
-                                if let kind = viewModel.kind {
+                                if let balance = viewModel.balance {
                                     SummaryLineItem(
-                                        title: "Amount in \(kind.destinationCurrencyName)",
+                                        title: "Amount in \(balance.stored.name)",
                                         value: display
                                     )
                                 }
@@ -46,7 +46,7 @@ struct WithdrawSummaryScreen: View {
                             )
                             .padding(.top, 20)
                             .accessibilityElement(children: .combine)
-                            .accessibilityLabel("You receive \(display) in \(viewModel.kind?.destinationCurrencyName ?? "tokens")")
+                            .accessibilityLabel("You receive \(display) in \(viewModel.balance?.stored.name ?? "tokens")")
                         }
                         .padding(20)
                     }

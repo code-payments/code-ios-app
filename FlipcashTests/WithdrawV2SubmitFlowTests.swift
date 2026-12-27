@@ -195,6 +195,16 @@ struct Outcome {
         #expect(flow.exits == 1)
     }
 
+    @Test("A change to the address field leaves the wallet confirmed on Review intact")
+    func paysReviewedWallet() async throws {
+        let flow = FlowRig(WithdrawFunds.dollarsOnly)
+        try await flow.reachReview()
+        let address = try #require(flow.model.addressModel)
+        address.edit("")
+        #expect(try await flow.swipe() == .confirmed)
+        #expect(flow.rig.transport.sends.map(\.destination) == [WithdrawFunds.destination])
+    }
+
     @Test("While the swipe loads back is locked, no tray shows and a second swipe submits nothing")
     func submitting_locksReview() async throws {
         let flow = FlowRig(WithdrawFunds.dollarsOnly, callTimeout: .seconds(2))

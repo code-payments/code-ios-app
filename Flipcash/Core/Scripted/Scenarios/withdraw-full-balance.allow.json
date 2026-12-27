@@ -1,0 +1,7 @@
+{
+  "scenario": "withdraw-full-balance",
+  "unimplemented": [
+    "flipcash.community.v1.Community/GetCommunity",
+    "ocp.currency.v1.Currency/GetHistoricalMintData"
+  ]
+}

@@ -16,7 +16,7 @@ class WithdrawViewModel {
     @ObservationIgnored var pushSubstep: (WithdrawNavigationPath) -> Void = { _ in }
 
     var withdrawButtonState: ButtonState = .normal
-    var kind: WithdrawKind?
+    private(set) var balance: ExchangedBalance?
 
     var enteredAmount: String = ""
     var enteredAddress: String = "" {
@@ -84,20 +84,8 @@ class WithdrawViewModel {
         return enteredFiat.subtractingFee(fee.onChain)
     }
 
-    /// Withdrawal fee resolved against the entered mint. USDF withdrawals pay in
-    /// USDF directly; bonded token withdrawals pay via the bonding curve, so the
-    /// on-chain fee is in bonded tokens and needs the curve's USD valuation for
-    /// any fiat arithmetic against the entered amount.
+    /// A bonded withdrawal pays the fee in tokens at the curve's USD valuation.
     private var resolvedFee: (onChain: TokenAmount, usd: FiatAmount)? {
-        guard let enteredFiat else { return nil }
-        let withdrawalFee = session.userFlags?.withdrawalFeeAmount ?? .zero(mint: .usdf)
-        guard withdrawalFee.quarks > 0 else { return nil }
-        if enteredFiat.mint == .usdf {
-            return (
-                onChain: withdrawalFee,
-                usd: FiatAmount.usd(withdrawalFee.decimalValue)
-            )
-        }
         guard let exchangedFee else { return nil }
         return (onChain: exchangedFee.onChainAmount, usd: exchangedFee.usdfValue)
     }
@@ -116,15 +104,12 @@ class WithdrawViewModel {
 
     var canCompleteWithdrawal: Bool {
         guard
-            let kind,
+            balance != nil,
             let enteredFiat,
             enteredDestination != nil,
             let destinationMetadata,
             destinationMetadata.isValid
         else {
-            return false
-        }
-        if !kind.acceptsTokenAccount && destinationMetadata.kind == .token {
             return false
         }
         switch session.hasSufficientFunds(for: enteredFiat) {
@@ -134,8 +119,7 @@ class WithdrawViewModel {
     }
 
     /// Post-fee on-chain token quantity in the destination mint, formatted to
-    /// exactly two fraction digits for display (e.g. 49_500_000 USDF quarks →
-    /// "49.50"; 297_902_148_685 Jeffy quarks → "29.79"). Used for both the
+    /// exactly two fraction digits for display (e.g. 297_902_148_685 Jeffy quarks → "29.79"). Used for both the
     /// summary's "Amount in <name>" row and the big "You Receive" box. The
     /// wire amount comes from `withdrawableAmount.onChainAmount.quarks` and
     /// is unaffected by this rounding.
@@ -144,19 +128,8 @@ class WithdrawViewModel {
             .formatted(.number.precision(.fractionLength(2)))
     }
 
-    /// Logo URL for the You Receive box. For both kinds the logo comes from
-    /// the destination mint's `MintMetadata.imageURL` — same `RemoteImage`
-    /// path the rest of the app uses for token avatars.
-    var destinationLogoURL: URL? {
-        switch kind {
-        case .sameMint(let balance):
-            return balance.stored.imageURL
-        case .usdfToUsdc:
-            return MintMetadata.usdc.imageURL
-        case .none:
-            return nil
-        }
-    }
+    /// Logo for the token the destination receives.
+    var destinationLogoURL: URL? { balance?.stored.imageURL }
 
     /// Subtitle for the amount-entry screen. "Minimum withdrawal $X.XX" when
     /// the entered amount is at or below the fee, hinting at the floor without
@@ -177,7 +150,7 @@ class WithdrawViewModel {
             supplyQuarks: nil
         )
 
-        guard let mint = kind?.sourceMint else {
+        guard let mint = balance?.stored.mint else {
             return zero
         }
 
@@ -193,7 +166,7 @@ class WithdrawViewModel {
             return nil
         }
 
-        guard let balance = kind?.balance else {
+        guard let balance else {
             return nil
         }
 
@@ -237,7 +210,7 @@ class WithdrawViewModel {
             return
         }
 
-        guard let mint = kind?.destinationMint else {
+        guard let mint = balance?.stored.mint else {
             return
         }
 
@@ -249,7 +222,7 @@ class WithdrawViewModel {
     /// Resolves the pin for the selected balance's mint and computes the
     /// submission amount against it — one fetch for both.
     func prepareSubmission() async -> (amount: ExchangedFiat, pinnedState: VerifiedState)? {
-        guard let mint = kind?.sourceMint else { return nil }
+        guard let mint = balance?.stored.mint else { return nil }
         let currency = ratesController.balanceCurrency
         guard let pin = await ratesController.currentPinnedState(for: currency, mint: mint) else {
             return nil
@@ -273,7 +246,7 @@ class WithdrawViewModel {
             return nil
         }
 
-        guard let balance = kind?.balance else {
+        guard let balance else {
             return nil
         }
 
@@ -282,16 +255,8 @@ class WithdrawViewModel {
         }
 
         let mint = balance.stored.mint
-        // ExchangedFiat.compute ignores supplyQuarks for USDF (no bonding curve);
-        // bonded mints require it.
-        let supplyQuarks: UInt64
-        if mint == .usdf {
-            supplyQuarks = 0
-        } else {
-            guard let bondedSupply = pinnedSupplyQuarks ?? balance.stored.supplyFromBonding else {
-                return nil
-            }
-            supplyQuarks = bondedSupply
+        guard let supplyQuarks = pinnedSupplyQuarks ?? balance.stored.supplyFromBonding else {
+            return nil
         }
 
         return ExchangedFiat.compute(
@@ -306,38 +271,22 @@ class WithdrawViewModel {
 
     // MARK: - Actions -
 
-    /// Picker selection. Dollars (USDF) detours through the "Withdraw as USDC"
-    /// intro before the amount screen; every other currency goes straight to the
-    /// amount screen.
+    /// A stale picker selection must never route either Dollar mint through the legacy flow.
     func selectCurrency(_ balance: ExchangedBalance) {
-        setKind(for: balance)
-        switch kind {
-        case .usdfToUsdc:
-            pushIntroScreen()
-        case .sameMint, .none:
-            pushEnterAmountScreen()
-        }
-    }
-
-    /// Intro screen's "Next" action — advances the USDF→USDC path to the amount
-    /// screen. `kind` is already `.usdfToUsdc` here (a preselected USDF entry or
-    /// a Dollars pick from the currency picker), so this only navigates.
-    func continueFromIntro() {
-        pushEnterAmountScreen()
-    }
-
-    /// Sets `kind` from `balance` and clears per-flow inputs. Does NOT navigate;
-    /// `selectCurrency` is the action that advances the flow. Called from
-    /// `WithdrawFlowRoot.init` to pre-select the entry mint before
-    /// navigation closures are wired.
-    func setKind(for balance: ExchangedBalance) {
-        kind = balance.stored.mint == .usdf
-            ? .usdfToUsdc(balance)
-            : .sameMint(balance)
+        guard setBalance(balance) else { return }
         enteredAmount = ""
         enteredAddress = ""
         destinationMetadata = nil
         withdrawButtonState = .normal
+        pushSubstep(.enterAmount)
+    }
+
+    /// Preselects a same-mint withdrawal.
+    @discardableResult
+    func setBalance(_ balance: ExchangedBalance) -> Bool {
+        guard !MoneyWithdraw.handles(balance.stored.mint) else { return false }
+        self.balance = balance
+        return true
     }
 
     func amountEnteredAction() {
@@ -378,9 +327,7 @@ class WithdrawViewModel {
     }
 
     private func completeWithdrawal() {
-        guard let kind, let destinationMetadata else { return }
-        // The wallet the user just confirmed, whatever the address field holds by the time it is paid.
-        let confirmedDestination = enteredDestination
+        guard let destinationMetadata else { return }
 
         withdrawButtonState = .loading
         Task {
@@ -390,38 +337,13 @@ class WithdrawViewModel {
                 return
             }
 
-            let fee: TokenAmount
-            if amountToWithdraw.mint == .usdf {
-                fee = session.userFlags?.withdrawalFeeAmount ?? .zero(mint: .usdf)
-            } else {
-                fee = exchangedFee?.onChainAmount ?? .zero(mint: .usdf)
-            }
-
             do {
-                switch kind {
-                case .sameMint:
-                    try await session.withdraw(
-                        exchangedFiat: amountToWithdraw,
-                        verifiedState: verifiedState,
-                        fee: fee,
-                        to: destinationMetadata
-                    )
-                case .usdfToUsdc:
-                    guard let destinationOwner = confirmedDestination else {
-                        withdrawButtonState = .normal
-                        dialogItem = .error(title: "Something Went Wrong", subtitle: "Please try again later")
-                        return
-                    }
-                    try await session.withdrawAsUSDCUnlessPending(
-                        amount: amountToWithdraw,
-                        verifiedState: verifiedState,
-                        destinationOwner: destinationOwner,
-                        fee: fee
-                    )
-                    session.updatePostTransaction()
-                    Analytics.withdrawal(exchangedFiat: amountToWithdraw, successful: true, error: nil)
-                }
-
+                try await session.withdraw(
+                    exchangedFiat: amountToWithdraw,
+                    verifiedState: verifiedState,
+                    fee: exchangedFee?.onChainAmount ?? .zero(mint: .usdf),
+                    to: destinationMetadata
+                )
                 withdrawButtonState = .success
                 await PaymentSuccess.release { showSuccessfulWithdrawalDialog() }
 
@@ -431,33 +353,7 @@ class WithdrawViewModel {
             } catch IntentWithdrawError.feeExceedsAmount {
                 withdrawButtonState = .normal
                 showBalanceBelowFeeError()
-            } catch let error where Self.pendingDialog(for: error) != nil {
-                // Expected and user-facing, so not reported as a failure of the withdrawal.
-                Analytics.withdrawal(exchangedFiat: amountToWithdraw, successful: false, error: error)
-                withdrawButtonState = .normal
-                dialogItem = Self.pendingDialog(for: error)
             } catch {
-                // .usdfToUsdc reports and emits analytics here;
-                // .sameMint flows through Session.withdraw, which owns both.
-                switch kind {
-                case .usdfToUsdc:
-                    ErrorReporting.captureError(
-                        error,
-                        reason: "Failed to withdraw",
-                        metadata: [
-                            "mint": amountToWithdraw.mint.base58,
-                            "amount": amountToWithdraw.nativeAmount.formatted(),
-                            "quarks": "\(amountToWithdraw.onChainAmount.quarks)",
-                            "fee": "\(fee.quarks)",
-                            "destination": destinationMetadata.destination.token.base58,
-                            "requiresInit": "\(destinationMetadata.requiresInitialization)",
-                        ],
-                        userFacing: true
-                    )
-                    Analytics.withdrawal(exchangedFiat: amountToWithdraw, successful: false, error: error)
-                case .sameMint:
-                    break
-                }
                 withdrawButtonState = .normal
                 dialogItem = .error(title: "Something Went Wrong", subtitle: "Please try again later")
             }
@@ -476,14 +372,6 @@ class WithdrawViewModel {
     }
 
     // MARK: - Navigation -
-
-    private func pushIntroScreen() {
-        pushSubstep(.intro)
-    }
-
-    func pushEnterAmountScreen() {
-        pushSubstep(.enterAmount)
-    }
 
     private func pushEnterAddressScreen() {
         pushSubstep(.enterAddress)
@@ -522,18 +410,6 @@ class WithdrawViewModel {
         }
     }
 
-    /// The dialog for a pending transaction that blocks the withdrawal: another to the same wallet
-    /// is listed, or an entry of the list can't be read. Nil for any other error, including a list
-    /// that couldn't be fetched, which keeps the generic dialog.
-    static func pendingDialog(for error: Error) -> DialogItem? {
-        switch error {
-        case WithdrawTransportError.otherWithdrawalPending, WithdrawTransportError.pendingUnreadable:
-            .anotherTransactionIsPending
-        default:
-            nil
-        }
-    }
-
     /// Shown when the submission-time amount is below the fee — typically when
     /// balance < fee, so no entered amount can succeed. Unwinds the flow on OK.
     private func showBalanceBelowFeeError() {
@@ -550,52 +426,7 @@ class WithdrawViewModel {
 
 enum WithdrawNavigationPath {
     case picker
-    case intro
     case enterAmount
     case enterAddress
     case confirmation
-}
-
-enum WithdrawKind: Equatable {
-    /// Source mint == destination mint. Legacy IntentWithdraw path.
-    case sameMint(ExchangedBalance)
-
-    /// USDF balance → USDC wallet via Coinbase Stable Swapper.
-    case usdfToUsdc(ExchangedBalance)
-
-    var balance: ExchangedBalance {
-        switch self {
-        case .sameMint(let b), .usdfToUsdc(let b): return b
-        }
-    }
-
-    var sourceMint: PublicKey { balance.stored.mint }
-
-    /// Mint that lands in the destination wallet. Used by `fetchDestinationMetadata`
-    /// so the server-side ATA existence check runs against the right mint.
-    var destinationMint: PublicKey {
-        switch self {
-        case .sameMint(let b): return b.stored.mint
-        case .usdfToUsdc:      return .usdc
-        }
-    }
-
-    /// Name shown on the address screen and the summary's "You Receive" box.
-    /// Always the *destination* currency.
-    var destinationCurrencyName: String {
-        switch self {
-        case .sameMint(let b): return b.stored.name
-        case .usdfToUsdc:      return "USDC"
-        }
-    }
-
-    /// Whether `accountType == .token` is accepted at the address pill. The
-    /// usdfToUsdc RPC requires a 32-byte owner pubkey — token accounts can't
-    /// be resolved server-side.
-    var acceptsTokenAccount: Bool {
-        switch self {
-        case .sameMint:    return true
-        case .usdfToUsdc:  return false
-        }
-    }
 }

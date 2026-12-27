@@ -229,6 +229,7 @@ struct DestinationView: View {
                 // user isn't stranded on the finished withdraw screen when it ran over a chat.
                 onComplete: { sessionContainer.appRouter.popToRoot() }
             )
+            .id(mint)
 
         case .depositCurrency(let mint):
             if let screen = DepositScreen.currencyDeposit(mint: mint, session: sessionContainer.session) {

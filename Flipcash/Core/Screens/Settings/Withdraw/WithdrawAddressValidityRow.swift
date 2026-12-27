@@ -9,7 +9,6 @@ import FlipcashCore
 
 struct WithdrawAddressValidityRow: View {
     let metadata: DestinationMetadata
-    let acceptsTokenAccount: Bool
 
     var body: some View {
         if shouldRenderInvalid {
@@ -23,9 +22,7 @@ struct WithdrawAddressValidityRow: View {
         switch metadata.kind {
         case .unknown:
             return true
-        case .token:
-            return !acceptsTokenAccount
-        case .owner:
+        case .token, .owner:
             return false
         }
     }

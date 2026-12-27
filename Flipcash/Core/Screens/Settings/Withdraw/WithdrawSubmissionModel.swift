@@ -68,7 +68,7 @@ final class WithdrawSubmissionModel {
 
     /// Opens 4.4.
     @ObservationIgnored var onReceipt: @MainActor () -> Void = {}
-    /// Leaves the flow for Money.
+    /// Returns to the page that opened the flow.
     @ObservationIgnored var onExit: @MainActor () -> Void = {}
     /// Plans the amount again from fresh funds, returning why it can't go ahead, or nil. Submits
     /// nothing.
@@ -272,7 +272,7 @@ final class WithdrawSubmissionModel {
         done()
     }
 
-    /// "Done", and 4.3b's "Cancel": leaves for Money. A withdrawal still running goes on.
+    /// "Done" and 4.3b's "Cancel" return to the opener. A withdrawal still running goes on.
     func done() {
         guard !hasExited else { return }
         hasExited = true

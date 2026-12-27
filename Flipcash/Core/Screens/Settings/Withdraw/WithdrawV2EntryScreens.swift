@@ -205,7 +205,7 @@ struct WithdrawV2AddressScreen: View {
 // MARK: - Flow -
 
 /// Withdraw v2 from amount entry to the receipt: amount, address, review with its Breakdown, then
-/// what the swipe led to. Close on amount entry leaves for Money.
+/// what the swipe led to. Close on amount entry returns to the opening page.
 struct WithdrawV2EntryFlow: View {
 
     @State private var model: WithdrawV2FlowModel

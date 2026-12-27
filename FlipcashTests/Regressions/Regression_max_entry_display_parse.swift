@@ -50,12 +50,14 @@ struct Regression_max_entry_display_parse {
 
     @Test("Withdraw: the full balance keeps Next enabled")
     func withdraw_atFullBalance_canProceed() throws {
-        // $8.54 of USDF — the balance in the report.
-        let (container, usdf) = try WithdrawViewModelTestHelpers.makeUSDFFixture(quarks: 8_540_000)
-        let viewModel = WithdrawViewModel(container: .mock, sessionContainer: container)
-        viewModel.kind = .usdfToUsdc(usdf)
-        viewModel.enteredAmount = "8.54"
+        let funds = WithdrawEntryFunds(
+            currency: .usd, rate: .oneToOne, dollarsQuarks: 8_540_000,
+            sources: [], feeMicros: 0, fee: .zero(mint: .usdf)
+        )
+        let model = WithdrawAmountEntryModel(funds: funds) { _ in }
+        model.enteredAmount = "8.54"
 
-        #expect(viewModel.canProceedToAddress == true)
+        #expect(model.canProceed)
+        #expect(!model.hintIsError)
     }
 }

@@ -58,6 +58,11 @@ class ScriptedWithdrawTestCase: BaseUITestCase {
     /// `visit` sets a later visit's captures apart.
     func reachReview(digits: String, visit: String = "") {
         openAmount()
+        enterWithdrawal(digits: digits, visit: visit)
+    }
+
+    /// Enters the amount and scripted address from either opening page, stopping on Review.
+    func enterWithdrawal(digits: String, visit: String = "") {
         let amount = AmountEntryScreen(app: app)
         for digit in digits {
             waitUntilHittableAndTap(amount.keypadButton(String(digit)))

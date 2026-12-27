@@ -60,6 +60,22 @@ struct AmountEntry {
         #expect(model.hint == "Enter up to $10.00")
     }
 
+    @Test("Dollars use the display rate for the amount and deduct the fee in USDF", arguments: [
+        (CurrencyCode.usd, 1.0, 500_000, "5.00", 4_500_000),
+        (.cad, 1.4, 700_000, "7.00", 4_500_000),
+    ] as [(CurrencyCode, Double, Int64, String, Int64)])
+    func dollarsAfterFee(currency: CurrencyCode, rate: Double, fee: Int64, amount: String, net: Int64) {
+        let funds = WithdrawEntryFunds(
+            currency: currency, rate: Rate(exchangeRate: rate, currency: currency),
+            dollarsQuarks: 10_000_000, sources: [], feeMicros: fee,
+            fee: TokenAmount(quarks: 500_000, mint: .usdf)
+        )
+        let model = amountModel(funds)
+        model.enteredAmount = amount
+        #expect(funds.amountQuarks(model.amountMicros) == 5_000_000)
+        #expect(funds.netUsdcMicros(amountMicros: model.amountMicros) == net)
+    }
+
     @Test("A3: Dollars alone show the Dollars balance as the ceiling")
     func dollarsOnlyCeiling() {
         let model = amountModel(Funds.usd(dollars: 12_340_000))

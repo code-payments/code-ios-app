@@ -17,6 +17,8 @@ struct CurrencyMoreSheet: View {
     let rows: [CurrencyInfoActions.MoreRow]
     /// False dims Convert and stops it opening, as the Dollars tile did when there was nothing to convert into.
     var canConvert: Bool = true
+    /// Whether Withdraw can start for the selected currency.
+    var canWithdraw = true
     var isUSDF = false
     let onSelect: (CurrencyInfoActions.MoreRow) -> Void
 
@@ -24,7 +26,11 @@ struct CurrencyMoreSheet: View {
         PartialSheet {
             VStack(spacing: 12) {
                 ForEach(rows, id: \.self) { row in
-                    let enabled = row != .convert || canConvert
+                    let enabled = switch row {
+                    case .convert: canConvert
+                    case .withdraw: canWithdraw
+                    case .deposit: true
+                    }
                     ActionCardRow(
                         icon: icon(for: row),
                         title: CurrencyInfoActions.title(for: row),

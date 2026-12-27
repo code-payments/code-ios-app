@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 import FlipcashCore
 import FlipcashStore
@@ -45,6 +46,108 @@ struct WithdrawV2MoneyEntryTests {
 
     private static func money(_ container: SessionContainer, _ conversions: WithdrawConversions = .paused) -> MoneyWithdraw {
         MoneyWithdraw(session: container.session, ratesController: container.ratesController, conversions: conversions)
+    }
+
+    @Test("Restoring either Dollar mint opens the v2 cover on its stored balance", arguments: [PublicKey.usdf, .usdc])
+    func restoredDollars(mint: PublicKey) async throws {
+        let container = try await Self.account(dollars: 25_000_000)
+        let host = restoredWithdrawal(mint, in: container)
+        defer { host.close() }
+        try await WithdrawRig.until {
+            host.window.rootViewController?.presentedViewController?.isBeingPresented == false
+        }
+        try await WithdrawRig.until { host.element("Enter up to $25.00") != nil }
+        let close = try #require(host.element("Close"))
+        _ = close.accessibilityActivate()
+        try await WithdrawRig.until { container.appRouter[.balance].isEmpty }
+        try await WithdrawRig.until { host.element("Opener") != nil }
+    }
+
+    @Test("A refused restored withdrawal removes its push and leaves the opener visible")
+    func refusedRestore() async throws {
+        let container = try await Self.account(dollars: 0)
+        let host = restoredWithdrawal(.usdf, in: container)
+        defer { host.close() }
+        try await WithdrawRig.until { container.appRouter[.balance].isEmpty }
+        try await WithdrawRig.until { host.element("Opener") != nil }
+        #expect(host.window.rootViewController?.presentedViewController == nil)
+    }
+
+    private func restoredWithdrawal(_ mint: PublicKey, in container: SessionContainer) -> HostedWindow {
+        @Bindable var router = container.appRouter
+        router.activeTabStack = .balance
+        router.setPath([.withdrawCurrency(mint)], on: .balance)
+        return HostedWindow(
+            NavigationStack(path: $router[.balance]) {
+                Text("Opener").appRouterDestinations()
+            }
+            .injectingEnvironment(from: container)
+            .injectingEnvironment(from: Container.mock)
+        )
+    }
+
+    @Test("The minimum covers the exact fee plus one unit in the display currency", arguments: [
+        (CurrencyCode.cad, 1.36, 680_000, "0.68", "0.69"),
+        (.jpy, 158.6, 79_000_000, "80", "81"),
+        (.jpy, 159.4, 80_000_000, "80", "81"),
+        (.jpy, 157, 79_000_000, "79", "80"),
+    ] as [(CurrencyCode, Double, Int64, String, String)])
+    func minimum(currency: CurrencyCode, fx: Double, fee: Int64, below: String, first: String) async throws {
+        let container = try await Self.account(dollars: 25_000_000)
+        container.session.userFlags = UserFlags.fixture(withdrawalFeeAmount: TokenAmount(quarks: 500_000, mint: .usdf))
+        let rates = container.ratesController
+        rates.configureTestRates(balanceCurrency: currency, rates: [Rate(exchangeRate: fx, currency: currency)])
+        await rates.awaitPendingRateWrites()
+        let funds = try #require(WithdrawEntryFunds.current(session: container.session, ratesController: rates))
+        #expect(funds.feeMicros == fee)
+        let model = WithdrawAmountEntryModel(funds: funds) { _ in }
+        model.enteredAmount = below
+        #expect(model.plan?.status == .belowMinimum)
+        model.enteredAmount = first
+        #expect(model.plan?.status == .ok)
+    }
+
+    @Test("Money and Dollars use the same below-fee tray and leave the opener intact")
+    func belowFeeFromBothPages() async throws {
+        let container = try await Self.account(dollars: 100_000)
+        let router = container.appRouter
+        router.activeTabStack = .balance
+        for path: [AppRouter.Destination] in [[], [.currencyInfo(.usdf)]] {
+            router.setPath(path, on: .balance)
+            let opener = router[.balance]
+            let entry = WithdrawPresentation(container)
+            #expect(entry.open())
+            #expect(entry.belowFeeTray == WithdrawAmountEntryModel.belowFeeTray(feeText: "$0.25"))
+            #expect(!entry.isPresented)
+            entry.belowFeeTray = nil
+            #expect(router[.balance] == opener)
+        }
+    }
+
+    @Test("Done dismisses to the page that opened v2")
+    func returnsToOpener() async throws {
+        let container = try await Self.account(dollars: 25_000_000)
+        let router = container.appRouter
+        router.activeTabStack = .balance
+        for path: [AppRouter.Destination] in [[], [.currencyInfo(.usdf)]] {
+            router.setPath(path, on: .balance)
+            let opener = router[.balance]
+            let entry = WithdrawPresentation(container)
+            #expect(entry.open())
+            #expect(entry.isPresented)
+            let opening = WithdrawV2OpeningModel(
+                session: container.session,
+                ratesController: container.ratesController,
+                checker: { _ in .valid },
+                coordinator: container.session.withdrawal,
+                onExit: entry.close
+            )
+            await opening.open()
+            let flow = try #require(opening.flow)
+            flow.submission.done()
+            #expect(!entry.isPresented)
+            #expect(router[.balance] == opener)
+        }
     }
 
     @Test("1.1a, 1.1b and 1.2 follow the Dollars a withdrawal may spend", arguments: [
