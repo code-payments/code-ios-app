@@ -68,16 +68,17 @@ struct WithdrawV2BalanceWaitHeldTests {
         case .kept:
             let funds = WithdrawFunds.usd(dollars: dollars, others: [(WithdrawFunds.jeffy, 9_000_000)])
             let sold = WithdrawFunds.settled(funds, amountMicros)
-            // A first swipe sells Jeffy, and the sale is never proven in time.
+            // A first swipe sells Jeffy with no answer, and the same review's next swipe carries it on.
             let first = WithdrawRig(funds: [funds])
-            first.transport.unprovenChecks = .max
+            first.transport.waitAnswer = .unknown
             let approved = try WithdrawFunds.plan(funds, amountMicros)
             await first.submit(approved)
-            try #require(first.coordinator.state == .failed(.partiallyConverted))
+            let kept = try #require(first.store.attempt)
             try #require(first.transport.sells.count == 1)
 
             let rig = WithdrawRig(funds: [sold], sharing: first, balanceChecks: balanceChecks, balanceInterval: interval)
             rig.transport.serverStates = first.transport.serverStates
+            rig.coordinator.reviewed = (rig.reviewID, kept.id)
             // The send is the first review's, which the kept attempt holds; the later swipe's own plan sells the
             // few quarks the fake market's fee left short.
             return try Held(rig: rig, plan: try WithdrawFunds.plan(sold, amountMicros), approved: approved, jeffyLeft: sold.holdings[WithdrawFunds.jeffy] ?? 0, first: [])
@@ -145,8 +146,7 @@ struct WithdrawV2BalanceWaitHeldTests {
     // MARK: Slack
 
     // Fresh only: a kept sale that small is proven by a swipe whose review sells nothing more, and this
-    // fake market's planner, given the Dollars that sale left, sells the shortfall again. The kept
-    // variants are the Core vectors (`WithdrawFinishTests`, `WithdrawInterruptedSwipeTests`).
+    // fake market's planner, given the Dollars that sale left, sells the shortfall again.
     @Test("A sale of 10,000 quarks or less leaves no slack: a read one quark under the send keeps the wait going", arguments: [WithdrawV2BalanceWaitTests.Path.fresh])
     func balance_wait_small_sale_has_no_slack(path: WithdrawV2BalanceWaitTests.Path) async throws {
         // Dollars that need only a sliver of Jeffy to cover the amount.

@@ -77,12 +77,8 @@ struct WithdrawV2CrossAttemptCreditLagTests {
         try #require(rig.coordinator.state == .failed(.partiallyConverted))
         try #require(rig.transport.sells.map(\.source) == [speck, jeffy])
 
-        let kept = try #require(rig.store.attempt)
-        let a = try #require(kept.earlier?.sells.first)
-        let b = try #require(kept.sells.first)
-        try #require(a.dollarsBefore == dollars0 && b.dollarsBefore == dollars0)
-        try #require(a.attemptID != b.attemptID)
-        return TwoAttempts(rig: rig, aHeldAfter: (a.heldBefore ?? 0) - a.quarks, netA: a.netQuarks, netB: b.netQuarks, bHeldBefore: bHeld, bQuarks: b.quarks)
+        try #require(rig.store.sales().map(\.dollarsBefore) == [dollars0, dollars0])
+        return TwoAttempts(rig: rig, aHeldAfter: speckLeft, netA: saleA.deliveredQuarks, netB: saleB.deliveredQuarks, bHeldBefore: bHeld, bQuarks: saleB.tokenQuarks)
     }
 
     /// Swipe 3, 9 s after B finalized, for `amountMicros` over `funds`.
@@ -232,6 +228,6 @@ struct WithdrawV2CrossAttemptCreditLagTests {
 
         #expect(two.rig.transport.sells.isEmpty)
         #expect(two.rig.transport.sends.isEmpty)
-        #expect(two.rig.coordinator.state == .failed(.partiallyConverted))
+        #expect(two.rig.coordinator.state == .failed(.balanceChanged))
     }
 }

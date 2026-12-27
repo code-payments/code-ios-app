@@ -167,10 +167,10 @@ final class WithdrawSubmissionStore {
             return authorization.hasSignedFees(for: [authorized])
         }
 
-        /// Whether no sell here landed or is known to have: the tag the current rules write, recorded as
+        /// Whether no sell here landed or is known to have: the tag and amount entered the current rules write, recorded as
         /// failed, no send and no earlier conversion, and every sell unfinished with `mayLand` false.
         private var holdsNothingLanded: Bool {
-            failed == true && authorization.terms == WithdrawAuthorization.amountIncludesFees
+            failed == true && authorization.terms == WithdrawAuthorization.amountIncludesFees && authorization.enteredQuarks != nil
                 && send == nil && earlier == nil
                 && sells.allSatisfy { !$0.mayLand && !$0.completed }
         }

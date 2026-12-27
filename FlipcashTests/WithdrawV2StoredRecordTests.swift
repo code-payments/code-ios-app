@@ -50,7 +50,7 @@ struct WithdrawV2StoredRecordTests {
 
     /// A record as this format is stored, with every field set but `released`. A change that breaks
     /// this test changes what a kept withdrawal reads as after an update.
-    private static let frozenRecord = """
+    static let frozenRecord = """
         {"amountMicros":10000000,"approvedConversionQuarks":6000000,\
         "authorization":{"amountMicros":10000000,"amountQuarks":9940000,"currency":"usd","dollarsQuarks":4000000,"enteredQuarks":10000000,"feeQuarks":500000,"fx":"1","sells":[{"netQuarks":5940000,"quarks":60000000000,"sellFeeBps":100,"soldQuarks":6000000,"source":"So11111111111111111111111111111111111111112"}],\
         "sendMicros":9940000,"signedDeliveredQuarks":{"So11111111111111111111111111111111111111112":5939000},\

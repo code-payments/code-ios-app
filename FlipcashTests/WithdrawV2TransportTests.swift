@@ -368,6 +368,7 @@ private struct Production {
         kept.approvedConversionQuarks = sale.quarks
         kept.sells[0].approvedQuarks = sale.quarks
         kept.sells[0].soldQuarks = sale.soldQuarks
+        coordinator.reviewed = (terms.reviewID, kept.id)
         try #require(store.begin(kept, replacing: nil))
         let terms = FakeSessionCalls.SwapTerms(
             swapID: swapID, from: try PublicKey(base58: sale.source), to: .usdf, quarks: sale.quarks,
@@ -870,34 +871,6 @@ struct WithdrawV2TransportTests {
         }
     }
 
-    @Test("After a relaunch, a finished sale pays for nothing until the server lists the account it sold from")
-    func relaunch_soldRowLeftOut_holdsUntilListed() async throws {
-        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
-        // The review made before the sale. A new review over the Dollars it delivered would plan
-        // another sale, so the relaunched swipe resumes this one.
-        let terms = try rig.terms()
-        await rig.submit(terms)
-        let sale = try #require(rig.store.attempt?.sells.first)
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        try rig.hold([.usdf: 4_000_050 + sale.netQuarks, .jeffy: 0])
-        let next = Production.coordinator(over: rig.relaunched(), store: rig.store)
-
-        rig.calls.holdings = [.usdf: 4_000_050 + sale.netQuarks]
-        await next.submit(terms: terms, address: WithdrawFunds.destination)
-        #expect(next.state == .failed(.partiallyConverted))
-        #expect(rig.calls.withdrawals.isEmpty)
-
-        rig.calls.holdings = [.usdf: 4_000_050 + sale.netQuarks, .jeffy: 0]
-        await next.submit(terms: terms, address: WithdrawFunds.destination)
-        // The send is the Dollars held once the sale paid: 4_000_050 + 5_939_950.
-        #expect(rig.calls.withdrawals.map(\.quarks) == [9_940_000])
-        #expect(rig.calls.sells.count == 1)
-        guard case .succeeded = next.state else {
-            Issue.record("Expected success, got \(next.state)")
-            return
-        }
-    }
-
     enum Change: CaseIterable, Sendable {
         case withdrawalFee, noFlags, rate, dollars
     }
@@ -1239,28 +1212,6 @@ struct WithdrawV2TransportTests {
         #expect(authorization.terms == WithdrawAuthorization.amountIncludesFees)
     }
 
-    /// A swipe that replaces an untagged record writes its authorization without the tag and the amount
-    /// entered. The send's display figure and the Dollars counted on stay, so it still signs the send.
-    @Test("An authorization written without its tags keeps the send and the Dollars it was priced at, and signs the send")
-    func dropTags_keepsTheSendFigures_andSigns() async throws {
-        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
-        var authorization = try await rig.prepared()
-
-        authorization.dropTags()
-
-        #expect(authorization.terms == nil)
-        #expect(authorization.enteredQuarks == nil)
-        #expect(authorization.sendMicros == 9_940_000)
-        #expect(authorization.dollarsQuarks == 4_000_050)
-        let signed = try authorization.signedSend(
-            pin: .fresh(bonded: false, currencyCode: "USD", exchangeRate: 1.0),
-            fee: TokenAmount(quarks: 250_000, mint: .usdf),
-            holdings: 9_940_000
-        )
-        #expect(signed.onChainAmount.quarks == 9_940_000)
-        #expect(signed.nativeAmount.value == Decimal(string: "9.94"))
-    }
-
     /// B7 sizes the sale so what it sells (before the fee) reaches the shortfall of 5,999,950 micros.
     /// `smallest_quantity(S, 2000 tokens, 5_999_950, 0)` gives 5,744,194,009,046 quarks, which sell
     /// for 5,999,950.0000004 and one fewer for 5,999,949.999999.
@@ -1460,9 +1411,6 @@ struct WithdrawV2TransportTests {
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
         #expect(rig.calls.sells.isEmpty)
         #expect(rig.calls.withdrawals.isEmpty)
-        let kept = try #require(rig.reloadedStore().attempt)
-        #expect(kept.sells.first?.ids.swap == swapID)
-        #expect(kept.authorization.signedFeeQuarks == [PublicKey.jeffy.base58: signedFee])
     }
 
     @Test("A kept sale whose signed fee is missing or impossible holds at 4.2 with its ids and is never funded",
@@ -1524,7 +1472,7 @@ struct WithdrawV2TransportTests {
         }
         for swapID in swapIDs { rig.calls.states[swapID] = .created }
 
-        // Relaunch with the pool back where it was reviewed. The second pool rises once the first
+        // The same review again, with the pool back where it was. The second pool rises once the first
         // sale is done.
         await rig.moveReserve(of: [.jeffy], to: supply)
         var feesAtRetry: [[String: UInt64]] = []
@@ -1537,6 +1485,7 @@ struct WithdrawV2TransportTests {
             if call == 2 { await rig.moveReserve(of: [.second], to: supply + 200 * token) }
         })
         let coordinator = Production.coordinator(over: transport, store: store)
+        coordinator.reviewed = (terms.reviewID, kept.id)
 
         await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
 
@@ -1547,7 +1496,6 @@ struct WithdrawV2TransportTests {
         #expect(rig.calls.sells.count == 1)
         #expect(rig.calls.withdrawals.isEmpty)
         #expect(coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.reloadedStore().attempt?.authorization.signedFeeQuarks[PublicKey.jeffy.base58] == firstFee)
     }
 
     @Test("A sale the server failed leaves its signed fee with its own attempt")

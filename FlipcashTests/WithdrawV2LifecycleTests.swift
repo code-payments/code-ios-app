@@ -257,7 +257,7 @@ struct WithdrawV2LifecycleTests {
             var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
             kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
             kept.keepReviewedFees()
-            try #require(rig.store.begin(kept, replacing: nil))
+            try #require(rig.keep(kept))
             transport.serverStates[try #require(ids.swap)] = .finalized
             transport.holdNextState = true
         } else {

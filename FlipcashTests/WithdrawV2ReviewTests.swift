@@ -76,9 +76,11 @@ private enum ReviewFunds {
 @MainActor
 private final class Submissions {
     private(set) var plans: [WithdrawPricedPlan] = []
+    private(set) var reviews: [UUID] = []
 
     func record(_ terms: WithdrawReviewedTerms, _: PublicKey) {
         plans.append(terms.plan)
+        reviews.append(terms.reviewID)
     }
 }
 
@@ -218,13 +220,18 @@ struct Cards {
         #expect(model.pill == nil)
     }
 
-    @Test("A finished swipe hands the plan to submit once")
+    @Test("A finished swipe hands the plan to submit once, and only a new quote makes it another review")
     func swipeSubmits() async throws {
         let submissions = Submissions()
         let model = reviewModel(amount: 10_000_000, funds: ReviewFunds.mixed, submissions: submissions)
         try await model.commitSwipe(arm: model.swipeArm)
         #expect(submissions.plans.count == 1)
         #expect(submissions.plans.first?.receiveMicros == 9_690_000)
+        try await model.commitSwipe(arm: model.swipeArm)
+        await model.requote { ReviewFunds.mixed }
+        try await model.commitSwipe(arm: model.swipeArm)
+        #expect(submissions.reviews.count == 3 && submissions.reviews[0] == submissions.reviews[1])
+        #expect(submissions.reviews.last != submissions.reviews.first)
     }
 }
 }
