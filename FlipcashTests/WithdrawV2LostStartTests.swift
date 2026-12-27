@@ -892,6 +892,132 @@ struct WithdrawV2LostStartTests {
         #expect(signings(of: dropped) == signed)
     }
 
+    // MARK: - A funding priced after its submit ended -
+
+    /// The swipe that funds a created swap.
+    enum Funder: CaseIterable, Sendable {
+        /// The one that started it.
+        case sameSwipe
+        /// A later one that found it kept.
+        case nextSwipe
+    }
+
+    /// When a funding priced too late goes on.
+    enum LateFunding: CaseIterable, Sendable {
+        case sameSwipeBeforeTheNext, sameSwipeDuringTheNext
+        case nextSwipeBeforeAnother, nextSwipeDuringAnother
+
+        var funder: Funder {
+            switch self {
+            case .sameSwipeBeforeTheNext, .sameSwipeDuringTheNext: .sameSwipe
+            case .nextSwipeBeforeAnother, .nextSwipeDuringAnother: .nextSwipe
+            }
+        }
+
+        /// Whether a new swipe is already pricing its own funding.
+        var isDuringSwipe: Bool {
+            switch self {
+            case .sameSwipeDuringTheNext, .nextSwipeDuringAnother: true
+            case .sameSwipeBeforeTheNext, .nextSwipeBeforeAnother: false
+            }
+        }
+    }
+
+    /// Submits until the created swap of `step` is being funded by `funder` and that call is held while it
+    /// is priced. A sale is priced to deliver less than its start was.
+    private func holdFunding(_ step: Step, by funder: Funder) async throws -> (dropped: Dropped, run: Task<Void, Never>) {
+        let dropped = try await submitDroppingAnswer(step)
+        let rig = dropped.rig
+        let transport = rig.transport
+        var run = dropped.run
+        if funder == .nextSwipe {
+            let pending = transport.pending
+            transport.pending = []
+            await run.value
+            #expect(rig.coordinator.state == .stillProcessing)
+            transport.pending = pending
+            transport.funds = [step.funds[0]]
+        }
+        transport.holdsFunds = true
+        if let sale = dropped.kept.authorization.sells.first {
+            transport.signedDeliveries[sale.source] = [sale.netQuarks - 10_000]
+        }
+        if funder == .nextSwipe {
+            let plan = try WithdrawFunds.plan(step.funds[0])
+            run = Task { await rig.submit(plan) }
+        }
+        try await WithdrawRig.until { !transport.heldFunds.isEmpty }
+        return (dropped, run)
+    }
+
+    /// Lets the first held funding call go on, and returns once it ended.
+    private func finishHeldFunding(_ transport: FakeWithdrawTransport) async throws {
+        let ended = transport.endedFunds
+        try #require(transport.heldFunds.first).resume()
+        try await WithdrawRig.until { transport.endedFunds > ended }
+    }
+
+    @Test("A funding still being priced when its submit ends as a failure is never signed, and changes nothing kept",
+          arguments: [Step.send, .firstSale], Funder.allCases)
+    func fundingPricedLate_afterCancel_isNotSigned(step: Step, funder: Funder) async throws {
+        let (dropped, run) = try await holdFunding(step, by: funder)
+        let transport = dropped.rig.transport
+        transport.serverStates[dropped.swap] = .cancelled
+
+        await run.value
+        #expect(dropped.rig.coordinator.state == .failed(step.route))
+        let kept = try #require(dropped.rig.store.attempt)
+        #expect(try waiting(kept).fundingMaySign == false)
+
+        try await finishHeldFunding(transport)
+        #expect(signings(of: dropped) == 0)
+        #expect(transport.serverStates[dropped.swap] == .cancelled)
+        #expect(dropped.rig.store.attempt == kept)
+    }
+
+    @Test("A new swipe funds a created swap once when the funding before it was priced too late to sign",
+          arguments: [Step.send, .firstSale], LateFunding.allCases)
+    func fundingPricedLate_newSwipe_fundsOnce(step: Step, late: LateFunding) async throws {
+        let (dropped, run) = try await holdFunding(step, by: late.funder)
+        let rig = dropped.rig
+        let transport = rig.transport
+
+        await run.value
+        #expect(rig.coordinator.state == .stillProcessing)
+        let kept = try #require(rig.store.attempt)
+        #expect(try waiting(kept).fundingMaySign == false)
+        if !late.isDuringSwipe {
+            try await finishHeldFunding(transport)
+            #expect(signings(of: dropped) == 0)
+            #expect(rig.store.attempt == kept)
+        }
+
+        let calls = transport.moneyCalls.count
+        transport.holdsFunds = late.isDuringSwipe
+        transport.funds = [step.funds[0]]
+        let plan = try WithdrawFunds.plan(step.funds[0])
+        let next = Task { await rig.submit(plan) }
+        if late.isDuringSwipe {
+            // The earlier call goes on while the new swipe's own is priced.
+            try await WithdrawRig.until { transport.heldFunds.count == 2 }
+            let priced = rig.store.attempt
+            try await finishHeldFunding(transport)
+            #expect(signings(of: dropped) == 0)
+            #expect(rig.store.attempt == priced)
+            transport.beforeFunding = { transport.funds = [step.isSend ? step.funds[0] : WithdrawFunds.mixedDelivered] }
+            transport.heldFunds[1].resume()
+        } else {
+            transport.beforeFunding = { transport.funds = [step.isSend ? step.funds[0] : WithdrawFunds.mixedDelivered] }
+        }
+        await next.value
+
+        #expect(rig.succeeded)
+        #expect(Array(transport.moneyCalls.dropFirst(calls)) == (step.isSend ? ["fund"] : ["fund", "send"]))
+        #expect(Set(transport.funded.map(\.swapID)) == [dropped.swap])
+        #expect(Set(transport.funded.map(\.fundingIntentID)) == [dropped.ids.fundingIntent])
+        #expect(signings(of: dropped) == 1)
+    }
+
     /// What happens to the created send of a swipe that finishes an earlier one.
     enum FinishingSend: CaseIterable, Sendable { case funded, fundingAnswerLost, conversionsPaused }
 

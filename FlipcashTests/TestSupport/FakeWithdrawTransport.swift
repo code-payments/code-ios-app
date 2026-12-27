@@ -248,6 +248,12 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// Where each call that starts a swap stops, whatever its deadline, until ``heldStarts`` resumes it.
     var startHold: StartHold?
     private(set) var heldStarts: [CheckedContinuation<Void, Never>] = []
+    /// Whether each funding call stops while it is priced, whatever its deadline, until ``heldFunds``
+    /// resumes it.
+    var holdsFunds = false
+    private(set) var heldFunds: [CheckedContinuation<Void, Never>] = []
+    /// How many funding calls have answered or thrown.
+    private(set) var endedFunds = 0
     /// What `state(of:)` answers per swap id; missing means the server has no such swap.
     var serverStates: [SwapId: SwapState] = [:]
     /// Answers `state(of:)` gives per swap id before it falls back to `serverStates`.
@@ -476,7 +482,9 @@ final class FakeWithdrawTransport: WithdrawTransport {
         mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("fund")
+        defer { endedFunds += 1 }
         if !authorization.sells.isEmpty { try checkConversions() }
+        if holdsFunds { await withCheckedContinuation { heldFunds.append($0) } }
         if let sell { try signWillSell(sell, willSign) }
         funded.append((pending.swapID, fundingIntentID))
         if let fundError = fundError as? WithdrawTransportError { throw fundError }

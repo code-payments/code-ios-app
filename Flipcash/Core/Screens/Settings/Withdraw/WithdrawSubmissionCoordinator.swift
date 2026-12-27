@@ -1373,8 +1373,9 @@ final class WithdrawSubmissionCoordinator {
         let mayFund: @Sendable () -> Bool
     }
 
-    /// The funding gate of one start, which outlives its budget and can still be answered after it. The
-    /// swipe closes it before funding the swap itself, so only one of the two ever signs.
+    /// The funding gate of one start, or of one funding of a created swap. Either call outlives its
+    /// budget and can go on after it. The swipe closes a start's gate before funding the swap itself, so
+    /// only one of the two ever signs, and closes both kinds once their call has settled.
     nonisolated private final class StartGate: Sendable {
         private enum Progress { case unasked, asked, closed }
 
@@ -1385,7 +1386,12 @@ final class WithdrawSubmissionCoordinator {
             self.mayFund = mayFund
         }
 
-        /// Whether the start may sign. Counts as asked whatever the answer.
+        /// Whether the call can no longer ask to sign.
+        var isClosed: Bool {
+            progress.withLock { $0 == .closed }
+        }
+
+        /// Whether the call may sign. Counts as asked whatever the answer.
         func allows() -> Bool {
             let isOpen = progress.withLock { progress in
                 if progress == .unasked { progress = .asked }
@@ -1394,7 +1400,7 @@ final class WithdrawSubmissionCoordinator {
             return isOpen && mayFund()
         }
 
-        /// Keeps the start from ever signing, or returns false and leaves it open when it already asked to.
+        /// Keeps the call from ever signing, or returns false and leaves it open when it already asked to.
         func close() -> Bool {
             progress.withLock { progress in
                 if progress == .unasked { progress = .closed }
@@ -1686,11 +1692,18 @@ final class WithdrawSubmissionCoordinator {
             case .sell(let index): authorization.sells[index]
             case .send: nil
             }
-            let willSign: WillSignSale = if let sell { keepSignedFee(of: sell, in: attempt) } else { { _, _ in } }
-            let mayFund = fundingGate(for: leg, in: attempt)
-            let settlement = await call(leg, of: &attempt, to: destination, swap: swap) { [transport] in
-                try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding, willSign: willSign, mayFund: mayFund)
+            let gate = StartGate(fundingGate(for: leg, in: attempt))
+            let keepFee: WillSignSale = if let sell { keepSignedFee(of: sell, in: attempt) } else { { _, _ in } }
+            let willSign: WillSignSale = { feeQuarks, deliveredQuarks in
+                // A fee kept for a funding that is never signed would change what the next swipe finds.
+                guard !gate.isClosed else { throw WithdrawTransportError.quoteChanged }
+                try keepFee(feeQuarks, deliveredQuarks)
             }
+            let settlement = await call(leg, of: &attempt, to: destination, swap: swap) { [transport] in
+                try await transport.fund(match, sell: sell, under: authorization, fundingIntentID: funding, willSign: willSign, mayFund: { gate.allows() })
+            }
+            // Pricing can outlast the call. A funding that hasn't asked to sign by now never does.
+            _ = gate.close()
             // Nothing funds it at these terms again, so the swipe is planned anew.
             switch settlement {
             case .failed(_, WithdrawTransportError.quoteChanged?), .failed(_, WithdrawTransportError.feeChanged?):
