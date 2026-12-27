@@ -1257,32 +1257,3 @@ struct OpeningReview {
     }
 }
 }
-
-// MARK: - Scripted entry -
-
-#if DEBUG
-/// The scripted server's say over settled sales, which only a strict withdrawal scenario has.
-@MainActor
-@Suite("Withdraw v2 scripted entry")
-struct WithdrawV2ScriptedEntryTests {
-
-    @Test("Every scenario the harness serves whole is allowed", arguments: ScriptedWithdraw.scenarioIDs)
-    func strictScenario_allowed(id: String) {
-        #expect(ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: true))
-        #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: false))
-    }
-
-    @Test("Recording, a manual launch and another feature are not", arguments: [
-        nil, "", "request-pay",
-    ] as [String?])
-    func otherLaunches_refused(id: String?) {
-        #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: true))
-    }
-
-    @Test("This launch, which serves no scenario, reports no settled sales")
-    func ordinaryLaunch_refused() {
-        #expect(!ScriptedWithdraw.isAllowed())
-        #expect(ScriptedWithdrawCalls(session: Session.mock) == nil)
-    }
-}
-#endif

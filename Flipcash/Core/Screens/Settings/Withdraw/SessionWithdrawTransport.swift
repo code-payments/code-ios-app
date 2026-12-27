@@ -30,15 +30,7 @@ protocol WithdrawSessionCalls: AnyObject {
     func updatePostTransaction()
 }
 
-extension Session: WithdrawSessionCalls {
-    /// Where a withdrawal's calls go: the session, or the scripted server in a strict UI test.
-    var withdrawCalls: any WithdrawSessionCalls {
-        #if DEBUG
-        if let scripted = ScriptedWithdrawCalls(session: self) { return scripted }
-        #endif
-        return self
-    }
-}
+extension Session: WithdrawSessionCalls {}
 
 /// Withdraw v2's calls on the live session: every sale priced before the first one starts, each
 /// signed at its authorized quarks, and the USDC send through `Session.withdrawAsUSDC` under the

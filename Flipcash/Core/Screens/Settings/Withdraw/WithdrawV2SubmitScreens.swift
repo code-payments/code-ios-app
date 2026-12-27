@@ -256,7 +256,6 @@ struct WithdrawV2Screen: View {
                 session: session,
                 ratesController: sessionContainer.ratesController,
                 checker: WithdrawAddressVerdict.liveChecker(client: container.client),
-                calls: session.withdrawCalls,
                 coordinator: session.withdrawal,
                 onExit: onExit
             )

@@ -1970,12 +1970,7 @@ private final class SignedInApp {
         Self.forget(userID)
         container = try await Self.session(run, network: network, userID: userID, owner: run.cluster)
         let session = container.session
-        // The app pauses sales, so only a withdrawal that needs none runs through its own coordinator.
-        coordinator = run.seed.sales.isEmpty ? session.withdrawal : SessionWithdrawTransport.coordinator(
-            session: session,
-            ratesController: container.ratesController,
-            calls: ScriptedWithdrawCalls(session: session, isAllowed: true)
-        )
+        coordinator = session.withdrawal
     }
 
     private static func session(_ run: Run, network: Container, userID: UserID, owner: AccountCluster) async throws -> SessionContainer {
@@ -2143,7 +2138,6 @@ private enum Money {
             session: session,
             ratesController: container.ratesController,
             checker: WithdrawAddressVerdict.liveChecker(client: client),
-            calls: session.withdrawCalls,
             coordinator: session.withdrawal,
             onExit: {}
         )

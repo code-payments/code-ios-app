@@ -216,27 +216,6 @@ struct WithdrawV2EntryFlow: View {
         _model = State(initialValue: model)
     }
 
-    /// A flow that submits nothing: a finished swipe goes to `onSubmit`.
-    ///
-    /// - Parameters:
-    ///   - refresh: How review refreshes its quote, or nil for no refresh.
-    ///   - onSubmit: Gets the reviewed terms and the address when a swipe completes on review.
-    init(
-        funds: WithdrawEntryFunds,
-        checker: @escaping WithdrawAddressChecker,
-        refresh: WithdrawQuoteRefresh?,
-        onSubmit: @escaping @MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void
-    ) {
-        self.init(model: WithdrawV2FlowModel(
-            funds: funds,
-            checker: checker,
-            refresh: refresh,
-            submission: WithdrawSubmissionModel(coordinator: nil),
-            onSubmit: onSubmit,
-            onExit: {}
-        ))
-    }
-
     var body: some View {
         NavigationStack(path: $model.path) {
             WithdrawV2AmountScreen(model: model.amountModel)

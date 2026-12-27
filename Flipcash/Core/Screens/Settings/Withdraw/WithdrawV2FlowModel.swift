@@ -37,20 +37,18 @@ final class WithdrawV2FlowModel {
     /// - Parameters:
     ///   - refresh: How fresh funds are loaded, or nil to plan from `funds` throughout.
     ///   - submission: Runs the swipe and says what shows after it.
-    ///   - onSubmit: Gets a completed swipe in place of `submission`, for the sandbox.
     ///   - onExit: Returns to the page that opened the flow.
     init(
         funds: WithdrawEntryFunds,
         checker: @escaping WithdrawAddressChecker,
         refresh: WithdrawQuoteRefresh?,
         submission: WithdrawSubmissionModel,
-        onSubmit: (@MainActor (WithdrawReviewedTerms, PublicKey) async throws -> Void)? = nil,
         onExit: @escaping @MainActor () -> Void
     ) {
         self.checker = checker
         self.refresh = refresh
         self.submission = submission
-        self.onSubmit = onSubmit ?? { [submission] in try await submission.submit(terms: $0, address: $1) }
+        self.onSubmit = { [submission] in try await submission.submit(terms: $0, address: $1) }
         amountModel = WithdrawAmountEntryModel(funds: funds) { [weak self] in self?.openAddress(amountMicros: $0) }
 
         submission.onExit = onExit

@@ -76,23 +76,12 @@ class Container {
         }
     }
 
-    /// False in previews, in the unit-test host and in every Withdraw v2 sandbox launch, none of which should reach Firebase.
+    /// False in previews and in the unit-test host, neither of which should reach Firebase.
     nonisolated static func shouldConfigureFirebase(
-        arguments: [String] = CommandLine.arguments,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1"
             && environment["XCTestConfigurationFilePath"] == nil
-            && !isWithdrawSandbox(arguments: arguments)
-    }
-
-    /// True when a DEBUG launch asked for any ``WithdrawV2Sandbox`` variant, and always false in a release build.
-    nonisolated static func isWithdrawSandbox(arguments: [String] = CommandLine.arguments) -> Bool {
-        #if DEBUG
-        WithdrawV2Sandbox.isRequested(in: arguments)
-        #else
-        false
-        #endif
     }
 
     /// Unit tests run the app inside the test runner process where
@@ -103,7 +92,7 @@ class Container {
     }
 
     /// The network the app's clients talk to: a ``ScriptedServer`` in a scripted UI-test launch, and
-    /// ``network(arguments:isUnitTestHost:)`` otherwise.
+    /// ``network(isUnitTestHost:)`` otherwise.
     static var network: Network {
         #if DEBUG
         if let server = ScriptedMode.server {
@@ -114,13 +103,13 @@ class Container {
             return .scripted(port: server.port)
         }
         #endif
-        return network(arguments: CommandLine.arguments, isUnitTestHost: isRunningUnitTests)
+        return network(isUnitTestHost: isRunningUnitTests)
     }
 
-    /// The network for a launch with no scripted server: offline in the unit-test host and in every
-    /// Withdraw v2 sandbox, so neither reaches a server, and mainnet everywhere else.
-    nonisolated static func network(arguments: [String], isUnitTestHost: Bool) -> Network {
-        isUnitTestHost || isWithdrawSandbox(arguments: arguments) ? .offline : .mainNet
+    /// The network for a launch with no scripted server: offline in the unit-test host, so it
+    /// reaches no server, and mainnet everywhere else.
+    nonisolated static func network(isUnitTestHost: Bool) -> Network {
+        isUnitTestHost ? .offline : .mainNet
     }
 
     /// UI tests launch the app with `--ui-testing` so the host process can

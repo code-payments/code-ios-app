@@ -532,7 +532,7 @@ struct QuoteRefresh {
     @Test("3.5c at CA$300.00: the card, fees and Breakdown show the new quote before Accept")
     func cadDropShowsNewQuote() async throws {
         let submissions = Submissions()
-        // The sandbox's balances, $200.00 of Dollars and $54.65 of Jeffy with a $0.50 fee, at 1.40.
+        // $200.00 of Dollars and $54.65 of Jeffy with a $0.50 fee, at 1.40.
         let start = ReviewFunds.cad(fx: 1.40, dollars: 280_000_000, jeffy: 76_510_000, feeMicros: 700_000, feeQuarks: 500_000)
         let model = reviewModel(amount: 300_000_000, funds: start, submissions: submissions)
         #expect(model.amountText == "CA$300.00")
