@@ -192,6 +192,30 @@ struct WithdrawV2RecoveryTests {
         return (swapID, fundingIntentID)
     }
 
+    /// What a new swipe approves differently from the kept send.
+    enum OtherApproval: CaseIterable, Sendable {
+        case amount, destination, fee
+    }
+
+    @Test("A created send is not funded by a swipe that approved another amount, wallet or fee", arguments: OtherApproval.allCases)
+    func createdSend_otherApproval_isNotFunded(other: OtherApproval) async throws {
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        let ids = try keptSend(in: rig)
+        // The balances and the fee read back still cover the kept send, so only what was approved differs.
+        let reviewed = other == .fee ? WithdrawFunds.usd(dollars: 20_000_000, feeMicros: 300_000) : WithdrawFunds.dollarsOnly
+        let plan = try WithdrawFunds.plan(reviewed, other == .amount ? 9_000_000 : 10_000_000)
+        let address = other == .destination ? try #require(PublicKey.generate()) : WithdrawFunds.destination
+
+        await rig.coordinator.submit(terms: try #require(reviewed.reviewedTerms(plan: plan)), address: address)
+
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.transport.signed.isEmpty)
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.store.attempt?.send?.ids.swap == ids.swapID)
+    }
+
+    /// A new swipe is what funds here. Only a new swipe or the one that started the swap does; a relaunch
+    /// and Check Status never do.
     @Test("A created send that matches its authorization is funded once under its kept ids")
     func createdSend_matching_isFundedOnce() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
