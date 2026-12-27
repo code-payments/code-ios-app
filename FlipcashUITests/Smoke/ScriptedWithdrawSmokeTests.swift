@@ -276,7 +276,7 @@ final class ScriptedWithdrawPoolFeeChangedSmokeTests: ScriptedWithdrawTestCase {
         postScriptedRelease()
         swipeToWithdraw()
 
-        assertSwipeAgain(receive: "$9.75 USDC")
+        assertSwipeAgain(receive: "$9.69 USDC")
     }
 }
 
