@@ -213,11 +213,6 @@ final class WithdrawSubmissionCoordinator {
     /// Called with each new ``state`` in order, so none is missed between two view updates.
     @ObservationIgnored var onStateChange: (@MainActor (WithdrawSubmissionState) -> Void)?
 
-    /// What a review notes of the kept withdrawal, or nil when none is kept. A review takes it
-    /// before it reads the balances it plans on, so a swipe on it can tell a review made after the
-    /// kept sales from one made before them (B10).
-    var keptNote: WithdrawInterruptedSwipe.Noted? { store.attempt?.interruptedNote }
-
     @ObservationIgnored private let transport: any WithdrawTransport
     @ObservationIgnored private let store: WithdrawSubmissionStore
     @ObservationIgnored private let timing: Timing
@@ -233,6 +228,18 @@ final class WithdrawSubmissionCoordinator {
     /// The attempts this visit made a call for. Only these can end in a receipt.
     @ObservationIgnored private var visitAttempts: Set<UUID> = []
     @ObservationIgnored private var isReconciling = false
+    /// The review whose swipe made an attempt, and that attempt. Never saved, so no review matches after a
+    /// relaunch.
+    @ObservationIgnored var reviewed: (review: UUID, attempt: UUID)?
+    /// The final answers the server gave, by swap.
+    @ObservationIgnored private var answers: [SwapId: Answer] = [:]
+
+    private enum Answer {
+        case finalized(Date)
+        /// Failed or cancelled.
+        case ended
+    }
+
     /// Set when the account signs out. Nothing is sent, drawn or reported after it.
     @ObservationIgnored private var isStopped = false
 
@@ -386,7 +393,9 @@ final class WithdrawSubmissionCoordinator {
         switch outcome {
         case nil, .unknown, .retired(nil): return
         case .sent(let settled), .retired(let settled?): finish(settled)
-        case .failed(let route, let error): noteFailure(of: kept, route: route, error: error)
+        case .failed(let route, let error):
+            noteFailure(of: kept, route: route, error: error)
+            closeIfAnswered(kept.id)
         case .neverStarted(let route, let lost):
             guard let released = store.letGo(id: kept.id, of: lost) else { return }
             noteLetGo(of: released, route: route)
@@ -494,16 +503,19 @@ final class WithdrawSubmissionCoordinator {
             settled = visitAttempts.contains(sent.id) ? .succeeded(receipt(for: sent, celebrate: celebrate)) : .superseded
         case .retired(let earlier):
             if let earlier { finish(earlier) }
-            settled = .superseded
+            // The kept send took the Dollars this review was planned over.
+            settled = earlier == nil || swipe.isContended ? .superseded : .failed(.balanceChanged)
         case .failed(let route, let error) where swipe.isContended:
             if let released {
                 noteLetGo(of: released, route: route)
             } else if let target = swipe.target {
                 noteFailure(of: target, route: route, error: error)
+                closeIfAnswered(target.id)
             }
             settled = .superseded
         case .failed(let route, let error):
             fail(swipe, route: route, error: error, released: released)
+            if let target = swipe.target { closeIfAnswered(target.id) }
             settled = .failed(route)
         }
         // Before the state, since the screens can close on it and Money shows this.
@@ -589,43 +601,38 @@ final class WithdrawSubmissionCoordinator {
         guard !store.isUnreadable, !store.isSalesUnreadable else { return .unknown }
 
         // 1. Settle what an earlier attempt left before planning anything new (Q2, Q3).
-        let carried: Carried
+        let keptID: UUID?
         switch await settleKept(for: swipe) {
         case .stop(let outcome): return outcome
-        case .proceed(let value): carried = value
+        case .proceed(let id): keptID = id
         }
-        // A swipe on a kept withdrawal sells what the balances now plan, not what the review planned.
-        let terms = carried.terms ?? swipe.terms
+        let terms = swipe.terms
         guard let reviewedReceive = terms.plan.receiveMicros else { return .failed(.balanceChanged, nil) }
 
         // A withdrawal to the same wallet that another device left waiting holds this one back,
         // whatever its amount.
         if let blocker = await pendingElsewhere(to: swipe.address, owned: nil) {
             guard !isStopped else { return .unknown }
-            return .failed(partial(route(blocking: blocker), after: carried.converted), blocker)
+            return .failed(route(blocking: blocker), blocker)
         }
 
         // 2. Check the rate, balances, fee and allocation, and price every leg, before any money
         // moves.
-        var authorization: WithdrawAuthorization
+        let authorization: WithdrawAuthorization
         let read: WithdrawEntryFunds
-        switch await authorize(terms, funds: carried.funds) {
+        switch await authorize(terms) {
         case .success(let value): (authorization, read) = value
-        case .failure(let refusal): return .failed(partial(refusal.route, after: carried.converted), refusal.error)
+        case .failure(let refusal): return .failed(refusal.route, refusal.error)
         }
 
         guard !isStopped else { return .unknown }
-        if carried.keepsInstalledTerms { authorization.dropTags() }
 
         // The credit-lag hold, decided once per swipe that sells, before its first sale, on the balances
-        // its plan was made from. A kept withdrawal's swipe decided it already, with the interrupted
-        // swipe's other rules; one with none kept, or none finished, is decided here (CL-3).
-        if !carried.holdEvaluated {
-            switch holdOutcome(dollars: read.holdings[WithdrawEntryFunds.dollarsID] ?? 0, swipeSells: !authorization.sells.isEmpty) {
-            case nil: return .unknown
-            case .hold: return .failed(.partiallyConverted, nil)
-            case .release, .refused, .notEvaluated: break
-            }
+        // its plan was made from (CL-3).
+        switch holdOutcome(dollars: read.holdings[WithdrawEntryFunds.dollarsID] ?? 0, swipeSells: !authorization.sells.isEmpty) {
+        case nil: return .unknown
+        case .hold: return .failed(.partiallyConverted, nil)
+        case .release, .refused, .notEvaluated: break
         }
 
         // 3. Keep every id before the first call.
@@ -655,26 +662,11 @@ final class WithdrawSubmissionCoordinator {
                     fundingMaySign: false
                 )
             },
-            earlier: carried.converted
+            earlier: nil
         )
-        // What the first approval covered, which a swipe on this record may sell no more than.
-        attempt.approvedConversionQuarks = carried.approvalAfter
-            ?? terms.plan.legs.filter(\.conversion).reduce(0) { $0 + $1.takenQuarks }
-        attempt.priorApprovalSells = carried.priorApprovalSells
-        if carried.keepsInstalledTerms {
-            // The record an installed build left reads as `amount_is_the_send` only while it holds none of
-            // the figures a tagged record does, and what replaces it has to read the same way.
-            attempt.approvedConversionQuarks = nil
-            attempt.sells = attempt.sells.map { sell in
-                var plain = sell
-                plain.approvedQuarks = nil
-                plain.soldQuarks = nil
-                return plain
-            }
-        }
-        guard store.begin(attempt, replacing: carried.keptID) else {
-            return .failed(partial(.balanceChanged, after: carried.converted), nil)
-        }
+        attempt.approvedConversionQuarks = terms.plan.legs.filter(\.conversion).reduce(0) { $0 + $1.takenQuarks }
+        guard store.begin(attempt, replacing: keptID) else { return .failed(.balanceChanged, nil) }
+        reviewed = (swipe.terms.reviewID, attemptID)
         self.swipe?.attempt = attempt
 
         // 4. Sell each currency in order, waiting for each to finalize.
@@ -704,7 +696,7 @@ final class WithdrawSubmissionCoordinator {
 
         // 5. Prove every sale paid in, and read the Dollars they left. The send is what those hold, up to
         // the send the review approved, and B7 says whether that is close enough to go ahead.
-        var signedSend = carried.signedSend
+        var signedSend: UInt64?
         // The Dollars of the read the send is funded from, which the sales it draws on are proven by.
         var fundedDollars = read.holdings[WithdrawEntryFunds.dollarsID] ?? 0
         if !attempt.sells.isEmpty {
@@ -757,17 +749,11 @@ final class WithdrawSubmissionCoordinator {
         var error: Error?
     }
 
-    /// Checks `terms` against `proven`, the balances read after every earlier sale finalized, or
-    /// against refreshed balances when there was none. Says why the swipe can't run as reviewed.
-    private func authorize(
-        _ terms: WithdrawReviewedTerms,
-        funds proven: WithdrawEntryFunds?
-    ) async -> Result<(WithdrawAuthorization, WithdrawEntryFunds), Refusal> {
+    /// Checks `terms` against refreshed balances. Says why the swipe can't run as reviewed.
+    private func authorize(_ terms: WithdrawReviewedTerms) async -> Result<(WithdrawAuthorization, WithdrawEntryFunds), Refusal> {
         do {
             let sources = Set(terms.plan.legs.filter(\.conversion).map(\.source))
-            let funds = if let proven {
-                proven
-            } else if sources.isEmpty {
+            let funds = if sources.isEmpty {
                 try await bounded { [transport] in try await transport.refreshedFunds() }
             } else {
                 // A sale from or into an account the server doesn't track could never be proven.
@@ -813,62 +799,38 @@ final class WithdrawSubmissionCoordinator {
 
     // MARK: - Kept attempt -
 
-    /// What an earlier attempt hands to this one.
-    private struct Carried {
-        /// The attempt this swipe's replaces.
-        var keptID: UUID?
-        /// The sells finished so far.
-        var converted: WithdrawSubmissionStore.Converted?
-        /// The balances read after ``converted`` finalized. The swipe is planned from these.
-        var funds: WithdrawEntryFunds?
-        /// The terms ``funds`` plan, which replace the review's when the kept withdrawal went on.
-        var terms: WithdrawReviewedTerms?
-        /// The conversion the approval stands for once this swipe's sales are made, when it moved.
-        var approvalAfter: UInt64?
-        /// How many of ``converted``'s sells earlier approvals made, which this swipe's approval has no sales against.
-        var priorApprovalSells: Int?
-        /// The send the Dollars held once every sale finished allow, in USDF quarks, when that is under
-        /// the send the review approved. Nil signs the approved send.
-        var signedSend: UInt64?
-        /// Whether the credit-lag hold was decided for this swipe already.
-        var holdEvaluated = false
-        /// Whether the attempt this swipe keeps is written as an installed build wrote it. It is when the
-        /// record it replaces is untagged and the review is not a new one: that record's sales carry none
-        /// of the figures a tagged one needs, so a tagged copy of it would never read again (B9).
-        var keepsInstalledTerms = false
-    }
-
     private enum Kept {
         case stop(Outcome)
-        case proceed(Carried)
+        /// The swipe goes on, and its attempt replaces the one named, if any.
+        case proceed(replacing: UUID?)
     }
 
-    /// Settles every swap the kept attempt started, finishing what the server holds, before the
-    /// swipe plans anything new. A swap that may still move money stops the swipe.
+    /// Settles every swap the kept attempt started before the swipe plans anything new. A swap that may
+    /// still move money stops the swipe. Only the review that made the attempt carries it on: any other
+    /// one reads it, and stops once when it ended after that review was made.
     private func settleKept(for swipe: Swipe) async -> Kept {
-        guard var kept = store.attempt else { return .proceed(Carried()) }
-        var carried = Carried(keptID: kept.id)
+        guard var kept = store.attempt else { return .proceed(replacing: nil) }
+        let isSame = isReviewed(kept, by: swipe)
+        let hadEnded = kept.isKnownFailure
 
         // Before any read: an attempt that was let go starts, funds and waits on nothing again.
         switch kept.letGo {
         case .none: break
         case .marked, .contradictory:
             self.swipe?.awaited = kept
-            return .stop(letGoOutcome(of: kept))
+            return .stop(letGoOutcome(of: kept, isSame: isSame))
         }
 
-        // A record that proves no funding was accepted under it and reads as terms has nothing to
-        // settle, so an unreadable pending list can't hold the swipe for it. It is passed over, not
-        // awaited. The record stays; this swipe's own pending read still decides whether it goes on,
-        // and a clear one replaces the record under new ids.
-        if kept.provesNoCallMade, readsAsTerms(kept) { return .proceed(carried) }
+        // Nothing to settle, so an unreadable pending list can't hold the swipe for this record. The swipe's
+        // own pending read still decides whether it goes on, and a clear one replaces the record.
+        if kept.provesNoCallMade { return .proceed(replacing: kept.id) }
 
         self.swipe?.awaited = kept
 
         guard let pending = await listing(for: kept) else {
             // A call the server refused can't have landed, so a list that can't be read holds the swipe
             // at the pending-transaction dialog, with the record kept for the swipe that can read it.
-            if kept.holdsOnlyRefusedCalls, readsAsTerms(kept) {
+            if kept.holdsOnlyRefusedCalls {
                 return .stop(.failed(.pendingElsewhere, WithdrawTransportError.pendingUnreadable))
             }
             return .stop(.unknown)
@@ -876,14 +838,13 @@ final class WithdrawSubmissionCoordinator {
 
         var sendFailed = false
         if let send = kept.send {
-            let isSame = Self.sameTerms(kept, swipe)
             switch await settle(.send, of: kept, pending: pending) {
             case .finalized:
                 return .stop(isSame ? .sent(kept) : .retired(kept))
             case .inFlight, .unreadable:
                 return .stop(.unknown)
             case .lost:
-                return .stop(.neverStarted(partial(.couldNotComplete, after: kept.converted), lost: [send.ids]))
+                return .stop(.neverStarted(endedRoute(converted: kept.converted != nil, isSame: isSame), lost: [send.ids]))
             case .failed:
                 // The server ended it, failed or cancelled, so it can't land: nothing holds the swipe
                 // for it, and the next send is made under new ids.
@@ -892,12 +853,13 @@ final class WithdrawSubmissionCoordinator {
             case .none:
                 // Ids no call was made under are dropped, so no two attempts ever share a swap.
                 if send.mayLand { return .stop(.unknown) }
-            case .created where !isSame || !kept.sells.allSatisfy(\.completed):
-                // Only this device can fund it, and it no longer matches what was reviewed or a sale
-                // hasn't completed.
+            case .created where !isSame:
+                // Only this device can fund it, and only for the review that made it.
+                let mayStillLand = send.mayLand || kept.hasUncertainSell()
+                return .stop(mayStillLand ? .unknown : .failed(partial(.pendingElsewhere, after: kept.converted), nil))
+            case .created where !kept.sells.allSatisfy(\.completed):
                 if send.mayLand { return .stop(.unknown) }
             case .created:
-                guard readsAsTerms(kept) else { return .stop(.unknown) }
                 switch await recover(.send, of: &kept, to: swipe.address, pending: pending) {
                 case .finalized: return .stop(.sent(kept))
                 case .unknown: return .stop(.unknown)
@@ -908,10 +870,7 @@ final class WithdrawSubmissionCoordinator {
             }
         }
 
-        // A record that reads as neither kind of terms is settled no further and replaced by nothing.
-        guard readsAsTerms(kept) else { return .stop(.unknown) }
-
-        var paidInSinceReview = false
+        var paidIn = false
         for index in kept.sells.indices where !kept.sells[index].completed {
             // Without its exact terms, no answer about the sell can be trusted.
             guard kept.sells[index].sale != nil else { return .stop(.unknown) }
@@ -921,12 +880,9 @@ final class WithdrawSubmissionCoordinator {
             case .finalized:
                 settlement = .finalized
             case .created:
-                // Only this device can fund it, and funding it sells the quantity the kept review showed.
-                // The swipe funds it only when its review was not made over this attempt (the note's
-                // attempt id differs), it is to the wallet this attempt was kept for, and its plan has a
-                // conversion leg of the same source for at least the kept sell's quarks. Any other swipe
-                // waits for the swap to leave CREATED, as the send above does.
-                guard fundsKeptSale(kept.sells[index], of: kept, for: swipe) else {
+                // Only this device can fund it, and funding it sells what its own review showed. Any other
+                // review waits for the swap to leave CREATED, as the send above does.
+                guard isSame else {
                     let mayStillLand = kept.hasUncertainSell() || kept.send?.mayLand == true
                     return .stop(mayStillLand ? .unknown : .failed(partial(.pendingElsewhere, after: kept.converted), nil))
                 }
@@ -936,7 +892,7 @@ final class WithdrawSubmissionCoordinator {
             case .inFlight, .unreadable:
                 settlement = .unknown
             case .lost:
-                return .stop(.neverStarted(partial(.couldNotComplete, after: kept.converted), lost: [kept.sells[index].ids]))
+                return .stop(.neverStarted(endedRoute(converted: kept.converted != nil, isSame: isSame), lost: [kept.sells[index].ids]))
             case .none:
                 settlement = kept.sells[index].mayLand ? .unknown : .abandoned
             }
@@ -945,10 +901,10 @@ final class WithdrawSubmissionCoordinator {
                 let finished = now()
                 takeSignedFees(into: &kept)
                 kept.sells[index].finalizedAt = finished
-                // Whether this device made the sell finalize or only learns now that it had, the review
-                // may predate its credit.
-                paidInSinceReview = true
-                guard record(kept.sells[index], in: kept, finalizedAt: finished), persist(kept) else { return .stop(.failed(.partiallyConverted, nil)) }
+                paidIn = true
+                guard record(kept.sells[index], in: kept, finalizedAt: finished), persist(kept) else {
+                    return .stop(.failed(endedRoute(converted: true, isSame: isSame), nil))
+                }
             case .unknown:
                 return .stop(.unknown)
             case .failed(let route, let error):
@@ -958,158 +914,46 @@ final class WithdrawSubmissionCoordinator {
             }
         }
 
+        guard isSame else {
+            // This review came after the withdrawal had failed, over what its sales left.
+            if hadEnded, !paidIn { return .proceed(replacing: kept.id) }
+            store.remove(id: kept.id)
+            return .stop(.failed(endedRoute(converted: kept.converted != nil, isSame: false), nil))
+        }
+
         // Nothing new is sent on top of a sale whose fee isn't known. The server's own answer that the
         // send failed still stands.
         guard provesSignedFees(of: &kept) else {
             return .stop(sendFailed ? .failed(.partiallyConverted, nil) : .unknown)
         }
+        guard let converted = kept.converted else { return .proceed(replacing: kept.id) }
 
-        // Planning from balances read before a sell finalized would sell the same currency again.
-        if let converted = kept.converted {
-            carried.converted = converted
-            let terms = swipe.terms
-            let reviewSellsMore = terms.plan.legs.contains(where: \.conversion)
-            let sources = Set(terms.plan.legs.filter(\.conversion).map(\.source))
-            // A kept approval whose sales all finished is finished, not planned again: nothing is sold,
-            // whatever the balances hold, and the wait is for the Dollars its own send needs.
-            let record = kept.interruptedRecord
-            let finishing = WithdrawInterruptedSwipe.finishing(
-                record: record,
-                noted: terms.noted,
-                withdrawal: .init(
-                    currency: terms.currency.rawValue, amountMicros: terms.amountMicros, amountQuarks: terms.amountQuarks,
-                    fx: terms.fx, minorDigits: terms.currency.maximumFractionDigits
-                )
-            )
-            // A swipe that sells more spends these Dollars on the next sale, and step 5 waits for the
-            // send's amount once that sale is proven. Dollars the review held can only be short if
-            // something spent them, which no wait undoes.
-            let cover: Cover? = if let finishing {
-                Cover(finishing: finishing, terms: terms, beforeQuarks: record.dollarsBeforeQuarks)
-            } else if reviewSellsMore {
-                nil
-            } else {
-                Cover(review: terms)
-            }
-            let funds: WithdrawEntryFunds
-            let decision: WithdrawApprovalDecision?
-            switch await provenFunds(after: converted.sells, selling: sources, covering: cover) {
-            case .funds(let proven, let read):
-                funds = proven
-                decision = read
-            case .unproven:
-                return .stop(.failed(.partiallyConverted, nil))
-            case .signedOut:
-                stop()
-                return .stop(.unknown)
-            }
-            // What the Dollars held allow, when B7 goes ahead on a send under the approved one.
-            let heldSend = decision?.verdict == .sendApproved ? decision?.sendQuarks : nil
-
-            if finishing != nil {
-                // 4.3d unless the send goes ahead: a quote that moved, a net that fell past 1%, a fee that
-                // rose or a send under the minimum.
-                guard let held = heldSend, kept.send?.mayLand != true else { return .stop(.failed(.partiallyConverted, nil)) }
-                return await finish(&kept, sending: held, fundedDollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0, to: swipe.address)
-            }
-
-            // The balances now decide what this swipe sells: planned over them, then held to what
-            // the first approval left (B10). A review that sells nothing and holds a little under its
-            // send, within what B7 allows, is sent as it is: planning over those balances would sell
-            // the shortfall.
-            let isHeldShort = !reviewSellsMore && heldSend.map { $0 < terms.sendQuarks } == true
-            var fresh = terms.plan
-            var freshTerms = terms
-            if !isHeldShort {
-                guard funds.currency == terms.currency, funds.rate.fx == terms.fx,
-                      let planned = funds.plan(amountMicros: terms.amountMicros), planned.status == .ok,
-                      var plannedTerms = funds.reviewedTerms(plan: planned) else {
-                    return .stop(.failed(.partiallyConverted, nil))
-                }
-                plannedTerms.noted = terms.noted
-                fresh = planned
-                freshTerms = plannedTerms
-            }
-            let sellsMore = fresh.legs.contains(where: \.conversion)
-            var lags = false
-            if sellsMore {
-                switch holdOutcome(dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0, swipeSells: true) {
-                case nil: return .stop(.unknown)
-                case .hold: lags = true
-                case .release, .refused, .notEvaluated: break
-                }
-                carried.holdEvaluated = true
-            }
-            let outcome = WithdrawInterruptedSwipe.decide(
-                record: record,
-                noted: terms.noted,
-                plan: fresh,
-                currency: terms.currency.rawValue,
-                creditMayLag: lags
-            )
-            switch outcome.decision {
-            case .sellAndSend, .sendFromDollars:
-                break
-            case .failClosed, .waitForSale:
-                return .stop(.unknown)
-            case .partiallyConverted, nil:
-                return .stop(.failed(.partiallyConverted, nil))
-            }
-            guard sellsMore || isHeldShort || funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0 >= fresh.sendQuarks else {
-                return .stop(.failed(.partiallyConverted, nil))
-            }
-            // The review predates a sale this swipe funded, so its sales still include that one.
-            guard !sellsMore || !paidInSinceReview else {
-                return .stop(.failed(.partiallyConverted, nil))
-            }
-            // A retry plans over the balances it finds, and `authorize` compares those figures with
-            // themselves. So what the review approved is held here: the flat fee, each sale's pool fee,
-            // and the tokens a sale may take. A change asks again (Ruling C) and sells nothing.
-            if outcome.isNewReview != true {
-                guard funds.fee.quarks == terms.feeQuarks else {
-                    return .stop(.failed(.partiallyConverted, WithdrawTransportError.feeChanged))
-                }
-                for leg in fresh.legs where leg.conversion {
-                    guard let approved = terms.plan.legs.first(where: { $0.source == leg.source && $0.conversion }) else {
-                        return .stop(.failed(.partiallyConverted, WithdrawTransportError.quoteChanged))
-                    }
-                    guard leg.sellFeeBps <= approved.sellFeeBps else {
-                        return .stop(.failed(.partiallyConverted, WithdrawTransportError.feeChanged))
-                    }
-                    guard leg.tokenQuarks <= approved.tokenQuarks else {
-                        return .stop(.failed(.partiallyConverted, WithdrawTransportError.quoteChanged))
-                    }
-                }
-            }
-            carried.signedSend = isHeldShort ? heldSend : nil
-            carried.funds = funds
-            // A new review is authorized as it was reviewed, so a fee or price that moved since is asked
-            // about (B7) and not planned over. A retry of the same review plans what is left of it.
-            carried.terms = outcome.isNewReview == true ? terms : freshTerms
-            carried.keepsInstalledTerms = outcome.isNewReview != true && kept.authorization.terms == nil
-            if outcome.isNewReview == true {
-                // A new review's swipe starts a new approval: every sale so far belongs to an earlier one.
-                carried.approvalAfter = outcome.approvalAfterQuarks ?? 0
-                carried.priorApprovalSells = converted.sells.count
-            } else {
-                carried.approvalAfter = outcome.approvalAfterQuarks ?? kept.approvedConversionQuarks
-                carried.priorApprovalSells = kept.priorApprovalSells
-            }
+        // The review's own sales all finished, so what is left is its send, from the Dollars they paid in.
+        guard kept.sells.allSatisfy(\.completed),
+              let cover = try? Cover(authorization: kept.authorization, beforeQuarks: kept.sells.first?.dollarsBefore) else {
+            return .stop(.failed(.partiallyConverted, nil))
         }
-        return .proceed(carried)
+        switch await provenFunds(after: converted.sells, covering: cover) {
+        case .funds(let funds, let decision):
+            // 4.3d unless the send goes ahead: a quote that moved, a net that fell past 1%, a fee that
+            // rose or a send under the minimum.
+            guard let decision, decision.verdict == .sendApproved, let held = decision.sendQuarks, kept.send?.mayLand != true else {
+                return .stop(.failed(.partiallyConverted, nil))
+            }
+            return await finish(&kept, sending: held, fundedDollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0, to: swipe.address)
+        case .unproven:
+            return .stop(.failed(.partiallyConverted, nil))
+        case .signedOut:
+            stop()
+            return .stop(.unknown)
+        }
     }
 
     /// What is left of an attempt the store marked let go: the clearing of its record, which needs no read, or
     /// nothing that can be settled when the record contradicts the marker.
-    private func letGoOutcome(of kept: WithdrawSubmissionStore.Attempt) -> Outcome {
+    private func letGoOutcome(of kept: WithdrawSubmissionStore.Attempt, isSame: Bool) -> Outcome {
         guard kept.letGo == .marked else { return .unknown }
-        return .neverStarted(partial(.couldNotComplete, after: kept.converted), lost: [])
-    }
-
-    /// Whether the kept attempt's record reads as terms at all (B9). Whether it carries what a sale needs
-    /// is asked of ``WithdrawInterruptedSwipe`` once the swipe plans.
-    private func readsAsTerms(_ kept: WithdrawSubmissionStore.Attempt) -> Bool {
-        WithdrawInterruptedSwipe.terms(of: kept.interruptedRecord) != nil
+        return .neverStarted(endedRoute(converted: kept.converted != nil, isSame: isSame), lost: [])
     }
 
     // MARK: - Credit-lag hold -
@@ -1141,19 +985,6 @@ final class WithdrawSubmissionCoordinator {
         return store.saveSales(WithdrawCreditLagHold.afterSend(store.sales(), nowMs: nowMs, fundedDollars: fundedDollars).sales)
     }
 
-    /// Whether `swipe` may fund `sell`, a kept sale whose swap the server still lists CREATED. Funding
-    /// it sells the quantity the review that made it showed, so the swipe must be on a review that was
-    /// not made over this attempt (its note doesn't name it, which a review's own first swipe never
-    /// does) and must show that sale: a conversion of the same source for no fewer tokens (B7), to the
-    /// wallet the attempt was kept for, since funding the sale is what lets that attempt's send go on.
-    /// The ids are compared whatever else the note holds, since a note whose sales are uncertain or
-    /// moved still says the review came after this attempt.
-    private func fundsKeptSale(_ sell: WithdrawSubmissionStore.KeptSell, of kept: WithdrawSubmissionStore.Attempt, for swipe: Swipe) -> Bool {
-        guard swipe.terms.noted?.attemptID != kept.id.uuidString else { return false }
-        guard kept.destination == swipe.address.base58 else { return false }
-        return swipe.terms.plan.legs.contains { $0.conversion && $0.source == sell.source && $0.tokenQuarks >= sell.quarks }
-    }
-
     /// Sends the kept approval of a swipe that finished it: every sale it made is paid in, and what the
     /// Dollars held, `held` USDF quarks, is what the send signs. The send is kept under its own ids, with
     /// the lower amount in its own field, before the call.
@@ -1176,13 +1007,37 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
-    /// Whether `attempt` sends exactly what `swipe` reviewed, to the same wallet.
-    private static func sameTerms(_ attempt: WithdrawSubmissionStore.Attempt, _ swipe: Swipe) -> Bool {
-        attempt.amountMicros == swipe.terms.amountMicros
-            && attempt.currency == swipe.terms.currency.rawValue
-            && attempt.authorization.amountQuarks == swipe.terms.sendQuarks
-            && attempt.authorization.feeQuarks == swipe.terms.feeQuarks
-            && attempt.destination == swipe.address.base58
+    /// Whether `swipe` is on the review `attempt` was made from. Two reviews of the same figures are two
+    /// withdrawals, and after a relaunch no review matches.
+    private func isReviewed(_ attempt: WithdrawSubmissionStore.Attempt, by swipe: Swipe) -> Bool {
+        reviewed?.attempt == attempt.id && reviewed?.review == swipe.terms.reviewID
+    }
+
+    /// Why a swipe stops on a kept withdrawal that ended. On another review, one that moved money
+    /// changed the balances that review was planned over.
+    private func endedRoute(converted: Bool, isSame: Bool) -> WithdrawFailureRoute {
+        guard converted else { return .couldNotComplete }
+        return isSame ? .partiallyConverted : .balanceChanged
+    }
+
+    /// Forgets the kept attempt `id` once the server answered for every swap it holds, keeping its finished
+    /// sales for the credit-lag hold. A call the server refused is no answer, since its swap may exist.
+    private func closeIfAnswered(_ id: UUID) {
+        guard var kept = stored(id), kept.letGo == .none, !kept.provesNoCallMade else { return }
+        if let send = kept.send {
+            guard case .ended = send.ids.swap.flatMap({ answers[$0] }) else { return }
+        }
+        var finished: [(index: Int, date: Date)] = []
+        for (index, sell) in kept.sells.enumerated() where !sell.completed {
+            switch sell.ids.swap.flatMap({ answers[$0] }) {
+            case .finalized(let date): finished.append((index, date))
+            case .ended: break
+            case nil: guard sell.called == false, !sell.mayLand else { return }
+            }
+        }
+        takeSignedFees(into: &kept)
+        guard finished.allSatisfy({ record(kept.sells[$0.index], in: kept, finalizedAt: $0.date) }) else { return }
+        store.remove(id: id)
     }
 
     // MARK: - Delivery -
@@ -1207,32 +1062,6 @@ final class WithdrawSubmissionCoordinator {
             fx = authorization.fx
         }
 
-        /// The kept approval a swipe finishes, whose sales all finished.
-        init(finishing: WithdrawInterruptedSwipe.Finishing, terms: WithdrawReviewedTerms, beforeQuarks: UInt64?) {
-            approval = finishing.approval
-            completed = finishing.completed
-            self.beforeQuarks = beforeQuarks
-            currency = terms.currency.rawValue
-            fx = terms.fx.description
-        }
-
-        /// A review that sells nothing: its Dollars row already holds whatever earlier sales delivered.
-        init(review terms: WithdrawReviewedTerms) {
-            let net = terms.sendQuarks > terms.feeQuarks ? terms.sendQuarks - terms.feeQuarks : 0
-            approval = WithdrawApproval(
-                amountMicros: terms.amountMicros, amountQuarks: terms.amountQuarks, sendQuarks: terms.sendQuarks,
-                withdrawalFeeQuarks: terms.feeQuarks, signedNetQuarks: net, signedNetCents: Int64((net + 5_000) / 10_000),
-                fx: terms.fx, minorDigits: terms.currency.maximumFractionDigits,
-                legs: terms.plan.legs.map {
-                    .init(source: $0.source, conversion: $0.conversion, tokenQuarks: $0.tokenQuarks, deliveredQuarks: $0.deliveredQuarks, sellFeeBps: $0.sellFeeBps)
-                }
-            )
-            completed = []
-            beforeQuarks = nil
-            currency = terms.currency.rawValue
-            fx = terms.fx.description
-        }
-
         /// B7's decision over `funds`, or nil when the quote is no longer the reviewed one: a new rate or
         /// currency needs a new review. `waitEnded` is whether this read is the wait's last.
         func decision(in funds: WithdrawEntryFunds, waitEnded: Bool) -> WithdrawApprovalDecision? {
@@ -1246,10 +1075,10 @@ final class WithdrawSubmissionCoordinator {
         }
     }
 
-    /// What ``provenFunds(after:selling:covering:)`` came to.
+    /// What ``provenFunds(after:covering:)`` came to.
     private enum Proof {
-        /// Read after every sale was proven, and B7's decision over it when there was a `cover`: nil when
-        /// the quote changed. The wait is over by then, whether the Dollars arrived or it ran out.
+        /// Read after every sale was proven, and B7's decision over it: nil when the quote changed. The
+        /// wait is over by then, whether the Dollars arrived or it ran out.
         case funds(WithdrawEntryFunds, WithdrawApprovalDecision?)
         /// The sales couldn't be shown paid in time.
         case unproven
@@ -1258,24 +1087,19 @@ final class WithdrawSubmissionCoordinator {
     }
 
     /// The funds read after every one of `sells` read back finalized under its exact terms, or
-    /// ``Proof/unproven`` when that couldn't be shown in time. `sources` are the mints about to be
-    /// sold next.
+    /// ``Proof/unproven`` when that couldn't be shown in time.
     ///
     /// Each check repeats the whole proof. What the balances hold never stands in for it, since a
     /// deposit looks the same as a sale that paid in. A sale can finalize before the balances show
-    /// what it paid, so with `cover` the proof and the read repeat while the Dollars are short and
+    /// what it paid, so the proof and the read repeat while the Dollars are short and
     /// nothing else changed. The wait starts at the first short read and spends at most
     /// ``Timing/balanceChecks`` more reads, whether they came back short or failed. Past those the
     /// short funds are returned, and the caller ends as it would have. Failed reads also count
     /// against ``Timing/deliveryChecks`` over the whole proof.
-    private func provenFunds(
-        after sells: [WithdrawSubmissionStore.KeptSell],
-        selling sources: Set<String> = [],
-        covering cover: Cover? = nil
-    ) async -> Proof {
+    private func provenFunds(after sells: [WithdrawSubmissionStore.KeptSell], covering cover: Cover) async -> Proof {
         let sales = sells.compactMap(\.sale)
         guard sales.count == sells.count else { return .unproven }
-        let tracked = sources.union(sells.map(\.source))
+        let tracked = Set(sells.map(\.source))
         var unproven = 0
         // The reads made since the first short one, which is when the wait for the credit starts.
         var waited: Int?
@@ -1287,7 +1111,6 @@ final class WithdrawSubmissionCoordinator {
             guard !isStopped else { return .signedOut }
             do {
                 let funds = try await bounded { [transport] in try await transport.trackedFunds(of: tracked, after: sales) }
-                guard let cover else { return .funds(funds, nil) }
                 // This read is the wait's last once it spent every check, and the decision says so.
                 let decision = cover.decision(in: funds, waitEnded: (waited ?? 0) >= timing.balanceChecks)
                 guard decision?.verdict == .waitForDollars else { return .funds(funds, decision) }
@@ -1738,8 +1561,12 @@ final class WithdrawSubmissionCoordinator {
             switch try await bounded({ [transport] in try await transport.state(of: swap, sale: sale) }) {
             case nil: return .none
             case .created: return .created
-            case .finalized: return .finalized
-            case .failed, .cancelled: return .failed
+            case .finalized:
+                answers[swap] = .finalized(now())
+                return .finalized
+            case .failed, .cancelled:
+                answers[swap] = .ended
+                return .failed
             case .unknown, .funding, .funded, .submitting, .cancelling: return .inFlight
             }
         } catch {
@@ -1809,8 +1636,12 @@ final class WithdrawSubmissionCoordinator {
         }
         guard !isStopped else { return .unknown }
         switch state {
-        case .finalized: return .finalized
-        case .failed, .cancelled: return .failed(.couldNotComplete, nil)
+        case .finalized:
+            answers[swap] = .finalized(now())
+            return .finalized
+        case .failed, .cancelled:
+            answers[swap] = .ended
+            return .failed(.couldNotComplete, nil)
         case .unknown, .created, .funding, .funded, .submitting, .cancelling: return .unknown
         }
     }
@@ -1848,7 +1679,7 @@ final class WithdrawSubmissionCoordinator {
         let kept = stored(captured.id)
         let attempt = kept ?? captured
         let isOwn = swipe.attempt != nil
-        let outcome = await outcome(of: attempt, isSame: isOwn || Self.sameTerms(attempt, swipe), isOwn: isOwn)
+        let outcome = await outcome(of: attempt, isSame: isOwn || isReviewed(attempt, by: swipe), isOwn: isOwn)
 
         // The reads describe the attempt as it was. A run may have moved it on, or replaced it.
         guard let current = self.swipe, current.id == swipe.id, !current.concluded else { return }
@@ -1893,7 +1724,7 @@ final class WithdrawSubmissionCoordinator {
     private func outcome(of attempt: WithdrawSubmissionStore.Attempt, isSame: Bool, isOwn: Bool) async -> Outcome? {
         switch attempt.letGo {
         case .none: break
-        case .marked: return letGoOutcome(of: attempt)
+        case .marked: return letGoOutcome(of: attempt, isSame: isSame)
         case .contradictory: return nil
         }
         let pending = await listing(for: attempt)
@@ -1908,11 +1739,12 @@ final class WithdrawSubmissionCoordinator {
             case .neverStarted: break
             }
         }
-        guard let sells = await sellsReading(attempt, sendEnded: sendFailed || !lost.isEmpty, pending: pending) else { return nil }
+        guard let sells = await sellsReading(attempt, pending: pending) else { return nil }
         lost += sells.lost
-        if !lost.isEmpty { return .neverStarted(sells.converted ? .partiallyConverted : .couldNotComplete, lost: lost) }
-        if sells.converted { return .failed(.partiallyConverted, nil) }
-        return .failed(isOwn || (isSame && sendFailed) ? .couldNotComplete : .swipeAgain, nil)
+        let route = endedRoute(converted: sells.converted, isSame: isSame)
+        if !lost.isEmpty { return .neverStarted(route, lost: lost) }
+        if sells.converted { return .failed(route, nil) }
+        return .failed(isOwn || !isSame || sendFailed ? route : .swipeAgain, nil)
     }
 
     private enum Reading {
@@ -1948,27 +1780,21 @@ final class WithdrawSubmissionCoordinator {
     }
 
     /// Whether anything was converted and which sells the server never got, or nil while a sell may still
-    /// move money. Also nil when a finished sell's signed fee isn't known, unless `sendEnded`, a send that
-    /// failed or was lost, already settles the withdrawal.
+    /// move money.
     private func sellsReading(
         _ attempt: WithdrawSubmissionStore.Attempt,
-        sendEnded: Bool,
         pending: [PendingWithdrawSwap]?
     ) async -> (converted: Bool, lost: [WithdrawSubmissionStore.KeptIDs])? {
         var converted = attempt.earlier != nil
         var lost: [WithdrawSubmissionStore.KeptIDs] = []
         for sell in attempt.sells {
-            let isProven = sendEnded || attempt.hasSignedFee(of: sell)
             if sell.completed {
-                guard isProven else { return nil }
                 converted = true
                 continue
             }
             guard let sale = sell.sale else { return nil }
             switch await reading(of: sell.ids, sale: sale, mayLand: sell.mayLand, in: attempt, pending: pending) {
-            case .finalized:
-                guard isProven else { return nil }
-                converted = true
+            case .finalized: converted = true
             case .moving: return nil
             case .lost: lost.append(sell.ids)
             case .failed, .neverStarted: break

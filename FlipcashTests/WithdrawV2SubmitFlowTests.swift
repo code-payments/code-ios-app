@@ -409,7 +409,7 @@ struct Outcome {
 
     @Test("Withdrawing again from Money after leaving a send pending never sends it twice", arguments: [
         (SwapState.submitting, WithdrawSubmissionModel.Tray?.some(.stillProcessing)),
-        (.finalized, nil),
+        (.finalized, .failure(.balanceChanged)),
     ])
     func reopenedAfterLeaving_sendsNothingNew(state: SwapState, tray: WithdrawSubmissionModel.Tray?) async throws {
         let left = FlowRig(WithdrawFunds.dollarsOnly)
@@ -426,10 +426,10 @@ struct Outcome {
         reopened.rig.transport.serverStates[swap] = state
         reopened.rig.transport.waitAnswer = state == .finalized ? nil : .unknown
         try await reopened.reachReview()
-        // One that landed meanwhile closes the flow. Its receipt is not this swipe's to show.
+        // One that landed meanwhile changed the balance. Its receipt is not this swipe's to show.
         #expect(try await reopened.swipe() == .quiet)
         #expect(reopened.submission.receipt == nil)
-        #expect(reopened.exits == (state == .finalized ? 1 : 0))
+        #expect(reopened.exits == 0)
 
         #expect(reopened.submission.tray == tray)
         #expect(reopened.rig.store.attempt?.send?.ids.swap == (state == .finalized ? nil : swap))

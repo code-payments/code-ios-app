@@ -596,6 +596,8 @@ struct WithdrawRig {
     let coordinator: WithdrawSubmissionCoordinator
     let userID: UserID
     let defaults: UserDefaults
+    /// The review every ``submit(_:)`` swipes on.
+    let reviewID = UUID()
 
     init(
         funds: [WithdrawEntryFunds],
@@ -647,22 +649,26 @@ struct WithdrawRig {
         )
     }
 
-    /// Submits `plan` as reviewed at the $0.25 fee.
+    /// Submits `plan` as reviewed at the $0.25 fee, on the same review each time.
     func submit(_ plan: WithdrawPricedPlan) async {
-        await coordinator.submit(terms: WithdrawFunds.dollarsOnly.reviewedTerms(plan: plan)!, address: WithdrawFunds.destination)
+        var terms = WithdrawFunds.dollarsOnly.reviewedTerms(plan: plan)!
+        terms.reviewID = reviewID
+        await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
     }
 
     func submit(terms: WithdrawReviewedTerms) async {
         await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
     }
 
-    /// Submits `plan` as a review made over the kept withdrawal as it stands now: the review noted
-    /// the record before it read its balances, so a swipe on it may sell more than the first
-    /// approval left (B10).
+    /// Keeps `attempt` as the one this rig's own review made.
+    func keep(_ attempt: WithdrawSubmissionStore.Attempt) -> Bool {
+        coordinator.reviewed = (reviewID, attempt.id)
+        return store.begin(attempt, replacing: nil)
+    }
+
+    /// Submits `plan` as a review of its own.
     func submitReviewedAfterKept(_ plan: WithdrawPricedPlan) async {
-        var terms = WithdrawFunds.dollarsOnly.reviewedTerms(plan: plan)!
-        terms.noted = store.attempt?.interruptedNote
-        await coordinator.submit(terms: terms, address: WithdrawFunds.destination)
+        await submit(terms: WithdrawFunds.dollarsOnly.reviewedTerms(plan: plan)!)
     }
 
     var succeeded: Bool {

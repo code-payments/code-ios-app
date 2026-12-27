@@ -9,9 +9,8 @@ import FlipcashCore
 @testable import Flipcash
 
 /// A record `f0b23b27d` left on a phone that has since upgraded: untagged, with its Jeffy sale still
-/// uncertain when the next review was made. The swipe that picks it up reads that sale as settled and
-/// carries on with a send, which can still fail. The record that send leaves behind must read as the
-/// withdrawal it is, so the swipe after it goes through instead of failing closed for good (F1).
+/// uncertain. No review matches it, so it is only looked up by its ids, and it is gone once the server has
+/// answered for them.
 @MainActor
 @Suite("Withdraw v2 untagged handoff")
 struct WithdrawV2UntaggedHandoffTests {
@@ -27,10 +26,8 @@ struct WithdrawV2UntaggedHandoffTests {
         ids: WithdrawSubmissionStore.KeptIDs,
         sale: WithdrawPricedPlan.Leg,
         dollarsBefore: UInt64,
-        heldBefore: UInt64,
-        finalizedAt: Date? = nil
+        heldBefore: UInt64
     ) -> Data {
-        let finalized = finalizedAt.map { "\n              \"finalizedAt\": \($0.timeIntervalSinceReferenceDate)," } ?? ""
         let json = """
         {
           "id": "\(attemptID.uuidString)",
@@ -65,7 +62,7 @@ struct WithdrawV2UntaggedHandoffTests {
                 "swapID": "\(ids.swapID.base64EncodedString())",
                 "fundingIntentID": "\(ids.fundingIntentID.base64EncodedString())"
               },
-              "mayLand": true,\(finalized)
+              "mayLand": true,
               "dollarsBefore": \(dollarsBefore),
               "heldBefore": \(heldBefore),
               "attemptID": "\(attemptID.uuidString)"
@@ -79,7 +76,7 @@ struct WithdrawV2UntaggedHandoffTests {
 
     /// A rig whose store holds the `f0b23b27d` record of `mixed`'s $10.00 withdrawal, its Jeffy sale
     /// created on the server and not yet settled.
-    private static func upgradedRig(sellFinished: Bool = false) throws -> (rig: WithdrawRig, swapID: SwapId) {
+    private static func upgradedRig() throws -> (rig: WithdrawRig, swapID: SwapId) {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
@@ -90,8 +87,7 @@ struct WithdrawV2UntaggedHandoffTests {
             ids: ids,
             sale: sale,
             dollarsBefore: 4_000_000,
-            heldBefore: WithdrawFunds.mixed.holdings[WithdrawFunds.jeffy] ?? 0,
-            finalizedAt: sellFinished ? rig.wall.date : nil
+            heldBefore: WithdrawFunds.mixed.holdings[WithdrawFunds.jeffy] ?? 0
         )
         rig.defaults.set(data, forKey: "withdrawV2.attempt.\(rig.userID.uuidString)")
         #expect(!rig.store.isUnreadable)
@@ -109,71 +105,7 @@ struct WithdrawV2UntaggedHandoffTests {
         return (rig, swapID)
     }
 
-    /// The review of what `mixedDelivered` holds, made while the sale was still uncertain: it noted
-    /// the record as it stood then.
-    private static func reviewNotingUncertainSale(in rig: WithdrawRig) throws -> WithdrawReviewedTerms {
-        var terms = try #require(WithdrawFunds.mixedDelivered.reviewedTerms(
-            plan: try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount)
-        ))
-        terms.noted = rig.store.attempt?.interruptedNote
-        #expect(terms.noted != nil)
-        return terms
-    }
-
-    /// B9: what the swipe kept in place of the upgraded record still reads as an installed build's
-    /// terms, never as fee-inclusive ones. The swipe after it going through shows it carries the figures that reading needs.
-    private static func expectReadsAsInstalledTerms(_ rig: WithdrawRig) throws {
-        let kept = try #require(rig.store.attempt)
-        #expect(kept.authorization.terms == nil)
-        #expect(kept.authorization.enteredQuarks == nil)
-        #expect(kept.approvedConversionQuarks == nil)
-        #expect(kept.priorApprovalSells == nil)
-        #expect((kept.earlier?.sells ?? []).allSatisfy { $0.approvedQuarks == nil && $0.soldQuarks == nil })
-        #expect(kept.sells.allSatisfy { $0.approvedQuarks == nil && $0.soldQuarks == nil })
-        let record = kept.interruptedRecord
-        #expect(WithdrawInterruptedSwipe.terms(of: record) == .amountIsTheSend)
-    }
-
-    /// Dollars and a Jeffy balance in `currency`: $4.00 of Dollars and $20.00 of Jeffy, shown at `fx`.
-    private static func sellingFunds(_ currency: CurrencyCode, fx: Decimal, feeMicros: Int64) -> WithdrawEntryFunds {
-        WithdrawEntryFunds(
-            currency: currency,
-            rate: Rate(fx: fx, currency: currency),
-            dollarsQuarks: 4_000_000,
-            sources: [.worth(WithdrawFunds.jeffy, 20_000_000)],
-            feeMicros: feeMicros,
-            fee: TokenAmount(quarks: 250_000, mint: .usdf),
-            names: [WithdrawFunds.jeffy: "Jeffy"]
-        )
-    }
-
-    @Test("A selling authorization still signs its send once the swipe has replaced an untagged record",
-          arguments: [(CurrencyCode.usd, Decimal(1), Int64(250_000), Int64(10_000_000)),
-                      (.cad, Decimal(string: "1.4")!, 350_000, 14_000_000)])
-    func signedSend_afterDropTags_signsTheSend(currency: CurrencyCode, fx: Decimal, feeMicros: Int64, amountMicros: Int64) throws {
-        let funds = Self.sellingFunds(currency, fx: fx, feeMicros: feeMicros)
-        let terms = try #require(funds.reviewedTerms(plan: try WithdrawFunds.plan(funds, amountMicros)))
-        #expect(!terms.plan.legs.filter(\.conversion).isEmpty)
-        // The amount entered is more than the send: the sale's fee came out of it.
-        #expect(terms.sendQuarks < terms.amountQuarks)
-        var kept = try WithdrawFunds.kept(funds, amountMicros, startedAt: Date())
-        kept.authorization.dropTags()
-        // B9: the replacement still reads as an installed build's terms.
-        #expect(WithdrawInterruptedSwipe.terms(of: kept.interruptedRecord) == .amountIsTheSend)
-        let authorization = kept.authorization
-
-        let signed = try authorization.signedSend(
-            pin: .fresh(bonded: false, currencyCode: currency.rawValue, exchangeRate: Double(truncating: fx as NSDecimalNumber)),
-            fee: funds.fee,
-            holdings: terms.sendQuarks
-        )
-
-        #expect(signed.onChainAmount.quarks == terms.sendQuarks)
-        #expect(signed.nativeAmount.value == Decimal(terms.sendMicros) / 1_000_000)
-        #expect(authorization.netQuarks == terms.netQuarks)
-    }
-
-    @Test("The upgraded record decodes as an untagged one, and reads as the old terms")
+    @Test("The upgraded record decodes as an untagged one")
     func record_decodesUntagged() throws {
         let (rig, _) = try Self.upgradedRig()
         let kept = try #require(rig.store.attempt)
@@ -185,119 +117,74 @@ struct WithdrawV2UntaggedHandoffTests {
         #expect(kept.sells.count == 1)
         #expect(kept.sells[0].approvedQuarks == nil)
         #expect(kept.sells[0].soldQuarks == nil)
-        let record = kept.interruptedRecord
-        // B9: the old terms are never read as fee-inclusive ones.
-        #expect(WithdrawInterruptedSwipe.terms(of: record) == .amountIsTheSend)
     }
 
-    @Test("A send that fails after the upgraded record's sale settled doesn't leave the account stuck")
-    func finalizedSale_failedSend_nextSwipeSends() async throws {
-        let (rig, swapID) = try Self.upgradedRig()
-        let terms = try Self.reviewNotingUncertainSale(in: rig)
-
-        rig.transport.serverStates[swapID] = .finalized
-        rig.transport.funds = [WithdrawFunds.mixedDelivered]
-        rig.transport.failWaits = .sends
-        await rig.submit(terms: terms)
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.transport.sells.isEmpty)
-        try Self.expectReadsAsInstalledTerms(rig)
-
-        rig.transport.failWaits = .none
-        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
-
-        #expect(rig.coordinator.state != .stillProcessing)
-        #expect(rig.succeeded)
-        #expect(rig.transport.sells.isEmpty)
-        #expect(rig.transport.sends.count == 2)
-    }
-
-    @Test("A send that fails after the upgraded record's sale failed or was cancelled doesn't leave the account stuck",
-          arguments: [SwapState.failed, .cancelled])
-    func failedSale_failedSend_nextSwipeSends(state: SwapState) async throws {
-        let (rig, swapID) = try Self.upgradedRig()
-        let terms = try Self.reviewNotingUncertainSale(in: rig)
-
+    @Test("A swipe stops once on the upgraded record's answered sale, and the review after it goes through",
+          arguments: [SwapState.finalized, .failed, .cancelled], [true, false])
+    func answeredSale_stopsOnce(state: SwapState, opensFirst: Bool) async throws {
+        let (old, swapID) = try Self.upgradedRig()
+        let isPaid = state == .finalized
+        let after = isPaid ? WithdrawFunds.mixedDelivered : WithdrawFunds.dollarsOnly
+        let plan = try WithdrawFunds.plan(after, isPaid ? WithdrawFunds.mixedDeliveredAmount : 10_000_000)
+        let rig = WithdrawRig(funds: [after], sharing: old)
         rig.transport.serverStates[swapID] = state
-        rig.transport.pending = []
-        rig.transport.funds = [WithdrawFunds.mixed]
-        rig.transport.failWaits = .sends
-        await rig.submit(terms: terms)
-        let afterFirst = rig.coordinator.state
-        #expect(afterFirst != .stillProcessing)
 
-        rig.transport.failWaits = .none
-        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(WithdrawFunds.mixed))
+        // Withdraw opening looks the record up, and so does a swipe.
+        if opensFirst {
+            await rig.coordinator.reconcile()
+        } else {
+            await rig.submit(plan)
+            #expect(rig.coordinator.state == .failed(isPaid ? .balanceChanged : .couldNotComplete))
+        }
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(!rig.coordinator.blocksRepeat)
+        #expect(rig.store.sales().count == (isPaid ? 1 : 0))
 
-        #expect(rig.coordinator.state != .stillProcessing)
-    }
-
-    @Test("A review that noted the upgraded record's sale as finished is a new review, and its failed send doesn't leave the account stuck")
-    func newReview_finishedSale_failedSend_nextSwipeSends() async throws {
-        let (rig, swapID) = try Self.upgradedRig(sellFinished: true)
-        let terms = try Self.reviewNotingUncertainSale(in: rig)
-
-        rig.transport.serverStates[swapID] = .finalized
-        rig.transport.funds = [WithdrawFunds.mixedDelivered]
-        rig.transport.failWaits = .sends
-        await rig.submit(terms: terms)
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.transport.sells.isEmpty)
-
-        rig.transport.failWaits = .none
-        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
-
-        #expect(rig.coordinator.state != .stillProcessing)
+        await rig.submit(plan)
         #expect(rig.succeeded)
-        #expect(rig.transport.sends.count == 2)
+        #expect(rig.transport.moneyCalls == ["send"])
+        #expect(!rig.transport.signed.contains(swapID))
     }
 
-    @Test("A sale the server still reports as created fails closed: nothing is sent")
+    @Test("A sale the server still reports as created fails closed on every swipe: nothing is funded, sold or sent")
     func uncertainSale_sendsNothing() async throws {
         let (rig, _) = try Self.upgradedRig()
-        let terms = try Self.reviewNotingUncertainSale(in: rig)
-
-        rig.transport.funds = [WithdrawFunds.mixedDelivered]
+        let kept = rig.store.attempt
         rig.transport.waitAnswer = .unknown
-        await rig.submit(terms: terms)
 
-        #expect(rig.coordinator.state == .stillProcessing)
-        #expect(rig.transport.sends.isEmpty)
-        #expect(rig.transport.sells.isEmpty)
-        #expect(rig.store.attempt != nil)
+        for funds in [WithdrawFunds.mixedDelivered, WithdrawFunds.mixed] {
+            rig.transport.funds = [funds]
+            await rig.submit(try WithdrawFunds.plan(funds, WithdrawFunds.mixedDeliveredAmount))
+            #expect(rig.coordinator.state == .stillProcessing)
+        }
+        #expect(rig.transport.moneyCalls.isEmpty)
+        #expect(rig.store.attempt == kept)
     }
 
-    @Test("A swipe that sells more on the upgraded record keeps it readable too")
-    func sellingRetry_failedSend_nextSwipeSends() async throws {
-        // The sale was finished when the record was kept; this swipe finalizes nothing, so it may sell.
-        let (rig, swapID) = try Self.upgradedRig(sellFinished: true)
-        // A review that noted nothing is no new review, and $10.00 is $0.06 more than the Dollars hold now.
-        let terms = try #require(WithdrawFunds.mixedDelivered.reviewedTerms(plan: try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, 10_000_000)))
-        #expect(terms.noted == nil)
+    @Test("A send stored by `f0b23b27d` or `469b2ae8a6` blocks until it is answered, then stops one swipe",
+          arguments: [true, false])
+    func storedSend_isOnlyLookedUp(isUntagged: Bool) async throws {
+        let (old, sale) = try Self.upgradedRig()
+        let key = "withdrawV2.attempt.\(old.userID.uuidString)"
+        let send = #""send":{"ids":{"fundingIntentID":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=","swapID":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM="},"mayLand":true},"#
+        let untagged = String(decoding: try #require(old.defaults.data(forKey: key)), as: UTF8.self)
+            .replacing(#""reported""#, with: send + #""reported""#)
+        old.defaults.set(Data((isUntagged ? untagged : WithdrawV2StoredRecordTests.frozenRecord).utf8), forKey: key)
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: old)
+        rig.transport.serverStates[sale] = .finalized
+        rig.transport.waitAnswer = .unknown
+        let kept = try #require(rig.store.attempt?.send?.ids)
+        let plan = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
 
-        rig.transport.serverStates[swapID] = .finalized
-        rig.transport.funds = [WithdrawFunds.mixedDelivered]
-        rig.transport.failWaits = .sends
-        // The credit-lag hold has run out by the time the account is opened again.
-        rig.wall.date += 601
-        await rig.submit(terms: terms)
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.transport.sells.count == 1)
-        #expect(rig.store.attempt?.sells.count == 1)
-        try Self.expectReadsAsInstalledTerms(rig)
-
-        // The first swipe's sale has credited by now, so a review of what the Dollars hold sells nothing.
-        let credited = WithdrawFunds.settled(WithdrawFunds.mixedDelivered, 10_000_000)
-        let held = Int64(try #require(credited.holdings[WithdrawEntryFunds.dollarsID]))
-        rig.transport.failWaits = .none
-        rig.transport.funds = [credited]
-        rig.wall.date += 601
-        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(credited, held))
-
-        #expect(rig.coordinator.state != .stillProcessing)
-        #expect(rig.succeeded)
-        // The second swipe sells nothing beyond what the first sold, and both signed a send.
-        #expect(rig.transport.sells.count == 1)
-        #expect(rig.transport.sends.count == 2)
+        await rig.submit(plan)
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(rig.store.attempt?.send?.ids == kept)
+        rig.transport.waitAnswer = nil
+        rig.transport.serverStates[try #require(kept.swap)] = .failed
+        await rig.submit(plan)
+        #expect(rig.coordinator.state == .failed(.balanceChanged))
+        #expect(rig.transport.moneyCalls.isEmpty)
+        await rig.submit(plan)
+        #expect(rig.transport.moneyCalls == ["send"])
     }
 }

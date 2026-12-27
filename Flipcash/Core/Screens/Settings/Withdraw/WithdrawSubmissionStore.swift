@@ -167,10 +167,10 @@ final class WithdrawSubmissionStore {
             return authorization.hasSignedFees(for: [authorized])
         }
 
-        /// Whether no sell here landed or is known to have: the tag the current rules write, recorded as
+        /// Whether no sell here landed or is known to have: the tag and amount entered the current rules write, recorded as
         /// failed, no send and no earlier conversion, and every sell unfinished with `mayLand` false.
         private var holdsNothingLanded: Bool {
-            failed == true && authorization.terms == WithdrawAuthorization.amountIncludesFees
+            failed == true && authorization.terms == WithdrawAuthorization.amountIncludesFees && authorization.enteredQuarks != nil
                 && send == nil && earlier == nil
                 && sells.allSatisfy { !$0.mayLand && !$0.completed }
         }
@@ -364,8 +364,10 @@ final class WithdrawSubmissionStore {
 
     private func write(_ sales: [Sale]) -> Bool {
         do {
-            defaults.set(try JSONEncoder().encode(sales), forKey: salesKey)
-            return true
+            let data = try JSONEncoder().encode(sales)
+            defaults.set(data, forKey: salesKey)
+            // A write that didn't stick loses the sale, and with it the hold on its Dollars.
+            return defaults.data(forKey: salesKey) == data
         } catch {
             logger.error("Failed to encode the sales to keep", metadata: ["error": "\(error)"])
             return false

@@ -26,10 +26,8 @@ nonisolated struct WithdrawReviewedTerms: Equatable, Sendable {
     let feeQuarks: UInt64
     /// The flat withdrawal fee as displayed, in display micros.
     let feeMicros: Int64
-    /// What the review noted about the kept withdrawal before it read the balances these terms were
-    /// priced from. A swipe on a review made after the last sale landed may sell more than the first
-    /// approval left; see ``WithdrawInterruptedSwipe``.
-    var noted: WithdrawInterruptedSwipe.Noted?
+    /// Names the review these terms were shown on, so another one with the same figures isn't taken for it.
+    var reviewID = UUID()
 
     /// What arrives in USDC quarks: the send less the flat fee.
     var netQuarks: UInt64 { sendQuarks - feeQuarks }
@@ -109,15 +107,6 @@ nonisolated struct WithdrawAuthorization: Codable, Equatable, Sendable {
 
     /// What arrives in USDC quarks: the send it signs less the flat fee.
     var netQuarks: UInt64 { sendQuarks - feeQuarks }
-
-    /// Writes this authorization as a build that kept no tag did: the send is the amount, and nothing
-    /// reads it as one whose amount includes the fees. It keeps ``sendMicros`` and ``dollarsQuarks``,
-    /// which the record's reading doesn't depend on: the send is signed at its own display figure, not
-    /// at the amount entered.
-    mutating func dropTags() {
-        terms = nil
-        enteredQuarks = nil
-    }
 
     /// The USDF quarks the send signs: what the wallet held once every sale finished, up to the send the
     /// review approved.

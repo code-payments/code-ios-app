@@ -33,7 +33,7 @@ struct WithdrawV2SignedTwiceHoldTests {
         kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: first, ids: ids, mayLand: true, dollarsBefore: 4_000_000)]
         kept.authorization.keepSignedFees([sale.source: sale.soldQuarks - first])
         kept.authorization.keepSignedDelivered([sale.source: first])
-        try #require(rig.store.begin(kept, replacing: nil))
+        try #require(rig.keep(kept))
         rig.transport.pending = [PendingWithdrawSwap(
             swapID: swapID, state: .created, fundingIntentID: try #require(ids.fundingIntent),
             fromMint: try PublicKey(base58: WithdrawFunds.jeffy), toMint: .usdf, destinationOwner: nil,
@@ -47,8 +47,6 @@ struct WithdrawV2SignedTwiceHoldTests {
         try #require(rig.transport.moneyCalls.first == "fund")
         let recorded = try #require(rig.store.sales().first)
         #expect(recorded.expectedDelivered == first)
-        // The lower figure still decides B7's test, and is what the attempt keeps for the sale.
-        #expect(rig.store.attempt?.authorization.signedDeliveredQuarks?[sale.source] == second)
 
         // The swipe's own send proved it from the fixture's later read. A swipe 30 s on that sees only
         // the 5.00 credit, which the first signing's 5.94 would leave short: it stays held.

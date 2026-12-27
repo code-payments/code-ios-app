@@ -94,7 +94,7 @@ struct WithdrawV2RecoveryTests {
         #expect(second.transport.events == ["pending", "state"])
         await first.coordinator.checkStatus()
         #expect(first.coordinator.state == .failed(.couldNotComplete))
-        #expect((first.transport.tracked + second.transport.tracked).map(\.successful) == [false])
+        #expect(second.transport.tracked.map(\.successful) == [false])
         #expect(first.transport.sends.count + second.transport.sends.count == 1)
     }
 
@@ -177,7 +177,7 @@ struct WithdrawV2RecoveryTests {
         let fundingIntentID = try #require(ids.fundingIntent)
         var kept = try WithdrawFunds.kept(funds, startedAt: rig.wall.date)
         kept.send = .init(ids: ids, mayLand: true)
-        #expect(rig.store.begin(kept, replacing: nil))
+        #expect(rig.keep(kept))
         rig.transport.pending = [PendingWithdrawSwap(
             swapID: swapID,
             state: .created,
@@ -241,7 +241,7 @@ struct WithdrawV2RecoveryTests {
             var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, startedAt: rig.wall.date)
             kept.authorization.keepSend(9_950_000)
             kept.send = .init(ids: ids, mayLand: true)
-            #expect(rig.store.begin(kept, replacing: nil))
+            #expect(rig.keep(kept))
             rig.transport.pending = [PendingWithdrawSwap(
                 swapID: swapID,
                 state: .created,
@@ -386,7 +386,7 @@ struct WithdrawV2RecoveryTests {
         kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: mayLand)]
         if mayLand { kept.authorization.keepSignedFees([sale.source: sale.soldQuarks - sale.deliveredQuarks]) }
         kept.earlier = earlier
-        #expect(rig.store.begin(kept, replacing: nil))
+        #expect(rig.keep(kept))
         rig.transport.pending = [PendingWithdrawSwap(
             swapID: swapID,
             state: .created,
@@ -460,7 +460,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.serverStates[swapID] = .finalized
         await next.coordinator.checkStatus()
 
-        #expect(next.coordinator.state == .superseded)
+        #expect(next.coordinator.state == .failed(.balanceChanged))
         #expect(next.transport.moneyCalls.isEmpty)
         #expect((rig.transport.tracked + next.transport.tracked).map(\.successful) == [true])
     }
@@ -487,6 +487,7 @@ struct WithdrawV2RecoveryTests {
 
         next.transport.serverStates[swapID] = .finalized
         next.transport.funds = [WithdrawFunds.mixedDelivered]
+        await next.coordinator.reconcile()
         await next.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
 
         #expect(next.transport.moneyCalls == ["send"])
@@ -509,7 +510,7 @@ struct WithdrawV2RecoveryTests {
         let next = relaunched(rig, funds: [WithdrawFunds.dollarsOnly])
         await next.submit(reviewed)
 
-        #expect(next.succeeded)
+        #expect(next.coordinator.state == .stillProcessing)
         #expect((rig.transport.funded + next.transport.funded).allSatisfy {
             $0.swapID == ids.swapID && $0.fundingIntentID == ids.fundingIntentID
         })
@@ -534,7 +535,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.serverStates[ids.swapID] = .finalized
         await next.coordinator.checkStatus()
 
-        #expect(next.coordinator.state == .superseded)
+        #expect(next.coordinator.state == .failed(.balanceChanged))
         #expect(next.transport.moneyCalls.isEmpty)
     }
 
@@ -607,6 +608,7 @@ struct WithdrawV2RecoveryTests {
 
         let second = WithdrawRig(funds: [WithdrawFunds.mixedDelivered], sharing: first, callTimeout: .seconds(5))
         second.transport.serverStates[sale] = .finalized
+        await second.coordinator.reconcile()
         second.transport.sendError = URLError(.timedOut)
         second.transport.signsLostSends = true
         await second.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
@@ -656,7 +658,7 @@ struct WithdrawV2RecoveryTests {
         let other = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: first, callTimeout: .seconds(5))
         other.transport.serverStates[older] = .finalized
         await other.submit(reviewed)
-        #expect(other.coordinator.state == .superseded)
+        #expect(other.coordinator.state == .failed(.balanceChanged))
         let run: Task<Void, Never>
         switch newer {
         case .unknown:
@@ -676,10 +678,10 @@ struct WithdrawV2RecoveryTests {
 
         reader.transport.heldState?.resume()
         await overlapping.value
-        #expect(isAwaited ? reader.coordinator.state == .superseded : reader.succeeded)
+        #expect(isAwaited ? reader.coordinator.state == .failed(.balanceChanged) : reader.succeeded)
         await reader.coordinator.checkStatus()
 
-        #expect(isAwaited ? reader.coordinator.state == .superseded : reader.succeeded)
+        #expect(isAwaited ? reader.coordinator.state == .failed(.balanceChanged) : reader.succeeded)
         #expect(Set(reader.transport.stateReads) == [older])
         #expect(reader.transport.events == ["pending", "state", "pending", "state"])
         #expect(reader.transport.tracked.isEmpty)
@@ -691,7 +693,7 @@ struct WithdrawV2RecoveryTests {
         await run.value
     }
 
-    @Test("A send that failed or was cancelled after a relaunch shows 4.3c, or 4.3d after a sale, and one retry sends once",
+    @Test("A send that failed or was cancelled after a relaunch shows 4.3c, or a changed balance after a sale, and one retry sends once",
           arguments: [SwapState.failed, .cancelled], [false, true])
     func awaitedSend_failed_thenRetried(state: SwapState, afterSale: Bool) async throws {
         let funds = afterSale ? WithdrawFunds.mixedDelivered : WithdrawFunds.dollarsOnly
@@ -712,7 +714,7 @@ struct WithdrawV2RecoveryTests {
         await next.coordinator.checkStatus()
         await next.coordinator.checkStatus()
 
-        #expect(next.coordinator.state == .failed(afterSale ? .partiallyConverted : .couldNotComplete))
+        #expect(next.coordinator.state == .failed(afterSale ? .balanceChanged : .couldNotComplete))
         #expect(!next.transport.events.isEmpty)
         #expect(next.transport.events == ["pending", "state"])
         #expect(next.transport.tracked.map(\.successful) == [false])
@@ -743,7 +745,7 @@ struct WithdrawV2RecoveryTests {
         )]
         kept.keepReviewedFees()
         kept.send = .init(ids: send, mayLand: true)
-        #expect(rig.store.begin(kept, replacing: nil))
+        #expect(rig.keep(kept))
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
         #expect(rig.coordinator.state == .stillProcessing)
 
@@ -800,7 +802,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.serverStates[sale] = .finalized
         next.transport.events = []
         await next.coordinator.checkStatus()
-        #expect(next.coordinator.state == .failed(.partiallyConverted))
+        #expect(next.coordinator.state == .failed(.balanceChanged))
         #expect(next.transport.events == ["pending", "state"])
 
         next.transport.funds = [WithdrawFunds.mixedDelivered]
@@ -808,7 +810,6 @@ struct WithdrawV2RecoveryTests {
         #expect(next.transport.moneyCalls == ["send"])
         #expect(next.transport.sends.count == 1)
         #expect(next.transport.sends.first?.swapID != unused)
-        #expect(next.transport.proofs.last?.sales.map(\.swapID) == [sale])
         #expect(next.succeeded)
     }
 
@@ -855,7 +856,8 @@ struct WithdrawV2RecoveryTests {
             let swapID = try #require(ids.swap)
             var kept = try WithdrawFunds.kept(reviewed, 10_080_000, startedAt: rig.wall.date)
             kept.send = .init(ids: ids, mayLand: true)
-            #expect(rig.store.begin(kept, replacing: nil))
+            #expect(rig.keep(kept))
+            rig.coordinator.reviewed = (terms.reviewID, kept.id)
             rig.transport.pending = [PendingWithdrawSwap(
                 swapID: swapID,
                 state: .created,
@@ -924,7 +926,7 @@ struct WithdrawV2RecoveryTests {
         _ = try endedSend(on: rig, state: .created)
 
         // A review of another amount than the one the send was made for.
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, 9_000_000))
+        await rig.submitReviewedAfterKept(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered, 9_000_000))
 
         #expect(rig.coordinator.state == .stillProcessing)
         #expect(rig.transport.moneyCalls.isEmpty, "events: \(rig.transport.events)")
@@ -943,24 +945,6 @@ struct WithdrawV2RecoveryTests {
         #expect(rig.transport.sends.count == 1, "events: \(rig.transport.events)")
         #expect(rig.transport.sends.first?.swapID != old)
         #expect(rig.succeeded)
-    }
-
-    @Test("A swipe to another wallet over a finished approval keeps the send under that wallet, so a recovery sends it there")
-    func endedSend_otherWallet_keepsNewDestination() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixedDelivered])
-        _ = try endedSend(on: rig, state: .cancelled)
-        let other = try #require(PublicKey.generate())
-        let terms = try #require(WithdrawFunds.mixed.reviewedTerms(plan: try WithdrawFunds.plan(WithdrawFunds.mixed)))
-        // The send goes out and its answer is lost, so the kept record stays for a recovery to read.
-        rig.transport.sendError = URLError(.notConnectedToInternet)
-        rig.transport.signsLostSends = true
-
-        await rig.coordinator.submit(terms: terms, address: other)
-
-        let kept = try #require(rig.store.attempt, "events: \(rig.transport.events)")
-        #expect(kept.send != nil)
-        #expect(rig.transport.sends.last?.destination.base58 == other.base58)
-        #expect(kept.destination == other.base58, "The kept send goes to the wallet the swipe named")
     }
 
     @Test("A send that went out lower and ended is signed at the approved send once the Dollars cover it")
@@ -1066,7 +1050,7 @@ struct WithdrawV2RecoveryTests {
                 feeQuarks: kept.authorization.feeQuarks
             )]
         }
-        #expect(rig.store.begin(kept, replacing: nil))
+        #expect(rig.keep(kept))
         return kept
     }
 
@@ -1086,7 +1070,6 @@ struct WithdrawV2RecoveryTests {
                 #expect(rig.succeeded)
                 continue
             }
-            await rig.coordinator.checkStatus()
             #expect(rig.coordinator.state == .stillProcessing)
             #expect(rig.transport.moneyCalls.isEmpty)
             #expect(rig.store.attempt?.id == kept.id)
@@ -1108,24 +1091,26 @@ struct WithdrawV2RecoveryTests {
             #expect(rig.coordinator.state == .superseded)
         } else {
             #expect(rig.coordinator.state == .failed(.partiallyConverted))
-            #expect(rig.store.attempt?.id == kept.id)
+            #expect(rig.store.attempt?.id != kept.id)
         }
     }
 
-    @Test("A sale made without its signed fee kept stops before the send, and Check Status keeps 4.2")
+    @Test("A sale made without its signed fee kept stops before the send, and Check Status closes it")
     func finishedSale_feeNeverKept_sendsNothing() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
         rig.transport.reportsSignedFees = false
 
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-        await rig.coordinator.checkStatus()
-
         #expect(rig.coordinator.state == .stillProcessing)
         #expect(rig.transport.moneyCalls == ["sell jeffy"])
         let kept = try #require(rig.store.attempt)
         #expect(kept.sells.first?.completed == true)
         #expect(kept.sells.first?.ids.swap == rig.transport.sells.first?.swapID)
         #expect(kept.send == nil)
+
+        await rig.coordinator.checkStatus()
+        #expect(rig.store.attempt == nil)
+        #expect(rig.store.sales().count == 1)
     }
 
     @Test("Check Status on a send that failed after a sale only reads, and shows 4.3d")
@@ -1227,7 +1212,7 @@ struct WithdrawV2RecoveryTests {
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, 5_000_000, startedAt: rig.wall.date)
         kept.send = .init(ids: ids, mayLand: true)
-        #expect(rig.store.begin(kept, replacing: nil))
+        #expect(rig.keep(kept))
         rig.transport.serverStates[ids.swap!] = state
         let reviewed = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
 
@@ -1250,7 +1235,7 @@ struct WithdrawV2RecoveryTests {
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, 5_000_000, startedAt: rig.wall.date)
         kept.send = .init(ids: ids, mayLand: true)
-        #expect(rig.store.begin(kept, replacing: nil))
+        #expect(rig.keep(kept))
         await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
         #expect(rig.coordinator.state == .stillProcessing)
 

@@ -469,20 +469,12 @@ struct ScriptedWithdrawTests {
         #expect(try app.run.state(of: swap) == .created)
         #expect(app.server.creations == 1)
         #expect(app.server.fundings == fundings)
-
-        // The coordinator would fund the same swap for the same terms, but no screen can ask it to.
-        let terms = try SignedInApp.terms(in: returned)
-        await returned.session.withdrawal.submit(terms: terms, address: app.run.ledger.destination)
-        #expect(try app.run.state(of: swap) == .finalized)
-        #expect(app.server.creations == 1)
-        #expect(app.server.fundings == fundings + 1)
     }
 
-    @Test("A send known never to be funded opens Money after one read, and the same terms fund that swap")
-    func ownCreatedSend_neverFunded_isFundedFromMoney() async throws {
+    @Test("A send known never to be funded opens Money after one read, and a new review leaves that swap unpaid")
+    func ownCreatedSend_neverFunded_isLeftUnpaid() async throws {
         let app = try await SignedInApp.refusedAfterSignOut(ChangedAnswers())
         defer { app.close() }
-        let swap = try #require(app.store.attempt?.send?.ids.swap)
 
         let returned = try await app.signInAgain()
         defer { returned.session.withdrawal.stop() }
@@ -493,13 +485,13 @@ struct ScriptedWithdrawTests {
 
         try await Money.withdraw(returned, to: app.run.ledger.destination, client: app.client)
 
-        #expect(try await Run.eventually { try app.run.state(of: swap) == .finalized })
+        #expect(try await Run.eventually { returned.session.withdrawal.state == .failed(.pendingElsewhere) })
         #expect(app.server.creations == 1)
-        #expect(app.server.fundings == 2)
+        #expect(app.server.fundings == 1)
     }
 
     @Test("A refusal the open app heard leaves Money available, there and after a relaunch")
-    func ownCreatedSend_refusalHeard_isFundedFromMoney() async throws {
+    func ownCreatedSend_refusalHeard_isLeftUnpaid() async throws {
         try ScriptedCallLog.reset(recording: false)
         let answers = ChangedAnswers()
         answers.refuseNextFunding()
@@ -518,9 +510,9 @@ struct ScriptedWithdrawTests {
         #expect(Money.offersWithdraw(returned))
         try await Money.withdraw(returned, to: app.run.ledger.destination, client: app.client)
 
-        #expect(try await Run.eventually { try app.run.state(of: swap) == .finalized })
+        #expect(try await Run.eventually { returned.session.withdrawal.state == .failed(.pendingElsewhere) })
         #expect(app.server.creations == 1)
-        #expect(app.server.fundings == 2)
+        #expect(app.server.fundings == 1)
     }
 
     // MARK: - Shared Money and Dollars entry -
@@ -820,28 +812,6 @@ struct ScriptedWithdrawTests {
             return
         }
         app.coordinator.stop()
-    }
-
-    @Test("A swap left created before its funding is funded by the next swipe, and kept as signed first")
-    func createdThenRecovered_keepsTheRecord() async throws {
-        try ScriptedCallLog.reset(recording: false)
-        let app = try await SignedInApp(Run(Swapping.send.rawValue), holding: .creation)
-        defer { app.close() }
-        let submitting = try app.submit()
-        try #require(try await Run.eventually { app.server.isHolding })
-        app.signOut()
-        app.server.release()
-        await submitting.value
-        #expect(app.store.attempt?.waitedFunding == [false])
-        #expect(app.server.fundings == 0)
-
-        let returned = try await app.signInAgain()
-        await returned.session.withdrawal.submit(terms: try SignedInApp.terms(in: returned), address: app.run.ledger.destination)
-
-        #expect(app.server.creations == 1)
-        #expect(app.server.fundings == 1)
-        #expect(app.run.responder.withState { $0.balance } == 15_000_000)
-        returned.session.withdrawal.stop()
     }
 
     @Test("A sale from outside a withdrawal has no such record to ask, and is funded even after logout")
