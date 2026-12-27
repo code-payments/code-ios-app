@@ -300,7 +300,8 @@ import Testing
         guard plan.status == .ok else { return }
         #expect(plan.legs.reduce(0) { $0 + $1.soldQuarks } == expected.grossUsdfQuarks)
         #expect(plan.legs.reduce(0) { $0 + $1.feeQuarks } == expected.conversionFeeUsdfQuarks)
-        #expect(plan.surplusQuarks == expected.surplusUsdfQuarks)
+        let delivered = plan.legs.reduce(0) { $0 + $1.deliveredQuarks }
+        #expect(delivered - min(delivered, plan.sendQuarks) == expected.surplusUsdfQuarks)
         #expect(plan.sendQuarks == expected.sendUsdfQuarks)
         #expect(plan.netQuarks == expected.signedNetUsdfQuarks)
         #expect(plan.amountMinorUnits == expected.amountMinorUnits)

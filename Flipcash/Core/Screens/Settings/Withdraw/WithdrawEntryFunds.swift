@@ -184,12 +184,6 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         }
     }
 
-    /// `micros` as display text, rounded down to the smallest unit, so a ceiling never reads higher
-    /// than an amount it accepts.
-    func flooredText(micros: Int64) -> String {
-        text(micros: micros - micros % unitMicros)
-    }
-
     /// `micros` as display text, rounded up to the smallest unit, so a minimum never reads lower
     /// than an amount it accepts.
     func ceiledText(micros: Int64) -> String {

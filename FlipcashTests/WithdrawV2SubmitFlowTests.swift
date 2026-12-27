@@ -1291,9 +1291,8 @@ struct WithdrawV2ScriptedEntryTests {
         #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: false))
     }
 
-    @Test("Recording, a manual launch, another feature and a restart scenario are not", arguments: [
-        nil, "", "request-pay", "withdraw-restart-success", "withdraw-restart-failed",
-        "withdraw-restart-success-converted", "withdraw-restart-failed-converted",
+    @Test("Recording, a manual launch and another feature are not", arguments: [
+        nil, "", "request-pay",
     ] as [String?])
     func otherLaunches_refused(id: String?) {
         #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: true))

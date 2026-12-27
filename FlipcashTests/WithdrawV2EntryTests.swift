@@ -56,7 +56,6 @@ struct AmountEntry {
         let model = amountModel(Funds.usd(dollars: 10_000_000))
         #expect(model.amountMicros == 0)
         #expect(!model.canProceed)
-        #expect(!model.hintIsError)
         #expect(model.hint == "Enter up to $10.00")
     }
 
@@ -109,7 +108,6 @@ struct AmountEntry {
         let model = amountModel(Funds.usd(dollars: 10_000_000)) { handed.append($0) }
         model.enteredAmount = "5"
         #expect(model.canProceed)
-        #expect(!model.hintIsError)
         model.next()
         #expect(handed == [5_000_000])
         #expect(model.dialogItem == nil)
@@ -129,7 +127,6 @@ struct AmountEntry {
         let model = amountModel(Funds.usd(dollars: 10_000_000)) { handed.append($0) }
         model.enteredAmount = "10.01"
         #expect(!model.canProceed)
-        #expect(model.hintIsError)
         #expect(model.hint == "Enter up to $10.00")
         model.next()
         #expect(handed.isEmpty)
@@ -141,7 +138,6 @@ struct AmountEntry {
 
         model.enteredAmount = "10"
         #expect(model.canProceed)
-        #expect(!model.hintIsError)
     }
 
     @Test("A6: a non-USD display currency shows the hint in that currency")
@@ -250,7 +246,6 @@ struct AmountEntry {
         let model = amountModel(Funds.usd(dollars: 10_000_000)) { handed.append($0) }
         model.enteredAmount = entered
         #expect(model.hint == "Minimum withdrawal $0.51")
-        #expect(model.hintIsError)
         #expect(model.canProceed)
         guard case .error("Minimum withdrawal $0.51") = model.subtitle else {
             Issue.record("Expected the minimum as an error subtitle")

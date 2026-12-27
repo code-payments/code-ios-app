@@ -30,7 +30,4 @@ public enum WithdrawQuoteLanding: Equatable, Sendable {
 
     /// Whether "Accept New Amount" stands in place of the swipe.
     public var requiresAccept: Bool { self == .dropped }
-
-    /// Whether the "Updated" pill shows.
-    public var showsUpdatedPill: Bool { self == .updated }
 }

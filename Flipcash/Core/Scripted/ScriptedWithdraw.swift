@@ -11,13 +11,11 @@ import Foundation
 /// Which launches may run Withdraw v2 against the scripted server.
 enum ScriptedWithdraw {
 
-    /// The scenarios the harness serves from start to finish. The restart ones are left out: the
-    /// throwaway key lives in process memory, so no relaunch can sign in to the same account.
+    /// The scenarios the harness serves from start to finish.
     nonisolated static let scenarioIDs: Set = [
         "withdraw-dollars",
         "withdraw-mixed",
         "withdraw-full-balance",
-        "withdraw-near-minimum",
         "withdraw-two-sales",
         "withdraw-pending",
         "withdraw-changed-terms",

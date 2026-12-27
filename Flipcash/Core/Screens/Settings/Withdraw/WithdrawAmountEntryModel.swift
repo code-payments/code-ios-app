@@ -76,12 +76,6 @@ final class WithdrawAmountEntryModel {
     /// The text under the amount.
     var hint: String { minimumHint ?? ceilingHint }
 
-    /// Whether the hint reads in the error colour: over the ceiling, or below the minimum.
-    var hintIsError: Bool {
-        guard amountMicros > 0, let plan else { return false }
-        return plan.status != .ok
-    }
-
     /// Whether Next takes taps: a positive amount no more than the ceiling. A positive amount below
     /// the minimum still goes ahead, so the tap can explain why it can't continue. An amount under the
     /// ceiling whose plan fails preflight goes ahead too; the swipe refuses it.
