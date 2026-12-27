@@ -212,7 +212,6 @@ struct AppRouterCrossStackTests {
             (AppRouter.Destination.settingsApplicationLogs,         AppRouter.Stack.you),
             (AppRouter.Destination.settingsNotificationStatus,      AppRouter.Stack.you),
             (AppRouter.Destination.accessKey,                       AppRouter.Stack.you),
-            (AppRouter.Destination.withdraw,                        AppRouter.Stack.you),
         ]
     )
     func destination_hasCorrectOwningStack(
@@ -229,7 +228,7 @@ struct AppRouterCrossStackTests {
             (AppRouter.Destination.currencyInfo(.usdf),             PublicKey.usdf.base58 as String?),
             (AppRouter.Destination.usdcDepositEducation,            nil),
             (AppRouter.Destination.usdcDepositAddress,              nil),
-            (AppRouter.Destination.withdraw,                        nil),
+            (AppRouter.Destination.withdrawCurrency(nil),           nil),
         ]
     )
     func destination_payloadIsCorrect(

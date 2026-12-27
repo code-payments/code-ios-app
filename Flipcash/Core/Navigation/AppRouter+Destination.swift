@@ -119,7 +119,6 @@ extension AppRouter {
         case blockedUsers
         case trustedWebsites
         case accessKey
-        case withdraw
 
         // Tips flow
         case profileName
@@ -208,7 +207,7 @@ extension AppRouter {
                  .changeDisplayName, .changeProfilePicture, .username,
                  .setMinimumTip,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
-                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw:
+                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey:
                 return .you
             #if DEBUG
             case .settingsDesignPlayground:
@@ -278,7 +277,6 @@ extension AppRouter {
             case .blockedUsers:                 "blockedUsers"
             case .trustedWebsites:              "trustedWebsites"
             case .accessKey:                    "accessKey"
-            case .withdraw:                     "withdraw"
             case .profileName:                  "profileName"
             case .profilePhoto:                 "profilePhoto"
             case .tipcard:                      "tipcard"
@@ -361,7 +359,7 @@ extension AppRouter {
                  .settings, .accountInfo, .editProfile, .editBio, .editFeaturedGroups, .changeCoverPicture,
                  .changeDisplayName, .changeProfilePicture,
                  .settingsAdvancedBetaFeatures, .settingsAppSettings, .settingsAccountSelection,
-                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey, .withdraw,
+                 .settingsApplicationLogs, .settingsNotificationStatus, .blockedUsers, .trustedWebsites, .accessKey,
                  .ownProfile, .settingsAccount, .settingsPrivacy, .settingsNotifications, .settingsHelp, .settingsAdvanced,
                  .profileName, .profilePhoto, .tipcard, .newPrivateGroup,
                  .archivedChats, .chatSearch, .requests, .groupInvite:

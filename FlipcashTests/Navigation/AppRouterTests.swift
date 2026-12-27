@@ -199,7 +199,7 @@ struct AppRouterTests {
     func pushAny_acceptsHashable() {
         let router = AppRouter()
         router.present(.give)
-        router.push(.withdraw)
+        router.push(.withdrawCurrency(.jeffy))
         router.pushAny(WithdrawNavigationPath.enterAmount)
         #expect(router[.give].count == 2)
     }
@@ -394,7 +394,7 @@ struct AppRouterTests {
             AppRouter.Destination.currencyCreationSummary,
             AppRouter.Destination.currencyCreationWizard,
             AppRouter.Destination.settings,
-            AppRouter.Destination.withdraw,
+            AppRouter.Destination.walletCurrencies,
         ]
     )
     func destination_payload_returnsNilForKeylessCases(_ destination: AppRouter.Destination) {

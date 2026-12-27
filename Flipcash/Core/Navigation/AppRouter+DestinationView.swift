@@ -215,12 +215,6 @@ struct DestinationView: View {
                 .navigationTitle("Access Key")
                 .toolbarTitleDisplayMode(.inline)
 
-        case .withdraw:
-            // No preselected mint — the flow starts on the currency picker.
-            WithdrawFlowRoot(
-                onComplete: { sessionContainer.appRouter.popToRoot() }
-            )
-
         case .withdrawCurrency(let mint):
             WithdrawFlowRoot(
                 preselectedMint: mint,
