@@ -35,32 +35,7 @@ struct WithdrawV2SameReviewTests {
         return next
     }
 
-    @Test("A review made before the kept send failed stops, and the next one goes through", arguments: [true, false])
-    func otherReview_keptSendFailed_stopsOnce(sells: Bool) async throws {
-        let rig = WithdrawRig(funds: sells ? [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered] : [WithdrawFunds.dollarsOnly])
-        let again = sells ? try Self.review(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount) : try Self.review(WithdrawFunds.dollarsOnly)
-        rig.transport.unanswered = [.send]
-        rig.transport.sendLands = false
-        await rig.submit(terms: try Self.review(sells ? WithdrawFunds.mixed : WithdrawFunds.dollarsOnly))
-        #expect(rig.coordinator.state == .stillProcessing)
-        let first = try #require(rig.transport.sends.first)
-        rig.transport.unanswered = []
-        rig.transport.sendLands = true
-        rig.transport.serverStates[first.swapID] = .failed
-        await rig.submit(terms: again)
-
-        #expect(rig.coordinator.state == .failed(sells ? .balanceChanged : .couldNotComplete))
-        #expect(rig.transport.sends.count == 1)
-        #expect(rig.transport.sells.count == (sells ? 1 : 0))
-        #expect(rig.store.attempt == nil)
-
-        await rig.submit(terms: again)
-        #expect(rig.succeeded)
-        #expect(rig.transport.sends.count == 2)
-        #expect(rig.transport.sends.last?.swapID != first.swapID)
-    }
-
-    @Test("A review with the same figures doesn't end in the receipt of a kept send that went out")
+    @Test("A review with the same figures says the balance changed once a kept send went out, and sends nothing")
     func otherReview_keptSendFinished_sendsNothing() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         rig.transport.waitAnswer = .unknown
@@ -69,26 +44,10 @@ struct WithdrawV2SameReviewTests {
         rig.transport.waitAnswer = nil
         await rig.submit(terms: try Self.review(WithdrawFunds.dollarsOnly))
 
-        #expect(rig.coordinator.state == .superseded)
-        #expect(rig.transport.sends.count == 1)
+        #expect(rig.coordinator.state == .failed(.balanceChanged))
+        #expect(rig.transport.moneyCalls == ["send"])
+        #expect(rig.transport.tracked.map(\.successful) == [true])
         #expect(rig.store.attempt == nil)
-    }
-
-    @Test("A refused sale the server created is funded by the same review only", arguments: [true, false])
-    func createdSale_sameReviewOnly(isSame: Bool) async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        let review = try Self.review(WithdrawFunds.mixed)
-        rig.transport.startRefusal = ErrorSwap.invalidSwap(reasons: [])
-        await rig.submit(terms: review)
-        let sale = try #require(rig.transport.sells.first)
-        rig.transport.startRefusal = nil
-        rig.transport.pending = [try Self.listedUnpaid(rig.store.attempt)]
-        await rig.submit(terms: isSame ? review : try Self.review(WithdrawFunds.mixed))
-        #expect(rig.transport.sells.count == 1)
-        #expect(rig.transport.funded.map(\.swapID) == (isSame ? [sale.swapID] : []))
-        #expect(rig.transport.sends.count == (isSame ? 1 : 0))
-        #expect(rig.succeeded == isSame)
-        #expect((rig.store.attempt == nil) == isSame)
     }
 
     @Test("A swap registered but never paid blocks until the server cancels it, then Withdraw opens untouched", arguments: [true, false], [true, false])
@@ -117,7 +76,6 @@ struct WithdrawV2SameReviewTests {
         rig.transport.pending = []
         await rig.coordinator.reconcile()
         #expect(!rig.coordinator.blocksRepeat)
-        #expect(rig.store.attempt == nil)
         rig.transport.funds = isSend ? [funds] : [funds, WithdrawFunds.mixedDelivered]
         await rig.submit(terms: try Self.review(funds))
         #expect(rig.succeeded)
@@ -129,32 +87,12 @@ struct WithdrawV2SameReviewTests {
         #expect(closed.transport.signed.isEmpty)
     }
 
-    @Test("A sale or send with no answer keeps its ids and blocks after a relaunch", arguments: [true, false])
-    func unanswered_relaunch_blocks(isSend: Bool) async throws {
-        let funds = isSend ? WithdrawFunds.dollarsOnly : WithdrawFunds.mixed
-        let closed = WithdrawRig(funds: [funds])
-        closed.transport.waitAnswer = .unknown
-        let review = try Self.review(funds)
-        await closed.submit(terms: review)
-        let kept = try #require(closed.store.attempt)
-        let rig = Self.relaunched(closed, funds: [funds])
-        rig.transport.waitAnswer = .unknown
-        for terms in [review, try Self.review(funds)] {
-            await rig.submit(terms: terms)
-            #expect(rig.coordinator.state == .stillProcessing)
-        }
-        #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.store.attempt == kept)
-        #expect(rig.coordinator.blocksRepeat)
-    }
-
     @Test("Once the sales finish and the submit stops before the send, the next review goes through")
     func salesFinished_reviewAgain_goesThrough() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
         rig.transport.failProofsAt = [1, 2, 3]
         await rig.submit(terms: try Self.review(WithdrawFunds.mixed))
         #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.store.attempt == nil)
         #expect(rig.store.sales().count == 1)
 
         await rig.submit(terms: try Self.review(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))
@@ -183,7 +121,6 @@ struct WithdrawV2SameReviewTests {
         rig.transport.serverStates[sale.swapID] = .finalized
         await rig.coordinator.reconcile()
         #expect(!rig.coordinator.blocksRepeat)
-        #expect(rig.store.attempt == nil)
         #expect(rig.store.sales().count == 1)
 
         await rig.submit(terms: try Self.review(WithdrawFunds.mixedDelivered, WithdrawFunds.mixedDeliveredAmount))

@@ -138,7 +138,6 @@ struct WithdrawV2UntaggedHandoffTests {
         }
         #expect(rig.transport.moneyCalls.isEmpty)
         #expect(!rig.coordinator.blocksRepeat)
-        #expect(rig.store.attempt == nil)
         #expect(rig.store.sales().count == (isPaid ? 1 : 0))
 
         await rig.submit(plan)

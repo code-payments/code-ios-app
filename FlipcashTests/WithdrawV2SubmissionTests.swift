@@ -198,7 +198,7 @@ struct WithdrawV2SubmissionTests {
         #expect(rig.transport.tracked.count == 1)
     }
 
-    @Test("A kept send that finalizes under a new swipe ends it with no receipt, no failure and no second send")
+    @Test("A kept send that finalizes under a new swipe ends it on a changed balance, with no receipt, no failure event and no second send")
     func keptSendFinalized() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
@@ -211,7 +211,7 @@ struct WithdrawV2SubmissionTests {
 
         #expect(rig.transport.moneyCalls.isEmpty)
         #expect(rig.transport.tracked.map(\.successful) == [true])
-        #expect(rig.coordinator.state == .superseded)
+        #expect(rig.coordinator.state == .failed(.balanceChanged))
         #expect(rig.store.attempt == nil)
         #expect(!rig.coordinator.blocksRepeat)
     }

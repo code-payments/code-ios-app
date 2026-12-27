@@ -460,7 +460,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.serverStates[swapID] = .finalized
         await next.coordinator.checkStatus()
 
-        #expect(next.coordinator.state == .superseded)
+        #expect(next.coordinator.state == .failed(.balanceChanged))
         #expect(next.transport.moneyCalls.isEmpty)
         #expect((rig.transport.tracked + next.transport.tracked).map(\.successful) == [true])
     }
@@ -535,7 +535,7 @@ struct WithdrawV2RecoveryTests {
         next.transport.serverStates[ids.swapID] = .finalized
         await next.coordinator.checkStatus()
 
-        #expect(next.coordinator.state == .superseded)
+        #expect(next.coordinator.state == .failed(.balanceChanged))
         #expect(next.transport.moneyCalls.isEmpty)
     }
 
@@ -658,7 +658,7 @@ struct WithdrawV2RecoveryTests {
         let other = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], sharing: first, callTimeout: .seconds(5))
         other.transport.serverStates[older] = .finalized
         await other.submit(reviewed)
-        #expect(other.coordinator.state == .superseded)
+        #expect(other.coordinator.state == .failed(.balanceChanged))
         let run: Task<Void, Never>
         switch newer {
         case .unknown:
@@ -678,10 +678,10 @@ struct WithdrawV2RecoveryTests {
 
         reader.transport.heldState?.resume()
         await overlapping.value
-        #expect(isAwaited ? reader.coordinator.state == .superseded : reader.succeeded)
+        #expect(isAwaited ? reader.coordinator.state == .failed(.balanceChanged) : reader.succeeded)
         await reader.coordinator.checkStatus()
 
-        #expect(isAwaited ? reader.coordinator.state == .superseded : reader.succeeded)
+        #expect(isAwaited ? reader.coordinator.state == .failed(.balanceChanged) : reader.succeeded)
         #expect(Set(reader.transport.stateReads) == [older])
         #expect(reader.transport.events == ["pending", "state", "pending", "state"])
         #expect(reader.transport.tracked.isEmpty)

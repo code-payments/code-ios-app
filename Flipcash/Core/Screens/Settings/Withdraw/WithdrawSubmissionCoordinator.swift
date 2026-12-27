@@ -503,7 +503,8 @@ final class WithdrawSubmissionCoordinator {
             settled = visitAttempts.contains(sent.id) ? .succeeded(receipt(for: sent, celebrate: celebrate)) : .superseded
         case .retired(let earlier):
             if let earlier { finish(earlier) }
-            settled = .superseded
+            // The kept send took the Dollars this review was planned over.
+            settled = earlier == nil || swipe.isContended ? .superseded : .failed(.balanceChanged)
         case .failed(let route, let error) where swipe.isContended:
             if let released {
                 noteLetGo(of: released, route: route)

@@ -276,8 +276,8 @@ struct WithdrawV2LostStartTests {
         #expect(rig.transport.refused.isEmpty)
     }
 
-    @Test("A swipe that waited on another screen's withdrawal lets go of it, reports it once and needs a fresh review")
-    func contendedSwipe_letsGo() async throws {
+    @Test("A swipe that waited on another screen's withdrawal closes it, reports it once and needs a fresh review", arguments: [false, true])
+    func contendedSwipe_letsGo(sent: Bool) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
         rig.transport.startHold = .beforeArriving
         rig.transport.stateError = Self.lostCall
@@ -289,13 +289,14 @@ struct WithdrawV2LostStartTests {
         try await run.value
         #expect(rig.coordinator.state == .stillProcessing)
 
+        if sent { other.transport.serverStates[try #require(rig.store.attempt?.send?.ids.swap)] = .finalized }
         await other.coordinator.checkStatus()
 
         #expect(other.coordinator.state == .superseded)
         #expect(other.store.attempt == nil)
         #expect(!other.coordinator.blocksRepeat)
         #expect(other.transport.moneyCalls.isEmpty)
-        #expect(other.transport.tracked.map(\.successful) == [false])
+        #expect(other.transport.tracked.map(\.successful) == [sent])
         #expect(rig.transport.tracked.isEmpty)
     }
 
