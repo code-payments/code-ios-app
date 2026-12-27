@@ -96,6 +96,19 @@ struct WithdrawV2LostStartTests {
         return run
     }
 
+    /// Submits the withdrawal of `step`, whose call fails before anything reaches the server, and whose
+    /// own check can't read the server either, so its record stays kept.
+    private func submitLosingStart(_ step: Step, in rig: WithdrawRig) async throws {
+        loseStart(of: step, in: rig)
+        rig.transport.stateError = Self.lostCall
+        await rig.submit(try WithdrawFunds.plan(step.funds[0]))
+        rig.transport.sendError = nil
+        rig.transport.stateError = nil
+        #expect(rig.coordinator.state == .stillProcessing)
+        #expect(try waiting(rig.store.attempt).fundingMaySign == false)
+        #expect(rig.store.attempt?.completedSells.count == step.completedSales)
+    }
+
     /// The app launched again on what `rig` keeps, against the same server.
     private func relaunched(_ rig: WithdrawRig, funds: [WithdrawEntryFunds], defaults: UserDefaults? = nil) -> WithdrawRig {
         let next = WithdrawRig(funds: funds, sharing: rig, defaults: defaults)
@@ -143,6 +156,19 @@ struct WithdrawV2LostStartTests {
     }
 
     // MARK: - Letting go -
+
+    @Test("A swipe over a lost start ends as a failure that needs a fresh swipe", arguments: Step.allCases)
+    func lostStart_nextSwipe_endsAsFailure(step: Step) async throws {
+        let rig = WithdrawRig(funds: step.funds)
+        try await submitLosingStart(step, in: rig)
+
+        let next = relaunched(rig, funds: [try #require(step.funds.last)])
+        await next.submit(try WithdrawFunds.plan(step.funds[0]))
+
+        #expect(next.coordinator.state == .failed(step.route == .partiallyConverted ? .balanceChanged : step.route))
+        #expect(next.store.attempt == nil)
+        #expect(next.transport.moneyCalls.isEmpty)
+    }
 
     @Test("An app killed after it kept the record and before StartSwap kept an explicit false, and lets go", arguments: Step.allCases)
     func killedBeforeStart_letsGo(step: Step) async throws {
@@ -1424,6 +1450,28 @@ struct WithdrawV2LostStartTests {
         #expect(!rig.store.begin(other, replacing: kept.id))
 
         #expect(rig.store.attempt == kept)
+    }
+
+    @Test("A sent withdrawal whose clearing isn't saved is kept, and is reported once when it clears",
+          arguments: [FaultyDefaults.Fault.removalNotSaved, .keepsRemoved])
+    func failedRemoval_isReportedOnce(fault: FaultyDefaults.Fault) async throws {
+        let defaults = try isolatedDefaults()
+        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly], defaults: defaults)
+        let kept = try keepSend(fundingMaySign: true, in: rig)
+        let next = relaunched(rig, funds: [WithdrawFunds.dollarsOnly], defaults: defaults)
+        next.transport.serverStates[try #require(kept.send?.ids.swap)] = .finalized
+        defaults.fault = fault
+
+        await next.coordinator.reconcile()
+
+        #expect(next.store.attempt == kept)
+        #expect(next.coordinator.blocksRepeat)
+        #expect(next.transport.tracked.isEmpty)
+
+        defaults.fault = nil
+        await next.coordinator.reconcile()
+        #expect(next.store.attempt == nil)
+        #expect(next.transport.tracked.map(\.successful) == [true])
     }
 
     @Test("A finished sale that isn't saved keeps its withdrawal until it is")

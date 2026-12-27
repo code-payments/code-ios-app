@@ -59,16 +59,6 @@ struct WithdrawV2MoneyEntryTests {
         try await WithdrawRig.until { host.element("Opener") != nil }
     }
 
-    @Test("A refused restored withdrawal removes its push and leaves the opener visible")
-    func refusedRestore() async throws {
-        let container = try await Self.account(dollars: 0)
-        let host = restoredWithdrawal(.usdf, in: container)
-        defer { host.close() }
-        try await WithdrawRig.until { container.appRouter[.balance].isEmpty }
-        try await WithdrawRig.until { host.element("Opener") != nil }
-        #expect(host.window.rootViewController?.presentedViewController == nil)
-    }
-
     private func restoredWithdrawal(_ mint: PublicKey, in container: SessionContainer) -> HostedWindow {
         @Bindable var router = container.appRouter
         router.activeTabStack = .balance

@@ -351,6 +351,20 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.moneyCalls == ["sell jeffy", "send"], "The sale is waited for, then the send follows")
     }
 
+    @Test("A sell refused after its swap was created, with the pending list unreadable at the next swipe, shows the pending dialog and keeps the record")
+    func refusedSell_listUnreadable_showsPendingDialog() async throws {
+        let (rig, kept, _) = try await refusedSell()
+        rig.transport.pendingUnreadable = true
+
+        await rig.submit(try Spend.mixed.plan)
+
+        #expect(rig.coordinator.state == .failed(.pendingElsewhere), "events: \(rig.transport.events)")
+        #expect(rig.transport.moneyCalls == ["sell jeffy"])
+        #expect(rig.transport.sells.count == 1)
+        #expect(rig.store.attempt == kept, "The record stays exactly as it was")
+        #expect(!rig.coordinator.blocksRepeat)
+    }
+
     // MARK: A refused sell and a new review (M1)
 
     /// A review opened after the refused sell's attempt was kept, for `amountMicros` over `funds`.
@@ -625,5 +639,34 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.store.attempt?.send == nil)
         #expect(transport.reports.isEmpty)
         #expect(transport.tracked.isEmpty)
+    }
+
+    // MARK: Status reads
+
+    @Test("A send only the pending list knows is under way is not called failed", arguments: [SwapState.funding, .funded, .submitting])
+    func status_listedInFlight_staysProcessing(state: SwapState) async throws {
+        let before = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        before.transport.pending = [try keepSend(in: before, mayLand: false, state: state)]
+        let rig = relaunched(before)
+
+        await rig.coordinator.reconcile()
+
+        #expect(rig.transport.events == ["pending", "state"])
+        #expect(rig.coordinator.blocksRepeat)
+        #expect(rig.transport.tracked.isEmpty)
+    }
+
+    @Test("Another device's listed withdrawal says nothing about this one's status")
+    func status_foreignListed_isIgnored() async throws {
+        let before = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
+        _ = try keepSend(in: before, mayLand: false)
+        before.transport.pending = [foreign(state: .funding)]
+        let rig = relaunched(before)
+
+        await rig.coordinator.reconcile()
+
+        #expect(!rig.coordinator.blocksRepeat, "No call was made under its id, and nothing lists it")
+        #expect(rig.transport.tracked.map(\.successful) == [false])
+        #expect(rig.transport.moneyCalls.isEmpty)
     }
 }
