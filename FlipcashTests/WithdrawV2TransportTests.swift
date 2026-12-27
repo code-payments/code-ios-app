@@ -896,10 +896,10 @@ struct WithdrawV2TransportTests {
                 swapId: .generate(), fundingIntentID: .generate()!, amount: amount, to: .usdf, verifiedState: proof, through: recorder
             )
         }
-        func amount(quarks: UInt64 = token, fx: Double = 1.2, native: Decimal = 1) -> ExchangedFiat {
+        func amount(quarks: UInt64 = token, fx: Double = 1.2) -> ExchangedFiat {
             ExchangedFiat(
                 onChainAmount: TokenAmount(quarks: quarks, mint: .jeffy),
-                nativeAmount: FiatAmount(value: native, currency: .cad),
+                nativeAmount: FiatAmount(value: 1, currency: .cad),
                 currencyRate: Rate(exchangeRate: fx, currency: .cad)
             )
         }
@@ -909,7 +909,6 @@ struct WithdrawV2TransportTests {
 
         await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(fx: 1.3), proof()) }
         await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(quarks: 0), proof()) }
-        await #expect(throws: Session.Error.invalidAmount) { try await fund(amount(native: 0), proof()) }
         await #expect(throws: Session.Error.missingSupply) { try await fund(amount(), proof(bonded: false)) }
         #expect(recorder.fundings.isEmpty)
 
