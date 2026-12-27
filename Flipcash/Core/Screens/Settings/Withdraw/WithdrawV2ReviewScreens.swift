@@ -17,7 +17,6 @@ struct WithdrawQuoteRefresh {
     static let liveInterval: Duration = .seconds(15)
 
     /// Refreshes from the session's balances, fetched again, at the rates controller's live rates.
-    /// While conversions are paused it holds only the Dollars.
     ///
     /// - Parameter calls: Where the fetches go, or nil for `session` itself.
     @MainActor
@@ -28,7 +27,6 @@ struct WithdrawQuoteRefresh {
     ) -> WithdrawQuoteRefresh {
         WithdrawQuoteRefresh(interval: liveInterval) {
             try await WithdrawEntryFunds.refreshed(session: session, ratesController: ratesController, calls: calls)
-                .spendable(under: (calls ?? session).withdrawConversions)
         }
     }
 }

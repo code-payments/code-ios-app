@@ -219,9 +219,6 @@ final class WithdrawReviewModel {
         return false
     }
 
-    /// Whether the irreversibility warning shows: on every card except 3.5c.
-    var showsWarning: Bool { !requiresAccept }
-
     /// The 3.5c callout body.
     var dropMessage: String? {
         guard case let .dropped(previous, new) = phase else { return nil }

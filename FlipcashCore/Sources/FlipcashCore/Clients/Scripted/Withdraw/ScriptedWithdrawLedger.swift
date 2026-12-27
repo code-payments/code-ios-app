@@ -221,11 +221,10 @@ final class ScriptedWithdrawLedger {
 
     // MARK: - Release -
 
-    /// Applies the timeline's release once and tells open streams. A scenario that must resume
-    /// after a restart never releases here, because this process can't have been restarted.
-    /// The marker is logged in the same critical section as the change it marks.
+    /// Applies the timeline's release once and tells open streams. The marker is logged in the same
+    /// critical section as the change it marks.
     func release() throws {
-        guard !isReleased, seed.event(.resume) == nil, let event = seed.event(.release) else { return }
+        guard !isReleased, let event = seed.event(.release) else { return }
         isReleased = true
         if logsRelease { ScriptedCallLog.append(method: Self.releaseMarker, outcome: "ok") }
         if let fee = event.withdrawalFeeUsdfQuarks { withdrawalFee = fee }

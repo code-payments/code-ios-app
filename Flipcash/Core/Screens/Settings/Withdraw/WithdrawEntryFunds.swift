@@ -184,12 +184,6 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
         }
     }
 
-    /// `micros` as display text, rounded down to the smallest unit, so a ceiling never reads higher
-    /// than an amount it accepts.
-    func flooredText(micros: Int64) -> String {
-        text(micros: micros - micros % unitMicros)
-    }
-
     /// `micros` as display text, rounded up to the smallest unit, so a minimum never reads lower
     /// than an amount it accepts.
     func ceiledText(micros: Int64) -> String {
@@ -198,30 +192,6 @@ nonisolated struct WithdrawEntryFunds: Equatable, Sendable {
 
     /// The flat fee as display text.
     var feeText: String { text(micros: feeMicros) }
-
-    /// The same funds with only the Dollars to spend, for while no currency may be converted. The
-    /// ceiling, the hint and every plan then stop at the Dollars held.
-    var dollarsOnly: WithdrawEntryFunds {
-        WithdrawEntryFunds(
-            currency: currency,
-            rate: rate,
-            dollarsQuarks: pricing.dollarsQuarks,
-            sources: [],
-            feeMicros: feeMicros,
-            fee: fee,
-            holdings: holdings,
-            names: names,
-            imageURLs: imageURLs
-        )
-    }
-
-    /// What a withdrawal may spend of these funds while `conversions` holds.
-    func spendable(under conversions: WithdrawConversions) -> WithdrawEntryFunds {
-        switch conversions {
-        case .available: self
-        case .paused: dollarsOnly
-        }
-    }
 
     // MARK: - Session -
 

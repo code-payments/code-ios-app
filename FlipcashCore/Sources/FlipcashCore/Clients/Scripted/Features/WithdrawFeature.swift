@@ -9,19 +9,12 @@ struct WithdrawFeature: ScriptedFeature {
     static let feeIDs: Set = [
         "withdraw-flat-fee-changed", "withdraw-flat-fee-unavailable", "withdraw-pool-fee-changed",
     ]
-    /// Scenarios that need a real process restart, which this harness can't do yet. They serve the
-    /// run up to the restart and never log Resume, so the call-log check fails until one happens.
-    static let restartIDs: Set = [
-        "withdraw-restart-failed", "withdraw-restart-failed-converted",
-        "withdraw-restart-success", "withdraw-restart-success-converted",
-    ]
     /// Every scenario this feature serves, by exact id.
-    static let ids: Set = feeIDs.union(restartIDs).union([
+    static let ids: Set = feeIDs.union([
         "withdraw-changed-terms", "withdraw-dollars", "withdraw-full-balance", "withdraw-mixed",
-        "withdraw-near-minimum", "withdraw-pending", "withdraw-two-sales",
+        "withdraw-pending", "withdraw-two-sales",
     ])
 
-    static let resumeMarker = "scripted.session/Resume"
     static let userFlags = "flipcash.account.v1.Account/GetUserFlags"
 
     let id: String
@@ -30,8 +23,7 @@ struct WithdrawFeature: ScriptedFeature {
         // Decoded directly: a fee scenario's `send` is null, which `ScriptedObject` refuses.
         let seed = try JSONDecoder().decode(ScriptedWithdrawSeed.self, from: calls.seed)
         guard Self.ids.contains(id), Self.feeIDs.contains(id) == (seed.send == nil),
-              seed.send != nil || seed.sales.isEmpty,
-              Self.restartIDs.contains(id) == (seed.event(.resume) != nil) else {
+              seed.send != nil || seed.sales.isEmpty else {
             throw ScriptedScenarioError.invalid("the withdrawal seed does not fit \(id)")
         }
         let hold = try ScriptedPayingHold()
@@ -58,10 +50,10 @@ struct WithdrawFeature: ScriptedFeature {
         }
         for (name, count) in money { calls.reply(name, count: count, refusal(name)) }
 
-        var markers: [String] = []
-        if Self.feeIDs.contains(id) { markers.append(ScriptedWithdrawLedger.releaseMarker) }
-        if Self.restartIDs.contains(id) { markers.append(Self.resumeMarker) }
-        for name in markers { calls.reply(name, count: 1, refusal(name)) }
+        if Self.feeIDs.contains(id) {
+            let marker = ScriptedWithdrawLedger.releaseMarker
+            calls.reply(marker, count: 1, refusal(marker))
+        }
     }
 
     private func registerReads(_ calls: inout ScriptedCalls, ledger: ScriptedWithdrawLedger) {

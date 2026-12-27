@@ -494,7 +494,7 @@ class Session {
     /// keeps running after they close, until ``prepareForLogout()``.
     var withdrawal: WithdrawSubmissionCoordinator {
         if let keptWithdrawal { return keptWithdrawal }
-        let coordinator = SessionWithdrawTransport.coordinator(session: self, ratesController: ratesController, calls: withdrawCalls)
+        let coordinator = SessionWithdrawTransport.coordinator(session: self, ratesController: ratesController)
         if isLoggedOut {
             coordinator.stop()
         } else {

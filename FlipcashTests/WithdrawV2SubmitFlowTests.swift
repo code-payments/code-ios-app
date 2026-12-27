@@ -49,11 +49,9 @@ private final class FlowRig {
         _ shown: WithdrawEntryFunds,
         submitted: [WithdrawEntryFunds]? = nil,
         sharing other: WithdrawRig? = nil,
-        callTimeout: Duration = .milliseconds(150),
-        conversions: WithdrawConversions = .available
+        callTimeout: Duration = .milliseconds(150)
     ) {
         rig = WithdrawRig(funds: submitted ?? [shown], sharing: other, callTimeout: callTimeout)
-        rig.transport.conversions = conversions
         submission = WithdrawSubmissionModel(coordinator: rig.coordinator)
         fresh = shown
         model = WithdrawV2FlowModel(
@@ -1257,53 +1255,5 @@ struct OpeningReview {
         #expect(flow.model.path == [.address])
         #expect(flow.model.reviewModel == nil)
     }
-
-    @Test("While conversions are paused only the Dollars can be spent, and that withdrawal sends")
-    func paused_dollarsOnly() async throws {
-        let spendable = WithdrawFunds.mixed.spendable(under: .paused)
-        #expect(spendable.plan(amountMicros: 10_000_000)?.legs.contains(where: \.conversion) != true)
-        #expect(WithdrawFunds.mixed.spendable(under: .available) == WithdrawFunds.mixed)
-
-        let flow = FlowRig(spendable, conversions: .paused)
-        flow.model.amountModel.enteredAmount = "10"
-        #expect(!flow.model.amountModel.canProceed)
-
-        try await flow.reachReview("3")
-        #expect(try flow.review.card == .dollarsOnly)
-        #expect(try await flow.swipe() == .confirmed)
-        #expect(flow.rig.transport.sells.isEmpty)
-        #expect(flow.rig.transport.sends.count == 1)
-    }
 }
 }
-
-// MARK: - Scripted entry -
-
-#if DEBUG
-/// The scripted server's say over settled sales, which only a strict withdrawal scenario has.
-@MainActor
-@Suite("Withdraw v2 scripted entry")
-struct WithdrawV2ScriptedEntryTests {
-
-    @Test("Every scenario the harness serves whole is allowed", arguments: ScriptedWithdraw.scenarioIDs)
-    func strictScenario_allowed(id: String) {
-        #expect(ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: true))
-        #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: false))
-    }
-
-    @Test("Recording, a manual launch, another feature and a restart scenario are not", arguments: [
-        nil, "", "request-pay", "withdraw-restart-success", "withdraw-restart-failed",
-        "withdraw-restart-success-converted", "withdraw-restart-failed-converted",
-    ] as [String?])
-    func otherLaunches_refused(id: String?) {
-        #expect(!ScriptedWithdraw.isAllowed(scenarioID: id, isArmed: true))
-    }
-
-    @Test("This launch, which serves no scenario, reports no settled sales")
-    func ordinaryLaunch_refused() {
-        #expect(!ScriptedWithdraw.isAllowed())
-        #expect(ScriptedWithdrawCalls(session: Session.mock) == nil)
-        #expect(Session.mock.withdrawConversions == .available)
-    }
-}
-#endif

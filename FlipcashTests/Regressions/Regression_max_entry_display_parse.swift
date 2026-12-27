@@ -58,6 +58,5 @@ struct Regression_max_entry_display_parse {
         model.enteredAmount = "8.54"
 
         #expect(model.canProceed)
-        #expect(!model.hintIsError)
     }
 }

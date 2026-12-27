@@ -42,7 +42,7 @@ struct ScriptedWithdrawSeed: Decodable {
     }
 
     struct Event: Decodable {
-        enum Trigger: String, Decodable { case launch, resume, release }
+        enum Trigger: String, Decodable { case launch, release }
         enum SendState: String, Decodable { case submitting, finalized, failed }
         enum FlagsResult: String, Decodable { case denied = "DENIED" }
 

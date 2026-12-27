@@ -256,7 +256,6 @@ struct WithdrawV2Screen: View {
                 session: session,
                 ratesController: sessionContainer.ratesController,
                 checker: WithdrawAddressVerdict.liveChecker(client: container.client),
-                calls: session.withdrawCalls,
                 coordinator: session.withdrawal,
                 onExit: onExit
             )
@@ -266,8 +265,7 @@ struct WithdrawV2Screen: View {
     }
 }
 
-/// Builds the live flow once the balance, the rate and the flat fee are known. While conversions
-/// are paused the flow only ever sees the account's Dollars.
+/// Builds the live flow once the balance, the rate and the flat fee are known.
 @MainActor
 @Observable
 final class WithdrawV2OpeningModel {
@@ -288,11 +286,10 @@ final class WithdrawV2OpeningModel {
         coordinator: WithdrawSubmissionCoordinator,
         onExit: @escaping @MainActor () -> Void
     ) {
-        let conversions = (calls ?? session).withdrawConversions
         let refresh = WithdrawQuoteRefresh.live(session: session, ratesController: ratesController, calls: calls)
         load = refresh.load
         stored = {
-            WithdrawEntryFunds.current(session: session, ratesController: ratesController)?.spendable(under: conversions)
+            WithdrawEntryFunds.current(session: session, ratesController: ratesController)
         }
         makeFlow = { funds in
             WithdrawV2FlowModel(

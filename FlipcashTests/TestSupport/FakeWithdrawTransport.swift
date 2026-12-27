@@ -219,7 +219,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// Each refresh answers the first entry and drops it while more than one remains.
     var funds: [WithdrawEntryFunds]
     var refreshError: Error?
-    var conversions: WithdrawConversions = .available
     /// What each ``trackedFunds(of:after:)`` was asked to show.
     var proofs: [(sources: Set<String>, sales: [WithdrawSale])] = []
     /// How many proofs of a sale fail before one can pass.
@@ -374,11 +373,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
         return WithdrawFunds.authorization(terms)
     }
 
-    /// Refuses a call for an approval with sales while conversions are paused, as the real transport does.
-    private func checkConversions() throws {
-        guard conversions == .available else { throw WithdrawTransportError.conversionsPaused }
-    }
-
     private func signWillSell(_ sell: WithdrawAuthorization.Sell, _ willSign: WillSignSale) throws {
         var delivered = sell.netQuarks
         if var queue = signedDeliveries[sell.source], !queue.isEmpty {
@@ -397,7 +391,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
         mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("sell \(name(sell.source))")
-        try checkConversions()
         if store?.attempt?.sells.contains(where: { $0.ids.swap == swapID && $0.ids.fundingIntent == fundingIntentID }) != true {
             idsKeptBeforeCalls = false
         }
@@ -416,7 +409,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
         mayFund: @escaping @Sendable () -> Bool
     ) async throws {
         events.append("send")
-        if !authorization.sells.isEmpty { try checkConversions() }
         // The real transport signs the send through this check before it calls the server, so a record
         // it refuses fails here too, and a swipe can't pass on a record that could never sign.
         _ = try authorization.signedSend(
@@ -494,7 +486,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
     ) async throws {
         events.append("fund")
         defer { endedFunds += 1 }
-        if !authorization.sells.isEmpty { try checkConversions() }
         if holdsFunds { await withCheckedContinuation { heldFunds.append($0) } }
         if let sell { try signWillSell(sell, willSign) }
         funded.append((pending.swapID, fundingIntentID))

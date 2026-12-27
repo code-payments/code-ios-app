@@ -20,19 +20,16 @@ struct ScriptedWithdrawTests {
     private static let getMints = "ocp.currency.v1.Currency/GetMints"
     private static let service = "ocp.transaction.v1.Transaction/"
     private static let release = "scripted.session/Release"
-    private static let resume = "scripted.session/Resume"
     nonisolated private static let sending = WithdrawFeature.ids.subtracting(WithdrawFeature.feeIDs).sorted()
 
     // MARK: - Fixtures -
 
-    @Test("The feature serves the fourteen shared scenarios by exact id")
+    @Test("The feature serves its nine scenarios by exact id")
     func ids() {
         #expect(WithdrawFeature.ids == [
             "withdraw-changed-terms", "withdraw-dollars", "withdraw-flat-fee-changed", "withdraw-flat-fee-unavailable",
-            "withdraw-full-balance", "withdraw-mixed", "withdraw-near-minimum", "withdraw-pending",
-            "withdraw-pool-fee-changed", "withdraw-restart-failed",
-            "withdraw-restart-failed-converted", "withdraw-restart-success", "withdraw-restart-success-converted",
-            "withdraw-two-sales",
+            "withdraw-full-balance", "withdraw-mixed", "withdraw-pending",
+            "withdraw-pool-fee-changed", "withdraw-two-sales",
         ])
     }
 
@@ -46,7 +43,6 @@ struct ScriptedWithdrawTests {
         #expect(calls(ScriptedWithdrawConversation.send) == sends)
         #expect(calls(ScriptedWithdrawConversation.sendFunding) == sends)
         #expect(calls(Self.release) == (WithdrawFeature.feeIDs.contains(id) ? 1 : 0))
-        #expect(calls(Self.resume) == (WithdrawFeature.restartIDs.contains(id) ? 1 : 0))
         #expect(run.responder.isRegistered(ScriptedWithdrawConversation.swapMethod) == (sends == 1))
         #expect(run.scenario.balanceCurrency == (id == "withdraw-changed-terms" ? .cad : .usd))
     }
@@ -103,7 +99,7 @@ struct ScriptedWithdrawTests {
         let run = try Run(id)
         let names = run.scenario.rpc.keys.filter {
             [ScriptedWithdrawConversation.sale, ScriptedWithdrawConversation.saleFunding, ScriptedWithdrawConversation.send,
-             ScriptedWithdrawConversation.sendFunding, Self.release, Self.resume].contains($0)
+             ScriptedWithdrawConversation.sendFunding, Self.release].contains($0)
         }
         #expect(!names.isEmpty)
         for name in names {
@@ -132,10 +128,7 @@ struct ScriptedWithdrawTests {
             #expect(try run.state(of: swap) == (launch == .finalized ? .finalized : .submitting))
 
             if id != "withdraw-changed-terms" { try run.release() }
-            // Only the pending scenario finalizes in this process. A restart scenario stays
-            // submitting, because no restart happened.
-            let isRestart = WithdrawFeature.restartIDs.contains(id)
-            #expect(try run.state(of: swap) == (isRestart ? .submitting : .finalized))
+            #expect(try run.state(of: swap) == .finalized)
 
             let delivered = run.seed.sales.map(\.deliveredUsdfQuarks).reduce(0, +)
             #expect(run.responder.withState { $0.balance } == run.seed.dollarsUsdfQuarks + delivered - send.usdfQuarks)
@@ -1977,12 +1970,7 @@ private final class SignedInApp {
         Self.forget(userID)
         container = try await Self.session(run, network: network, userID: userID, owner: run.cluster)
         let session = container.session
-        // The app pauses sales, so only a withdrawal that needs none runs through its own coordinator.
-        coordinator = run.seed.sales.isEmpty ? session.withdrawal : SessionWithdrawTransport.coordinator(
-            session: session,
-            ratesController: container.ratesController,
-            calls: ScriptedWithdrawCalls(session: session, isAllowed: true)
-        )
+        coordinator = session.withdrawal
     }
 
     private static func session(_ run: Run, network: Container, userID: UserID, owner: AccountCluster) async throws -> SessionContainer {
@@ -2132,8 +2120,7 @@ private enum Money {
     static func kind(_ container: SessionContainer) -> MoneyWithdraw {
         MoneyWithdraw(
             session: container.session,
-            ratesController: container.ratesController,
-            conversions: container.session.withdrawCalls.withdrawConversions
+            ratesController: container.ratesController
         )
     }
 
@@ -2151,7 +2138,6 @@ private enum Money {
             session: session,
             ratesController: container.ratesController,
             checker: WithdrawAddressVerdict.liveChecker(client: client),
-            calls: session.withdrawCalls,
             coordinator: session.withdrawal,
             onExit: {}
         )

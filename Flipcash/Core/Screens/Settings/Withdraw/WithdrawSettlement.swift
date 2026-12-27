@@ -6,14 +6,6 @@
 import Foundation
 import FlipcashCore
 
-/// Whether a withdrawal may convert other currencies into Dollars.
-nonisolated enum WithdrawConversions: Equatable, Sendable {
-    /// Only Dollars already held can be withdrawn. No sale starts or is funded, and nothing a sale
-    /// paid for is sent.
-    case paused
-    case available
-}
-
 /// The terms one sale into Dollars started under.
 nonisolated struct WithdrawSale: Equatable, Sendable {
     let swapID: SwapId

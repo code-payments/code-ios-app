@@ -155,7 +155,7 @@ final class WithdrawPresentation {
     /// The current decision, checked again after the More sheet has dismissed.
     var action: MoneyWithdraw {
         guard !session.isLoggedOut, session.withdrawalPresenter == nil, !session.withdrawal.blocksRepeat else { return .disabled }
-        return MoneyWithdraw(session: session, ratesController: ratesController, conversions: session.withdrawCalls.withdrawConversions)
+        return MoneyWithdraw(session: session, ratesController: ratesController)
     }
 
     /// Returns whether the tap opened the flow or its fee tray.

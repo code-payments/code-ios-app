@@ -151,7 +151,7 @@ struct Cards {
         #expect(model.receiveLabel == "You receive")
         #expect(model.receiveText == "$9.75 USDC")
         #expect(!model.isRefreshable)
-        #expect(model.showsWarning)
+        #expect(!model.requiresAccept)
         #expect(model.canSwipe)
     }
 
@@ -167,7 +167,7 @@ struct Cards {
         #expect(model.displayedEstimateMicros == 9_690_000)
         #expect(model.receiveText == "$9.69 USDC")
         #expect(model.isRefreshable)
-        #expect(model.showsWarning)
+        #expect(!model.requiresAccept)
         #expect(model.canSwipe)
     }
 
@@ -438,7 +438,7 @@ struct QuoteRefresh {
         #expect(model.pill == .updating)
         #expect(model.receiveText == "$9.65 USDC")
         #expect(model.amountText == "$10.00")
-        #expect(model.showsWarning)
+        #expect(!model.requiresAccept)
         #expect(!model.canSwipe)
         await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
             try await model.commitSwipe(arm: model.swipeArm)
@@ -457,7 +457,6 @@ struct QuoteRefresh {
         #expect(model.phase == .updated)
         #expect(model.pill == .updated)
         #expect(!model.requiresAccept)
-        #expect(model.showsWarning)
         #expect(model.canSwipe)
         #expect(model.receiveText == "$9.70 USDC")
     }
@@ -511,7 +510,6 @@ struct QuoteRefresh {
         #expect(model.phase == .dropped(previousMicros: 1_000_000, newMicros: 980_000))
         #expect(model.requiresAccept)
         #expect(model.pill == nil)
-        #expect(!model.showsWarning)
         #expect(model.dropMessage == "Updated from $1.00 to $0.98 USDC (-$0.02). Accept the new amount to continue.")
         // The card already shows the new estimate and fee; the old amount is only in the callout.
         #expect(model.receiveText == "$0.98 USDC")
@@ -534,7 +532,7 @@ struct QuoteRefresh {
     @Test("3.5c at CA$300.00: the card, fees and Breakdown show the new quote before Accept")
     func cadDropShowsNewQuote() async throws {
         let submissions = Submissions()
-        // The sandbox's balances, $200.00 of Dollars and $54.65 of Jeffy with a $0.50 fee, at 1.40.
+        // $200.00 of Dollars and $54.65 of Jeffy with a $0.50 fee, at 1.40.
         let start = ReviewFunds.cad(fx: 1.40, dollars: 280_000_000, jeffy: 76_510_000, feeMicros: 700_000, feeQuarks: 500_000)
         let model = reviewModel(amount: 300_000_000, funds: start, submissions: submissions)
         #expect(model.amountText == "CA$300.00")
@@ -592,7 +590,7 @@ struct QuoteRefresh {
         #expect(model.receiveText == "$9.40 USDC")
         #expect(model.swipeArm != droppedArm)
         #expect(model.canSwipe)
-        #expect(model.showsWarning)
+        #expect(!model.requiresAccept)
         await #expect(throws: WithdrawReviewModel.SwipeRefused.self) {
             try await model.commitSwipe(arm: droppedArm)
         }

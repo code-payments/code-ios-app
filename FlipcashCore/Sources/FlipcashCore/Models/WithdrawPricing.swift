@@ -228,12 +228,6 @@ public struct WithdrawPricedPlan: Equatable, Sendable {
 
     /// The legs' conversion fees, in USDF quarks.
     public var conversionFeeQuarks: UInt64 { legs.reduce(0) { $0 + $1.feeQuarks } }
-
-    /// What the legs deliver beyond ``sendQuarks``. It stays in Dollars.
-    public var surplusQuarks: UInt64 {
-        let delivered = legs.reduce(0) { $0 + $1.deliveredQuarks }
-        return delivered > sendQuarks ? delivered - sendQuarks : 0
-    }
 }
 
 /// Prices withdrawals from one set of balances, so the ceiling on amount entry is the ceiling the

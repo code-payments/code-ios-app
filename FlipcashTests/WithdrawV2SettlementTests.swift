@@ -21,12 +21,12 @@ struct WithdrawV2SettlementTests {
     }
 
     /// Keeps `mixed`'s withdrawal with its one sale made, in `state` on the server.
-    private func keepSale(in rig: WithdrawRig, state: SwapState, mayLand: Bool = true) throws -> SwapId {
+    private func keepSale(in rig: WithdrawRig, state: SwapState) throws -> SwapId {
         let ids = WithdrawSubmissionStore.KeptIDs.generate()
         let swapID = try #require(ids.swap)
         let sale = try WithdrawFunds.sale(WithdrawFunds.jeffy, in: WithdrawFunds.mixed)
         var kept = try WithdrawFunds.kept(WithdrawFunds.mixed, startedAt: rig.wall.date)
-        kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: mayLand)]
+        kept.sells = [.init(source: sale.source, quarks: sale.tokenQuarks, netQuarks: sale.deliveredQuarks, ids: ids, mayLand: true)]
         kept.keepReviewedFees()
         #expect(rig.store.begin(kept, replacing: nil))
         rig.transport.serverStates[swapID] = state
@@ -41,91 +41,6 @@ struct WithdrawV2SettlementTests {
             feeQuarks: 0
         )]
         return swapID
-    }
-
-    // MARK: Conversions paused
-
-    @Test("While conversions are paused a mixed withdrawal moves nothing and keeps nothing, however often it is retried")
-    func paused_mixed_movesNothing() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
-        rig.transport.conversions = .paused
-        let reviewed = try WithdrawFunds.plan(WithdrawFunds.mixed)
-
-        for _ in 1...3 {
-            await rig.submit(reviewed)
-            #expect(rig.coordinator.state == .failed(.couldNotComplete))
-            #expect(rig.store.attempt == nil)
-        }
-        #expect(rig.transport.moneyCalls.isEmpty)
-    }
-
-    @Test("While conversions are paused Dollars are sent, and a created Dollars send is funded")
-    func paused_dollars_moves() async throws {
-        let fresh = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        fresh.transport.conversions = .paused
-        await fresh.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
-        #expect(fresh.transport.moneyCalls == ["send"])
-        #expect(fresh.succeeded)
-
-        let created = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        created.transport.conversions = .paused
-        let ids = WithdrawSubmissionStore.KeptIDs.generate()
-        let swapID = try #require(ids.swap)
-        var kept = try WithdrawFunds.kept(WithdrawFunds.dollarsOnly, startedAt: created.wall.date)
-        kept.send = .init(ids: ids, mayLand: true)
-        #expect(created.store.begin(kept, replacing: nil))
-        created.transport.serverStates[swapID] = .created
-        created.transport.pending = [PendingWithdrawSwap(
-            swapID: swapID,
-            state: .created,
-            fundingIntentID: ids.fundingIntent,
-            fromMint: .usdf,
-            toMint: .usdc,
-            destinationOwner: WithdrawFunds.destination,
-            amountQuarks: 9_750_000,
-            feeQuarks: 250_000
-        )]
-        await created.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
-        #expect(created.transport.moneyCalls == ["fund"])
-        #expect(created.transport.funded.map(\.swapID) == [swapID])
-        #expect(created.succeeded)
-    }
-
-    @Test("While conversions are paused a created sale is never funded, before or after a restart", arguments: [false, true])
-    func paused_createdSale_isNotFunded(mayLand: Bool) async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
-        rig.transport.conversions = .paused
-        let swapID = try keepSale(in: rig, state: .created, mayLand: mayLand)
-        let reviewed = try WithdrawFunds.plan(WithdrawFunds.mixed)
-
-        await rig.submit(reviewed)
-        let next = relaunched(rig, funds: [WithdrawFunds.mixed])
-        next.transport.conversions = .paused
-        await next.submit(reviewed)
-
-        for each in [rig, next] {
-            #expect(each.transport.moneyCalls.isEmpty)
-            #expect(each.coordinator.state == (mayLand ? .stillProcessing : .failed(.couldNotComplete)))
-        }
-        if mayLand { #expect(next.store.attempt?.sells.map(\.ids.swap) == [swapID]) }
-    }
-
-    @Test("A sale that finished before conversions paused pays for no send and starts no other sale")
-    func paused_finishedSale_sendsNothing() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
-        rig.transport.waitAnswer = .unknown
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-        #expect(rig.coordinator.state == .stillProcessing)
-        rig.transport.serverStates[try #require(rig.transport.sells.first?.swapID)] = .finalized
-
-        let next = relaunched(rig, funds: [WithdrawFunds.mixedDelivered])
-        next.transport.conversions = .paused
-        for _ in 1...2 {
-            await next.submit(try WithdrawFunds.plan(WithdrawFunds.mixedDelivered))
-            #expect(next.coordinator.state == .failed(.partiallyConverted))
-        }
-        #expect(next.transport.moneyCalls.isEmpty)
-        #expect(next.transport.proofs.isEmpty)
     }
 
     // MARK: Two withdrawals on the same terms

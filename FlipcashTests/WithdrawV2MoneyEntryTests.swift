@@ -44,8 +44,8 @@ struct WithdrawV2MoneyEntryTests {
         return container
     }
 
-    private static func money(_ container: SessionContainer, _ conversions: WithdrawConversions = .paused) -> MoneyWithdraw {
-        MoneyWithdraw(session: container.session, ratesController: container.ratesController, conversions: conversions)
+    private static func money(_ container: SessionContainer) -> MoneyWithdraw {
+        MoneyWithdraw(session: container.session, ratesController: container.ratesController)
     }
 
     @Test("Only the opening page owns the cover, and logout clears it")
@@ -190,16 +190,11 @@ struct WithdrawV2MoneyEntryTests {
         #expect(Self.money(try await Self.account(dollars: quarks)) == expected)
     }
 
-    @Test("Other currencies count only while conversions are available", arguments: [
-        (nil, MoneyWithdraw.disabled),
-        (100_000, .belowFee(feeText: "$0.25")),
-    ] as [(UInt64?, MoneyWithdraw)])
-    func tokens_countOnlyWhenConvertible(dollars: UInt64?, paused: MoneyWithdraw) async throws {
+    @Test("Other currencies count toward what Withdraw may spend", arguments: [nil, 100_000] as [UInt64?])
+    func tokens_count(dollars: UInt64?) async throws {
         let container = try await Self.account(dollars: dollars, tokenQuarks: 10_000 * 10_000_000_000)
 
-        #expect(container.session.withdrawConversions == .available)
-        #expect(Self.money(container, container.session.withdrawConversions) == .amount)
-        #expect(Self.money(container, .paused) == paused)
+        #expect(Self.money(container) == .amount)
     }
 
     @Test("Before the fee is known the flow opens to load it, unless nothing is spendable")
@@ -208,8 +203,7 @@ struct WithdrawV2MoneyEntryTests {
         #expect(Self.money(try await Self.account(dollars: 0, knowsFee: false)) == .disabled)
 
         let tokensOnly = try await Self.account(dollars: nil, tokenQuarks: 10_000 * 10_000_000_000, knowsFee: false)
-        #expect(Self.money(tokensOnly) == .disabled)
-        #expect(Self.money(tokensOnly, .available) == .amount)
+        #expect(Self.money(tokensOnly) == .amount)
     }
 
     @Test("1.1b names the flat fee and offers Add Money or Not Now")
