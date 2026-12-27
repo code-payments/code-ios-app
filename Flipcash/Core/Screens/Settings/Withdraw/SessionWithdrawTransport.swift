@@ -13,9 +13,6 @@ private let logger = Logger(label: "flipcash.withdraw-transport")
 /// from the live session, so a stand-in replaces only what the server answers.
 @MainActor
 protocol WithdrawSessionCalls: AnyObject {
-    /// Whether the server these calls reach is known to credit a sale's Dollars before it calls the
-    /// sale finalized.
-    var withdrawConversions: WithdrawConversions { get }
     func fetchHoldings() async throws -> [PublicKey: UInt64]
     func fetchEveryPrimaryAccount() async throws -> [AccountInfo]
     @discardableResult
@@ -34,11 +31,6 @@ protocol WithdrawSessionCalls: AnyObject {
 }
 
 extension Session: WithdrawSessionCalls {
-    /// Conversions are available. A sale's Dollars can show up in the balances after the sale is
-    /// finalized, so a withdrawal reads them again until they cover the send, and sends nothing
-    /// until the sale is proven.
-    var withdrawConversions: WithdrawConversions { .available }
-
     /// Where a withdrawal's calls go: the session, or the scripted server in a strict UI test.
     var withdrawCalls: any WithdrawSessionCalls {
         #if DEBUG
@@ -86,8 +78,6 @@ final class SessionWithdrawTransport: WithdrawTransport {
         )
     }
 
-    var conversions: WithdrawConversions { calls.withdrawConversions }
-
     func refreshedFunds() async throws -> WithdrawEntryFunds {
         try await WithdrawEntryFunds.refreshed(session: session, ratesController: ratesController, calls: calls)
     }
@@ -122,14 +112,6 @@ final class SessionWithdrawTransport: WithdrawTransport {
             vaults[mint] = session.owner.use(mint: mint, timeAuthority: authority).vaultPublicKey
         }
         return WithdrawTrackedAccounts(owner: session.ownerKeyPair.publicKey, vaults: vaults)
-    }
-
-    /// Throws unless sales, and sends of what they paid for, may run.
-    private func checkConversions() throws {
-        switch conversions {
-        case .available: break
-        case .paused: throw WithdrawTransportError.conversionsPaused
-        }
     }
 
     func prepare(_ terms: WithdrawReviewedTerms, funds: WithdrawEntryFunds) async throws -> WithdrawAuthorization {
@@ -197,7 +179,6 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func sell(_ sell: WithdrawAuthorization.Sell, under authorization: WithdrawAuthorization, swapID: SwapId, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws {
-        try checkConversions()
         let signed = try await signedSale(sell, under: authorization)
         try checkSignedIn()
         try willSign(signed.feeQuarks, signed.deliveredQuarks)
@@ -214,7 +195,6 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func send(_ authorization: WithdrawAuthorization, destination: PublicKey, swapID: SwapId, fundingIntentID: PublicKey, mayFund: @escaping @Sendable () -> Bool) async throws {
-        if !authorization.sells.isEmpty { try checkConversions() }
         let (amount, pin) = try await signedSend(under: authorization)
         try checkSignedIn()
         try await calls.withdrawAsUSDC(
@@ -279,7 +259,6 @@ final class SessionWithdrawTransport: WithdrawTransport {
     }
 
     func fund(_ pending: PendingWithdrawSwap, sell: WithdrawAuthorization.Sell?, under authorization: WithdrawAuthorization, fundingIntentID: PublicKey, willSign: WillSignSale, mayFund: @escaping @Sendable () -> Bool) async throws {
-        if !authorization.sells.isEmpty { try checkConversions() }
         let signed: WithdrawAuthorization.SignedSale?
         let amount: ExchangedFiat
         let pin: VerifiedState

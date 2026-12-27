@@ -2125,8 +2125,7 @@ private enum Money {
     static func kind(_ container: SessionContainer) -> MoneyWithdraw {
         MoneyWithdraw(
             session: container.session,
-            ratesController: container.ratesController,
-            conversions: container.session.withdrawCalls.withdrawConversions
+            ratesController: container.ratesController
         )
     }
 

@@ -66,15 +66,11 @@ enum MoneyWithdraw: Equatable {
         mint == .usdf || mint == .usdc
     }
 
-    /// - Parameter conversions: While paused, only Dollars count, as in the flow itself.
     @MainActor
-    init(session: Session, ratesController: RatesController, conversions: WithdrawConversions) {
-        guard let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController)?
-            .spendable(under: conversions) else {
+    init(session: Session, ratesController: RatesController) {
+        guard let funds = WithdrawEntryFunds.current(session: session, ratesController: ratesController) else {
             // The rate or the fee isn't known yet. The flow loads both, or says it can't.
-            let holdsFunds = session.balances.contains {
-                $0.quarks > 0 && ($0.mint == .usdf || conversions == .available)
-            }
+            let holdsFunds = session.balances.contains { $0.quarks > 0 }
             self = holdsFunds ? .amount : .disabled
             return
         }

@@ -88,7 +88,6 @@ private final class FakeSessionCalls: WithdrawSessionCalls {
     /// Makes every live flags read fail.
     var flagsError: Error?
     private(set) var flagReads = 0
-    var withdrawConversions: WithdrawConversions = .available
     /// The state a sell's wait answers. Anything but finalized leaves the server's own state alone.
     var sellAnswer: SwapState = .finalized
     /// Changes the rows an account read answers before they are parsed.
@@ -473,8 +472,6 @@ private final class ChangingTransport: WithdrawTransport {
         try await base.send(authorization, destination: destination, swapID: swapID, fundingIntentID: fundingIntentID, mayFund: mayFund)
     }
 
-    var conversions: WithdrawConversions { base.conversions }
-
     func refreshedFunds() async throws -> WithdrawEntryFunds { try await base.refreshedFunds() }
 
     func trackedFunds(of sources: Set<String>, after sales: [WithdrawSale]) async throws -> WithdrawEntryFunds {
@@ -627,35 +624,9 @@ struct WithdrawV2TransportTests {
         #expect(rig.calls.log == ["accounts", "sell", "getSwap", "accounts", "send"])
     }
 
-    @Test("The live session's own answer is that conversions are available")
-    func session_conversions_available() async throws {
+    @Test("A Dollars withdrawal sends the reviewed amount")
+    func dollarsOnly_sends() async throws {
         let rig = try await Production(dollars: 20_000_000)
-
-        #expect(rig.container.session.withdrawConversions == .available)
-        let live = SessionWithdrawTransport(session: rig.container.session, ratesController: rig.container.ratesController)
-        #expect(live.conversions == .available)
-    }
-
-    @Test("While conversions are paused a mixed withdrawal calls nothing, on the first swipe or a retry")
-    func paused_mixed_callsNothing() async throws {
-        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
-        rig.calls.withdrawConversions = .paused
-        let terms = try rig.terms()
-
-        for _ in 1...2 {
-            await rig.submit(terms)
-            #expect(rig.coordinator.state == .failed(.couldNotComplete))
-            #expect(rig.store.attempt == nil)
-        }
-        #expect(rig.calls.sells.isEmpty)
-        #expect(rig.calls.withdrawals.isEmpty)
-        #expect(rig.calls.funded.isEmpty)
-    }
-
-    @Test("While conversions are paused a Dollars withdrawal still sends")
-    func paused_dollarsOnly_sends() async throws {
-        let rig = try await Production(dollars: 20_000_000)
-        rig.calls.withdrawConversions = .paused
 
         await rig.submit(try rig.terms())
 
@@ -664,52 +635,6 @@ struct WithdrawV2TransportTests {
             Issue.record("Expected success, got \(rig.coordinator.state)")
             return
         }
-    }
-
-    @Test("While conversions are paused the transport itself refuses to sell, send or fund for a mixed withdrawal")
-    func paused_transport_refusesEveryCall() async throws {
-        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
-        let authorization = try await rig.prepared()
-        let sale = try #require(authorization.sells.first)
-        let id = SwapId.generate()
-        let fundingID = try #require(PublicKey.generate())
-        let created = PendingWithdrawSwap(
-            swapID: id, state: .created, fundingIntentID: fundingID, fromMint: .jeffy, toMint: .usdf,
-            destinationOwner: nil, amountQuarks: sale.quarks, feeQuarks: 0
-        )
-        rig.calls.withdrawConversions = .paused
-
-        await #expect(throws: WithdrawTransportError.conversionsPaused) {
-            try await rig.transport.sell(sale, under: authorization, swapID: id, fundingIntentID: fundingID)
-        }
-        await #expect(throws: WithdrawTransportError.conversionsPaused) {
-            try await rig.transport.send(authorization, destination: WithdrawFunds.destination, swapID: id, fundingIntentID: fundingID)
-        }
-        for sell in [sale, nil] {
-            await #expect(throws: WithdrawTransportError.conversionsPaused) {
-                try await rig.transport.fund(created, sell: sell, under: authorization, fundingIntentID: fundingID)
-            }
-        }
-        #expect(rig.calls.sells.isEmpty)
-        #expect(rig.calls.withdrawals.isEmpty)
-        #expect(rig.calls.funded.isEmpty)
-    }
-
-    @Test("A sale the server holds in CREATED is not funded while conversions are paused")
-    func paused_createdSale_isNotFunded() async throws {
-        let rig = try await Production(dollars: 4_000_050, tokens: [(.jeffy, 2_000 * token)])
-        let terms = try rig.terms()
-        let swapID = try await rig.keepCreatedSale(terms)
-        rig.calls.withdrawConversions = .paused
-
-        for _ in 1...2 {
-            await rig.submit(terms)
-            #expect(rig.coordinator.state == .stillProcessing)
-        }
-        #expect(rig.calls.funded.isEmpty)
-        #expect(rig.calls.sells.isEmpty)
-        #expect(rig.calls.withdrawals.isEmpty)
-        #expect(rig.store.attempt?.sells.map(\.ids.swap) == [swapID])
     }
 
     @Test("Dollars that arrive from elsewhere never stand in for a sale that has not finalized")

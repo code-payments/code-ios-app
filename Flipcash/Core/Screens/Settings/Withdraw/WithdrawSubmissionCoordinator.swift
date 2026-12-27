@@ -19,8 +19,6 @@ typealias WillSignSale = @MainActor @Sendable (_ feeQuarks: UInt64, _ deliveredQ
 /// ``SessionWithdrawTransport`` is the production one.
 @MainActor
 protocol WithdrawTransport: AnyObject {
-    /// Whether a withdrawal may sell other currencies into Dollars.
-    var conversions: WithdrawConversions { get }
     /// The funds after fetching balances again. Throws ``WithdrawTransportError/rateUnavailable``
     /// when a balance or the fee can't be restated in the display currency.
     func refreshedFunds() async throws -> WithdrawEntryFunds
@@ -89,8 +87,6 @@ nonisolated enum WithdrawTransportError: Error, Equatable {
     /// estimate it showed fell more than 1% short of what the wallet now prices, with no sale
     /// finished, so nothing was signed.
     case feeChanged
-    /// The withdrawal needs a sale while ``WithdrawConversions/paused``, so nothing was signed.
-    case conversionsPaused
     /// The server doesn't list Dollars and every source as accounts it tracks, so no balance would
     /// prove a sale paid in.
     case accountsUntracked
@@ -278,10 +274,6 @@ final class WithdrawSubmissionCoordinator {
         self.sleep = sleep
         refreshProcessing()
     }
-
-    /// Whether a withdrawal may sell other currencies into Dollars. A swipe that needs a sale is
-    /// refused before anything moves while this is paused.
-    var conversions: WithdrawConversions { transport.conversions }
 
     /// Whether a swipe's run is in progress.
     var isRunning: Bool { running != nil && swipe?.concluded != true }
@@ -606,11 +598,6 @@ final class WithdrawSubmissionCoordinator {
         let terms = carried.terms ?? swipe.terms
         guard let reviewedReceive = terms.plan.receiveMicros else { return .failed(.balanceChanged, nil) }
 
-        // Before any read or write a sale would need, on a first swipe and on a retry alike.
-        guard conversions == .available || !terms.plan.legs.contains(where: \.conversion) else {
-            return .failed(partial(.couldNotComplete, after: carried.converted), WithdrawTransportError.conversionsPaused)
-        }
-
         // A withdrawal to the same wallet that another device left waiting holds this one back,
         // whatever its amount.
         if let blocker = await pendingElsewhere(to: swipe.address, owned: nil) {
@@ -905,9 +892,9 @@ final class WithdrawSubmissionCoordinator {
             case .none:
                 // Ids no call was made under are dropped, so no two attempts ever share a swap.
                 if send.mayLand { return .stop(.unknown) }
-            case .created where !isSame || !mayFundSend(of: kept, for: swipe):
-                // Only this device can fund it, and it no longer matches what was reviewed or may
-                // not be funded now.
+            case .created where !isSame || !kept.sells.allSatisfy(\.completed):
+                // Only this device can fund it, and it no longer matches what was reviewed or a sale
+                // hasn't completed.
                 if send.mayLand { return .stop(.unknown) }
             case .created:
                 guard readsAsTerms(kept) else { return .stop(.unknown) }
@@ -979,9 +966,6 @@ final class WithdrawSubmissionCoordinator {
 
         // Planning from balances read before a sell finalized would sell the same currency again.
         if let converted = kept.converted {
-            guard conversions == .available else {
-                return .stop(.failed(.partiallyConverted, WithdrawTransportError.conversionsPaused))
-            }
             carried.converted = converted
             let terms = swipe.terms
             let reviewSellsMore = terms.plan.legs.contains(where: \.conversion)
@@ -1155,17 +1139,6 @@ final class WithdrawSubmissionCoordinator {
     private func applySend(fundedDollars: UInt64) -> Bool {
         guard let nowMs = WithdrawSubmissionStore.milliseconds(now()) else { return false }
         return store.saveSales(WithdrawCreditLagHold.afterSend(store.sales(), nowMs: nowMs, fundedDollars: fundedDollars).sales)
-    }
-
-    /// Whether `kept`'s created send may be funded for `swipe`. While conversions are paused, only
-    /// a send of Dollars that no sale paid for may be, and only for a swipe that sells nothing.
-    private func mayFundSend(of kept: WithdrawSubmissionStore.Attempt, for swipe: Swipe) -> Bool {
-        switch conversions {
-        case .available:
-            kept.sells.allSatisfy(\.completed)
-        case .paused:
-            kept.sells.isEmpty && kept.earlier == nil && !swipe.terms.plan.legs.contains(where: \.conversion)
-        }
     }
 
     /// Whether `swipe` may fund `sell`, a kept sale whose swap the server still lists CREATED. Funding
@@ -1677,11 +1650,6 @@ final class WithdrawSubmissionCoordinator {
         guard match.state == .created else { return .unknown }
 
         let sale = sale(of: leg, in: attempt)
-        // While conversions are paused, only a send that no sale paid for is funded.
-        if conversions == .paused, !attempt.sells.isEmpty || attempt.earlier != nil {
-            return mayLand(leg, in: attempt) ? .unknown : .abandoned
-        }
-
         takeSignedFees(into: &attempt)
         let authorization = attempt.authorization
         // Without the fee every earlier call may have been signed at, nothing shows what funding this

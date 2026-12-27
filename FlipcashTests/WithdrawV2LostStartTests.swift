@@ -679,21 +679,8 @@ struct WithdrawV2LostStartTests {
         try await expectLateStartRefused(dropped)
     }
 
-    @Test("A sale, or a send a sale paid for, is not funded once conversions are paused", arguments: [Step.firstSale, .secondSale, .sendAfterSale])
-    func droppedStart_conversionsPaused_isNotFunded(step: Step) async throws {
-        let dropped = try await submitDroppingAnswer(step)
-        dropped.rig.transport.conversions = .paused
-
-        await dropped.run.value
-
-        #expect(dropped.rig.coordinator.state == .stillProcessing)
-        #expect(!dropped.rig.transport.events.contains("fund"))
-        try await expectLateStartRefused(dropped)
-    }
-
-    @Test("A new approval's send of Dollars alone is not funded once conversions are paused, when an earlier approval's sale paid in",
-          arguments: [false, true])
-    func droppedStart_conversionsPaused_sendAfterEarlierApproval(paused: Bool) async throws {
+    @Test("A new approval's send of Dollars alone is funded once when an earlier approval's sale paid in")
+    func droppedStart_sendAfterEarlierApproval_isFundedOnce() async throws {
         let before = WithdrawFunds.usd(dollars: 1_000_000, others: [(WithdrawFunds.jeffy, 9_000_000)])
         let first = WithdrawRig(funds: [before])
         await first.submit(try WithdrawFunds.plan(before, 5_000_000))
@@ -713,29 +700,15 @@ struct WithdrawV2LostStartTests {
         try #require(kept.sells.isEmpty && kept.earlier != nil)
         let swap = try #require(kept.send?.ids.swap)
         next.transport.pending = [try listed(kept)]
-        if paused { next.transport.conversions = .paused }
 
         await run.value
 
-        let funded = paused ? [] : [swap]
-        #expect(next.transport.funded.map(\.swapID) == funded)
-        #expect(paused ? next.coordinator.state == .stillProcessing : next.succeeded)
+        #expect(next.transport.funded.map(\.swapID) == [swap])
+        #expect(next.succeeded)
         next.transport.heldStarts.first?.resume()
-        try await WithdrawRig.until { !next.transport.refused.isEmpty || next.transport.signed.count > funded.count }
-        #expect(next.transport.signed == funded)
+        try await WithdrawRig.until { !next.transport.refused.isEmpty || next.transport.signed.count > 1 }
+        #expect(next.transport.signed == [swap])
         #expect(next.transport.refused == [swap])
-    }
-
-    @Test("A send of Dollars alone is still funded while conversions are paused")
-    func droppedStart_conversionsPaused_dollarsSend_isFunded() async throws {
-        let dropped = try await submitDroppingAnswer(.send)
-        dropped.rig.transport.conversions = .paused
-
-        await dropped.run.value
-
-        #expect(dropped.rig.succeeded)
-        #expect(dropped.rig.transport.funded.map(\.swapID) == [dropped.swap])
-        #expect(signings(of: dropped) == 1)
     }
 
     @Test("A created swap has nothing signed when its funding can't be kept first", arguments: Step.allCases)
@@ -1150,9 +1123,9 @@ struct WithdrawV2LostStartTests {
     }
 
     /// What happens to the created send of a swipe that finishes an earlier one.
-    enum FinishingSend: CaseIterable, Sendable { case funded, fundingAnswerLost, conversionsPaused }
+    enum FinishingSend: CaseIterable, Sendable { case funded, fundingAnswerLost }
 
-    @Test("The send of a swipe that finishes an earlier one is funded once when its answer is lost, unless conversions are paused",
+    @Test("The send of a swipe that finishes an earlier one is funded once when its answer is lost",
           arguments: FinishingSend.allCases)
     func droppedStart_finishingSend_isFundedOnce(outcome: FinishingSend) async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed])
@@ -1174,21 +1147,19 @@ struct WithdrawV2LostStartTests {
         case .fundingAnswerLost:
             next.transport.stateSequence[swap] = Array(repeating: .created, count: 32)
             next.transport.unanswered = [.fund]
-        case .conversionsPaused: next.transport.conversions = .paused
         }
         await run.value
 
-        let funded = outcome == .conversionsPaused ? [] : [swap]
         if outcome == .funded {
             #expect(next.succeeded)
         } else {
             #expect(next.coordinator.state == .stillProcessing)
         }
-        #expect(next.transport.moneyCalls == ["send"] + funded.map { _ in "fund" })
-        #expect(next.transport.funded.map(\.swapID) == funded)
+        #expect(next.transport.moneyCalls == ["send", "fund"])
+        #expect(next.transport.funded.map(\.swapID) == [swap])
         next.transport.heldStarts.first?.resume()
-        try await WithdrawRig.until { !next.transport.refused.isEmpty || next.transport.signed.count > funded.count }
-        #expect(next.transport.signed == funded)
+        try await WithdrawRig.until { !next.transport.refused.isEmpty || next.transport.signed.count > 1 }
+        #expect(next.transport.signed == [swap])
         #expect(next.transport.refused == [swap])
     }
 
