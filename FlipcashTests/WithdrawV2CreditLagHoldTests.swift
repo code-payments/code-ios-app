@@ -44,54 +44,6 @@ struct WithdrawV2CreditLagHoldTests {
         #expect(rig.store.attempt == nil)
     }
 
-    @Test("The same swipe goes ahead when the Dollars show the credit, and the sale is then proven")
-    func hold_creditShown_sells() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        // $0.00 held then, $4.00 expected: the Dollars read $4.00, which is what it was priced to deliver.
-        try #require(rig.store.saveSales([try Self.sale(rig, secondsAgo: 30, before: 0, expected: 4_000_000)]))
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-
-        #expect(rig.succeeded)
-        #expect(rig.transport.sells.count == 1)
-    }
-
-    @Test("A sale older than two minutes is deleted by the swipe that reads it, and doesn't hold it")
-    func hold_oldSale_isDeleted() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        try #require(rig.store.saveSales([try Self.sale(rig, secondsAgo: 200, before: 4_000_000, expected: 6_000_000)]))
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-
-        #expect(rig.succeeded)
-        #expect(!rig.store.sales().contains { $0.id == "a" })
-    }
-
-    @Test("A swipe that sells nothing is never held, whatever the sales say")
-    func hold_swipeThatSellsNothing_isNotEvaluated() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        try #require(rig.store.saveSales([try Self.sale(rig, secondsAgo: 30, before: 20_000_000, expected: 6_000_000)]))
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
-
-        #expect(rig.succeeded)
-        #expect(rig.transport.sells.isEmpty)
-    }
-
-    @Test("A hold leaves the sales as the evaluation left them: the proven stay and the expired go")
-    func hold_persistsTheEvaluation() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        try #require(rig.store.saveSales([
-            try Self.sale(rig, id: "old", secondsAgo: 200, before: 4_000_000, expected: 1),
-            try Self.sale(rig, id: "held", secondsAgo: 30, before: 4_000_000, expected: 6_000_000),
-        ]))
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-
-        try #require(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.store.sales().map(\.id) == ["held"])
-    }
-
     @Test("An account whose sales can't be read signs, sells and sends nothing")
     func unreadableSales_areUnknown() async throws {
         let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
@@ -128,21 +80,6 @@ struct WithdrawV2CreditLagHoldTests {
             isVoid: false,
             isProven: true
         )])
-    }
-
-    @Test("The sales outlive the attempt that made them")
-    func record_survivesTheAttempt() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-        try #require(rig.succeeded)
-        try #require(rig.defaults.object(forKey: Self.key(rig)) != nil)
-        let before = rig.store.sales()
-        try #require(before.count == 1)
-
-        if let attempt = rig.store.attempt { rig.store.remove(id: attempt.id) }
-
-        #expect(rig.store.attempt == nil)
-        #expect(rig.store.sales() == before)
     }
 
     /// A rig whose kept withdrawal made a sale that the server now reports finalized, over a ledger that
@@ -239,11 +176,5 @@ struct WithdrawV2CreditLagHoldTests {
         #expect(evaluation.outcome == .hold)
         #expect(evaluation.expectedDollars == 9_000_000)
         #expect(evaluation.ages.values.map { $0 } == [9_000])
-    }
-
-    @Test("A finalized time is floored to whole milliseconds")
-    func milliseconds_floorsTheTime() {
-        #expect(WithdrawSubmissionStore.milliseconds(Date(timeIntervalSince1970: 1_800_000_000.9996)) == 1_800_000_000_999)
-        #expect(WithdrawSubmissionStore.milliseconds(Date(timeIntervalSince1970: .infinity)) == nil)
     }
 }

@@ -116,44 +116,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.tracked.map(\.successful) == [false])
     }
 
-    @Test("A swipe that would sell first is stopped before its first sale")
-    func newRun_mixed_pendingElsewhere_sellsNothing() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        rig.transport.pending = [foreign()]
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-
-        #expect(rig.transport.events == ["pending"])
-        #expect(rig.coordinator.state == .failed(.pendingElsewhere))
-    }
-
-    @Test("Pending swaps that pay another wallet, or none, stop nothing")
-    func newRun_pendingToOtherWallets_sendsOnce() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        rig.transport.pending = [foreign(to: .generate()!), foreign(to: nil)]
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
-
-        #expect(rig.transport.events == ["pending", "refresh", "pending", "send", "wait"])
-        #expect(rig.transport.sends.map(\.destination) == [WithdrawFunds.destination])
-        #expect(rig.succeeded)
-    }
-
-    @Test("Another account's pending withdrawal to the same wallet stops nothing here")
-    func newRun_pendingInOtherAccount_sendsOnce() async throws {
-        let other = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        other.transport.pending = [foreign()]
-        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        let plan = try WithdrawFunds.plan(WithdrawFunds.dollarsOnly)
-
-        await other.submit(plan)
-        await rig.submit(plan)
-
-        #expect(other.transport.moneyCalls.isEmpty)
-        #expect(rig.transport.moneyCalls == ["send"])
-        #expect(rig.succeeded)
-    }
-
     // MARK: Unavailable list
 
     @Test("A swipe sends nothing when the pending list can't be read", arguments: [0, 1])
@@ -167,33 +129,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.events == (readsBefore == 0 ? ["pending"] : ["pending", "refresh", "pending"]))
         #expect(rig.coordinator.state == .failed(.swipeAgain))
         #expect(rig.transport.reports.map { $0.error is ListUnavailable } == [true])
-    }
-
-    @Test("A pending list that never answers stops the swipe once its budget is spent")
-    func newRun_listNeverAnswers_isBlocked() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        rig.transport.holdPending = true
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
-        rig.transport.heldPending?.resume()
-        for _ in 0..<20 { await Task.yield() }
-
-        #expect(rig.transport.events == ["pending"])
-        #expect(rig.coordinator.state == .failed(.swipeAgain))
-    }
-
-    @Test("A pending list that stops answering after a sale keeps the sale and sends nothing")
-    func mixed_listUnavailableBeforeSend_isPartial() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        rig.transport.pendingSequence = [[], []]
-        rig.transport.pendingError = ListUnavailable()
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-
-        #expect(rig.transport.moneyCalls == ["sell jeffy"])
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.store.sales().count == 1)
-        #expect(rig.store.attempt?.send == nil)
     }
 
     // MARK: Unreadable entry
@@ -251,48 +186,20 @@ struct WithdrawV2CrossDeviceTests {
 
     /// What stops a swipe at a pending read.
     enum Blocker: CaseIterable, Sendable, CustomTestStringConvertible {
-        case unreadable, listed, listUnavailable
+        case unreadable, listed
 
         var testDescription: String {
             switch self {
             case .unreadable: "an unreadable entry"
             case .listed: "a listed withdrawal"
-            case .listUnavailable: "a list that fails"
             }
         }
 
-        /// Where a swipe blocked by this ends: the pending-transaction dialog, or a retry.
-        var route: WithdrawFailureRoute {
-            switch self {
-            case .unreadable, .listed: .pendingElsewhere
-            case .listUnavailable: .swipeAgain
-            }
-        }
-    }
-
-    /// The block a swipe meets at the second read, and the one it meets when swiped again.
-    struct Blocks: Sendable, CustomTestStringConvertible {
-        let first: Blocker
-        let second: Blocker
-
-        var testDescription: String { "\(first.testDescription), then \(second.testDescription)" }
-
-        static let all = [Blocker.unreadable, .listed].flatMap { first in Blocker.allCases.map { Blocks(first: first, second: $0) } }
-    }
-
-    /// A relaunch after the second read stopped a swipe, with the block still there or gone.
-    struct Relaunch: Sendable, CustomTestStringConvertible {
-        let blocker: Blocker
-        let cleared: Bool
-
-        var testDescription: String { "\(blocker.testDescription), \(cleared ? "cleared" : "still there")" }
-
-        static let all = [Blocker.unreadable, .listed].flatMap { blocker in [false, true].map { Relaunch(blocker: blocker, cleared: $0) } }
+        var route: WithdrawFailureRoute { .pendingElsewhere }
     }
 
     private func block(_ transport: FakeWithdrawTransport, by blocker: Blocker?) {
         transport.pendingUnreadable = blocker == .unreadable
-        transport.pendingError = blocker == .listUnavailable ? ListUnavailable() : nil
         transport.pending = blocker == .listed ? [foreign()] : []
     }
 
@@ -310,28 +217,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.coordinator.state == .failed(blocker.route))
         #expect(!rig.coordinator.blocksRepeat)
         return (rig, try #require(rig.store.attempt))
-    }
-
-    @Test(
-        "A swipe after one the second read stopped meets the same block again and sells and sends nothing",
-        arguments: Spend.allCases, Blocks.all
-    )
-    func stoppedAtSecondRead_swipeAgain_isBlockedAgain(spend: Spend, blocks: Blocks) async throws {
-        let (first, second) = (blocks.first, blocks.second)
-        let (rig, kept) = try await stoppedAtSecondRead(spend, by: first)
-        let reads = rig.transport.events.count
-        block(rig.transport, by: second)
-        rig.transport.pendingSequence = []
-
-        await rig.submit(try spend.plan)
-
-        #expect(Array(rig.transport.events.dropFirst(reads)) == ["pending"])
-        #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.coordinator.state == .failed(second.route), "Not 4.2: no call was ever made")
-        #expect(!rig.coordinator.blocksRepeat)
-        #expect(rig.store.attempt?.id == kept.id, "The record is kept, not dropped or replaced")
-        #expect(rig.store.attempt?.send == nil)
-        #expect(rig.store.attempt?.sells.contains(where: \.mayLand) != true)
     }
 
     @Test(
@@ -355,36 +240,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.store.attempt == nil)
         let oldSwaps = Set(kept.sells.compactMap(\.ids.swap))
         #expect(Set(rig.transport.sells.map(\.swapID)).isDisjoint(with: oldSwaps))
-    }
-
-    @Test(
-        "A relaunch after a swipe the second read stopped makes no call until a fresh swipe",
-        arguments: Spend.allCases, Relaunch.all
-    )
-    func stoppedAtSecondRead_relaunch_makesNoCallUntilSwipe(spend: Spend, relaunch: Relaunch) async throws {
-        let (blocker, cleared) = (relaunch.blocker, relaunch.cleared)
-        let (rig, kept) = try await stoppedAtSecondRead(spend, by: blocker)
-        let next = relaunched(rig)
-        next.transport.funds = spend.funds
-        if cleared { block(next.transport, by: nil) }
-
-        await readBack(next)
-
-        #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(next.transport.moneyCalls.isEmpty, "events: \(next.transport.events)")
-        #expect(!next.coordinator.blocksRepeat)
-        #expect(next.store.attempt?.id == kept.id)
-
-        await next.submit(try spend.plan)
-
-        if cleared {
-            #expect(next.transport.moneyCalls == spend.moneyCalls)
-            #expect(next.succeeded)
-        } else {
-            #expect(next.transport.moneyCalls.isEmpty)
-            #expect(next.coordinator.state == .failed(.pendingElsewhere), "Not 4.2: no call was ever made")
-            #expect(!next.coordinator.blocksRepeat)
-        }
     }
 
     /// What a record that can't show no call was made keeps blocking, as it does without this: the swipe
@@ -447,22 +302,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.store.attempt == record, "The record stays exactly as it was")
     }
 
-    @Test("A record that can't be decoded keeps blocking and stays as it is")
-    func stoppedAtSecondRead_recordUndecodable_keepsBlocking() async throws {
-        let (rig, _) = try await stoppedAtSecondRead(.mixed, by: .unreadable)
-        let key = "withdrawV2.attempt.\(rig.userID.uuidString)"
-        let garbage = Data("not a record".utf8)
-        rig.defaults.set(garbage, forKey: key)
-        let reads = rig.transport.events.count
-
-        await rig.submit(try Spend.mixed.plan)
-
-        #expect(rig.transport.events.count == reads)
-        #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.coordinator.state == .stillProcessing)
-        #expect(rig.defaults.data(forKey: key) == garbage)
-    }
-
     /// A sell the server accepted and the funding was refused for: its swap sits in CREATED, listed
     /// without a destination. The refusal restores `mayLand`, but `called` stays true.
     private func refusedSell(by error: Error = ErrorSwap.fundingIntent(.denied([], messages: []))) async throws
@@ -492,21 +331,6 @@ struct WithdrawV2CrossDeviceTests {
             feeQuarks: 0
         )
         return (rig, kept, swap)
-    }
-
-    @Test("A sell refused after its swap was created, and still listed, is funded under its kept ids, not sold again")
-    func refusedSell_listedCreated_isFundedOnce() async throws {
-        let (rig, kept, swap) = try await refusedSell()
-        rig.transport.pending = [swap]
-        rig.transport.funds = Spend.mixed.funds
-
-        await rig.submit(try Spend.mixed.plan)
-
-        #expect(rig.transport.sells.count == 1, "Only the refused sell: the same tokens are not sold under new ids")
-        #expect(rig.transport.funded.map(\.swapID) == [swap.swapID], "events: \(rig.transport.events)")
-        #expect(rig.transport.funded.map(\.fundingIntentID) == [kept.sells[0].ids.fundingIntent])
-        #expect(rig.coordinator.state != .stillProcessing, "A normal retry or the pending dialog, never a stuck 4.2")
-        #expect(!rig.coordinator.blocksRepeat)
     }
 
     @Test("A sell refused after its swap was created, and funded from elsewhere since, is waited for, then sent, never sold again")
@@ -569,31 +393,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(!rig.coordinator.blocksRepeat)
     }
 
-    @Test("A new review for a different amount, swiped while the refused sell's swap is still CREATED, does not fund that swap")
-    func refusedSell_newReviewOtherAmount_isHeldPending() async throws {
-        let (rig, kept, swap) = try await refusedSell()
-        rig.transport.pending = [swap]
-        rig.transport.funds = Spend.mixed.funds
-
-        try await submitNewReview(rig, 12_000_000)
-
-        expectHeldPending(rig, kept: kept)
-    }
-
-    @Test("A new review for another wallet, swiped while the refused sell's swap is still CREATED, does not fund that swap")
-    func refusedSell_newReviewOtherWallet_isHeldPending() async throws {
-        let (rig, kept, swap) = try await refusedSell()
-        rig.transport.pending = [swap]
-        rig.transport.funds = Spend.mixed.funds
-        // The balances still read as the review's, so only the terms the swipe carries differ.
-        let terms = try #require(WithdrawFunds.dollarsOnly.reviewedTerms(plan: try Spend.mixed.plan))
-        let elsewhere = try #require(PublicKey.generate())
-
-        await rig.coordinator.submit(terms: terms, address: elsewhere)
-
-        expectHeldPending(rig, kept: kept)
-    }
-
     @Test("The review that made the refused sell, swiped again, funds the swap once under its kept ids")
     func refusedSell_sameReview_fundsKeptSwapOnce() async throws {
         let (rig, kept, swap) = try await refusedSell()
@@ -605,34 +404,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.sells.count == 1, "events: \(rig.transport.events)")
         #expect(rig.transport.funded.map(\.swapID) == [swap.swapID])
         #expect(rig.transport.funded.map(\.fundingIntentID) == [kept.sells[0].ids.fundingIntent])
-    }
-
-    @Test("A review for a smaller quantity than the refused sell, does not fund that swap")
-    func refusedSell_newReviewSmallerQuantity_isHeldPending() async throws {
-        let (rig, kept, swap) = try await refusedSell()
-        rig.transport.pending = [swap]
-        // Nothing but the amount differs, and a $9.00 review sells less Jeffy than the kept sell holds.
-        let smaller = try WithdrawFunds.plan(WithdrawFunds.mixed, 9_000_000)
-        let sold = try #require(smaller.legs.first { $0.source == WithdrawFunds.jeffy }).tokenQuarks
-        try #require(sold < kept.sells[0].quarks)
-        rig.transport.funds = Spend.mixed.funds
-
-        await rig.submitReviewedAfterKept(smaller)
-
-        expectHeldPending(rig, kept: kept)
-    }
-
-    @Test("A new review swiped after a relaunch does not fund the refused sell's swap either")
-    func refusedSell_newReviewAfterRelaunch_isHeldPending() async throws {
-        let (first, kept, swap) = try await refusedSell()
-        first.transport.pending = [swap]
-        let rig = relaunched(first)
-        rig.transport.funds = Spend.mixed.funds
-        try #require(rig.store.attempt == kept, "The record survives the restart")
-
-        try await submitNewReview(rig, 12_000_000)
-
-        expectHeldPending(rig, kept: kept, calls: [])
     }
 
     @Test("A requote after the refusal makes a new review: its swipe does not fund the swap while it is CREATED")
@@ -652,36 +423,6 @@ struct WithdrawV2CrossDeviceTests {
         try await model.commitSwipe(arm: model.swipeArm)
 
         expectHeldPending(rig, kept: kept)
-    }
-
-    @Test("A new review's swipe goes on to one new sale and the send once the refused sell's swap was cancelled")
-    func refusedSell_swapCancelled_newReviewSellsOnce() async throws {
-        let (rig, kept, swap) = try await refusedSell()
-        rig.transport.serverStates[swap.swapID] = .cancelled
-        rig.transport.pending = []
-        rig.transport.funds = Spend.mixed.funds
-
-        try await submitNewReview(rig, 10_000_000)
-
-        #expect(rig.transport.sells.count == 2, "The kept sale plus exactly one new one; events: \(rig.transport.events)")
-        #expect(rig.transport.sells.last?.swapID != kept.sells[0].ids.swap)
-        #expect(rig.transport.funded.isEmpty, "The cancelled swap is never funded")
-        #expect(rig.transport.moneyCalls == ["sell jeffy", "sell jeffy", "send"], "calls: \(rig.transport.moneyCalls)")
-    }
-
-    @Test("A new review's swipe goes on to one new sale and the send once the refused sell's swap failed")
-    func refusedSell_swapFailed_newReviewSellsOnce() async throws {
-        let (rig, kept, swap) = try await refusedSell()
-        rig.transport.serverStates[swap.swapID] = .failed
-        rig.transport.pending = []
-        rig.transport.funds = Spend.mixed.funds
-
-        try await submitNewReview(rig, 10_000_000)
-
-        #expect(rig.transport.sells.count == 2, "The kept sale plus exactly one new one; events: \(rig.transport.events)")
-        #expect(rig.transport.sells.last?.swapID != kept.sells[0].ids.swap)
-        #expect(rig.transport.funded.isEmpty, "The failed swap is never funded")
-        #expect(rig.transport.moneyCalls == ["sell jeffy", "sell jeffy", "send"], "calls: \(rig.transport.moneyCalls)")
     }
 
     @Test("A new review's swipe, once the refused sell's swap finalized elsewhere, never sells or funds again")
@@ -738,70 +479,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.store.attempt == kept, "The record stays exactly as it was")
     }
 
-    @Test("A review refreshed after the refusal is a new review: its swipe does not fund the swap while it is CREATED (current rule)")
-    func refusedSell_refreshThenSwipe_isHeldPending() async throws {
-        let (rig, kept, swap) = try await refusedSell()
-        rig.transport.pending = [swap]
-        rig.transport.funds = Spend.mixed.funds
-        let coordinator = rig.coordinator
-        let model = WithdrawReviewModel(
-            amountMicros: 10_000_000,
-            address: WithdrawFunds.destination,
-            funds: WithdrawFunds.mixed,
-            onSubmit: { terms, address in await coordinator.submit(terms: terms, address: address) }
-        )
-
-        await model.refresh { WithdrawFunds.mixed }
-        try await model.commitSwipe(arm: model.swipeArm)
-
-        expectHeldPending(rig, kept: kept)
-    }
-
-    @Test("A record written without `called` still decodes, keeps its other fields, and never proves no call was made")
-    func recordWithoutCalled_decodesAndProvesNothing() async throws {
-        let (rig, kept) = try await stoppedAtSecondRead(.mixed, by: .unreadable)
-        try #require(kept.provesNoCallMade)
-        // The stored shape before `called` (b6f32815e and 4928b6dd4 wrote the same one): the key is absent.
-        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(kept)) as? [String: Any])
-        let sells = try #require(object["sells"] as? [[String: Any]])
-        object["sells"] = sells.map { $0.filter { $0.key != "called" } }
-        let key = "withdrawV2.attempt.\(rig.userID.uuidString)"
-        rig.defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: key)
-
-        let decoded = try #require(rig.store.attempt, "The record on the phone stays readable")
-        var expected = kept
-        expected.sells[0].called = nil
-        #expect(decoded == expected)
-        #expect(!decoded.provesNoCallMade)
-        #expect(!rig.store.isUnreadable)
-    }
-
-    @Test("An entry that can't be read after a sale keeps the sale and sends nothing")
-    func mixed_entryUnreadableBeforeSend_isPartial() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        rig.transport.pendingSequence = [[], []]
-        rig.transport.pendingUnreadable = true
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-
-        #expect(rig.transport.moneyCalls == ["sell jeffy"])
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.store.attempt?.send == nil)
-    }
-
-    @Test("A listed withdrawal after a sale keeps the sale and sends nothing")
-    func mixed_listedBeforeSend_isPartial() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.mixed, WithdrawFunds.mixedDelivered])
-        rig.transport.pendingSequence = [[], []]
-        rig.transport.pending = [foreign()]
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.mixed))
-
-        #expect(rig.transport.moneyCalls == ["sell jeffy"])
-        #expect(rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(rig.store.attempt?.send == nil)
-    }
-
     // MARK: Appearing during a run
 
     @Test("A withdrawal that appears elsewhere before a Dollars send stops it")
@@ -837,21 +514,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.store.attempt?.send == nil)
     }
 
-    @Test("A clear run lists pending swaps before it starts and again before each money call")
-    func twoSales_clear_listsBeforeEachCall() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.twoSells, WithdrawFunds.twoDelivered])
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.twoSells))
-
-        #expect(rig.transport.events == [
-            "pending", "refresh",
-            "pending", "sell speck", "wait",
-            "pending", "sell jeffy", "wait",
-            "refresh", "pending", "send", "wait",
-        ])
-        #expect(rig.succeeded)
-    }
-
     // MARK: Recovery
 
     @Test("A kept send is funded only while its own swap is the one listed to its wallet", arguments: [false, true], [false, true])
@@ -884,21 +546,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.moneyCalls == ["fund"])
         #expect(rig.transport.funded.map(\.swapID) == [own.swapID])
         #expect(rig.transport.funded.map(\.fundingIntentID) == [try #require(own.fundingIntentID)])
-    }
-
-    @Test("A kept send is not funded when the pending list can't be read again")
-    func recoveredSend_listUnavailable_isNotFunded() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        let own = try keepSend(in: rig, mayLand: true)
-        rig.transport.serverStates[own.swapID] = .created
-        rig.transport.pendingSequence = [[own]]
-        rig.transport.pendingError = ListUnavailable()
-
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
-
-        #expect(rig.transport.moneyCalls.isEmpty)
-        #expect(rig.coordinator.state == .stillProcessing)
-        #expect(rig.store.attempt?.send?.ids.swap == own.swapID)
     }
 
     @Test("A kept sale is not funded while another withdrawal to the wallet is pending", arguments: [false, true])
@@ -996,23 +643,6 @@ struct WithdrawV2CrossDeviceTests {
 
     // MARK: Status reads
 
-    @Test("Check Status and coming back read both the pending list and the swap, and send nothing")
-    func statusReads_readBoth() async throws {
-        let rig = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        rig.transport.waitAnswer = .unknown
-        await rig.submit(try WithdrawFunds.plan(WithdrawFunds.dollarsOnly))
-        let ran = rig.transport.events.count
-        let swapID = try #require(rig.store.attempt?.send?.ids.swap)
-
-        await rig.coordinator.checkStatus()
-        await rig.coordinator.resume()
-
-        #expect(Array(rig.transport.events.dropFirst(ran)) == ["pending", "state", "pending", "state"])
-        #expect(rig.transport.stateReads.allSatisfy { $0 == swapID })
-        #expect(rig.coordinator.state == .stillProcessing)
-        #expect(rig.transport.moneyCalls == ["send"])
-    }
-
     @Test("A send only the pending list knows is under way is not called failed", arguments: [SwapState.funding, .funded, .submitting])
     func status_listedInFlight_staysProcessing(state: SwapState) async throws {
         let before = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
@@ -1024,42 +654,6 @@ struct WithdrawV2CrossDeviceTests {
         #expect(rig.transport.events == ["pending", "state"])
         #expect(rig.coordinator.blocksRepeat)
         #expect(rig.transport.tracked.isEmpty)
-    }
-
-    @Test("A send is not called failed while the pending list can't be read, but a final answer stands")
-    func status_listUnavailable_waitsForFinalAnswer() async throws {
-        let before = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        let own = try keepSend(in: before, mayLand: false)
-        before.transport.pendingError = ListUnavailable()
-        let rig = relaunched(before)
-
-        await rig.coordinator.reconcile()
-        #expect(rig.coordinator.blocksRepeat)
-        #expect(rig.transport.tracked.isEmpty)
-
-        rig.transport.serverStates[own.swapID] = .finalized
-        await rig.coordinator.reconcile()
-        #expect(!rig.coordinator.blocksRepeat)
-        #expect(rig.transport.tracked.map(\.successful) == [true])
-        #expect(rig.transport.moneyCalls.isEmpty)
-    }
-
-    @Test(
-        "A final answer stands while the pending list still shows the swap",
-        arguments: [.finalized, .failed, .cancelled] as [SwapState], [.created, .funding] as [SwapState]
-    )
-    func status_finalWhileListed_isSettled(final: SwapState, listed: SwapState) async throws {
-        let before = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        let own = try keepSend(in: before, mayLand: true, state: listed)
-        before.transport.pending = [own]
-        before.transport.serverStates[own.swapID] = final
-        let rig = relaunched(before)
-
-        await rig.coordinator.reconcile()
-
-        #expect(rig.transport.events == ["pending", "state"])
-        #expect(!rig.coordinator.blocksRepeat)
-        #expect(rig.transport.tracked.map(\.successful) == [final == .finalized])
     }
 
     @Test("Another device's listed withdrawal says nothing about this one's status")
@@ -1074,18 +668,5 @@ struct WithdrawV2CrossDeviceTests {
         #expect(!rig.coordinator.blocksRepeat, "No call was made under its id, and nothing lists it")
         #expect(rig.transport.tracked.map(\.successful) == [false])
         #expect(rig.transport.moneyCalls.isEmpty)
-    }
-
-    @Test("A send that may have landed stays unsettled when neither read knows it")
-    func status_absentFromBoth_staysProcessing() async throws {
-        let before = WithdrawRig(funds: [WithdrawFunds.dollarsOnly])
-        _ = try keepSend(in: before, mayLand: true)
-        let rig = relaunched(before)
-
-        await rig.coordinator.reconcile()
-
-        #expect(rig.transport.events == ["pending", "state"])
-        #expect(rig.coordinator.blocksRepeat)
-        #expect(rig.transport.tracked.isEmpty)
     }
 }

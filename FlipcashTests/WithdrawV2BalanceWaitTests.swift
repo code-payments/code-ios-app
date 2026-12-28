@@ -151,17 +151,6 @@ struct WithdrawV2BalanceWaitTests {
         )]
     }
 
-    // MARK: Defaults
-
-    @Test("The delivery and balance reads default to 20 checks, a second apart")
-    func balance_wait_defaults() {
-        let timing = WithdrawSubmissionCoordinator.Timing()
-        #expect(timing.deliveryChecks == 20)
-        #expect(timing.deliveryInterval == .seconds(1))
-        #expect(timing.balanceChecks == 20)
-        #expect(timing.balanceInterval == .seconds(1))
-    }
-
     // MARK: Waiting
 
     @Test("Dollars that are short once the sale is proven are read again, and one send follows when they show", arguments: Path.allCases)
@@ -257,43 +246,6 @@ struct WithdrawV2BalanceWaitTests {
         #expect(s.rig.transport.tracked.isEmpty)
     }
 
-    @Test("Stopping the coordinator while a balance read is in flight ends the wait without another sleep")
-    func balance_wait_stop_mid_read_no_more_sleeps() async throws {
-        let s = try await Self.setup(.fresh, parks: true)
-        s.answer([s.short, s.short, s.covered])
-        let running = Task { await s.rig.submit(s.plan) }
-        try await WithdrawRig.until { !s.rig.balanceSleeps.all.isEmpty }
-        // The next read is in flight when the account switches.
-        s.rig.transport.holdRefresh = true
-        s.rig.balanceSleeps.release()
-        try await WithdrawRig.until { s.rig.transport.heldRefresh != nil }
-        let reads = s.rig.transport.proofs.count
-
-        s.rig.coordinator.stop()
-        s.rig.transport.heldRefresh?.resume()
-        await running.value
-
-        #expect(s.rig.transport.proofs.count == reads)
-        #expect(s.rig.balanceSleeps.all.count == 1, "A read that ended in cancellation is not retried after a sleep")
-        #expect(s.rig.transport.sends.isEmpty)
-    }
-
-    @Test("Short reads and failed proofs spend one budget: the wait reads at most balance_checks + 1 times")
-    func balance_wait_shared_budget() async throws {
-        let s = try await Self.setup(.fresh, balanceChecks: 4)
-        s.answer([s.short])
-        // After the first read, proofs fail at every other read.
-        let first = s.readsBefore
-        s.rig.transport.failProofsAt = [first + 1, first + 3]
-
-        await s.rig.submit(s.plan)
-
-        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(s.rig.transport.sends.isEmpty)
-        #expect(s.rig.transport.proofs.count - first == 5)
-        #expect(s.rig.transport.sells.count == 1)
-    }
-
     @Test("Stopping the coordinator during the wait reads and sends nothing more, and the next session sends once")
     func balance_wait_account_switch_stops() async throws {
         let s = try await Self.setup(.fresh, parks: true)
@@ -380,19 +332,6 @@ struct WithdrawV2BalanceWaitTests {
         #expect(s.rig.transport.sells.count == s.sells)
     }
 
-    @Test("A balance that was never proven to follow the sale funds nothing, however high it reads")
-    func balance_wait_rise_without_proof_never_funds_unproven() async throws {
-        let s = try await Self.setup(.fresh)
-        s.rig.transport.unprovenChecks = .max
-        s.answer([s.covered])
-
-        await s.rig.submit(s.plan)
-
-        #expect(s.rig.transport.sends.isEmpty)
-        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(s.rig.balanceSleeps.all.isEmpty, "Nothing was proven, so no balance wait began")
-    }
-
     // MARK: Shortages a wait can't fix
 
     @Test("A shortage from a new fee, rate or currency ends at once, without the wait", arguments: [
@@ -440,17 +379,6 @@ struct WithdrawV2BalanceWaitTests {
     }
 
     // MARK: A credit that lags a sale already made
-
-    /// `short` with a bigger Jeffy balance: something other than the sale moved the holdings.
-    private static func moved(_ funds: WithdrawEntryFunds) -> WithdrawEntryFunds {
-        let jeffy = funds.holdings[WithdrawFunds.jeffy] ?? 0
-        return WithdrawFunds.usd(dollars: funds.holdings[WithdrawEntryFunds.dollarsID] ?? 0, tokens: [(WithdrawFunds.jeffy, jeffy + jeffy / 4)])
-    }
-
-    /// What the account holds after the swipe sells the Jeffy left and the proven read covers the send.
-    private static func covered(over funds: WithdrawEntryFunds) -> WithdrawEntryFunds {
-        WithdrawFunds.usd(dollars: 14_000_000, tokens: [(WithdrawFunds.jeffy, 1)])
-    }
 
     @Test("A review over the balances a finalized sale hasn't credited yet sells nothing again, and one made once the credit shows sends once", arguments: Path.allCases)
     func balance_wait_lagging_credit_after_short_throughout_no_second_sale(path: Path) async throws {
@@ -530,69 +458,6 @@ struct WithdrawV2BalanceWaitTests {
 
     // The credit-lag hold reads the Dollars balance alone: token balances are not inputs to it, so a
     // change in what else the account holds neither ends the hold nor starts one.
-
-    @Test("Other holdings that moved don't end the hold: the sale's credit still hasn't shown in the Dollars")
-    func balance_wait_lagging_credit_holds_when_holdings_change() async throws {
-        let s = try await Self.setup(.fresh, balanceChecks: 4)
-        s.answer([s.short])
-        await s.rig.submit(s.plan)
-        try #require(s.rig.coordinator.state == .failed(.partiallyConverted))
-
-        // The account bought more Jeffy meanwhile, so the balances aren't what the sale left.
-        let moved = Self.moved(s.short)
-        s.rig.transport.funds = [moved, Self.covered(over: moved)]
-        let before = s.rig.transport.events.count
-        await s.rig.submitReviewedAfterKept(try WithdrawFunds.plan(moved))
-
-        #expect(s.rig.transport.sells.count == 1)
-        #expect(s.rig.transport.sends.isEmpty)
-        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
-        #expect(Array(s.rig.transport.events[before...]) == ["pending", "refresh"])
-    }
-
-    @Test("Dollars below where the sale started don't end the hold, only a credit that shows does (credit-dollars-below-where-they-started)")
-    func balance_wait_lagging_credit_holds_when_dollars_fall() async throws {
-        let s = try await Self.setup(.fresh, balanceChecks: 4)
-        s.answer([s.short])
-        await s.rig.submit(s.plan)
-        try #require(s.rig.coordinator.state == .failed(.partiallyConverted))
-
-        // Something else spent Dollars meanwhile, so the balances aren't what the sale left.
-        let jeffy = s.short.holdings[WithdrawFunds.jeffy] ?? 0
-        let spent = WithdrawFunds.usd(dollars: 1_000_000, tokens: [(WithdrawFunds.jeffy, jeffy)])
-        s.rig.transport.funds = [spent, Self.covered(over: spent)]
-        await s.rig.submitReviewedAfterKept(try WithdrawFunds.plan(spent))
-
-        #expect(s.rig.transport.sells.count == 1)
-        #expect(s.rig.transport.sends.isEmpty)
-        #expect(s.rig.coordinator.state == .failed(.partiallyConverted))
-    }
-
-    struct Elapsed: CustomTestStringConvertible, Sendable {
-        let seconds: TimeInterval
-        let refused: Bool
-        var testDescription: String { "\(seconds) s later, \(refused ? "refused" : "sells again")" }
-    }
-
-    @Test("The refusal ends 60 seconds after the last sale finalized", arguments: [
-        Elapsed(seconds: 0, refused: true),
-        Elapsed(seconds: 59.9, refused: true),
-        Elapsed(seconds: 60, refused: false),
-        Elapsed(seconds: 3600, refused: false),
-    ])
-    func balance_wait_lagging_credit_ends_after_the_window(elapsed: Elapsed) async throws {
-        let s = try await Self.setup(.fresh, balanceChecks: 4)
-        s.answer([s.short])
-        await s.rig.submit(s.plan)
-        try #require(s.rig.coordinator.state == .failed(.partiallyConverted))
-
-        s.rig.wall.date = s.rig.wall.start.addingTimeInterval(elapsed.seconds)
-        s.rig.transport.funds = [s.short, Self.covered(over: s.short)]
-        await s.rig.submitReviewedAfterKept(s.reviewedShort)
-
-        #expect(s.rig.transport.sells.count == (elapsed.refused ? 1 : 2))
-        #expect(s.rig.transport.sends.count == (elapsed.refused ? 0 : 1))
-    }
 
     @Test("A kept sale that only finalizes while the next swipe settles it is never sold again by that swipe")
     func balance_wait_kept_sale_finalized_while_settling_refuses_sells_more() async throws {

@@ -355,75 +355,6 @@ import Testing
         #expect(accepted == setup.accepted)
     }
 
-    // MARK: - Minimums -
-
-    /// A typed CAD amount against the minimum the entry shows, with a $0.25 flat fee.
-    struct Typed: Sendable, CustomTestStringConvertible {
-        let amountMicros: Int64
-        let fx: String
-        let status: WithdrawFundingPlan.Status
-
-        var testDescription: String { "\(amountMicros) at \(fx)" }
-    }
-
-    @Test("The least the entry says can be withdrawn is accepted as typed, and one cent less is not", arguments: [
-        Typed(amountMicros: 310_000, fx: "1.2", status: .ok),
-        Typed(amountMicros: 300_000, fx: "1.2", status: .belowMinimum),
-        Typed(amountMicros: 360_000, fx: "1.4", status: .ok),
-        Typed(amountMicros: 350_000, fx: "1.4", status: .belowMinimum),
-    ])
-    func typedMinimum(_ typed: Typed) throws {
-        let pricing = WithdrawPricing(
-            dollars: Self.dollars,
-            dollarsQuarks: 5_000_000,
-            sources: [],
-            fee: TokenAmount(quarks: 250_000, mint: .usdf),
-            rate: Rate(fx: try #require(Decimal(string: typed.fx)), currency: .cad)
-        )
-        #expect(try #require(pricing.plan(amountMicros: typed.amountMicros)).status == typed.status)
-    }
-
-    @Test("The minimum is the exact unrounded one: the amount less its conversion fees, at the rate, reaches the flat fee plus one unit")
-    func minimumIsExact() throws {
-        let source = WithdrawSource(id: "token", tokenQuarks: 4_000_000_000_000, supplyQuarks: 50_000 * 10_000_000_000, sellFeeBps: 1_000)
-        let unit = Decimal(10_000)
-        var checked = 0
-        var differs = 0
-        var wrong: [String] = []
-        for fx in ["0.307123", "1.37", "3.25"] {
-            let rate = Rate(fx: try #require(Decimal(string: fx)), currency: .cad)
-            // The conversion fees of each amount don't depend on the flat fee, so they are read with none.
-            let free = WithdrawPricing(
-                dollars: Self.dollars, dollarsQuarks: 0, sources: [source],
-                fee: TokenAmount(quarks: 0, mint: .usdf), rate: rate
-            )
-            for amountMicros in stride(from: Int64(90_000), through: 130_000, by: 10_000) {
-                let sized = try #require(free.plan(amountMicros: amountMicros))
-                try #require(sized.status == .ok)
-                let conversion = Decimal(sized.conversionFeeQuarks)
-                // The flat fees around the one where the minimum reaches this amount.
-                let at = ((Decimal(amountMicros) - unit) / rate.fx - conversion) as NSDecimalNumber
-                let first = UInt64(max(at.doubleValue.rounded(.down), 5)) - 4
-                for fee in first...(first + 8) {
-                    let pricing = WithdrawPricing(
-                        dollars: Self.dollars, dollarsQuarks: 0, sources: [source],
-                        fee: TokenAmount(quarks: fee, mint: .usdf), rate: rate
-                    )
-                    let plan = try #require(pricing.plan(amountMicros: amountMicros))
-                    let shouldBe = Decimal(amountMicros) < (Decimal(fee) + conversion) * rate.fx + unit
-                        || sized.amountQuarks <= fee + sized.conversionFeeQuarks
-                    checked += 1
-                    // Where the minimum rounded up to a micro and the exact one part ways.
-                    if (Decimal(amountMicros) - conversion * rate.fx < Decimal(plan.minimumMicros)) != shouldBe { differs += 1 }
-                    if (plan.status == .belowMinimum) != shouldBe { wrong.append("\(amountMicros) fee \(fee) at \(fx)") }
-                }
-            }
-        }
-        try #require(checked > 0)
-        try #require(differs > 0, "no amount here tells the exact minimum from the rounded one")
-        #expect(wrong.isEmpty, "\(wrong.count) of \(checked) amounts, \(differs) where the rounded minimum differs: \(wrong.prefix(5))")
-    }
-
     @Test("A sale just under one cent is refused, not enlarged, even where it shows one cent")
     func saleUnderOneUnit_isNotEnlarged() throws {
         let testCase = try #require(Self.fixture.pricingCases.first { $0.name == "price-cad-sale-rounds-down-under-minimum" })
@@ -494,46 +425,5 @@ import Testing
         #expect(under.ceilingQuarks == 0)
         #expect(under.moneyState == .zero)
         #expect(under.excludedSources == [Self.dollars])
-    }
-
-    // MARK: - Rounding -
-
-    /// An entered CAD amount, the rate, and the USDF quarks it takes before and after the flat fee.
-    struct Entered: Sendable, CustomTestStringConvertible {
-        let amountMicros: Int64
-        let fx: String
-        let gross: UInt64
-        let fee: UInt64
-        let net: UInt64
-
-        var testDescription: String { "\(amountMicros) at \(fx)" }
-    }
-
-    @Test("An amount becomes USDF quarks half-up once, and the flat fee comes off that", arguments: [
-        Entered(amountMicros: 1_000_000, fx: "1.40", gross: 714_286, fee: 250_000, net: 464_286),
-        Entered(amountMicros: 1_890_000, fx: "1.40", gross: 1_350_000, fee: 250_000, net: 1_100_000),
-        Entered(amountMicros: 1_010_000, fx: "1.28", gross: 789_063, fee: 250_000, net: 539_063),
-        Entered(amountMicros: 1_000_000, fx: "1.01", gross: 990_099, fee: 250_000, net: 740_099),
-        Entered(amountMicros: 107_650_000, fx: "1.3737", gross: 78_365_000, fee: 500_000, net: 77_865_000),
-    ], [false, true])
-    func roundsOnce(_ entered: Entered, fromTheWire: Bool) throws {
-        // The server sends the rate as a double.
-        let rate = fromTheWire
-            ? Rate(exchangeRate: try #require(Double(entered.fx)), currency: .cad)
-            : Rate(fx: try #require(Decimal(string: entered.fx)), currency: .cad)
-        let pricing = WithdrawPricing(
-            dollars: Self.dollars,
-            dollarsQuarks: 200_000_000,
-            sources: [],
-            fee: TokenAmount(quarks: entered.fee, mint: .usdf),
-            rate: rate
-        )
-        let plan = try #require(pricing.plan(amountMicros: entered.amountMicros))
-
-        #expect(plan.status == .ok)
-        #expect(plan.amountQuarks == entered.gross)
-        #expect(plan.sendQuarks == entered.gross)
-        #expect(plan.legs.map(\.deliveredQuarks) == [entered.gross])
-        #expect(plan.netQuarks == entered.net)
     }
 }

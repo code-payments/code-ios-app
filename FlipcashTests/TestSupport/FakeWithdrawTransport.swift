@@ -199,7 +199,6 @@ extension WithdrawTransport {
 final class WithdrawWall {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     var date = Date(timeIntervalSince1970: 1_800_000_000)
-    var wakes = 0
 }
 
 /// Records each call in order and answers from scripted states, the server's swaps keyed by id.
@@ -223,8 +222,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var proofs: [(sources: Set<String>, sales: [WithdrawSale])] = []
     /// How many proofs of a sale fail before one can pass.
     var unprovenChecks = 0
-    /// The `proofs` indexes (the first is 0) whose proof fails, whatever the server says.
-    var failProofsAt: Set<Int> = []
     /// Thrown by ``trackedFunds(of:after:)`` once its sales are proven.
     var accountsError: Error?
     var prepareError: Error?
@@ -242,8 +239,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
     private(set) var refused: [SwapId] = []
     /// Whether a send that throws `sendError` had its funding signed first, so only the answer was lost.
     var signsLostSends = false
-    /// Thrown by a call that starts a swap once the swap exists, before its funding is signed.
-    var startRefusal: Error?
     /// Where each call that starts a swap stops, whatever its deadline, until ``heldStarts`` resumes it.
     var startHold: StartHold?
     private(set) var heldStarts: [CheckedContinuation<Void, Never>] = []
@@ -294,7 +289,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
     var fundError: Error?
     /// Runs between a funding call and its signing.
     var beforeFunding: (() -> Void)?
-    var sentFees: [UInt64] = []
     /// Whether a send call records its swap on the server before it answers or hangs.
     var sendLands = true
     /// Whether a sell call records its swap on the server before it answers or hangs.
@@ -352,10 +346,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
     /// Passes only while the server reports every one of `sales` finalized, whatever `funds` hold.
     func trackedFunds(of sources: Set<String>, after sales: [WithdrawSale]) async throws -> WithdrawEntryFunds {
         proofs.append((sources, sales))
-        if failProofsAt.contains(proofs.count - 1) {
-            events.append("unproven")
-            throw WithdrawTransportError.saleUnproven
-        }
         if !sales.isEmpty {
             let isHeldBack = unprovenChecks > 0
             if isHeldBack { unprovenChecks -= 1 }
@@ -416,7 +406,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
             fee: TokenAmount(quarks: authorization.feeQuarks, mint: .usdf),
             holdings: .max
         )
-        sentFees.append(authorization.feeQuarks)
         let kept = store?.attempt?.send?.ids
         if kept?.swap != swapID || kept?.fundingIntent != fundingIntentID {
             idsKeptBeforeCalls = false
@@ -443,7 +432,6 @@ final class FakeWithdrawTransport: WithdrawTransport {
         if startHold == .beforeArriving { await withCheckedContinuation { heldStarts.append($0) } }
         if lands { serverStates[swapID] = .created }
         if startHold == .afterCreating { await withCheckedContinuation { heldStarts.append($0) } }
-        if let startRefusal { throw startRefusal }
         try await sign(swapID, mayFund: mayFund)
         if lands { serverStates[swapID] = .funding }
     }
