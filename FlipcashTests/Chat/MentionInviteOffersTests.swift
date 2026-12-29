@@ -65,7 +65,7 @@ private final class FakeServices: MentionInviteServices {
     var sharedCalls = 0
     var linkError: (any Error)?
     var linkRequests: [(ConversationID, Bool)] = []
-    var startError: (any Error)?
+    var startDenied = false
     var starts: [(recipient: UserID, proof: ConversationID, key: UUID)] = []
     /// What each post answers, in order; true once they run out.
     var postResults: [Bool] = []
@@ -112,16 +112,16 @@ private final class FakeServices: MentionInviteServices {
         return link
     }
 
-    func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> ConversationID {
+    func openDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID, attempt: PendingDMAttempt) async -> PendingDMOpener.Opened? {
         starts.append((recipient, rosterProof, idempotencyKey))
-        if let startError { throw startError }
+        if startDenied { return nil }
         let id = ConversationID.test(UInt8(20 + starts.count))
         dms[recipient] = id
-        return id
+        return .init(id: id, startedWith: rosterProof)
     }
 
-    func post(_ text: String, to conversation: ConversationID) async -> Bool {
-        posts.append((text, conversation))
+    func post(_ text: String, to dm: PendingDMOpener.Opened, recipient: UserID) async -> Bool {
+        posts.append((text, dm.id))
         return postResults.isEmpty ? true : postResults.removeFirst()
     }
 
@@ -291,7 +291,7 @@ struct MentionInviteOffersTests {
     func startDenied() async throws {
         let h = Harness()
         h.services.shared[bob] = sharedGroup
-        h.services.startError = Boom()
+        h.services.startDenied = true
         let offer = try #require(await h.send("@bob"))
 
         await h.offers.sendFree(offer)
@@ -306,11 +306,11 @@ struct MentionInviteOffersTests {
     func freeStartRetryKey() async throws {
         let h = Harness()
         h.services.shared[bob] = sharedGroup
-        h.services.startError = Boom()
+        h.services.startDenied = true
         let offer = try #require(await h.send("@bob"))
 
         await h.offers.sendFree(offer)
-        h.services.startError = nil
+        h.services.startDenied = false
         await h.offers.sendFree(offer)
 
         #expect(h.services.starts.count == 2)
@@ -345,7 +345,7 @@ struct MentionInviteOffersTests {
     @Test("A drag-down closes only the current tray, and the next person's tray comes up")
     func dragDownShowsNext() async throws {
         let h = Harness()
-        try #require(await h.send("@bob and @carol"))
+        _ = try #require(await h.send("@bob and @carol"))
         let sheet = try #require(h.offers.presented?.id)
 
         h.offers.dragged()
@@ -362,7 +362,7 @@ struct MentionInviteOffersTests {
     @Test("A drag-down of the last tray leaves no sheet")
     func dragDownLast() async throws {
         let h = Harness()
-        try #require(await h.send("@bob"))
+        _ = try #require(await h.send("@bob"))
 
         h.offers.dragged()
         h.offers.dismissed()
@@ -388,7 +388,7 @@ struct MentionInviteOffersTests {
     @Test("A dragged sheet's trays count as open until the sheet has gone")
     func traysOpenUntilDraggedSheetGoes() async throws {
         let h = Harness()
-        try #require(await h.send("@bob"))
+        _ = try #require(await h.send("@bob"))
         let wait = TraysClosedProbe(h.ledger)
 
         h.offers.dragged()
@@ -422,7 +422,7 @@ struct MentionInviteOffersTests {
     @Test("A mention resolved between a drag-down and the sheet going waits for the next sheet")
     func mentionDuringDragDown() async throws {
         let h = Harness()
-        try #require(await h.send("@bob"))
+        _ = try #require(await h.send("@bob"))
 
         h.offers.dragged()
         await h.send("@carol")
@@ -435,7 +435,7 @@ struct MentionInviteOffersTests {
     @Test("Leaving for Add More Cash drops the queued trays, and their people are offered again later")
     func leaveReleasesQueue() async throws {
         let h = Harness()
-        try #require(await h.send("@bob and @carol"))
+        _ = try #require(await h.send("@bob and @carol"))
 
         h.offers.leave()
         h.offers.dismissed()
@@ -705,8 +705,30 @@ struct MentionInvitePayResultTests {
         #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(Session.Error.vmMetadataMissing)) == .refused)
     }
 
+    @Test("A first payment held by another sheet or an existing intent cannot be retried")
+    func unconfirmed() {
+        let existing = ErrorSubmitIntent.staleState([], kinds: [.intentAlreadyExists])
+        #expect(SendAmountInvitePayment.result(of: .unconfirmed, attempt: .none) == .noAnswer)
+        #expect(SendAmountInvitePayment.result(of: .unconfirmed, attempt: .threw(existing)) == .noAnswer)
+        #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(existing)) == .noAnswer)
+    }
+
+    @Test("Only explicit refusals allow another swipe")
+    func serverRefusals() {
+        let refusals: [ErrorSubmitIntent] = [
+            .denied([], messages: []), .invalidIntent([]), .signatureError, .staleState([], kinds: []),
+        ]
+        for error in refusals {
+            #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(error)) == .refused)
+        }
+    }
+
     @Test("An unreadable error may have settled")
     func unknown() {
+        let errors: [ErrorSubmitIntent] = [.unknown, .deviceTokenUnavailable, .grpcError(Boom())]
+        for error in errors {
+            #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(error)) == .noAnswer)
+        }
         #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(Boom())) == .noAnswer)
         #expect(SendAmountInvitePayment.result(of: .failed, attempt: .threw(CancellationError())) == .noAnswer)
     }

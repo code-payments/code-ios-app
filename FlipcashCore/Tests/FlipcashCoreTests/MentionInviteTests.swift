@@ -149,27 +149,6 @@ struct MentionInviteTests {
             _ = try await MentionInvite.route(existingDM: nil, isPaidBlocked: false) { throw MentionInvite.SearchTimedOut() }
         }
     }
-
-    // MARK: - Payment outcome
-
-    @Test("Refusals in a response are not charged")
-    func refusalsNotCharged() {
-        let refusals: [ErrorSubmitIntent] = [
-            .denied([], messages: []), .invalidIntent([]), .signatureError, .staleState([], kinds: []),
-        ]
-        for error in refusals {
-            #expect(MentionInvite.classify(submitError: error) == .notCharged)
-        }
-    }
-
-    @Test("No readable answer is unknown")
-    func noAnswerUnknown() {
-        struct Closed: Error {}
-        #expect(MentionInvite.classify(submitError: ErrorSubmitIntent.unknown) == .unknown)
-        #expect(MentionInvite.classify(submitError: ErrorSubmitIntent.deviceTokenUnavailable) == .unknown)
-        #expect(MentionInvite.classify(submitError: ErrorSubmitIntent.grpcError(Closed())) == .unknown)
-        #expect(MentionInvite.classify(submitError: Closed()) == .unknown)
-    }
 }
 
 private actor ReadLog {

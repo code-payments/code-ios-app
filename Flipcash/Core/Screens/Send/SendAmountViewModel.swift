@@ -642,7 +642,7 @@ final class SendAmountViewModel {
 
     /// Whether `error` proves the payment never went: it stopped before submitting, or the server
     /// refused the intent. Nothing can have moved either way.
-    private static func stoppedBeforeSubmitting(_ error: Swift.Error) -> Bool {
+    nonisolated static func stoppedBeforeSubmitting(_ error: Swift.Error) -> Bool {
         if let error = error as? Session.Error {
             switch error {
             case .verifiedStateStale, .vmMetadataMissing: return true

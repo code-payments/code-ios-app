@@ -92,6 +92,8 @@ final class SendAmountInvitePayment: MentionInvitePaying {
         switch outcome {
         case .success:
             return .paid
+        case .unconfirmed:
+            return .noAnswer
         case .recipientNotFound, .failed:
             switch attempt {
             case .none:
@@ -100,25 +102,8 @@ final class SendAmountInvitePayment: MentionInvitePaying {
                 // The send landed but a later step failed: treated as charged.
                 return .noAnswer
             case .threw(let error):
-                return isRefusal(error) ? .refused : .noAnswer
+                return SendAmountViewModel.stoppedBeforeSubmitting(error) ? .refused : .noAnswer
             }
-        }
-    }
-
-    /// Whether `error` provably charged nothing: a check before the intent left the device, or a
-    /// refusal in the server's answer. Anything else may have settled.
-    nonisolated private static func isRefusal(_ error: any Error) -> Bool {
-        if let error = error as? Session.Error {
-            switch error {
-            case .verifiedStateStale, .vmMetadataMissing:
-                return true
-            case .cashLinkCreationFailed, .mintNotFound, .insufficientBalance, .missingSupply, .invalidAmount:
-                return false
-            }
-        }
-        switch MentionInvite.classify(submitError: error) {
-        case .notCharged: return true
-        case .unknown: return false
         }
     }
 }
@@ -146,9 +131,9 @@ final class RecordingDirectSender: DirectSending {
         attempt = .none
     }
 
-    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?) async throws {
+    func send(amount: ExchangedFiat, verifiedState: VerifiedState, to destination: PublicKey, chat: ChatPaymentMetadata?, intentID: PublicKey?) async throws {
         do {
-            try await base.send(amount: amount, verifiedState: verifiedState, to: destination, chat: chat)
+            try await base.send(amount: amount, verifiedState: verifiedState, to: destination, chat: chat, intentID: intentID)
             attempt = .succeeded
         } catch {
             attempt = .threw(error)

@@ -33,9 +33,9 @@ protocol MentionInviteServices: AnyObject {
     /// `group`'s invite link: the current minted link when the sender can invite, else the plain one.
     func inviteLink(for group: ConversationID, canInvite: Bool) async throws -> URL
     /// Opens a DM with `recipient` free on `rosterProof`, and seats it in the chat list.
-    func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> ConversationID
-    /// Posts `text` into `conversation` once; false when it wasn't delivered.
-    func post(_ text: String, to conversation: ConversationID) async -> Bool
+    func openDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID, attempt: PendingDMAttempt) async -> PendingDMOpener.Opened?
+    /// Posts `text` once while the DM and its proof still match the recipient.
+    func post(_ text: String, to dm: PendingDMOpener.Opened, recipient: UserID) async -> Bool
     /// The DM with `user` once it appears, or nil after `timeout`.
     func waitForDM(with user: UserID, timeout: Duration) async -> ConversationID?
     /// The start-chat payment to `person`.
@@ -46,9 +46,19 @@ protocol MentionInviteServices: AnyObject {
 final class SessionMentionInviteServices: MentionInviteServices {
 
     private let container: SessionContainer
+    private let owner: UserID
+    private let opener: PendingDMOpener
 
-    init(container: SessionContainer) {
+    init(container: SessionContainer, opener: PendingDMOpener? = nil) {
         self.container = container
+        self.owner = container.session.userID
+        self.opener = opener ?? PendingDMOpener(
+            session: container.session,
+            conversationController: container.conversationController,
+            blocklist: container.blocklistController,
+            rosters: container.groupRosters,
+            starter: SessionDMStarter(session: container.session, flipClient: container.flipClient)
+        )
     }
 
     func person(_ username: Username) async -> MentionInvitePerson? {
@@ -75,11 +85,11 @@ final class SessionMentionInviteServices: MentionInviteServices {
     }
 
     func isBlocked(_ user: UserID) -> Bool {
-        container.blocklistController.isBlocked(user)
+        opener.blocklist.isBlocked(user)
     }
 
     func existingDM(with user: UserID) -> ConversationID? {
-        container.conversationController.tipDMID(withUserID: user)
+        opener.visibleDMID(with: user)
     }
 
     func sharedGroup(with user: UserID, excluding group: ConversationID) async throws -> ConversationID? {
@@ -109,22 +119,17 @@ final class SessionMentionInviteServices: MentionInviteServices {
         return try await container.groupInviteLinks.links(for: group).currentLink()
     }
 
-    func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> ConversationID {
-        let starter = SessionDMStarter(session: container.session, flipClient: container.flipClient)
-        do {
-            let conversation = try await starter.startDM(recipient: recipient, rosterProof: rosterProof, idempotencyKey: idempotencyKey)
-            // Seated before the send, so the message has a chat to land in.
-            container.conversationController.seatCreatedGroup(conversation)
-            return conversation.id
-        } catch {
-            logger.warning("Failed to start a DM for a mention invite", metadata: ["error": "\(error)"])
-            ErrorReporting.captureError(error, reason: "Failed to start a DM for a mention invite")
-            throw error
-        }
+    func openDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID, attempt: PendingDMAttempt) async -> PendingDMOpener.Opened? {
+        await opener.open(
+            recipient: recipient, rosterProof: rosterProof, owner: owner,
+            idempotencyKey: idempotencyKey, attempt: attempt
+        )
     }
 
-    func post(_ text: String, to conversation: ConversationID) async -> Bool {
-        await container.conversationController.postOnce(text, to: conversation)
+    func post(_ text: String, to dm: PendingDMOpener.Opened, recipient: UserID) async -> Bool {
+        await opener.conversationController.postOnce(text, to: dm.id) { [opener, owner] in
+            opener.isReady(dm, recipient: recipient, owner: owner)
+        }
     }
 
     func waitForDM(with user: UserID, timeout: Duration) async -> ConversationID? {

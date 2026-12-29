@@ -163,31 +163,6 @@ public enum MentionInvite {
         if let rosterProof = try await sharedGroup() { return .freeStart(rosterProof: rosterProof) }
         return isPaidBlocked ? nil : .paidStart
     }
-
-    // MARK: - Payment outcome -
-
-    /// What a paid tray's failed payment means for the sender's money.
-    public enum PaymentFailure: Equatable, Sendable {
-        /// Nothing left the wallet: the payment was never submitted, or the server refused it in a
-        /// response. The swipe can be tried again.
-        case notCharged
-        /// The submission got no answer the app can read, so the payment may have settled. Never
-        /// retried.
-        case unknown
-    }
-
-    /// Classifies a payment that threw `error` after it was handed to the network layer. Only an
-    /// explicit refusal in the server's response is ``PaymentFailure/notCharged``; anything else,
-    /// including a closed stream or an unrecognized result, is ``PaymentFailure/unknown``.
-    public static func classify(submitError error: any Error) -> PaymentFailure {
-        guard let error = error as? ErrorSubmitIntent else { return .unknown }
-        switch error {
-        case .denied, .invalidIntent, .signatureError, .staleState:
-            return .notCharged
-        case .unknown, .deviceTokenUnavailable, .grpcStatus, .grpcError:
-            return .unknown
-        }
-    }
 }
 
 /// Lets exactly one of two racing tasks resume a continuation.

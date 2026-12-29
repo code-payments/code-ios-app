@@ -142,13 +142,13 @@ final class MentionInviteSandboxServices: MentionInviteServices {
         URL(string: "https://app.flipcash.com/g/sandbox")!
     }
 
-    func startDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID) async throws -> ConversationID {
-        try await Task.sleep(for: .seconds(0.6))
+    func openDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID, attempt: PendingDMAttempt) async -> PendingDMOpener.Opened? {
+        try? await Task.sleep(for: .seconds(0.6))
         dms[recipient] = Self.dm
-        return Self.dm
+        return .init(id: Self.dm, startedWith: rosterProof)
     }
 
-    func post(_ text: String, to conversation: ConversationID) async -> Bool {
+    func post(_ text: String, to dm: PendingDMOpener.Opened, recipient: UserID) async -> Bool {
         try? await Task.sleep(for: .seconds(0.6))
         if scenario == .freeFailure, failedPosts == 0 {
             failedPosts += 1

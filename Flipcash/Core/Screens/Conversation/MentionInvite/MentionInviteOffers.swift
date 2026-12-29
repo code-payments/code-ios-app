@@ -44,6 +44,8 @@ final class MentionInviteOffer: Hashable {
     @ObservationIgnored var paid = false
     /// Sent with every `StartChat` this tray makes, so a retry can't open a second DM.
     @ObservationIgnored let idempotencyKey = UUID()
+    /// A start with a lost response still needs its proof when the feed supplies the DM.
+    @ObservationIgnored let attempt = PendingDMAttempt()
 
     init(key: MentionInviteLedger.Key, typedName: String, route: MentionInvite.Route, canInvite: Bool, payment: (any MentionInvitePaying)?) {
         self.key = key
@@ -349,11 +351,9 @@ final class MentionInviteOffers {
         offer.phase = .sending
         announce(Copy.sending)
 
-        guard let link = await link(for: offer), let dmID = await freeDM(for: offer) else {
-            fail(offer)
-            return
-        }
-        guard await services.post(link.absoluteString, to: dmID) else {
+        guard let link = await link(for: offer),
+              let dm = await freeDM(for: offer),
+              await services.post(link.absoluteString, to: dm, recipient: offer.key.user) else {
             fail(offer)
             return
         }
@@ -364,17 +364,18 @@ final class MentionInviteOffers {
         finish(offer)
     }
 
-    private func freeDM(for offer: MentionInviteOffer) async -> ConversationID? {
-        if let dmID = offer.dmID { return dmID }
+    private func freeDM(for offer: MentionInviteOffer) async -> PendingDMOpener.Opened? {
         switch offer.route {
         case .existing(let id):
-            offer.dmID = id
+            return .init(id: id, startedWith: nil)
         case .freeStart(let rosterProof):
-            offer.dmID = try? await services.startDM(recipient: offer.key.user, rosterProof: rosterProof, idempotencyKey: offer.idempotencyKey)
+            return await services.openDM(
+                recipient: offer.key.user, rosterProof: rosterProof,
+                idempotencyKey: offer.idempotencyKey, attempt: offer.attempt
+            )
         case .paidStart:
             return nil
         }
-        return offer.dmID
     }
 
     private func fail(_ offer: MentionInviteOffer) {
@@ -413,7 +414,8 @@ final class MentionInviteOffers {
             offer.dmID = dmID
         }
 
-        guard let dmID = offer.dmID, await services.post(link.absoluteString, to: dmID) else {
+        guard let dmID = offer.dmID,
+              await services.post(link.absoluteString, to: .init(id: dmID, startedWith: nil), recipient: offer.key.user) else {
             offer.phase = .ready
             throw SwipeControlFailure()
         }
