@@ -43,6 +43,9 @@ final class SendAmountViewModel {
 
     var depositMint: PublicKey?
 
+    /// The subtitle of the `You're $X Short` dialog.
+    @ObservationIgnored var shortfallSubtitle = "Add more cash, or try again with a lower amount"
+
     @ObservationIgnored let session: Session
     @ObservationIgnored let ratesController: RatesController
     @ObservationIgnored let conversationController: ConversationController
@@ -367,10 +370,10 @@ final class SendAmountViewModel {
         return false
     }
 
-    /// The full submission path for an already-validated amount in the display
-    /// currency — the entry point the tip sheet's preset chips use directly.
+    /// Submits a validated amount in the display currency, checking the account and blocklist
+    /// for every mention invite even when the DM already exists.
     @discardableResult
-    func submit(entered: Decimal) async -> SendOutcome {
+    func submit(entered: Decimal, isMentionInvite: Bool = false) async -> SendOutcome {
         // A payment that opens a DM claims the recipient's attempt before anything awaits, so a
         // second sheet, or the same entry opened again, can't pay while this one runs or after it
         // may have moved money. The refused sheet closes without a prompt, and the running
@@ -388,7 +391,7 @@ final class SendAmountViewModel {
             opensTipDM: opensTipDM
         )
         claimedAttempt = attempt
-        let outcome = await performSubmit(entered: entered)
+        let outcome = await performSubmit(entered: entered, isMentionInvite: isMentionInvite)
         claimedAttempt = nil
         if let attempt, attempt.isCashInFlight {
             // No outcome was recorded: the payment stopped before its transfer. Free it for a retry.
@@ -417,7 +420,7 @@ final class SendAmountViewModel {
         return conversationController.firstSendAttempts.attempt(for: recipient.userID)
     }
 
-    private func performSubmit(entered: Decimal) async -> SendOutcome {
+    private func performSubmit(entered: Decimal, isMentionInvite: Bool) async -> SendOutcome {
         // The token and currency the user swiped on. Everything below prices against these, and the
         // payment stops if either changes on screen before it goes.
         let swipedCurrency = ratesController.balanceCurrency
@@ -518,16 +521,11 @@ final class SendAmountViewModel {
                 return await sendCashLink(amount: amountToSend, verifiedState: pinnedState, into: conversationID)
             }
 
-            // A payment that opens a DM, or that comes from a sheet opened to open one, needs the
-            // recipient's block state from the server. A blocklist this launch hasn't refreshed yet
-            // is read once here, before the checks below.
-            var opensDMWith: (recipient: UserID, owner: UserID)?
-            if claimedAttempt != nil || openedForNewDM, case .tip(let tipRecipient) = target {
-                opensDMWith = (tipRecipient.userID, tipRecipient.pendingStart?.ownerUserID ?? sheetOwner)
-            }
-            if let opensDMWith,
-               MemberTrayBlockState.of(opensDMWith.recipient, in: pendingDMOpener.blocklist) == .unknown {
-                await pendingDMOpener.blocklist.refresh()
+            // A hidden DM counts as an existing thread, but an invite still needs a block and account check.
+            var dmCheck: (recipient: UserID, owner: UserID)?
+            if isMentionInvite || claimedAttempt != nil || openedForNewDM, case .tip(let tipRecipient) = target {
+                dmCheck = (tipRecipient.userID, tipRecipient.pendingStart?.ownerUserID ?? sheetOwner)
+                await pendingDMOpener.refreshBlocklistIfNeeded(for: tipRecipient.userID)
             }
 
             // A pending DM opens only now, after every check has passed and the user confirmed.
@@ -557,9 +555,9 @@ final class SendAmountViewModel {
                 showSendError()
                 return .failed
             }
-            if let opensDMWith {
-                guard opensDMWith.owner == sheetOwner,
-                      pendingDMOpener.isClear(recipient: opensDMWith.recipient, owner: opensDMWith.owner) else {
+            if let dmCheck {
+                guard dmCheck.owner == sheetOwner,
+                      pendingDMOpener.isClear(recipient: dmCheck.recipient, owner: dmCheck.owner) else {
                     logger.info("Payment stopped: the account changed or the recipient isn't clear to message")
                     showSendError()
                     return .failed
@@ -620,7 +618,10 @@ final class SendAmountViewModel {
                     ])
                     return .unconfirmed
                 }
-                showSendError()
+                // The invite tray shows its own failure state.
+                if !isMentionInvite {
+                    showSendError()
+                }
                 return .failed
             }
         }
@@ -633,7 +634,7 @@ final class SendAmountViewModel {
 
     /// Whether `error` proves the payment never went: it stopped before submitting, or the server
     /// refused the intent. Nothing can have moved either way.
-    private static func stoppedBeforeSubmitting(_ error: Swift.Error) -> Bool {
+    nonisolated static func stoppedBeforeSubmitting(_ error: Swift.Error) -> Bool {
         if let error = error as? Session.Error {
             switch error {
             case .verifiedStateStale, .vmMetadataMissing: return true
@@ -905,7 +906,7 @@ final class SendAmountViewModel {
     private func showYoureShortError(amount: ExchangedFiat) {
         session.dialogItem = .error(
             title: "You're \(amount.nativeAmount.formatted()) Short",
-            subtitle: "Add more cash, or try again with a lower amount"
+            subtitle: shortfallSubtitle
         ) {
             .destructive("Add More Cash") { [weak self] in
                 self?.presentDeposit()

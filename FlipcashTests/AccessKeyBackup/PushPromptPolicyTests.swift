@@ -212,6 +212,36 @@ struct PushPromptPolicyTests {
         #expect(ask.isDone)
     }
 
+    @Test("B3: the ask waits for ready before the native prompt")
+    func firstMessage_waitsForReady() async {
+        let prompts = Prompts()
+        let ask = makeAsk(status: .notDetermined, prompts: prompts)
+        let ready = HeldReady()
+
+        let first = Task { await ask.messageAccepted(allowsPushAsk: { true }, ready: { await ready.wait() }) }
+        while !ready.isHeld { await Task.yield() }
+        #expect(prompts.count == 0)
+
+        ready.release()
+        #expect(await first.value)
+        #expect(prompts.count == 1)
+    }
+
+    /// A `ready` that waits until ``release()``.
+    private final class HeldReady {
+        private var waiter: CheckedContinuation<Void, Never>?
+        var isHeld: Bool { waiter != nil }
+
+        func wait() async {
+            await withCheckedContinuation { waiter = $0 }
+        }
+
+        func release() {
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
     @Test("B3, B5: a backup prompt that becomes due during the lookup wins and leaves the ask for the next send")
     func firstMessage_gateClosesDuringLookup() async {
         let prompts = Prompts()

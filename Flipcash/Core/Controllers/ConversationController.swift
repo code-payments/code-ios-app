@@ -3607,8 +3607,14 @@ final class ConversationController {
     /// Posts `text` the way ``send(_:to:repliedTo:restoringOnFailure:)`` does, except that a
     /// refused message leaves the transcript rather than staying there to be retried.
     func postOnce(_ text: String, to conversationID: ConversationID) async -> Bool {
+        await postOnce(text, to: conversationID, mayGo: nil)
+    }
+
+    /// Posts once if the send is still allowed after the seal is ready.
+    func postOnce(_ text: String, to conversationID: ConversationID, mayGo: SendMayGo?) async -> Bool {
+        guard mayGo?() != false else { return false }
         let clientMessageID = insertPending(text, repliedTo: nil, linkPreview: nil, into: conversationID)
-        let delivered = await deliver(clientMessageID: clientMessageID, text: text, repliedTo: nil, linkPreview: nil, to: conversationID)
+        let delivered = await deliver(clientMessageID: clientMessageID, text: text, repliedTo: nil, linkPreview: nil, to: conversationID, mayGo: mayGo)
         if !delivered {
             store.discardPending(clientMessageID: clientMessageID, in: conversationID)
         }
@@ -3665,7 +3671,7 @@ final class ConversationController {
         }
     }
 
-    private func deliver(clientMessageID: UUID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, to conversationID: ConversationID) async -> Bool {
+    private func deliver(clientMessageID: UUID, text: String, repliedTo: MessageID?, linkPreview: MessageLinkPreview?, to conversationID: ConversationID, mayGo: SendMayGo? = nil) async -> Bool {
         // Captured before the send so success and failure report the same
         // conversation kind; an unresolved conversation reports as Unknown.
         let chatType = conversation(withID: conversationID)?.type
@@ -3677,7 +3683,7 @@ final class ConversationController {
                 repliedTo: repliedTo,
                 linkPreview: linkPreview,
                 clientMessageID: clientMessageID,
-                mayGo: gatedTextSends[clientMessageID]
+                mayGo: mayGo ?? gatedTextSends[clientMessageID]
             )
             gatedTextSends.removeValue(forKey: clientMessageID)
             // Persist the row carrying its client id (a server copy maps it only to
