@@ -53,8 +53,6 @@ final class SendAmountInvitePayment: MentionInvitePaying {
             sender: recorder
         )
         viewModel.shortfallSubtitle = "Add more cash to send this invite"
-        // The tray shows its own failure states.
-        viewModel.showsSendFailureDialog = false
         self.recorder = recorder
         self.viewModel = viewModel
         self.fee = fee
@@ -82,7 +80,7 @@ final class SendAmountInvitePayment: MentionInvitePaying {
     func pay() async -> MentionInvitePayResult {
         guard let amount else { return .declined }
         recorder.reset()
-        let outcome = await viewModel.submit(entered: amount.value)
+        let outcome = await viewModel.submit(entered: amount.value, isMentionInvite: true)
         return Self.result(of: outcome, attempt: recorder.attempt)
     }
 

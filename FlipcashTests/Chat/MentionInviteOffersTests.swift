@@ -58,7 +58,7 @@ private final class FakeServices: MentionInviteServices {
         "carol": person(carol, "carol"),
     ]
     var members: [UserID: MembershipCheck] = [:]
-    var blocked: Set<UserID> = []
+    var blockCheck: (UserID) -> Bool = { _ in false }
     var dms: [UserID: ConversationID] = [:]
     var shared: [UserID: ConversationID] = [:]
     var sharedError: (any Error)?
@@ -93,7 +93,7 @@ private final class FakeServices: MentionInviteServices {
     }
 
     func isBlocked(_ user: UserID) -> Bool {
-        blocked.contains(user)
+        blockCheck(user)
     }
 
     func existingDM(with user: UserID) -> ConversationID? {
@@ -214,9 +214,31 @@ struct MentionInviteOffersTests {
     @Test("Case 3: the sender, an unknown name, a blocked user and a DM chat get no tray")
     func dropped() async {
         let h = Harness()
-        h.services.blocked = [carol]
+        h.services.blockCheck = { $0 == carol }
         #expect(await h.send("@me @nobody @carol") == nil)
         #expect(await h.send("@bob", in: MentionInviteChat(id: group, isGroup: false, canInvite: true)) == nil)
+    }
+
+    @Test("A hidden DM suppresses the offer before the rebuilt blocklist refreshes")
+    func hiddenDM() async throws {
+        let container = try SessionContainer.makeTest(holdings: [])
+        let owner = container.session.userID
+        let dm = Conversation(
+            id: .tipDm(between: owner, and: bob),
+            members: [ConversationMember(userID: owner, displayName: "Me"), ConversationMember(userID: bob, displayName: "Bob")],
+            lastMessage: nil, lastActivity: .now, type: .tipDm, isHidden: true
+        )
+        let blocklist = container.blocklistController
+        container.conversationController.followBlocklist(blocklist, blocklistRebuilt: true)
+        container.conversationController.seatCreatedGroup(dm)
+        try #require(!blocklist.hasRefreshed && !blocklist.isBlocked(bob))
+        try #require(container.conversationController.conversation(withID: dm.id)?.isHidden == true)
+
+        let services = SessionMentionInviteServices(container: container)
+        let h = Harness()
+        h.services.blockCheck = services.isBlocked
+        #expect(await h.send("@bob") == nil)
+        #expect(h.services.sharedCalls == 0)
     }
 
     @Test("Case 4: a shared private group starts the DM free with it as the proof")
@@ -632,6 +654,18 @@ struct MentionInvitePaidTests {
 
         #expect(h.services.payments[bob]?.payCalls == 0)
         #expect(h.services.posts.map(\.to) == [bobDM])
+    }
+
+    @Test("A block after the tray opens stops the swipe before payment")
+    func blockedBeforeSwipe() async throws {
+        let h = Harness()
+        let offer = try #require(await h.send("@bob"))
+        h.services.blockCheck = { $0 == bob }
+
+        await #expect(throws: SwipeControlFailure.self) { try await h.offers.sendPaid(offer) }
+
+        #expect(h.services.payments[bob]?.payCalls == 0)
+        #expect(h.services.posts.isEmpty)
     }
 
     @Test("A failed mint stops the swipe before any payment")

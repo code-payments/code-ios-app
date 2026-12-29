@@ -820,14 +820,14 @@ struct SendAmountViewModelTests {
     private func makeOpener(
         in container: SessionContainer,
         feed: MockConversations,
+        coldBlocklist: BlocklistControllerTests.FakeBlocklisting? = nil,
         rosters: GroupRosters = .fixture { _ in [] },
         starter: Starter = Starter { _, _, _ in
             Issue.record("An existing DM must not be started again")
             throw ErrorStartChat.denied
         }
     ) async -> PendingDMOpener {
-        let blocklist = BlocklistController(fetching: BlocklistControllerTests.FakeBlocklisting(), database: container.database)
-        await blocklist.refresh()
+        let blocklist = await blocklist(coldBlocklist ?? .init(), in: container, refreshed: coldBlocklist == nil)
         let controller = ConversationController(
             fetching: feed, membership: feed, viewerSettings: feed, messaging: feed, streaming: feed,
             contactNaming: MockDMContactNaming(), database: container.database,
@@ -1030,6 +1030,79 @@ struct SendAmountViewModelTests {
         #expect(await opener.startForText(community, owner: owner)?.id == dm.id)
         #expect(community.state == .idle)
         #expect(calls == 1)
+    }
+
+    @Test(
+        "A free invite refreshes a cold blocklist before starting or posting to a DM",
+        arguments: [true, false], [true, false]
+    )
+    func freeInviteRefreshesBlocklist(existing: Bool, blocked: Bool) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let dm = tipDM(owner: container.session.userID, peer: peer)
+        let fake = BlocklistControllerTests.FakeBlocklisting()
+        if blocked {
+            fake.page = [BlockedUserProfile(userID: peer, blockedAt: .now, displayName: "Fred", avatarBlurhash: nil)]
+        }
+        let feed = MockConversations()
+        let group = ConversationID.test(7)
+        var starts = 0
+        let opener = await makeOpener(
+            in: container, feed: feed, coldBlocklist: fake,
+            rosters: .fixture { _ in dm.members }, starter: Starter { _, _, _ in
+                starts += 1
+                return dm
+            }
+        )
+        seatGroup(group, isPrivate: true, in: opener)
+        if existing { opener.conversationController.seatCreatedGroup(dm) }
+        let services = SessionMentionInviteServices(container: container, opener: opener)
+        let offers = MentionInviteOffers(services: services, ledger: MentionInviteLedger(), successHold: .zero)
+        let offer = MentionInviteOffer(
+            key: .init(group: .test(8), user: peer), typedName: "fred",
+            route: existing ? .existing(dm.id) : .freeStart(rosterProof: group), canInvite: false, payment: nil
+        )
+
+        await offers.sendFree(offer)
+
+        #expect(fake.calls == 1)
+        #expect(starts == (existing || blocked ? 0 : 1))
+        #expect(feed.sent.count == (blocked ? 0 : 1))
+        #expect(offer.phase == (blocked ? .ready : .sent))
+    }
+
+    @Test(
+        "A paid invite with a hidden DM still checks the blocklist and account before submitting",
+        arguments: ["blocked", "logout", "refreshFails"]
+    )
+    func paidInviteWithHiddenDM(change: String) async throws {
+        let container = try await Self.makeReadyToSendContainer()
+        let peer = UUID()
+        let fake = BlocklistControllerTests.FakeBlocklisting()
+        if change == "blocked" {
+            fake.page = [BlockedUserProfile(userID: peer, blockedAt: .now, displayName: "Fred", avatarBlurhash: nil)]
+        } else if change == "refreshFails" {
+            fake.error = URLError(.notConnectedToInternet)
+        }
+        let list = await blocklist(fake, in: container, refreshed: false)
+        let controller = container.conversationController
+        controller.followBlocklist(list, blocklistRebuilt: true)
+        var dm = tipDM(owner: container.session.userID, peer: peer)
+        dm.isHidden = true
+        controller.seatCreatedGroup(dm)
+        try #require(controller.conversation(withID: dm.id)?.isHidden == true)
+        let sender = MockSession()
+        sender.resolveUserIDHandler = { _ in
+            if change == "logout" { container.session.prepareForLogout() }
+            return Self.recipient
+        }
+        sender.sendHandler = { _, _, _ in }
+        let sheet = openingTipSheet(to: peer, container: container, blocklist: list, sender: sender, origin: .chat)
+        try #require(!sheet.opensTipDM)
+
+        #expect(await sheet.submit(entered: 1, isMentionInvite: true) == .failed)
+        #expect(fake.calls == 1)
+        #expect(sender.sendCalls.isEmpty)
     }
 
     @Test(
@@ -1371,9 +1444,10 @@ struct SendAmountViewModelTests {
         return blocklist
     }
 
-    /// A scanned-card payment to `recipient`, who has no DM yet, so the payment opens it.
+    /// A tip payment to `recipient` with a controlled blocklist and sender.
     private func openingTipSheet(
-        to recipient: UserID, container: SessionContainer, blocklist: BlocklistController, sender: MockSession
+        to recipient: UserID, container: SessionContainer, blocklist: BlocklistController, sender: MockSession,
+        origin: TipOrigin = .tipcard
     ) -> SendAmountViewModel {
         let opener = PendingDMOpener(
             session: container.session, conversationController: container.conversationController,
@@ -1382,7 +1456,7 @@ struct SendAmountViewModelTests {
         )
         let model = SendAmountViewModel(
             sessionContainer: container,
-            target: .tip(TipRecipient(userID: recipient, displayName: "Fred", origin: .tipcard)),
+            target: .tip(TipRecipient(userID: recipient, displayName: "Fred", origin: origin)),
             mint: .usdf, sender: sender, resolver: sender, pendingDMOpener: opener
         )
         model.enteredAmount = "1"

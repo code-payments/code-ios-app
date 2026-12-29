@@ -226,7 +226,7 @@ final class MentionInviteOffers {
         } catch {
             route = nil
         }
-        guard let route else {
+        guard let route, !services.isBlocked(person.userID) else {
             ledger.release(key)
             return nil
         }
@@ -393,7 +393,7 @@ final class MentionInviteOffers {
         offer.phase = .sending
         announce(Copy.sending)
 
-        guard let link = await link(for: offer) else {
+        guard let link = await link(for: offer), !services.isBlocked(offer.key.user) else {
             offer.phase = .ready
             throw SwipeControlFailure()
         }

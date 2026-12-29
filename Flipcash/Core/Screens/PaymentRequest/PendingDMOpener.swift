@@ -41,6 +41,13 @@ struct PendingDMOpener {
     let rosters: GroupRosters
     let starter: any DMStarting
 
+    /// Requests the server's blocklist if the recipient's status is still unknown this launch.
+    func refreshBlocklistIfNeeded(for recipient: UserID) async {
+        if MemberTrayBlockState.of(recipient, in: blocklist) == .unknown {
+            await blocklist.refresh()
+        }
+    }
+
     /// Whether the account that offered the start still holds the session and the blocklist,
     /// refreshed from the server this launch, doesn't hold `recipient`. An unrefreshed list counts as
     /// not clear, since a rebuilt cache starts empty.
@@ -208,9 +215,7 @@ struct PendingDMOpener {
     /// cold launch: the blocklist, once, when it hasn't been read, and the roster of the private group
     /// that proved the DM. Decides nothing: the check still runs after it.
     func loadPhotoProof(recipient: UserID, startedWith: ConversationID?) async {
-        if MemberTrayBlockState.of(recipient, in: blocklist) == .unknown {
-            await blocklist.refresh()
-        }
+        await refreshBlocklistIfNeeded(for: recipient)
         guard let startedWith else { return }
         _ = await membershipIsReadConfirmed(recipient: recipient, rosterProof: startedWith)
     }

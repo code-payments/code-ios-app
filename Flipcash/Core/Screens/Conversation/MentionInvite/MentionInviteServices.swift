@@ -24,7 +24,7 @@ protocol MentionInviteServices: AnyObject {
     func person(_ username: Username) async -> MentionInvitePerson?
     /// Whether `user` is in `group`; unavailable answers ``MembershipCheck/failed``.
     func membership(of user: UserID, in group: ConversationID) async -> MembershipCheck
-    /// Whether the sender has blocked `user`.
+    /// Whether the sender has blocked `user` or their DM is still hidden.
     func isBlocked(_ user: UserID) -> Bool
     /// The sender's open DM with `user`.
     func existingDM(with user: UserID) -> ConversationID?
@@ -85,7 +85,8 @@ final class SessionMentionInviteServices: MentionInviteServices {
     }
 
     func isBlocked(_ user: UserID) -> Bool {
-        opener.blocklist.isBlocked(user)
+        let id = ConversationID.tipDm(between: owner, and: user)
+        return opener.blocklist.isBlocked(user) || opener.conversationController.conversation(withID: id)?.isHidden == true
     }
 
     func existingDM(with user: UserID) -> ConversationID? {
@@ -120,14 +121,16 @@ final class SessionMentionInviteServices: MentionInviteServices {
     }
 
     func openDM(recipient: UserID, rosterProof: ConversationID, idempotencyKey: UUID, attempt: PendingDMAttempt) async -> PendingDMOpener.Opened? {
-        await opener.open(
+        await opener.refreshBlocklistIfNeeded(for: recipient)
+        return await opener.open(
             recipient: recipient, rosterProof: rosterProof, owner: owner,
             idempotencyKey: idempotencyKey, attempt: attempt
         )
     }
 
     func post(_ text: String, to dm: PendingDMOpener.Opened, recipient: UserID) async -> Bool {
-        await opener.conversationController.postOnce(text, to: dm.id) { [opener, owner] in
+        await opener.refreshBlocklistIfNeeded(for: recipient)
+        return await opener.conversationController.postOnce(text, to: dm.id) { [opener, owner] in
             opener.isReady(dm, recipient: recipient, owner: owner)
         }
     }
