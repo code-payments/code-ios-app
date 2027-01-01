@@ -69,39 +69,42 @@ def discover_suites(binary_path: str, module_name: str) -> Counter:
     nm_out = subprocess.check_output(["nm", "-j", binary_path], text=True, errors="replace")
     prefix = f"_$s{len(module_name)}{module_name}"
 
+    def demangle(symbols: list[str]) -> list[str]:
+        if not symbols:
+            return []
+        return subprocess.check_output(
+            ["xcrun", "swift-demangle"],
+            input="\n".join(symbols),
+            text=True,
+        ).splitlines()
+
     # Swift Testing emits a static `testContentRecord` (`...vpZ`) for every
     # @Test and @Suite declaration in the module.
-    st_syms = [
-        line
-        for line in nm_out.splitlines()
-        if "testContentRecord" in line and line.startswith(prefix) and line.endswith("vpZ")
+    candidates = [
+        line for line in nm_out.splitlines()
+        if line.startswith(prefix) and line.endswith("vpZ")
     ]
+    records = [line for line in demangle(candidates) if "testContentRecord" in line]
 
-    if not st_syms:
+    if not records:
         # Fallback to Swift Testing generator functions if symbol layout changes.
-        st_syms = [
+        records = demangle([
             line
             for line in nm_out.splitlines()
             if "4TestfMp_25generator" in line
             and line.startswith(prefix)
             and line.endswith("7Testing4TestVyYaYbFZ")
-        ]
+        ])
 
-    if not st_syms:
+    if not records:
         sys.exit(f"error: discovered 0 Swift Testing symbols in {binary_path} for module {module_name}")
-
-    demangled = subprocess.check_output(
-        ["xcrun", "swift-demangle"],
-        input="\n".join(st_syms),
-        text=True,
-    )
 
     suites: Counter = Counter()
     suite_pat = re.compile(rf"\b{re.escape(module_name)}\.([A-Za-z_][A-Za-z0-9_]*)\.")
     free_fn_pat = re.compile(rf"\b{re.escape(module_name)}\.\(\$.*?_([A-Za-z_][A-Za-z0-9_]*)4TestfMp_")
     unmatched = []
 
-    for line in demangled.splitlines():
+    for line in records:
         if not line.strip():
             continue
         m = suite_pat.search(line)
